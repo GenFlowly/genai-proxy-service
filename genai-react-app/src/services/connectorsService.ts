@@ -9,6 +9,7 @@ import {
     ToolResponseTransform,
     errorFrom,
 } from './customerToolsService'
+import type { MacDevice } from '../utils/macBridge'
 
 // Mirrors the connectors contract. A connector is not a table: it is a view
 // over CustomerTools rows that the server derives by grouping them, so
@@ -62,6 +63,17 @@ export interface Connector {
     connectedAt?: string | null
     /** For kind "local": the server on the Mac, as this page edits it */
     local?: LocalMcpServer | null
+    /**
+     * Works in the cloud and so on every Mac: its key is stored in the cloud, or
+     * it needs none. Never for kind "local". Absent from a cloud that predates it.
+     */
+    cloud?: boolean
+    /**
+     * The Macs it works on without the cloud: for kind "local", the Macs that
+     * hold all its secrets; for the others, a Mac holding a key that hasn't
+     * reached the cloud, which only that Mac's app knows.
+     */
+    macs?: MacDevice[]
 }
 
 export interface ListConnectorsResponse {
@@ -195,7 +207,7 @@ const CREDENTIAL_PLACEHOLDER = /\{\{\s*credential\.([a-zA-Z0-9_]+)\s*\}\}/g
  * the one key the customer pasted is stored under exactly the names the
  * imported drafts look for.
  */
-export function credentialKeysForOperations(operations: SpecOperation[]): string[] {
+export function credentialKeysForOperations(operations: { request?: ToolRequestTemplate | null }[]): string[] {
     const source = operations
         .flatMap(operation => [
             operation.request?.url ?? '',

@@ -3,9 +3,15 @@ import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
-import { InputTextWithHint, PillButton, StatusPill } from '@genflowly/component-library'
+import { CredentialCard, InputTextWithHint, Modal, PillButton, SettingsRow, StatusPill } from '@genflowly/component-library'
 import { ICONS } from '../../../constants/icons'
-import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
+import {
+    ToolRequestTemplate,
+    getToolCredentialStatuses,
+    listCustomerTools,
+    parseJsonField,
+    storeToolCredentials,
+} from '../../../services/customerToolsService'
 import {
     Connector,
     ConnectorKind,
@@ -29,7 +35,7 @@ import {
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
 import { serverMessageText } from '../../../utils/serverMessage'
-import { MacSecretStatus, MacTestOutcome, macBridge } from '../../../utils/macBridge'
+import { MacDevice, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
 import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
@@ -65,15 +71,23 @@ const repeatedName = (names: string[]): string | undefined => (
     names.find((name, index) => names.indexOf(name) !== index)
 )
 
-/** A local server no Mac has started yet, so it has no tools to show. */
-const notStarted = (connector: Connector): boolean => (
-    connector.kind === 'local' && !connector.local?.toolsReportedAt
-)
+/** The names a connector's key is stored under: the one an MCP server is asked with, or each one its operations read. */
+async function credentialNames(token: string, connector: Connector): Promise<string[]> {
+    if (connector.kind === 'mcp') return [MCP_CREDENTIAL_KEY]
+    const { tools } = await listCustomerTools(token)
+    const operations = tools
+        .filter(tool => tool.origin === 'openapi' && tool.originRef.trim() === connector.ref)
+        .map(tool => ({ request: parseJsonField<ToolRequestTemplate | null>(tool.request, null) }))
+    const keys = credentialKeysForOperations(operations)
+    return keys.length > 0 ? keys : [DEFAULT_SPEC_CREDENTIAL_KEY]
+}
 
-/** The tools a Mac reported for a local server, by name; empty for other kinds. */
-const reportedToolNames = (connector: Connector): string[] => (
-    connector.kind === 'local' ? (connector.local?.tools ?? []).map(tool => tool.name) : []
-)
+/** Where a connector works, and whether that takes in where this page runs: the cloud on the website, this Mac in the Mac app. */
+interface Places {
+    cloud: boolean
+    macs: MacDevice[]
+    here: boolean
+}
 
 interface LocalFieldErrors {
     name?: string
@@ -89,13 +103,14 @@ interface LocalFieldErrors {
  * Secret values are posted to the credential store and referenced by name; a
  * connector request never carries one.
  *
- * In the Mac app, a server that runs on the Mac also shows its secrets on this
- * Mac and can be tested there. Their values are typed in the Mac app's own
- * window, never on this page.
+ * Each connector is a card that says where it works: in the cloud, and on which
+ * Macs. Its buttons are only the ones that work here. A server that runs on the
+ * Mac keeps its secrets on the Mac that has them; in the Mac app their values are
+ * typed in the Mac app's own window, never on this page.
  */
 export function ConnectorsSettings(): React.ReactElement {
     const { t } = useTranslation()
-    const { customerId, getAccessTokenSilently, isAuthenticated } = useAuth()
+    const { customerId, getAccessTokenSilently, hostIdentity, isAuthenticated } = useAuth()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const [searchParams, setSearchParams] = useSearchParams()
@@ -104,6 +119,13 @@ export function ConnectorsSettings(): React.ReactElement {
     const [connectors, setConnectors] = useState<Connector[]>([])
     const [loadingList, setLoadingList] = useState(true)
     const [busyConnectorId, setBusyConnectorId] = useState<string | null>(null)
+    // The credential names with a key in the cloud, for a cloud that doesn't say `cloud` itself
+    const [cloudRefs, setCloudRefs] = useState<string[]>([])
+
+    // Change key and Add key: one field, typed here and sent at once
+    const [keyFor, setKeyFor] = useState<{ connector: Connector; adding: boolean } | null>(null)
+    const [keyInput, setKeyInput] = useState('')
+    const [savingKey, setSavingKey] = useState(false)
 
     // null = neither the chooser nor a flow is open
     const [chooserOpen, setChooserOpen] = useState(false)
@@ -146,9 +168,10 @@ export function ConnectorsSettings(): React.ReactElement {
     const [localError, setLocalError] = useState<string | null>(null)
     const [savingLocal, setSavingLocal] = useState(false)
 
-    // Only in the Mac app: each local server's secrets on this Mac and what its last Test found
+    // Only in the Mac app: this Mac, each local server's secrets on it (null until read) and what its last Test found
     const bridge = macBridge()
-    const [macSecrets, setMacSecrets] = useState<Record<string, MacSecretStatus[]>>({})
+    const [device, setDevice] = useState<MacDevice | null>(null)
+    const [macSecrets, setMacSecrets] = useState<Record<string, MacSecretStatus[]> | null>(null)
     const [testOutcomes, setTestOutcomes] = useState<Record<string, MacTestOutcome>>({})
     const [macBusy, setMacBusy] = useState<{ serverId: string; action: 'secret' | 'test' } | null>(null)
 
@@ -159,6 +182,10 @@ export function ConnectorsSettings(): React.ReactElement {
             const token = await getAccessTokenSilently()
             const response = await listConnectors(token)
             setConnectors(response.connectors)
+            if (response.connectors.some(connector => connector.kind !== 'local' && connector.cloud === undefined)) {
+                const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
+                setCloudRefs(toolCredentialStatuses.filter(status => status.connected).map(status => status.toolType))
+            }
         } catch (error: any) {
             console.error(error)
             showToast(error.message || t('settingsPage.connectorsSettings.loadErrorToast'))
@@ -200,6 +227,11 @@ export function ConnectorsSettings(): React.ReactElement {
     useEffect(() => {
         if (connectors.some(connector => connector.kind === 'local')) void loadMacSecrets()
     }, [connectors, loadMacSecrets])
+
+    useEffect(() => {
+        if (!bridge?.device) return
+        bridge.device().then(setDevice).catch(error => console.error(error))
+    }, [bridge])
 
     const resetFlow = () => {
         setUrl('')
@@ -321,7 +353,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: Object.fromEntries(names.map(key => [key, secret.trim()])),
-                })
+                }, customerId)
                 setSecret('')
             }
             const result = await importSpecConnector(token, {
@@ -363,7 +395,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: { [MCP_CREDENTIAL_KEY]: secret.trim() },
-                })
+                }, customerId)
                 setSecret('')
                 withKey = true
             } else {
@@ -465,21 +497,14 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
-    const handleDisconnect = async (connector: Connector) => {
-        const confirmed = window.confirm(connector.kind === 'local'
-            ? t('settingsPage.connectorsSettings.removeLocalConfirm', { label: connector.label })
-            : t('settingsPage.connectorsSettings.disconnectConfirm', {
-                label: connector.label,
-                count: connector.toolCount,
-            }))
-        if (!confirmed) return
+    /** Removes it from the cloud and from every Mac. */
+    const handleRemove = async (connector: Connector) => {
+        if (!window.confirm(t('settingsPage.connectorsSettings.removeConfirm', { name: connector.label }))) return
         try {
             setBusyConnectorId(connector.id)
             const token = await getAccessTokenSilently()
             await disconnectConnector(token, connector.id)
-            showToast(connector.kind === 'local'
-                ? t('settingsPage.connectorsSettings.removedLocalToast')
-                : t('settingsPage.connectorsSettings.disconnectedToast'))
+            showToast(t('settingsPage.connectorsSettings.removedToast', { name: connector.label }))
             await loadConnectors()
         } catch (error: any) {
             console.error(error)
@@ -489,12 +514,51 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
-    const handleSecret = async (serverId: string, name: string, forget: boolean) => {
+    const openKey = (connector: Connector, adding: boolean) => {
+        setKeyInput('')
+        setKeyFor({ connector, adding })
+    }
+
+    const closeKey = () => {
+        if (savingKey) return
+        setKeyInput('')
+        setKeyFor(null)
+    }
+
+    const handleSaveKey = async (event: React.FormEvent) => {
+        event.preventDefault()
+        const key = keyInput.trim()
+        if (!keyFor || !key || !requireAuth()) return
+        const { connector } = keyFor
+        try {
+            setSavingKey(true)
+            const token = await getAccessTokenSilently()
+            const names = await credentialNames(token, connector)
+            await storeToolCredentials(token, {
+                toolType: connector.credentialRef,
+                authType: AUTH_TYPE,
+                credentials: Object.fromEntries(names.map(name => [name, key])),
+            }, customerId)
+            setKeyInput('')
+            setKeyFor(null)
+            showToast(t('settingsPage.connectorsSettings.keySavedToast'))
+            await loadConnectors()
+        } catch (error: any) {
+            console.error(error)
+            showToast(error.message || t('settingsPage.toolsSettings.credentialErrorToast'))
+        } finally {
+            setSavingKey(false)
+        }
+    }
+
+    /** A local server's secrets are typed in the Mac app's own window, one after another; a cancel stops there. */
+    const handleLocalKey = async (serverId: string, names: string[]) => {
         if (!bridge) return
         setMacBusy({ serverId, action: 'secret' })
         try {
-            if (forget) await bridge.forgetLocalSecret(serverId, name)
-            else await bridge.setLocalSecret(serverId, name)
+            for (const name of names) {
+                if (!(await bridge.setLocalSecret(serverId, name))) break
+            }
         } catch (error) {
             console.error(error)
             showToast(t('settingsPage.connectorsSettings.macErrorToast'))
@@ -530,60 +594,151 @@ export function ConnectorsSettings(): React.ReactElement {
         })
     }
 
-    /** A local server's secrets on this Mac, and its last Test. */
-    const renderMacDetails = (serverId: string) => {
-        const secrets = macSecrets[serverId] ?? []
-        const outcome = testOutcomes[serverId]
-        const busy = macBusy?.serverId === serverId
-        return (
-            <>
-                {secrets.length > 0 && (
-                    <ul className={styles.secretList}>
-                        {secrets.map(secret => (
-                            <li
-                                key={secret.name}
-                                className={styles.secretRow}
-                                data-testid={`local-secret-${serverId}-${secret.name}`}
-                            >
-                                <span className={styles.secretName}>{secret.name}</span>
-                                <StatusPill kind={secret.set ? 'ok' : 'unset'}>
-                                    {secret.set
-                                        ? t('settingsPage.connectorsSettings.secretSet')
-                                        : t('settingsPage.connectorsSettings.secretNotSet')}
-                                </StatusPill>
-                                <PillButton
-                                    onClick={() => handleSecret(serverId, secret.name, false)}
-                                    label={secret.set
-                                        ? t('settingsPage.connectorsSettings.changeSecret')
-                                        : t('settingsPage.connectorsSettings.setSecret')}
-                                    variant="secondary"
-                                    size="sm"
-                                    disabled={busy}
-                                    data-testid={`set-secret-${serverId}-${secret.name}`}
-                                />
-                                {secret.set && (
-                                    <PillButton
-                                        onClick={() => handleSecret(serverId, secret.name, true)}
-                                        label={t('settingsPage.connectorsSettings.remove')}
-                                        variant="secondary"
-                                        size="sm"
-                                        disabled={busy}
-                                        data-testid={`remove-secret-${serverId}-${secret.name}`}
-                                    />
-                                )}
-                            </li>
-                        ))}
-                    </ul>
+    /** A local server's secrets this Mac holds: all of them, or none needed. */
+    const secretsHere = (connector: Connector): boolean => {
+        const names = connector.local?.secretNames ?? []
+        return names.length === 0 || (!!macSecrets && names.every(name => (
+            macSecrets[connector.id]?.some(secret => secret.name === name && secret.set)
+        )))
+    }
+
+    const placesOf = (connector: Connector): Places => {
+        const synced = connector.macs ?? []
+        if (connector.kind === 'local') {
+            if (!bridge) return { cloud: false, macs: synced, here: false }
+            // This Mac is read live: what it holds now, whatever the last sync said
+            const here = secretsHere(connector)
+            const others = synced.filter(mac => mac.id !== device?.id)
+            return { cloud: false, macs: here && device ? [device, ...others] : others, here }
+        }
+        const cloud = connector.cloud ?? (!lacksAccount(hostIdentity) && (
+            connector.credentialRef === '' || cloudRefs.includes(connector.credentialRef)
+        ))
+        return { cloud, macs: synced, here: cloud || (!!device && synced.some(mac => mac.id === device.id)) }
+    }
+
+    const renderConnector = (connector: Connector) => {
+        const { cloud, macs, here } = placesOf(connector)
+        const id = connector.id
+        const local = connector.kind === 'local'
+        const secretNames = connector.local?.secretNames ?? []
+        const hasKey = local ? secretNames.length > 0 : connector.credentialRef !== ''
+        const onThisMac = !!bridge && local
+        const busy = busyConnectorId === id
+        const macBusyHere = macBusy?.serverId === id
+        const size = narrow ? 'lg' : 'md'
+        const outcome = testOutcomes[id]
+        // A local server's key can only be added on a Mac, in the Mac app, once its secrets are read
+        const needsKey = !here && (local ? onThisMac && macSecrets !== null : hasKey)
+        const changeKey = () => (local
+            ? handleLocalKey(id, secretNames)
+            : openKey(connector, false))
+        const addKey = () => (local
+            ? handleLocalKey(id, secretNames.filter(name => !macSecrets?.[id]?.some(secret => secret.name === name && secret.set)))
+            : openKey(connector, true))
+
+        // Connected nowhere, it can still be removed, so nothing gets stuck
+        const removable = here || (!cloud && macs.length === 0)
+        const actions = removable ? (
+            <div className={styles.connectorActions}>
+                {here && onThisMac && (
+                    <PillButton
+                        onClick={() => handleTest(id)}
+                        label={macBusyHere && macBusy?.action === 'test'
+                            ? t('settingsPage.connectorsSettings.testingLabel')
+                            : t('settingsPage.connectorsSettings.test')}
+                        variant="secondary"
+                        size={size}
+                        disabled={macBusyHere}
+                        data-testid={`test-local-${id}`}
+                    />
                 )}
-                {outcome && (
-                    <span
-                        className={'error' in outcome ? styles.testError : styles.testFound}
-                        data-testid={`local-test-result-${serverId}`}
-                    >
-                        {testText(outcome)}
+                {here && onThisMac && connector.local && (
+                    <PillButton
+                        onClick={() => handleEditLocal(connector)}
+                        label={t('settingsPage.connectorsSettings.edit')}
+                        variant="secondary"
+                        size={size}
+                        disabled={busy}
+                        data-testid={`edit-connector-${id}`}
+                    />
+                )}
+                {here && hasKey && (
+                    <PillButton
+                        onClick={() => void changeKey()}
+                        label={t('settingsPage.connectorsSettings.changeKey')}
+                        variant="secondary"
+                        size={size}
+                        disabled={busy || macBusyHere}
+                        data-testid={`change-key-${id}`}
+                    />
+                )}
+                <PillButton
+                    onClick={() => handleRemove(connector)}
+                    label={busy
+                        ? t('settingsPage.connectorsSettings.removingLabel')
+                        : t('settingsPage.connectorsSettings.remove')}
+                    variant="danger"
+                    size={size}
+                    disabled={busy}
+                    data-testid={`remove-connector-${id}`}
+                />
+            </div>
+        ) : undefined
+
+        const otherMac = macs[0]?.name
+        return (
+            <CredentialCard
+                key={id}
+                label={connector.label}
+                pills={cloud || macs.length > 0 ? (
+                    <>
+                        {cloud && (
+                            <StatusPill kind="ok" data-testid={`connector-cloud-${id}`}>
+                                {t('settingsPage.connectorsSettings.syncedWithCloud')}
+                            </StatusPill>
+                        )}
+                        {macs.map(mac => (
+                            <StatusPill key={mac.id} kind="ok" data-testid={`connector-mac-${id}-${mac.id}`}>
+                                {t('settingsPage.connectorsSettings.connectedOn', { mac: mac.name })}
+                            </StatusPill>
+                        ))}
+                    </>
+                ) : undefined}
+                hint={(
+                    <span data-testid={`connector-tools-${id}`}>
+                        {t('settingsPage.connectorsSettings.toolCount', { count: connector.toolCount })}
                     </span>
                 )}
-            </>
+                message={outcome ? testText(outcome) : null}
+                messageKind={outcome && 'error' in outcome ? 'error' : 'success'}
+                data-testid={`connector-row-${id}`}
+            >
+                <SettingsRow
+                    label={<span className={styles.connectorRef}>{connector.ref}</span>}
+                    action={actions}
+                />
+                {needsKey && (
+                    <SettingsRow
+                        label={local && otherMac
+                            ? t('settingsPage.connectorsSettings.addKeyHereTitle', { name: connector.label })
+                            : t('settingsPage.connectorsSettings.addKeyTitle', { name: connector.label })}
+                        description={local && otherMac
+                            ? t('settingsPage.connectorsSettings.keyStaysOnMac', { mac: otherMac })
+                            : undefined}
+                        action={(
+                            <PillButton
+                                onClick={() => void addKey()}
+                                label={t('settingsPage.connectorsSettings.addKey')}
+                                size={size}
+                                disabled={macBusyHere}
+                                data-testid={`add-key-${id}`}
+                            />
+                        )}
+                        data-testid={`connector-needs-key-${id}`}
+                    />
+                )}
+            </CredentialCard>
         )
     }
 
@@ -651,76 +806,7 @@ export function ConnectorsSettings(): React.ReactElement {
                 ) : connectors.length === 0 ? (
                     <p className={styles.emptyState}>{t('settingsPage.connectorsSettings.noConnectorsYet')}</p>
                 ) : (
-                    <div className={styles.connectorList}>
-                        {connectors.map(connector => (
-                            <div
-                                key={connector.id}
-                                className={styles.connectorRow}
-                                data-testid={`connector-row-${connector.id}`}
-                            >
-                                <div className={styles.connectorInfo}>
-                                    <span className={styles.connectorLabel}>{connector.label}</span>
-                                    <span className={styles.connectorRef}>{connector.ref}</span>
-                                    {reportedToolNames(connector).length > 0 && (
-                                        <span
-                                            className={styles.connectorTools}
-                                            data-testid={`local-tools-${connector.id}`}
-                                        >
-                                            {reportedToolNames(connector).join(', ')}
-                                        </span>
-                                    )}
-                                </div>
-                                <div className={styles.connectorPills}>
-                                    <span className={styles.pill}>
-                                        {t(`settingsPage.connectorsSettings.kind_${connector.kind}`)}
-                                    </span>
-                                    <span className={styles.pill} data-testid={`connector-tools-${connector.id}`}>
-                                        {notStarted(connector)
-                                            ? t('settingsPage.connectorsSettings.notStartedYet')
-                                            : t('settingsPage.connectorsSettings.toolCount', { count: connector.toolCount })}
-                                    </span>
-                                </div>
-                                <div className={styles.connectorActions}>
-                                    {bridge && connector.kind === 'local' && (
-                                        <PillButton
-                                            onClick={() => handleTest(connector.id)}
-                                            label={macBusy?.serverId === connector.id && macBusy.action === 'test'
-                                                ? t('settingsPage.connectorsSettings.testingLabel')
-                                                : t('settingsPage.connectorsSettings.test')}
-                                            variant="secondary"
-                                            disabled={macBusy?.serverId === connector.id}
-                                            data-testid={`test-local-${connector.id}`}
-                                        />
-                                    )}
-                                    {connector.kind === 'local' && connector.local && (
-                                        <PillButton
-                                            onClick={() => handleEditLocal(connector)}
-                                            label={t('settingsPage.connectorsSettings.edit')}
-                                            variant="secondary"
-                                            disabled={busyConnectorId === connector.id}
-                                            data-testid={`edit-connector-${connector.id}`}
-                                        />
-                                    )}
-                                    <PillButton
-                                        onClick={() => handleDisconnect(connector)}
-                                        label={connector.kind === 'local'
-                                            ? busyConnectorId === connector.id
-                                                ? t('settingsPage.connectorsSettings.removingLabel')
-                                                : t('settingsPage.connectorsSettings.remove')
-                                            : busyConnectorId === connector.id
-                                                ? t('settingsPage.connectorsSettings.disconnectingLabel')
-                                                : t('settingsPage.connectorsSettings.disconnect')}
-                                        variant="danger"
-                                        disabled={busyConnectorId === connector.id}
-                                        data-testid={`disconnect-connector-${connector.id}`}
-                                    />
-                                </div>
-                                {bridge && connector.kind === 'local' && (
-                                    <div className={styles.macDetails}>{renderMacDetails(connector.id)}</div>
-                                )}
-                            </div>
-                        ))}
-                    </div>
+                    <div className={styles.connectorList}>{connectors.map(renderConnector)}</div>
                 )}
             </div>
 
@@ -1125,6 +1211,47 @@ export function ConnectorsSettings(): React.ReactElement {
                     </div>
                 </div>
             )}
+
+            <Modal
+                isOpen={keyFor !== null}
+                onClose={closeKey}
+                title={keyFor?.adding
+                    ? t('settingsPage.connectorsSettings.addKey')
+                    : t('settingsPage.connectorsSettings.changeKey')}
+                maxWidth="28rem"
+            >
+                <form className={styles.keyDialog} onSubmit={handleSaveKey} data-testid="connector-key-dialog">
+                    <InputTextWithHint
+                        layout="stacked"
+                        hint={t('settingsPage.connectorsSettings.keyHint')}
+                        type="password"
+                        autoFocus
+                        value={keyInput}
+                        onChange={e => setKeyInput(e.target.value)}
+                        placeholder={t('settingsPage.connectorsSettings.keyPlaceholder')}
+                        disabled={savingKey}
+                        data-testid="connector-key-dialog-input"
+                    />
+                    <div className={styles.dialogActions}>
+                        <PillButton
+                            type="button"
+                            onClick={closeKey}
+                            label={t('settingsPage.connectorsSettings.cancel')}
+                            variant="secondary"
+                            disabled={savingKey}
+                            data-testid="connector-key-dialog-cancel"
+                        />
+                        <PillButton
+                            type="submit"
+                            label={savingKey
+                                ? t('settingsPage.connectorsSettings.savingLabel')
+                                : t('settingsPage.connectorsSettings.keySave')}
+                            disabled={savingKey || !keyInput.trim()}
+                            data-testid="connector-key-dialog-save"
+                        />
+                    </div>
+                </form>
+            </Modal>
         </div>
     )
 }

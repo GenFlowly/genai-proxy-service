@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { serverMessageText } from '../utils/serverMessage'
+import { SealedCredential, SealingPublicKey, sealCredentials } from '../utils/credentialSealing'
 
 // Mirrors genai-proxy-server models/api/CustomerTool.kt and the CustomerTools
 // table contract. The four structured fields (parameters, request,
@@ -127,6 +128,15 @@ export interface StoreToolCredentialsRequest {
 export interface StoreToolCredentialsResponse {
     toolCredentialStatus: ToolCredentialStatus
 }
+
+/**
+ * `GET /tool-credentials/sealing-key`: the cloud's public key, or, from the Mac
+ * app, `local` — the Mac app takes the plain map in-process and seals it itself.
+ */
+export type SealingKeyResponse = SealingPublicKey | { local: true }
+
+/** What is posted: the request with its credentials sealed in place of the plain map. */
+type StoredCredentialsBody = StoreToolCredentialsRequest & { sealed?: SealedCredential }
 
 /** The request the platform resolved and sent, per the dry run. */
 export interface DryRunResolvedRequest {
@@ -435,21 +445,67 @@ export async function getToolCredentialStatuses(
     return (await response.json()) as GetToolCredentialStatusListResponse
 }
 
-/** Store credential values for a tool. They are encrypted before storage. */
+// Asked once per page load; a failed save asks again, in case the key was rotated
+let sealingKeyRequest: Promise<SealingKeyResponse | null> | null = null
+
+/** Forgets the sealing key this page holds, so the next save asks for it again. */
+export function forgetSealingKey(): void {
+    sealingKeyRequest = null
+}
+
+/** The key to seal with; null from a cloud that predates sealing, which still takes plain credentials. */
+async function sealingKey(token: string): Promise<SealingKeyResponse | null> {
+    if (!sealingKeyRequest) {
+        sealingKeyRequest = (async () => {
+            const response = await fetchWithRetry(endpoints.toolCredentialSealingKey, {
+                method: HttpMethod.GET,
+                headers: { Authorization: `Bearer ${token}` },
+            })
+            if (response.status === 404) return null
+            if (!response.ok) throw await errorFrom(response, 'Get sealing key failed')
+            return (await response.json()) as SealingKeyResponse
+        })()
+        sealingKeyRequest.catch(forgetSealingKey)
+    }
+    return sealingKeyRequest
+}
+
+async function storedBody(
+    token: string,
+    payload: StoreToolCredentialsRequest,
+    customerId: string | null
+): Promise<StoredCredentialsBody> {
+    const { credentials, ...rest } = payload
+    if (!credentials) return payload
+    const key = await sealingKey(token)
+    if (!key || 'local' in key) return payload
+    if (!customerId) throw new Error('Please log in first.')
+    return { ...rest, sealed: await sealCredentials(credentials, customerId, payload.toolType, key) }
+}
+
+/**
+ * Store credential values for a tool. On the website they are sealed in this
+ * browser to the cloud's public key, bound to the account and the tool, so the
+ * request never carries them in plain text; in the Mac app they go to the Mac
+ * app as they are, and it seals them itself.
+ */
 export async function storeToolCredentials(
     token: string,
-    payload: StoreToolCredentialsRequest
+    payload: StoreToolCredentialsRequest,
+    customerId: string | null
 ): Promise<StoreToolCredentialsResponse> {
+    const body = await storedBody(token, payload, customerId)
     const response = await fetchWithRetry(endpoints.toolCredentials, {
         method: HttpMethod.POST,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(body),
     })
 
     if (!response.ok) {
+        forgetSealingKey()
         throw await errorFrom(response, 'Store tool credentials failed')
     }
 
