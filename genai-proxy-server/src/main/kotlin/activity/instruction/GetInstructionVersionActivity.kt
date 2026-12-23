@@ -64,7 +64,7 @@ fun Route.registerGetInstructionVersionRoutes(
                     return@get
                 }
 
-                val response = instructionService.getInstructionVersion(customerId, instructionId, version)
+                val response = instructionService.getInstructionVersion(customerId, instructionId, version, withParts = true)
                 
                 if (response != null) {
                     call.respond(response)

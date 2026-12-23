@@ -9,6 +9,8 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
+import com.genflowly.models.InstructionBlocksJson
+import com.genflowly.models.TextBlock
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -135,6 +137,12 @@ class InstructionRepository(
         if (!instruction.tags.isNullOrEmpty()) {
             itemMap[DynamoDBConstants.INSTRUCTION_TAGS_KEY] = AttributeValue.builder().l(instruction.tags.map { AttributeValue.builder().s(it).build() }).build()
         }
+        instruction.blocks?.takeUnless { it.singleOrNull() is TextBlock }?.let {
+            itemMap[DynamoDBConstants.INSTRUCTION_BLOCKS_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeBlocks(it)).build()
+        }
+        if (instruction.frozen.isNotEmpty()) {
+            itemMap[DynamoDBConstants.INSTRUCTION_FROZEN_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeFrozen(instruction.frozen)).build()
+        }
         return withTimestamps(itemMap)
     }
 
@@ -221,7 +229,7 @@ class InstructionRepository(
         }
     }
 
-    private fun itemToInstruction(item: Map<String, AttributeValue>): com.genflowly.models.Instruction? {
+    internal fun itemToInstruction(item: Map<String, AttributeValue>): com.genflowly.models.Instruction? {
         return com.genflowly.models.Instruction(
             id = item[INSTRUCTION_ID_KEY]?.s() ?: return null,
             creator = item[INSTRUCTION_CREATOR_KEY]?.s() ?: return null,
@@ -234,7 +242,9 @@ class InstructionRepository(
             tags = item[DynamoDBConstants.INSTRUCTION_TAGS_KEY]?.l()?.mapNotNull { it.s() },
             createdAt = item["createdAt"]?.s(),
             updatedAt = item["updatedAt"]?.s(),
-            syncedWithVectorDb = item["is_synced_with_milvus"]?.bool() == true
+            syncedWithVectorDb = item["is_synced_with_milvus"]?.bool() == true,
+            blocks = item[DynamoDBConstants.INSTRUCTION_BLOCKS_KEY]?.s()?.let(InstructionBlocksJson::decodeBlocks),
+            frozen = item[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty(),
         )
     }
 

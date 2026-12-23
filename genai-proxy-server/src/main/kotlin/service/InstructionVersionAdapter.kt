@@ -2,27 +2,57 @@ package com.genflowly.service
 
 import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.VersionMessage
+import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.requireInput
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.Instruction
+import com.genflowly.models.InstructionBlock
+import com.genflowly.models.InstructionBlocksJson
+import com.genflowly.models.PartBlock
+import com.genflowly.models.TextBlock
 import com.genflowly.models.ShareRole
 import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository.VersionRow
 import java.time.Instant
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
-/** An instruction as a version keeps it: its name and its text. */
+/**
+ * An instruction as a version keeps it: its name, its blocks, and once
+ * published the text they render to ([instruction]) and the part text each
+ * part block rendered with ([frozen]). A draft's [instruction] is ignored
+ * when it has [blocks]; a snapshot stored before blocks has none.
+ */
 @Serializable
-data class InstructionSnapshot(val name: String = "", val instruction: String = "") {
+data class InstructionSnapshot(
+    val name: String = "",
+    val instruction: String = "",
+    val blocks: List<InstructionBlock>? = null,
+    val frozen: Map<String, FrozenPart> = emptyMap(),
+) {
+    /** The blocks, one text block holding [instruction] when the snapshot has none. */
+    val content: List<InstructionBlock> get() = blocks ?: listOf(TextBlock(instruction))
+
+    fun hasParts(): Boolean = content.any { it is PartBlock }
+
     fun toJson(): JsonElement = json.encodeToJsonElement(serializer(), this)
+        .let { if (blocks == null) JsonObject(it.jsonObject - BLOCKS) else it }
+
+    /** What a commit compares: the name and the blocks. */
+    fun comparable(): JsonElement = json.encodeToJsonElement(serializer(), InstructionSnapshot(name, blocks = content))
+        .jsonObject.filterKeys { it == NAME || it == BLOCKS }.let(::JsonObject)
 
     companion object {
-        private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        private val json = InstructionBlocksJson.json
+        private const val NAME = "name"
+        private const val BLOCKS = "blocks"
 
-        fun of(instruction: Instruction) = InstructionSnapshot(instruction.name, instruction.instructions)
+        fun of(instruction: Instruction) =
+            InstructionSnapshot(instruction.name, instruction.instructions, instruction.content, instruction.frozen)
 
         fun from(snapshot: JsonElement): InstructionSnapshot = try {
             json.decodeFromJsonElement(serializer(), snapshot)
@@ -34,8 +64,9 @@ data class InstructionSnapshot(val name: String = "", val instruction: String = 
 
 /**
  * Instructions in the versioning system. The published copy is the latest
- * row in Instructions (agents pin those numbers); a commit adds the next row.
- * The owner and people it's shared with to edit each keep a draft.
+ * row in Instructions (agents pin those numbers); a commit adds the next row,
+ * its blocks rendered into the text every reader uses. The owner and people
+ * it's shared with to edit each keep a draft.
  */
 class InstructionVersionAdapter(private val instructions: InstructionService) : VersionedAdapter {
     override val type = VersionedType.INSTRUCTION
@@ -66,13 +97,18 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         bearerToken: String?,
     ): Publication {
         val draft = InstructionSnapshot.from(snapshot)
-        requireInput(draft.instruction.isNotBlank(), InstructionMessage.INSTRUCTION_TEXT_BLANK)
         val current = published?.let { instructions.versionOf(id, it.version) }
             ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
-        val next = instructions.nextVersion(authorId, current, draft.name, draft.instruction, version)
+        val base = InstructionSnapshot.of(current)
+        if (draft.blocks == null && base.hasParts()) conflict(InstructionMessage.INSTRUCTION_HAS_PARTS)
+        val composed = instructions.compose(authorId, id, draft.content, base)
+        requireInput(composed.text.isNotBlank(), InstructionMessage.INSTRUCTION_TEXT_BLANK)
+        val next = instructions.nextVersion(authorId, current, draft.name, composed, version)
+        val snapshotText = InstructionSnapshot.of(next).toJson()
+        requireInput(snapshotText.toString().length <= VersioningService.MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
         return Publication(
-            items = listOf(instructions.versionPut(next)),
-            snapshot = InstructionSnapshot.of(next).toJson(),
+            items = composed.writes + instructions.versionPut(next),
+            snapshot = snapshotText,
             afterCommit = { instructions.indexVersion(authorId, next, bearerToken) },
         )
     }
@@ -81,6 +117,11 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         val shown = InstructionSnapshot.from(snapshot)
         return "${shown.name}\n\n${shown.instruction}"
     }
+
+    override fun comparable(snapshot: JsonElement): JsonElement = InstructionSnapshot.from(snapshot).comparable()
+
+    override fun restorable(snapshot: JsonElement): JsonElement =
+        InstructionSnapshot.from(snapshot).let { it.copy(blocks = it.content) }.toJson()
 
     /** Every version it had, each with its own number, so the numbers agents pin stay the same. */
     override suspend fun legacyVersions(id: String, published: Published): List<VersionRow> =

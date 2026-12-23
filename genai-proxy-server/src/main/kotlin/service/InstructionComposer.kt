@@ -1,0 +1,116 @@
+package com.genflowly.service
+
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.PartMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
+import com.genflowly.models.FrozenPart
+import com.genflowly.models.InstructionBlock
+import com.genflowly.models.NewPartBlock
+import com.genflowly.models.PartBlock
+import com.genflowly.models.TextBlock
+import com.genflowly.models.api.InstructionPartResponse
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+
+/**
+ * An instruction's blocks as they publish (each part block resolved to the
+ * text it renders with, each new part made) and as a reader sees them.
+ */
+class InstructionComposer(private val parts: PartService?) {
+
+    /** Published blocks, the part text each rendered with, their rendered text, and the writes that make their new parts. */
+    data class Composed(
+        val blocks: List<InstructionBlock>,
+        val frozen: Map<String, FrozenPart>,
+        val text: String,
+        val writes: List<TransactWriteItem> = emptyList(),
+    )
+
+    /**
+     * [blocks] as [authorId] publishes them on [instructionId] over [base], the
+     * published snapshot (null for a new instruction). A part may appear once.
+     * A part block the author added or changed must name a part they can see,
+     * and a pinned version it has; one unchanged since [base] that they can't
+     * see keeps the text it rendered with. A new part needs a name and text
+     * and is made as its creator's.
+     */
+    suspend fun compose(
+        authorId: String,
+        instructionId: String,
+        blocks: List<InstructionBlock>,
+        base: InstructionSnapshot?,
+    ): Composed {
+        val before = base?.content.orEmpty().filterIsInstance<PartBlock>().associateBy { it.partId }
+        val placed = mutableSetOf<String>()
+        val published = mutableListOf<InstructionBlock>()
+        val frozen = linkedMapOf<String, FrozenPart>()
+        val writes = mutableListOf<TransactWriteItem>()
+        for (block in blocks) {
+            when (block) {
+                is TextBlock -> published += block
+                is NewPartBlock -> {
+                    requireInput(block.name.isNotBlank() && block.text.isNotBlank(), InstructionMessage.INSTRUCTION_NEW_PART_EMPTY)
+                    val maker = parts ?: invalidInput(InstructionMessage.INSTRUCTION_NEW_PART_EMPTY)
+                    val (part, partWrites) = maker.newPart(authorId, block.name, block.text, fromInstructionId = instructionId)
+                    placed += part.id
+                    writes += partWrites
+                    published += PartBlock(part.id, null)
+                    frozen[part.id] = FrozenPart(part.name, part.version, part.text)
+                }
+                is PartBlock -> {
+                    requireInput(placed.add(block.partId), InstructionMessage.INSTRUCTION_PART_DUPLICATE)
+                    frozen[block.partId] = rendered(authorId, block, unchanged = before[block.partId] == block, previous = base?.frozen?.get(block.partId))
+                    published += block
+                }
+            }
+        }
+        return Composed(published, frozen, InstructionRenderer.render(published, frozen), writes)
+    }
+
+    private suspend fun rendered(authorId: String, block: PartBlock, unchanged: Boolean, previous: FrozenPart?): FrozenPart {
+        val name = previous?.name ?: block.partId
+        val parts = parts ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
+        val latest = parts.latest(block.partId, consistent = true) ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
+        if (parts.accessOf(authorId, latest) == null) {
+            if (unchanged && previous != null) return previous
+            invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
+        }
+        val row = block.version?.let { pinned ->
+            parts.versionOf(block.partId, pinned)
+                ?: invalidInput(PartMessage.PART_VERSION_NOT_FOUND, "name" to latest.name, "version" to pinned)
+        } ?: latest
+        return FrozenPart(row.name, row.version, row.text)
+    }
+
+    /** One entry per part block of [blocks], as [readerId] sees that part. */
+    suspend fun describe(readerId: String, blocks: List<InstructionBlock>, frozen: Map<String, FrozenPart>): List<InstructionPartResponse> {
+        val names = mutableMapOf<String, String?>()
+        return blocks.filterIsInstance<PartBlock>().map { block ->
+            val shown = frozen[block.partId]
+            val latest = parts?.latest(block.partId)
+            val access = latest?.let { parts?.accessOf(readerId, it) }
+            if (latest == null || access == null) {
+                InstructionPartResponse(
+                    partId = block.partId,
+                    name = shown?.name.orEmpty(),
+                    version = block.version,
+                    renderedVersion = shown?.version,
+                    unavailable = true,
+                    text = shown?.text.orEmpty(),
+                )
+            } else {
+                InstructionPartResponse(
+                    partId = block.partId,
+                    name = latest.name,
+                    creatorName = parts?.usernameOf(latest.creator, names),
+                    visibility = access.visibility,
+                    role = access.role,
+                    version = block.version,
+                    renderedVersion = shown?.version,
+                    latestVersion = latest.version,
+                    text = shown?.text.orEmpty(),
+                )
+            }
+        }
+    }
+}

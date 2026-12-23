@@ -82,6 +82,10 @@ object DynamoDBConstants {
     const val INSTRUCTION_TAGS_KEY = "tags"
     const val INSTRUCTION_CATEGORY_KEY = "category"
     const val INSTRUCTION_CREATOR_GSI_KEY = "creatorIndexV2"
+    // An instruction version's blocks and frozen part texts (JSON), kept only
+    // when it has more than one text block; readers use INSTRUCTION_CONTENT_KEY.
+    const val INSTRUCTION_BLOCKS_KEY = "blocks"
+    const val INSTRUCTION_FROZEN_KEY = "frozen"
 
     // Parts: named, versioned pieces of prompt text placed in instructions.
     // Immutable (partId, version) rows, as Instructions.

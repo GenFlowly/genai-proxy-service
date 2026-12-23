@@ -2663,6 +2663,9 @@
 "serverMessages.INSTRUCTION_SEARCH_FAILED" = "Failed to search instructions";
 "serverMessages.INSTRUCTION_TEXT_BLANK" = "An instruction needs some text.";
 "serverMessages.INSTRUCTION_EDIT_FORBIDDEN" = "Customer {{customerId}} does not own or have EDIT rights to instruction {{instructionId}}";
+"serverMessages.INSTRUCTION_HAS_PARTS" = "This instruction has parts, so it can only be saved with its blocks. Update the app to change it.";
+"serverMessages.INSTRUCTION_NEW_PART_EMPTY" = "A new part needs a name and some text before you commit.";
+"serverMessages.INSTRUCTION_PART_DUPLICATE" = "An instruction can hold each part only once.";
 "serverMessages.KEY_DELETE_ALL_FAILED" = "Failed to delete keys";
 "serverMessages.KEY_VENDOR_UNKNOWN" = "Unknown AI vendor: {{vendor}}";
 "serverMessages.KEY_MODEL_BLANK" = "Model must not be blank";
@@ -2723,6 +2726,7 @@
 "serverMessages.PAYGO_LIMIT_INVALID" = "{{name}} must be a number from 0 to {{max}}";
 "serverMessages.PAYGO_DISABLED" = "PAYGO is off: every customer uses their own keys with no limits.";
 "serverMessages.PART_NOT_FOUND" = "The part \"{{name}}\" doesn't exist any more, or you can't see it.";
+"serverMessages.PART_VERSION_NOT_FOUND" = "The part \"{{name}}\" has no version {{version}}.";
 "serverMessages.PART_IN_USE" = "Instructions still use this part, so it can't be deleted: {{names}}.";
 "serverMessages.PART_DELETE_FORBIDDEN" = "Only the person who made a part can delete it.";
 "serverMessages.PART_NAME_BLANK" = "A part needs a name.";

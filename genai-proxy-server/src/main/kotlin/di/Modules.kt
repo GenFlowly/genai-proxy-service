@@ -286,7 +286,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PaygoCapService(get(), get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get()) }
     single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get()) }
-    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get()) }

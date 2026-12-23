@@ -105,7 +105,7 @@ class PartService(
     suspend fun versionOf(partId: String, version: Int): Part? = parts.get(partId, version, consistent = true)
 
     /** The latest version, whoever asks; null when the part doesn't exist. */
-    suspend fun latest(partId: String): Part? = parts.getLatest(partId)
+    suspend fun latest(partId: String, consistent: Boolean = false): Part? = parts.getLatest(partId, consistent)
 
     /** Every version of [partId], oldest first. */
     suspend fun allVersions(partId: String): List<Part> = parts.listVersions(partId)

@@ -5,6 +5,9 @@ import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
+import com.genflowly.models.InstructionBlock
+import com.genflowly.models.TextBlock
 import com.genflowly.di.AppScope
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.ShareRole
@@ -64,7 +67,9 @@ class InstructionService(
     private val blockService: BlockService,
     private val contentFilter: ContentFilter,
     private val versions: EntityVersionRepository? = null,
+    parts: PartService? = null,
 ) {
+    private val composer = InstructionComposer(parts)
 
     /**
      * Resolve the instruction to use when a request selects none. Honors the
@@ -75,7 +80,8 @@ class InstructionService(
     suspend fun getInstructionVersion(
         customerId: String,
         instructionId: String,
-        version: Int
+        version: Int,
+        withParts: Boolean = false,
     ): InstructionResponse? {
         val instruction = instructionRepository.getInstruction(instructionId, version)
 
@@ -83,19 +89,32 @@ class InstructionService(
 
         val role = roleOf(customerId, instruction) ?: return null
 
-        return InstructionResponse(
-            id = instruction.id,
-            version = instruction.version ?: 1,
-            name = instruction.name,
-            instruction = instruction.instructions,
-            icon = instruction.icon,
-            color = instruction.color,
-            category = instruction.category,
-            tags = instruction.tags,
-            role = role,
-            createdAt = instruction.createdAt
-        )
+        return responseOf(instruction, role, customerId.takeIf { withParts })
     }
+
+    /** [instruction] as [role] sees it, with its part boxes as [partsReader] sees them when given. */
+    private suspend fun responseOf(
+        instruction: com.genflowly.models.Instruction,
+        role: ShareRole,
+        partsReader: String? = null,
+    ) = InstructionResponse(
+        id = instruction.id,
+        version = instruction.version ?: 1,
+        name = instruction.name,
+        instruction = instruction.instructions,
+        icon = instruction.icon,
+        color = instruction.color,
+        category = instruction.category,
+        tags = instruction.tags,
+        role = role,
+        createdAt = instruction.createdAt,
+        blocks = instruction.content,
+        parts = partsReader?.let { composer.describe(it, instruction.content, instruction.frozen) }.orEmpty(),
+    )
+
+    /** [blocks] as [authorId] publishes them on [instructionId] over [base] (see [InstructionComposer.compose]). */
+    suspend fun compose(authorId: String, instructionId: String, blocks: List<InstructionBlock>, base: InstructionSnapshot?) =
+        composer.compose(authorId, instructionId, blocks, base)
 
     /**
      * Creates an instruction. [existingInstructionId] is one the caller may
@@ -113,25 +132,34 @@ class InstructionService(
         category: String? = null,
         bearerToken: String? = null,
         reason: VersionReason = VersionReason.CREATED,
+        blocks: List<InstructionBlock>? = null,
     ): InstructionResponse {
         val latestOfExisting = existingInstructionId?.let { instructionRepository.getLatestInstructionVersion(it) }
         val instructionId = if (existingInstructionId != null && latestOfExisting == null) existingInstructionId else "INS-${UUID.randomUUID()}"
         val creator = customerId
         val role = ShareRole.OWNER
         val version = 1
+        val composed = blocks?.let { composer.compose(customerId, instructionId, it, base = null) }
+        val text = composed?.text ?: instruction
+        if (composed != null) requireInput(text.isNotBlank(), InstructionMessage.INSTRUCTION_TEXT_BLANK)
 
         val newInstruction = com.genflowly.models.Instruction(
             id = instructionId,
             creator = creator,
             name = instructionName,
-            instructions = instruction,
+            instructions = text,
             version = version,
             icon = icon,
             color = color,
             tags = tags,
-            category = category
+            category = category,
+            blocks = composed?.blocks,
+            frozen = composed?.frozen.orEmpty(),
         )
 
+        composed?.writes?.takeIf { it.isNotEmpty() }?.let { writes ->
+            check(versions?.transact(writes, "create the parts of $instructionId") == true) { "The new parts of $instructionId weren't saved" }
+        }
         instructionRepository.saveInstruction(newInstruction)
         val copied = existingInstructionId != null && latestOfExisting != null
         versions?.putVersionIfAbsent(
@@ -160,18 +188,7 @@ class InstructionService(
             encodeInstructionAsync(customerId, newInstruction, bearerToken)
         }
 
-        return InstructionResponse(
-            id = newInstruction.id,
-            name = newInstruction.name,
-            version = newInstruction.version ?: 1,
-            instruction = newInstruction.instructions,
-            icon = newInstruction.icon,
-            color = newInstruction.color,
-            tags = newInstruction.tags,
-            category = newInstruction.category,
-            role = role,
-            createdAt = java.time.Instant.now().toString()
-        )
+        return responseOf(newInstruction.copy(createdAt = java.time.Instant.now().toString()), role, customerId)
     }
 
     /** Async push of an instruction version into the embedding pipeline. */
@@ -218,16 +235,17 @@ class InstructionService(
         instructionName: String?,
         instruction: String,
         existingInstructionId: String?,
-        bearerToken: String? = null
+        bearerToken: String? = null,
+        blocks: List<InstructionBlock>? = null,
     ): InstructionResponse {
-        val generatedPersona = personaOrNull(instruction, customerId)
+        val generatedPersona = personaOrNull(blocks?.let { InstructionRenderer.render(it) } ?: instruction, customerId)
         val previous = existingInstructionId?.let { id ->
             instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) }
         }
         val effectiveName = instructionName?.takeIf { it.isNotBlank() }
             ?: generatedPersona?.name
             ?: previous?.name
-            ?: fallbackName(instruction)
+            ?: fallbackName(blocks?.let { InstructionRenderer.render(it) } ?: instruction)
 
         return createInstruction(
             customerId = customerId,
@@ -238,7 +256,8 @@ class InstructionService(
             color = generatedPersona?.color ?: previous?.color,
             tags = generatedPersona?.tags ?: previous?.tags,
             category = generatedPersona?.category ?: previous?.category,
-            bearerToken = bearerToken
+            bearerToken = bearerToken,
+            blocks = blocks,
         )
     }
 
@@ -274,11 +293,18 @@ class InstructionService(
         instructionRepository.listInstructionVersions(instructionId)
 
     /**
-     * [current]'s next version as [authorId] commits it: the persona is
-     * generated (the name too when none is given), and a shared instruction
-     * must pass the content rules.
+     * [current]'s next version as [authorId] commits it, [composed] from its
+     * blocks: the persona is generated (the name too when none is given), and
+     * a shared instruction must pass the content rules.
      */
-    suspend fun nextVersion(authorId: String, current: com.genflowly.models.Instruction, name: String, text: String, version: Int): com.genflowly.models.Instruction {
+    suspend fun nextVersion(
+        authorId: String,
+        current: com.genflowly.models.Instruction,
+        name: String,
+        composed: InstructionComposer.Composed,
+        version: Int,
+    ): com.genflowly.models.Instruction {
+        val text = composed.text
         val shared = shareRepository.getSharesForEntity(current.id).isNotEmpty()
         if (shared) ensureInstructionIsShareable(current.id, name.ifBlank { current.name }, text)
         val persona = personaOrNull(text, authorId)
@@ -292,10 +318,16 @@ class InstructionService(
             color = persona?.color ?: current.color,
             tags = persona?.tags ?: current.tags,
             category = persona?.category ?: current.category,
+            blocks = composed.blocks,
+            frozen = composed.frozen,
         )
         if (shared && next.name != name) ensureInstructionIsShareable(current.id, next.name, text)
         return next
     }
+
+    /** [nextVersion] of [text] alone: one text block. */
+    suspend fun nextVersion(authorId: String, current: com.genflowly.models.Instruction, name: String, text: String, version: Int) =
+        nextVersion(authorId, current, name, InstructionComposer.Composed(listOf(TextBlock(text)), emptyMap(), text), version)
 
     fun versionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem = instructionRepository.instructionPut(instruction)
 
@@ -373,24 +405,15 @@ class InstructionService(
         }
 
         val allInstructions = (ownedInstructions + sharedInstructions).distinctBy { it.id to it.version }
+        val latest = allInstructions.groupBy { it.id }.mapValues { (_, rows) -> rows.maxOf { it.version ?: 1 } }
 
-        // Return all versions, sorted by ID and version desc
+        // Return all versions, sorted by ID and version desc; the latest of each with its part boxes.
         return allInstructions.sortedWith(
             compareBy<com.genflowly.models.Instruction> { it.id }.thenByDescending { it.version }
         ).map { instruction ->
             val role = if (instruction.creator == customerId) ShareRole.OWNER else roleMap[instruction.id] ?: ShareRole.VIEW
-            instruction to InstructionResponse(
-                id = instruction.id,
-                name = instruction.name,
-                version = instruction.version ?: 1,
-                instruction = instruction.instructions,
-                icon = instruction.icon,
-                color = instruction.color,
-                category = instruction.category,
-                tags = instruction.tags,
-                role = role,
-                createdAt = instruction.createdAt
-            )
+            val isLatest = (instruction.version ?: 1) == latest[instruction.id]
+            instruction to responseOf(instruction, role, customerId.takeIf { isLatest })
         }
     }
 

@@ -85,6 +85,12 @@ interface VersionedAdapter {
     /** The item as text for [customerId], for comparing versions. */
     suspend fun render(customerId: String, snapshot: JsonElement): String
 
+    /** What of [snapshot] a commit compares with the published copy to tell whether anything changed: all of it by default. */
+    fun comparable(snapshot: JsonElement): JsonElement = snapshot
+
+    /** [snapshot], an older version's, as Restore puts it into a draft: as it is by default. */
+    fun restorable(snapshot: JsonElement): JsonElement = snapshot
+
     /** The versions it had before the versioning system kept them: by default, the published copy. */
     suspend fun legacyVersions(id: String, published: Published): List<VersionRow> = listOf(
         VersionRow(
@@ -184,7 +190,8 @@ class VersioningService(
         val published = editable(adapter, customerId, id, admin)
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, req.version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to req.version)
-        val saved = repo.saveDraft(type, id, customerId, published.version, row.snapshot ?: "null", req.rev, req.version)
+        val snapshot = row.snapshot?.let { adapter.restorable(parse(it)).toString() } ?: "null"
+        val saved = repo.saveDraft(type, id, customerId, published.version, snapshot, req.rev, req.version)
             ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         return draftResponse(published, saved)
     }
@@ -208,7 +215,7 @@ class VersioningService(
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to published.version)
         }
         val snapshot = parse(draft.snapshot)
-        if (canonical(snapshot) == canonical(published.snapshot)) {
+        if (canonical(adapter.comparable(snapshot)) == canonical(adapter.comparable(published.snapshot))) {
             repo.deleteDraft(type, id, customerId, draft.rev)
             invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
         }
@@ -264,7 +271,7 @@ class VersioningService(
         val adapter = adapter(type)
         val published = editable(adapter, authorId, id)
         val normalized = adapter.normalize(snapshot)
-        if (canonical(normalized) == canonical(published.snapshot)) return published.version
+        if (canonical(adapter.comparable(normalized)) == canonical(adapter.comparable(published.snapshot))) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
         val publication = adapter.publish(authorId, id, published, normalized, next, bearerToken)
