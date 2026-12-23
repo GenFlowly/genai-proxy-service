@@ -58,6 +58,12 @@ jobs:
           npm install
           npm run build:mac:production
 
+      # The runner is Intel, so `npm ci` installs sharp's x64 packages only; the Apple silicon release
+      # needs its arm64 ones (scripts/package.js checkNativeBinaries). --os/--cpu make npm add them
+      # at package-lock.json's versions, next to the host's, without touching the lockfile.
+      - name: Install the Apple silicon native addons
+        run: npm install --no-save --ignore-scripts --os=darwin --cpu=arm64
+
       # Apple silicon only (arm64) since 2026-12-23, as the release is; the Intel runner cross-builds it.
       - name: Apple silicon release build, unsigned, with its checks
         env:

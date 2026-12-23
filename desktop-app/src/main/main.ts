@@ -562,6 +562,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const updates = new Updater({
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     currentVersion: app.getVersion(),
+    // A universal 0.2.x opened under Rosetta on Apple silicon reports x64; the Mac still takes the arm64 release.
+    arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
     autoUpdater: backend,
     files: updateFiles,
     host: {
