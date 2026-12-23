@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Grid, GridCol, InstructionTile, MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import { ICONS } from '../constants/icons'
-import { latestOwnedInstructions, versionsOf } from '../lib/instructions'
+import { latestOwnedInstructions, partCount } from '../lib/instructions'
 import { InstructionResponse } from '../models/instructions.models'
 import { deleteInstruction } from '../services/instructionsService'
 import { EmptyCard, ErrorCard, LoadingCard } from '../components/LoadState'
@@ -17,6 +17,12 @@ import { useToast } from '../shell/ToastContext'
 import styles from './InstructionsPage.module.css'
 
 const editorPath = (instructionId: string) => `/instructions/${encodeURIComponent(instructionId)}`
+
+/** "2 parts" on the tile of an instruction that places parts. */
+function partsTag(instruction: InstructionResponse): string[] {
+    const count = partCount(instruction)
+    return count === 0 ? [] : [count === 1 ? '1 part' : `${count} parts`]
+}
 
 function matches(instruction: InstructionResponse, query: string): boolean {
     const q = query.trim().toLowerCase()
@@ -94,7 +100,8 @@ export default function InstructionsPage() {
                 <dl className={styles.kv}>
                     <dt>Name</dt><dd>{selected.name || 'Untitled instruction'}</dd>
                     <dt>Visibility</dt><dd>Public</dd>
-                    <dt>Version</dt><dd>v{selected.version} · {versionsOf(instructionsQuery.data?.instructions, selected.id).length} saved</dd>
+                    <dt>Version</dt><dd>v{selected.version} · {selected.version} saved</dd>
+                    {partCount(selected) > 0 && (<><dt>Parts</dt><dd>{partCount(selected)}</dd></>)}
                     {selected.category && (<><dt>Category</dt><dd>{selected.category}</dd></>)}
                     {selected.tags && selected.tags.length > 0 && (<><dt>Tags</dt><dd>{selected.tags.join(', ')}</dd></>)}
                     <dt>ID</dt><dd className={styles.mono}>{selected.id}</dd>
@@ -151,7 +158,7 @@ export default function InstructionsPage() {
                                     detail={instruction.instruction}
                                     icon={instruction.icon || undefined}
                                     color={instruction.color || undefined}
-                                    tags={['Public', ...(instruction.tags ?? [])]}
+                                    tags={['Public', ...partsTag(instruction), ...(instruction.tags ?? [])]}
                                     version={instruction.version}
                                     owner={owner}
                                     onClick={() => (isPhone ? navigate(editorPath(instruction.id)) : setSelectedId(instruction.id))}

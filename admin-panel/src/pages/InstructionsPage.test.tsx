@@ -7,7 +7,6 @@ import { renderApp } from '../test/renderApp'
 
 const instructions = [
     { id: 'INS1', name: 'Persona creator', version: 2, instruction: 'You are a persona designer.', role: 'OWNER', tags: ['personas'] },
-    { id: 'INS1', name: 'Persona creator', version: 1, instruction: 'First draft.', role: 'OWNER' },
     { id: 'INS2', name: 'Conversation title', version: 1, instruction: 'Give this conversation a title.', role: 'OWNER', category: 'Writing' },
     { id: 'INSOTHER', name: 'Someone else’s', version: 1, instruction: 'Shared with us.', role: 'VIEW' },
 ]
@@ -19,6 +18,20 @@ function routes(overrides: Record<string, MockRoute> = {}): Record<string, MockR
 describe('the Instructions page', () => {
     beforeEach(() => {
         clearEtagCache()
+    })
+
+    it('counts the parts an instruction places on its tile and in the dock', async () => {
+        const withParts = {
+            ...instructions[0],
+            blocks: [{ type: 'text', text: 'Hi.' }, { type: 'part', partId: 'PRT-1', version: null }, { type: 'part', partId: 'PRT-2', version: 2 }],
+        }
+        mockApi(routes({ 'GET /api/v1/instructions': { body: { instructions: [withParts, instructions[1]] } } }))
+        const { user } = renderApp('/instructions')
+
+        expect(await screen.findByTestId('instruction-tile-INS1')).toHaveTextContent('2 parts')
+        expect(screen.getByTestId('instruction-tile-INS2')).not.toHaveTextContent('part')
+        await user.click(screen.getByTestId('instruction-tile-INS1'))
+        expect(screen.getByTestId('instruction-details')).toHaveTextContent('Parts2')
     })
 
     it('draws a tile per public instruction this account owns, the first selected in the dock', async () => {

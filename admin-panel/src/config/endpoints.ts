@@ -16,6 +16,8 @@ export const endpoints = {
     createInstruction: `${BASE}${API_PREFIX}/instruction`,
     getCustomerInstructions: `${BASE}${API_PREFIX}/instructions`,
     shareInstruction: `${BASE}${API_PREFIX}/instruction/share`,
+    /** An instruction's versions, newest first, and each version's content. */
+    instructionVersioning: (instructionId: string) => `${BASE}${API_PREFIX}/versioning/instructions/${encodeURIComponent(instructionId)}`,
     systemApiKeys: `${BASE}${API_PREFIX}/admin/system-api-keys`,
     systemApiKeysOfKind: (kind: string) => `${BASE}${API_PREFIX}/admin/system-api-keys?kind=${encodeURIComponent(kind)}`,
     systemApiKey: (keyId: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(keyId)}`,
