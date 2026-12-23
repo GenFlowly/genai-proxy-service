@@ -3,6 +3,7 @@ import { ChildProcess, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { harnessEnv } from '../../src/main/hidden';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import type { FakeJob } from '../fake-server/fakeServer';
@@ -54,7 +55,11 @@ export interface LaunchedApp {
 const launches: { profile: string; app?: ElectronApplication; process?: ChildProcess }[] = [];
 const tempProfiles = new Set<string>();
 
-/** Starts the built app. In CI mode pass the fake server's page as startUrl. */
+/**
+ * Starts the built app, hidden (UA-466): no window on screen, no Dock icon, no menu bar item, so
+ * a run on a Mac someone is working at is never seen. GENFLOWLY_VISIBLE=1 shows it, for a person
+ * watching. In CI mode pass the fake server's page as startUrl.
+ */
 export async function launchApp(
   options: { startUrl?: string; userDataDir?: string; env?: Record<string, string> } = {},
 ): Promise<LaunchedApp> {
@@ -65,6 +70,7 @@ export async function launchApp(
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
+    ...harnessEnv(process.env),
     ...(options.startUrl && { ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV }),
     ...options.env,
   };
@@ -256,18 +262,28 @@ export async function runDialog(app: ElectronApplication, job: FakeJob, title: s
   return windowTitled(app, title, await sinceClaim(job, DIALOG_MS));
 }
 
-/** On a failure, keeps a screenshot of the window with the test's results. */
+/**
+ * On a failure, keeps a screenshot of the window with the test's results. A hidden window (UA-466)
+ * may give the renderer no frame to capture, so the wait is short.
+ */
 export async function screenshotOnFailure(window: Page | undefined, testInfo: TestInfo): Promise<void> {
   if (!window || testInfo.status === testInfo.expectedStatus) return;
   try {
-    await window.screenshot({ path: testInfo.outputPath('failure.png') });
+    await window.screenshot({ path: testInfo.outputPath('failure.png'), timeout: 5_000 });
   } catch {
     // The window may already be gone.
   }
 }
 
 interface RunnerProbe {
-  __unbiaseRunner?: { state(): { kind: string }; label(): string; logs: string };
+  __unbiaseRunner?: {
+    state(): { kind: string };
+    label(): string;
+    logs: string;
+    hidden: boolean;
+    windowVisible(): boolean | null;
+    screenshot(file: string): Promise<{ width: number; height: number; visible: boolean }>;
+  };
 }
 
 /** The runner's state and its menu bar line, read in the app's main process. */
@@ -276,6 +292,19 @@ export async function runnerState(app: ElectronApplication): Promise<{ kind: str
     const probe = (globalThis as unknown as RunnerProbe).__unbiaseRunner!;
     return { kind: probe.state().kind, label: probe.label(), logs: probe.logs };
   });
+}
+
+/** Whether the run is hidden, and whether the main window is on screen (null with no window). */
+export async function windowPresence(app: ElectronApplication): Promise<{ hidden: boolean; visible: boolean | null }> {
+  return app.evaluate(() => {
+    const probe = (globalThis as unknown as RunnerProbe).__unbiaseRunner!;
+    return { hidden: probe.hidden, visible: probe.windowVisible() };
+  });
+}
+
+/** A picture of the main window's page, taken in the main process, so it works while the window is hidden. */
+export async function screenshot(app: ElectronApplication, file: string): Promise<{ width: number; height: number; visible: boolean }> {
+  return app.evaluate((_electron, target) => (globalThis as unknown as RunnerProbe).__unbiaseRunner!.screenshot(target), file);
 }
 
 /**

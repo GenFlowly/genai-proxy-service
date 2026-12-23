@@ -1,8 +1,8 @@
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
+import { buildRankedContextPack, describeContextPack } from '../agent-data/contextPack';
 import { checkLearnedNotes, describeLearned, learnedNotesInstruction, snapshotLearned } from '../agent-data/learnedNotes';
 import { RunRecorder } from '../agent-data/runRecord';
 import { titleFrom } from '../agent-data/importers/types';
@@ -33,26 +33,33 @@ import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
 import { LocalJobApi } from '../runner/localJobApi';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
+import { hybridSearcher } from '../runner/mcp-bridge/hybridSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { after, EncryptedSecrets, keychainOnly, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from '../runner/secrets';
+import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
+import { ChunkIndex } from '../search/chunks';
+import { ModelDownloader } from '../search/download/modelDownloader';
+import type { EmbedWorkerHandle, FromEmbedWorker, ToEmbedWorker } from '../search/embedWorkerProtocol';
+import { SearchService } from '../search/searchService';
 import { SyncClient } from '../sync/syncClient';
 import { SyncEngine } from '../sync/syncEngine';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
+import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
+import { dockIcon } from './dockIcon';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
+import { Presence, readHidden, windowOptions } from './hidden';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
@@ -68,8 +75,12 @@ import { buildUserAgent, desktopMarker } from './userAgent';
 const opener: ExternalOpener = { openExternal: (url) => shell.openExternal(url) };
 
 const ASSETS = path.join(__dirname, '..', '..', 'assets');
+/** The embedding model bundled with the app: Resources/models in the bundle, resources/models in a checkout (UA-469). */
+const BUNDLED_MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, '..', '..', 'resources', 'models');
 
 const BUILD_TARGET = readBuildTarget(path.join(__dirname, '..'), app.isPackaged);
+/** Hidden test mode (UA-466): nothing on screen, packaged or not. Every window, the Dock and the menu bar item go through it. */
+const presence = new Presence(readHidden(process.env, process.argv), app);
 
 /**
  * Runs the app under its target's name, before anything reads a path: Electron names the profile
@@ -103,7 +114,7 @@ let tray: Tray | null = null;
 let mainWindow: BrowserWindow | null = null;
 // Read by the main window, whose page mustn't keep it open while a restart installs an update.
 let updater: Updater | null = null;
-// Who the app is; the window's sign-in goes through it (UA-446).
+// Who the app is; the window's sign-in goes through it (UA-446). Left null on the live site, where the page signs in itself and the menus show the runner alone.
 let identity: IdentityService | null = null;
 // The window's browser sign-in, when a window is open: the identity service collects the code through it.
 let browserSignIn: BrowserSignIn | null = null;
@@ -120,11 +131,7 @@ function syncMenu(): SyncMenu | undefined {
 }
 
 function showWindow(): void {
-  const window = mainWindow;
-  if (!window || window.isDestroyed()) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  if (mainWindow) presence.show(mainWindow);
 }
 
 /**
@@ -156,9 +163,8 @@ function identityMenu(): IdentityMenu | undefined {
 }
 
 function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayActions): void {
-  if (!tray) {
-    tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
-  }
+  if (!tray) tray = presence.tray(() => new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`))));
+  if (!tray) return;
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   tray.setToolTip(trayToolTip(app.getName(), state, update, syncMenu()));
   tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu(), syncMenu())));
@@ -193,21 +199,34 @@ function testSecrets(): SecretStore | null {
 }
 
 /**
- * Local MCP servers' secrets, locked with the app's own key in its profile (UA-232). The Keychain
- * items earlier versions kept are moved in first; a profile made for tests leaves them where they
- * are, unless GENFLOWLY_TEST_MOVE_SECRETS asks (a live check).
+ * Every secret the app keeps (UA-463): one vault, `secrets.json` in the profile, each value locked
+ * with the app's own safeStorage key. The files earlier versions kept are moved in as it opens;
+ * a Keychain key that isn't the Mac's (--use-mock-keychain) locks nothing.
  */
-function localSecrets(log: RunnerLog): SecretStore {
-  const test = testSecrets();
-  if (test) return test;
+function openVault(log: RunnerLog): SecretVault {
   const mockKeychain = app.isPackaged && app.commandLine.hasSwitch('use-mock-keychain');
-  const store = new EncryptedSecrets(path.join(app.getPath('userData'), 'mcp-secrets.json'), keychainOnly(safeStorage, mockKeychain));
+  const vault = new SecretVault(path.join(app.getPath('userData'), SECRETS_FILE), keychainOnly(safeStorage, mockKeychain));
+  if (vault.migrated.mcp || vault.migrated.app) log.write('secrets moved into the vault', { ...vault.migrated });
+  return vault;
+}
+
+/**
+ * Local MCP servers' secrets: the vault's `mcp` namespace, read by the MCP host and the local server
+ * test, and names only for the Settings bridge (UA-232, UA-463). The Keychain items earlier versions
+ * kept are moved in first; a profile made for tests leaves them where they are, unless
+ * GENFLOWLY_TEST_MOVE_SECRETS asks (a live check). Under GENFLOWLY_TEST_SECRETS both are in memory.
+ */
+function localSecrets(log: RunnerLog, vault: Secrets): { secrets: SecretStore; names: SecretNames } {
+  const test = testSecrets();
+  if (test) return { secrets: test, names: test };
+  const store = mcpSecrets(vault);
+  const names = mcpSecretNames(vault);
   const testProfile = !app.isPackaged && !!process.env.GENFLOWLY_USER_DATA_DIR && process.env.GENFLOWLY_TEST_MOVE_SECRETS !== '1';
-  if (testProfile) return store;
+  if (testProfile) return { secrets: store, names };
   const moving = moveLegacySecrets(new LegacyKeychainSecrets(), store).then(({ moved, remaining }) => {
     if (moved || remaining) log.write('mcp secrets moved out of the shared Keychain items', { moved, remaining });
   });
-  return after(moving, store);
+  return { secrets: after(moving, store), names };
 }
 
 /**
@@ -229,13 +248,44 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
   };
 }
 
+/** The embed worker: a utility process running embedWorker.js, holding the loaded model for the search service (UA-469). */
+function spawnEmbedWorker(): EmbedWorkerHandle {
+  const child = utilityProcess.fork(path.join(__dirname, '..', 'search', 'embedWorker.js'), [], { serviceName: 'Unbiase Code search' });
+  return {
+    send: (message: ToEmbedWorker) => child.postMessage(message),
+    onMessage: (listener) => child.on('message', (message: unknown) => listener(message as FromEmbedWorker)),
+    onExit: (listener) => child.on('exit', (code) => listener(code)),
+    kill: () => void child.kill(),
+  };
+}
+
+/**
+ * The local search (UA-472): the chunk index in the agent data folder's index.sqlite, the model
+ * registry over the bundled and downloaded models, the embed worker and the background indexer.
+ * The service's start and stop are the runner's to call.
+ */
+function startSearch(log: RunnerLog, agentData: AgentDataStore, buildStore: BuildStore): { search: SearchService; index: ChunkIndex } {
+  const index = new ChunkIndex(agentData.paths.indexFile);
+  const search = new SearchService({
+    index,
+    agentData,
+    buildStore,
+    models: { bundledDir: BUNDLED_MODELS, downloadedDir: path.join(app.getPath('userData'), 'models') },
+    spawn: spawnEmbedWorker,
+    log: (event, fields) => log.write(event, fields),
+  });
+  return { search, index };
+}
+
 /**
  * The agent data folder's service: the store under the app's user data, the import job with its
- * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
- * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
+ * utility processes, the sources on this Mac (an unpackaged app can point them at a fixture home
+ * with GENFLOWLY_AGENT_SOURCES_HOME), and the local search over the folder, which the Imported
+ * conversations page's query goes through. An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore; job: ImportJob } {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void, buildStore: BuildStore): { service: AgentDataService; store: AgentDataStore; job: ImportJob; search: SearchService; searchIndex: ChunkIndex } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
+  const { search, index: searchIndex } = startSearch(log, store, buildStore);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
   const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
   const write = (event: string, fields?: LogFields) => log.write(event, fields);
@@ -260,9 +310,10 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     terminalSwitch,
     watcher,
     openPage,
+    search,
     log: write,
   });
-  return { service, store, job };
+  return { service, store, job, search, searchIndex };
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
@@ -289,15 +340,12 @@ const mainFetch = (url: string, init: { method: string; headers: Record<string, 
 
 /**
  * The identity service (UA-446): our Auth0 application with PKCE, the refresh token locked in the
- * app's secrets, the display fields in identity.json, and the sign-in collected through the
- * window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
+ * vault's `app` namespace, the display fields in identity.json, and the sign-in collected through
+ * the window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
  */
-function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string): IdentityService {
+function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, vault: Secrets): IdentityService {
   const auth0 = new Auth0Client(config.auth0, { fetch: mainFetch, ...(config.testMode && { origin: config.signInOrigin }) });
-  const mockKeychain = app.isPackaged && app.commandLine.hasSwitch('use-mock-keychain');
-  const secrets = config.testMode
-    ? new MemoryAppSecrets()
-    : new AppSecrets(path.join(app.getPath('userData'), 'app-secrets.json'), keychainOnly(safeStorage, mockKeychain));
+  const secrets = config.testMode ? new MemoryAppSecrets() : new AppSecrets(vault);
   const record = new JsonFile<IdentityRecord>(path.join(app.getPath('userData'), 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   const userAgent = desktopMarker(app.getVersion(), runnerId);
   return new IdentityService({
@@ -370,6 +418,7 @@ interface Started {
   buildStore: BuildStore;
   catalog: AgentCatalog;
   orchestrator: LocalOrchestrator;
+  search: SearchService;
 }
 
 /**
@@ -381,8 +430,10 @@ interface Started {
  */
 function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Started | null {
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
-  const identityService = startIdentity(config, log, runnerId);
-  identity = identityService;
+  // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
+  const vault = openVault(log);
+  const identityService = startIdentity(config, log, runnerId, vault);
+  if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
   const store = openBuildStore((event, fields) => log.write(event, fields));
   if (!store) {
@@ -397,13 +448,22 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
-  const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
-  const secrets = localSecrets(log);
-  const { service: agentData, store: agentDataStore, job: importJob } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath));
+  const { secrets, names: secretNames } = localSecrets(log, vault);
+  const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath), store);
+  // The embedding models the feed offers, downloaded into the user data folder (UA-475); the one in use can't be removed.
+  const downloader = new ModelDownloader({
+    dir: path.join(app.getPath('userData'), 'models'),
+    feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
+    log: (event, fields) => log.write(event, fields ?? {}),
+    removable: (id) => search.registry.active()?.id !== id,
+  });
+  // The recall tools' searcher (UA-477): hybrid while the model is up, by words until then.
+  const recallSearcher = hybridSearcher(agentDataStore, searchIndex, search);
   // One source over both queues: the server's is polled only with a token and a connected runner; a local job never waits on it.
   const source: JobSource = new JobSource({
     server: api,
@@ -421,11 +481,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {
       runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli });
+      // The indexer stands still while a coding agent has the Mac.
+      if (running) search.pause('job');
+      else search.resume('job');
       if (!running) updates.workEnded();
     },
     serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
-    contextPack: (folder, budget) => {
-      const pack = buildContextPack(agentDataStore, agentDataStore.workspace(folder), budget);
+    recall: (folder) => agentDataStore.recallOn(folder),
+    contextPack: async (folder, budget, prompt, recallOn) => {
+      const pack = await buildRankedContextPack(agentDataStore, agentDataStore.workspace(folder), budget, prompt, (p, workspaceIds) => search.rankNotes(p, workspaceIds), { recallOn });
       return pack && { text: pack.text, description: describeContextPack(pack) };
     },
     learned: {
@@ -446,11 +510,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       ...(review && { reviewOf: job.jobId, title: `Review: ${titleFrom(job.prompt, 'Coding run')}` }),
     }),
     reviewRuns: () => agentDataStore.reviewRuns(),
-    mcp: async (job, ended, ask) => McpHost.start({
+    mcp: async (job, ended, ask, run) => McpHost.start({
       runnerId,
       jobId: job.jobId,
       servers: job.preferences?.mcpServers ?? [],
       ask,
+      ...(run.recallOn && { recall: { searcher: recallSearcher, workspaceId: agentDataStore.workspace(run.folder, job.settings.workspace).id } }),
       api: {
         mcpTools: (jobId) => api.mcpTools(runnerId, jobId),
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
@@ -511,8 +576,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     firstCheckMs,
   });
   updater = updates;
+  // An import that ends brings the index up to date with what it brought.
+  let importing = importJob.active;
   importJob.onChange((status) => {
     if (!status.running) updates.workEnded();
+    if (importing && !status.running) void search.indexNow();
+    importing = status.running;
   });
   // Jobs come whoever the app is, the server's while connected, unless a restart for an update is waiting for the running one.
   const takeJobs = () => {
@@ -524,7 +593,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     updates.required(required.minimumVersion, required.currentRelease);
   });
   // The dialog comes up once a launch; after Not now, the menus' Update and Restart… opens it again.
-  const requiredDialog = new UpdateRequiredDialog(() => void updates.action('update-and-restart'));
+  const requiredDialog = new UpdateRequiredDialog(presence, () => void updates.action('update-and-restart'));
   let requiredShown = false;
   const showUpdateRequired = () => {
     const state = updates.state;
@@ -532,7 +601,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
-    secrets,
+    secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) }),
     workspaces,
@@ -541,10 +610,23 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     folderExists,
     agentData,
     updates,
-    identity: { current: () => identityService.state, signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
+    identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
     sync,
+    search,
+    models: {
+      installed: () => search.registry.installed(),
+      activeId: () => search.registry.active()?.id ?? null,
+      available: () => downloader.available(),
+      status: () => downloader.status(),
+      partialBytes: (id) => downloader.partialBytes(id),
+      download: (id) => downloader.download(id),
+      cancel: (id) => downloader.cancel(id),
+      remove: (id) => downloader.remove(id),
+    },
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
+  downloader.onChange((state) => sendModelDownload(mainWindow?.webContents ?? null, state, config.appOrigins));
   const trayActions: TrayActions = {
     showWindow,
     openPage: (pagePath) => openPage(config, pagePath),
@@ -556,34 +638,47 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   identityService.onChange((who) => {
     showRunnerState(runner.state, updates.state, trayActions);
     showAppMenu(config, updates, showUpdateRequired);
-    sendIdentity(mainWindow?.webContents ?? null, who, config.appOrigins);
+    if (!config.liveSite) sendIdentity(mainWindow?.webContents ?? null, who, config.appOrigins);
     if (who.mode === 'signedIn') runner.signIn();
     else if (who.mode === 'local') runner.signOut();
   });
   // The sync's status changes the menu bar's offline line and its count.
   sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
   sync.start();
+  // The indexer runs on power, never on battery (UA-472).
+  if (powerMonitor.isOnBatteryPower()) search.pause('battery');
+  powerMonitor.on('on-battery', () => search.pause('battery'));
+  powerMonitor.on('on-ac', () => search.resume('battery'));
+  search.start();
   takeJobs();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
   });
-  if (config.testMode) {
-    // End-to-end tests in CI mode have no Auth0: the stub page's bearer token signs the app in, as before.
-    const capture = new TokenCapture([config.apiOrigin], {
-      signedIn: () => identityService.testSignIn(capture.current()!),
-      signedOut: () => void identityService.signOut(),
-    });
+  if (config.captureToken) {
+    // Without the bundled page the runner takes the page's bearer (UA-446): on the live site, where the page signs in
+    // itself and the app announces no identity, the token goes to the runner alone; end-to-end tests in CI mode have
+    // no Auth0, and the stub page's bearer signs the app in, as before.
+    const capture = new TokenCapture([config.apiOrigin], config.liveSite
+      ? {
+        signedIn: () => {
+          identityService.pageSignIn(capture.current());
+          runner.signIn();
+        },
+        signedOut: () => {
+          identityService.pageSignIn(null);
+          runner.signOut();
+        },
+      }
+      : {
+        signedIn: () => identityService.testSignIn(capture.current()!),
+        signedOut: () => void identityService.signOut(),
+      });
     const apiUrls = [`${config.apiOrigin}/api/*`];
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
       capture.observeRequest(details.url, details.requestHeaders);
       callback({ requestHeaders: details.requestHeaders });
     });
     session.defaultSession.webRequest.onCompleted({ urls: apiUrls }, (details) => capture.observeResponse(details.url, details.statusCode));
-    // The stub page signs out as the web app once did, through the sign-in service's logout page: the token goes with it.
-    session.defaultSession.webRequest.onBeforeRequest({ urls: [`${config.signInOrigin}/v2/logout*`] }, (_details, callback) => {
-      capture.signOut();
-      callback({});
-    });
   }
   runner.onState((state) => {
     showRunnerState(state, updates.state, trayActions);
@@ -604,25 +699,22 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     }
   });
   showRunnerState(runner.state, updates.state, trayActions);
-  log.write('started', { runnerId, version: app.getVersion() });
+  log.write('started', { runnerId, version: app.getVersion(), hidden: presence.hidden });
   let quitting = false;
   app.on('before-quit', (event) => {
     if (quitting) return;
     quitting = true;
-    if (!jobs.running) {
-      runner.stop();
-      sync.stop();
-      identityService.stop();
-      return;
-    }
-    // The coding agent is ended and its job reported as stopped before the app goes.
     event.preventDefault();
-    void jobs.quit().finally(() => {
+    const hadJob = jobs.running !== null;
+    // The coding agent is ended and its job reported as stopped before the app goes; the indexer's pass stops at its batch and the worker closes.
+    void (hadJob ? jobs.quit() : Promise.resolve()).finally(async () => {
       runner.stop();
       sync.stop();
       identityService.stop();
+      await search.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
+      searchIndex.close();
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
-      sweepRunFolders(runnerId);
+      if (hadJob) sweepRunFolders(runnerId);
       app.quit();
     });
   });
@@ -640,6 +732,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
       agentData: () => agentData.summary(),
+      search: () => search.status(),
       // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
       tray: () => ({
@@ -647,13 +740,23 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
       }),
       clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
+      // Hidden mode (UA-466): whether the run is hidden, whether the window is on screen, and a picture of its page, hidden or not.
+      hidden: presence.hidden,
+      windowVisible: (): boolean | null => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isVisible() : null),
+      screenshot: async (file: string): Promise<{ width: number; height: number; visible: boolean }> => {
+        const window = mainWindow;
+        if (!window || window.isDestroyed()) throw new Error('The app has no window to picture.');
+        const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+        await fs.promises.writeFile(file, image.toPNG());
+        return { ...image.getSize(), visible: window.isVisible() };
+      },
     };
   }
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), buildStore: store, catalog, orchestrator };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), buildStore: store, catalog, orchestrator, search };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
-  const window = new BrowserWindow({
+  const window = new BrowserWindow(windowOptions({
     width: 1280,
     height: 860,
     minWidth: 900,
@@ -661,7 +764,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     title: app.getName(),
     show: false,
     webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
-  });
+  }, presence.hidden));
   const appOrigin = originOf(new URL(config.startUrl));
   const signIn = new BrowserSignIn({
     appOrigin,
@@ -670,9 +773,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
       waiting: (request) => void window.loadURL(signInWaitingPage(request, appOrigin)),
       finish: (appUrl) => {
         void window.loadURL(appUrl);
-        if (window.isMinimized()) window.restore();
-        window.show();
-        app.focus({ steal: true });
+        presence.show(window, { steal: true });
       },
       failed: (request, reason) => void window.loadURL(signInFailedPage(request, reason, appOrigin)),
     },
@@ -696,7 +797,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
   window.webContents.on('will-prevent-unload', (event) => {
     if (updater?.installing) event.preventDefault();
   });
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => presence.show(window));
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
   });
@@ -726,13 +827,11 @@ function openBuildStore(log: (event: string, fields: LogFields) => void): BuildS
     buildStore = store;
     return store;
   } catch (error) {
-    if (error instanceof BuildStoreTooNewError) {
-      log('build store refused', { code: error.code, found: error.found, supported: error.supported });
-      dialog.showErrorBox('Update Unbiase Code', error.message);
-    } else {
-      log('build store failed', { error: error instanceof Error ? error.message : String(error) });
-      dialog.showErrorBox("Unbiase Code can't open its Build data", error instanceof Error ? error.message : String(error));
-    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof BuildStoreTooNewError) log('build store refused', { code: error.code, found: error.found, supported: error.supported });
+    else log('build store failed', { error: message });
+    // The one native box the app shows; hidden mode (UA-466) has the log line alone.
+    if (!presence.hidden) dialog.showErrorBox(error instanceof BuildStoreTooNewError ? 'Update Unbiase Code' : "Unbiase Code can't open its Build data", message);
     app.quit();
     return null;
   }
@@ -753,8 +852,8 @@ async function start(): Promise<void> {
   });
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
-  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins));
-  if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
+  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins, presence.deniedPermissions));
+  presence.dock(!app.isPackaged ? dockIcon(BUILD_TARGET, path.join(ASSETS, 'icon.png'), nativeImage) : null);
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
@@ -765,11 +864,11 @@ async function start(): Promise<void> {
   ]);
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, buildStore: store, catalog, orchestrator } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, buildStore: store, catalog, orchestrator, search } = started;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
-  wireBuildHandlers(registry, store, { catalog, orchestrator });
+  wireBuildHandlers(registry, store, { catalog, orchestrator, search });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     api: createFacade({
@@ -777,6 +876,7 @@ async function start(): Promise<void> {
       registry,
       identity: () => who.state,
       token: () => who.accessToken(),
+      onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
       fetch: (url, init) => net.fetch(url, init),
       userAgent: desktopMarker(app.getVersion(), runnerId),
@@ -787,10 +887,11 @@ async function start(): Promise<void> {
   showAppMenu(config, updates, showUpdateRequired);
   updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);
-  // The remembered account signs in again with its refresh token; the page hears who the app is as soon as it asks.
-  void who.start();
+  // With the bundled page the remembered account signs in again with its refresh token, and the page hears who the app
+  // is as soon as it asks. On the live site the page keeps its own sign-in and the app's stays out of it (UA-446).
+  if (!config.liveSite) void who.start();
   app.on('activate', () => {
-    if (updates.installing) return;
+    if (updates.installing || presence.hidden) return;
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
   updates.start();

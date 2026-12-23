@@ -12,6 +12,7 @@ import type { JobMcpServer } from '../job';
 import type { LogFields } from '../log';
 import type { SecretStore } from '../secrets';
 import { baseEnv, connectLocal } from './localServer';
+import { isRecallTool, recallHandlers, Searcher } from './recall';
 
 /** The runner's calls the bridge makes for a job (RunnerApi, with the runner's id). */
 export interface BridgeApi {
@@ -33,9 +34,10 @@ export type AskReply =
   | { behavior: 'deny'; message: string };
 
 /**
- * Our own server among the job's, and its two tools: approval_prompt is Claude Code's permission
+ * Our own server among the job's, and its tools: approval_prompt is Claude Code's permission
  * prompt tool (it carries AskUserQuestion and permission requests), ask_user is what a model calls
- * itself to ask the person (Codex and OpenCode have no question tool of their own; UA-490).
+ * itself to ask the person (Codex and OpenCode have no question tool of their own; UA-490), and,
+ * while the folder's recall switch is on, search_memory and read_memory over past work (UA-477).
  */
 export const APP_SERVER = 'unbiase';
 export const ASK_TOOL = 'approval_prompt';
@@ -53,6 +55,8 @@ export interface McpHostOptions {
   askSecret(request: { server: string; name: string }): Promise<string | null>;
   /** Answers the CLI's questions to the person; when given, the app's server with the ask tool is served too. */
   ask?: (request: AskRequest) => Promise<AskReply>;
+  /** The recall tools over past work in the job's folder (UA-477); when given, the app's server offers them. */
+  recall?: RecallOptions;
   /** The local servers whose tools this Mac already reported, by id and command line. */
   reported: { has(key: string): boolean; add(key: string): void };
   /** A local server's environment before its secrets: PATH and the system basics. */
@@ -62,6 +66,12 @@ export interface McpHostOptions {
   tempDir?: string;
   /** What the CLI starts to reach a server's socket, before the socket's path; RELAY by default. */
   relayCommand?: { command: string; args: string[] };
+}
+
+/** What the recall tools search for a job: the app's searcher, scoped to the job's workspace record and the global notes. */
+export interface RecallOptions {
+  searcher: Searcher;
+  workspaceId: string;
 }
 
 /**
@@ -149,7 +159,7 @@ export class McpHost {
     fs.chmodSync(dir, 0o700);
     const host = new McpHost(dir, options);
     try {
-      if (options.ask) await host.serve(APP_SERVER, { kind: 'app', id: APP_SERVER }, 0, host.asker(options.ask));
+      if (options.ask || options.recall) await host.serve(APP_SERVER, { kind: 'app', id: APP_SERVER }, 0, host.appServer(options.ask, options.recall));
       const names = serverNames(options.servers);
       for (const [i, server] of options.servers.entries()) {
         const handlers = server.kind === 'connector' ? host.connector(server) : await host.local(server);
@@ -167,10 +177,12 @@ export class McpHost {
 
   /**
    * The app's own server: approval_prompt puts Claude Code's request to the person and returns the
-   * prompt tool's JSON; ask_user puts a model's own questions to them and returns the answers in words.
+   * prompt tool's JSON; ask_user puts a model's own questions to them and returns the answers in
+   * words; search_memory and read_memory answer from past work in the folder while recall is on.
    */
-  private asker(ask: (request: AskRequest) => Promise<AskReply>) {
-    this.ask = { server: APP_SERVER, tool: ASK_TOOL };
+  private appServer(ask: ((request: AskRequest) => Promise<AskReply>) | undefined, recall: RecallOptions | undefined) {
+    const recalls = recall ? recallHandlers(recall.searcher, recall.workspaceId) : null;
+    if (ask) this.ask = { server: APP_SERVER, tool: ASK_TOOL };
     const promptTool: Tool = {
       name: ASK_TOOL,
       description: "Claude Code's permission prompt tool: it carries AskUserQuestion and permission requests to the person and answers in the prompt tool's JSON. To ask the person something yourself, call ask_user.",
@@ -208,6 +220,7 @@ export class McpHost {
       },
     };
     const put = async (request: AskRequest): Promise<AskReply> => {
+      if (!ask) return UNANSWERED;
       let closed: (reply: AskReply) => void = () => undefined;
       const ended = new Promise<AskReply>((resolve) => (closed = resolve));
       this.pendingAsks.add(closed);
@@ -218,8 +231,10 @@ export class McpHost {
       }
     };
     return {
-      list: async () => [askUserTool, promptTool],
+      list: async () => [...(ask ? [askUserTool, promptTool] : []), ...(recalls ? recalls.list() : [])],
       call: async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+        if (recalls && isRecallTool(name)) return recalls.call(name, args);
+        if (!ask) return text(`No tool named ${name}.`, true);
         if (name === ASK_TOOL) {
           const reply = await put({
             toolName: String(args.tool_name ?? ''),

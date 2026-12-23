@@ -150,6 +150,8 @@ describe('Updater', () => {
     await jest.advanceTimersByTimeAsync(1);
     expect(t.fetchImpl).toHaveBeenCalledTimes(1);
     expect(t.fetchImpl.mock.calls[0][0]).toBe(FEED_URL);
+    // As This Mac or signed in alike: the feed is read with no token, no headers at all (UA-464).
+    expect(Object.keys(t.fetchImpl.mock.calls[0][1] as object)).toEqual(['signal']);
     await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);
     expect(t.fetchImpl).toHaveBeenCalledTimes(2);
     await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);

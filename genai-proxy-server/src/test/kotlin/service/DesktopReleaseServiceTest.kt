@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -50,11 +51,20 @@ class DesktopReleaseServiceTest {
     @AfterTest
     fun tearDown() = scope.shutdown()
 
-    private fun manifest(current: String = "0.2.1", minimum: String? = "0.2.0"): String =
+    private fun manifest(current: String = "0.2.1", minimum: String? = "0.2.0", models: String? = null): String =
         """{"currentRelease":"$current",${minimum?.let { "\"minimumVersion\":\"$it\"," }.orEmpty()}"releases":[
             {"version":"$current","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"Updates now arrive inside the app.",
              "zip":"$current/Unbiase Code-$current.zip","dmg":"$current/Unbiase Code-$current.dmg"},
-            {"version":"0.1.0","build":"40","pubDate":"2026-12-01T10:00:00Z","notes":"First.","zip":"0.1.0/a.zip","dmg":"0.1.0/a.dmg"}]}"""
+            {"version":"0.1.0","build":"40","pubDate":"2026-12-01T10:00:00Z","notes":"First.","zip":"0.1.0/a.zip","dmg":"0.1.0/a.dmg"}]
+            ${models?.let { ",\"models\":$it" }.orEmpty()}}"""
+
+    private val sha = "b".repeat(64)
+
+    private fun model(id: String = "bge-small-en-v1.5", version: String = "1"): String = """{
+        "id":"$id","version":"$version","name":"BGE small (English)","dims":384,"maxTokens":512,"pooling":"cls","license":"MIT",
+        "documentPrefix":"","queryPrefix":"query: ","variants":{"int8":"onnx/model_quantized.onnx"},
+        "files":[{"path":"onnx/model_quantized.onnx","size":34000000,"sha256":"$sha"}],
+        "bytes":30000000,"sha256":"$sha","package":"models/$id/$version/package.zip","pubDate":"2026-12-22T12:00:00Z"}"""
 
     private suspend fun current(): DesktopVersion? = service.manifest(Duration.ZERO)?.current?.version
 
@@ -81,17 +91,57 @@ class DesktopReleaseServiceTest {
             """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[{"version":"0.2.1","updateTo":{
                 "version":"0.2.1","name":"Unbiase Code 0.2.1","notes":"Updates now arrive inside the app.",
                 "pub_date":"2026-12-22T10:00:00Z",
-                "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600"}}]}""",
+                "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600"}}],"models":[]}""",
         )
         assertEquals(expected, feed)
         coVerify(exactly = 1) { store.presignGet("0.2.1/Unbiase Code-0.2.1.zip", Duration.ofHours(1)) }
     }
 
     @Test
+    fun `the feed carries each model package as listed, its package key replaced by the download route's path`() = runBlocking {
+        bucket = { manifest(models = "[${model()},${model("e5.small_v2", "2026.1")}]") }
+        val models = service.feed()!!["models"]!!.jsonArray
+        val expected = Json.parseToJsonElement(
+            """{"id":"bge-small-en-v1.5","version":"1","name":"BGE small (English)","dims":384,"maxTokens":512,"pooling":"cls",
+                "license":"MIT","documentPrefix":"","queryPrefix":"query: ","variants":{"int8":"onnx/model_quantized.onnx"},
+                "files":[{"path":"onnx/model_quantized.onnx","size":34000000,"sha256":"$sha"}],
+                "bytes":30000000,"sha256":"$sha","pubDate":"2026-12-22T12:00:00Z",
+                "packageUrl":"/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=1"}""",
+        )
+        assertEquals(expected, models[0])
+        assertEquals(
+            "/api/v1/desktop/releases/download?model=e5.small_v2&version=2026.1",
+            models[1].jsonObject["packageUrl"]!!.jsonPrimitive.content,
+        )
+        coVerify(exactly = 0) { store.presignGet(match { it.startsWith("models/") }, any()) }
+    }
+
+    @Test
+    fun `a model package download is an hour's link to its zip, and an unknown model or version is not listed`() = runBlocking {
+        bucket = { manifest(models = "[${model()}]") }
+        val link = service.modelDownload("bge-small-en-v1.5", "1")
+        assertTrue(link is DesktopReleaseService.ModelDownload.Link)
+        assertEquals("https://releases.s3.example/models/bge-small-en-v1.5/1/package.zip?X-Amz-Expires=3600", (link as DesktopReleaseService.ModelDownload.Link).url)
+        assertEquals(DesktopReleaseService.ModelDownload.NotListed, service.modelDownload("bge-small-en-v1.5", "2"))
+        assertEquals(DesktopReleaseService.ModelDownload.NotListed, service.modelDownload("e5-small-v2", "1"))
+        assertEquals(DesktopReleaseService.ModelDownload.NotListed, service.modelDownload("", ""))
+        coVerify(exactly = 1) { store.presignGet(any(), any()) }
+    }
+
+    @Test
+    fun `without releases a model package download says so`() = runBlocking {
+        bucket = { null }
+        assertEquals(DesktopReleaseService.ModelDownload.NoReleases, service.modelDownload("bge-small-en-v1.5", "1"))
+        val unset = DesktopReleaseService(null, scope)
+        assertEquals(DesktopReleaseService.ModelDownload.NoReleases, unset.modelDownload("bge-small-en-v1.5", "1"))
+    }
+
+    @Test
     fun `the feed leaves out minimumVersion when the manifest has none`() = runBlocking {
         bucket = { manifest(minimum = null) }
         val feed = service.feed()!!
-        assertEquals(setOf("currentRelease", "releases"), feed.keys)
+        assertEquals(setOf("currentRelease", "releases", "models"), feed.keys)
+        assertEquals(0, feed["models"]!!.jsonArray.size)
         assertEquals(1, feed["releases"]!!.jsonArray.size)
         assertEquals(
             setOf("version", "name", "notes", "pub_date", "url"),

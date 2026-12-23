@@ -68,6 +68,15 @@ function prepareDevApp({ electronApp, icon, devDir, name = appName(TARGET), sign
   return executable;
 }
 
+/**
+ * The app's environment. `npm start` is a person's launch, so the window shows as always; a test
+ * passes GENFLOWLY_HIDDEN=1 (UA-466) and nothing of the run is seen. The test harness and the
+ * packaged smokes set it themselves.
+ */
+function appEnv(env) {
+  return { ...env };
+}
+
 function electronAppPath() {
   // The electron package exports the path of its binary: <...>/Electron.app/Contents/MacOS/Electron.
   return path.resolve(require('electron'), '..', '..', '..');
@@ -83,10 +92,10 @@ function main() {
     icon: targetIcon(TARGET),
     devDir: path.join(ROOT, '.dev-app'),
   });
-  const child = spawn(executable, ['.', ...process.argv.slice(2)], { cwd: ROOT, stdio: 'inherit' });
+  const child = spawn(executable, ['.', ...process.argv.slice(2)], { cwd: ROOT, stdio: 'inherit', env: appEnv(process.env) });
   child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0));
 }
 
-module.exports = { prepareDevApp, BUNDLE_ID };
+module.exports = { prepareDevApp, appEnv, BUNDLE_ID };
 
 if (require.main === module) main();

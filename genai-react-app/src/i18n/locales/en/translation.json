@@ -2097,6 +2097,7 @@
             "macFolders": "Folders on this Mac",
             "macAgentData": "Agent data",
             "macConversations": "Imported conversations",
+            "macSearch": "Search",
             "macAccount": "Account",
             "support": "Support",
             "privacyPolicy": "Privacy policy",
@@ -2358,6 +2359,12 @@
             "reviewUsage": "The review runs with that coding agent's own sign-in, on its subscription or API key. Nothing is billed through Unbiase AI. OpenCode can't keep notes yet, so its runs aren't reviewed. Each review is listed under Mac app › Conversations.",
             "reviewOnToast": "Each run is now reviewed for learnings",
             "reviewOffToast": "Runs are no longer reviewed",
+            "recallCard": "Past work",
+            "recallToggle": "Let runs search past work",
+            "recallToggleHint": "While a run works, it can look up earlier coding sessions and the notes kept for its folder, at every permission level. What it finds is context only; your instructions still decide what the run may do.",
+            "recallNote": "Each folder follows this setting until it is switched on its own. Off, a run has no way to look anything up.",
+            "recallOnToast": "Runs can now search past work",
+            "recallOffToast": "Runs no longer search past work",
             "projects": "Projects",
             "chats": "Chats",
             "agents": "Agents",
@@ -2408,6 +2415,71 @@
             "loadError": "Couldn't read the folders on this Mac.",
             "retry": "Try again",
             "empty": "No folders yet. The Mac app asks for one the first time a step runs in a workspace."
+        },
+        "macSearch": {
+            "whatTitle": "What is indexed",
+            "whatText": "Imported conversations, Build conversations and notes on this Mac are cut into chunks and indexed by words and by meaning, so search finds a past run from a paraphrase of its prompt. Everything stays on this Mac.",
+            "whenTitle": "When it runs",
+            "whenText": "The index catches up in the background after an import and as Build conversations are written. It waits while a coding job runs and while the Mac is on battery.",
+            "update": "Update Unbiase Code to search what is on this Mac.",
+            "loading": "Loading…",
+            "loadError": "Couldn't read the search index on this Mac.",
+            "retry": "Try again",
+            "errorToast": "The Mac app couldn't do that. Please try again.",
+            "indexCard": "Search index",
+            "phase": {
+                "upToDate": "Up to date",
+                "idle": "Waiting",
+                "indexing": "Indexing…",
+                "embedding": "Embedding…",
+                "paused": "Paused"
+            },
+            "pausedBy": {
+                "user": "Paused by you",
+                "job": "Paused while a coding job runs",
+                "battery": "Paused on battery"
+            },
+            "indexed": "Indexed",
+            "indexedOf": "{{indexed}} of {{total}} chunks",
+            "kinds": {
+                "turn": "Imported conversations",
+                "message": "Build conversations",
+                "note": "Notes"
+            },
+            "kindOf": "{{indexed}} of {{total}}",
+            "lastIndexed": "Last indexed",
+            "never": "Never",
+            "progress": "Progress",
+            "progressOf": "{{done}} of {{total}} chunks",
+            "progressEta": "about {{minutes}} min left",
+            "progressSoon": "almost done",
+            "progressRate": "{{rate}} a minute",
+            "lastError": "Last error",
+            "noError": "None",
+            "errors": {
+                "SEARCH_MODEL_LOAD_FAILED": "The embedding model couldn't be loaded. Search is by words until it can.",
+                "SEARCH_INDEX_FAILED": "The index couldn't be brought up to date. It will try again.",
+                "SEARCH_EMBED_FAILED": "The embedding model failed while indexing. It will try again."
+            },
+            "indexNow": "Index now",
+            "indexing": "Indexing…",
+            "indexNowHint": "Brings the index up to date with everything on this Mac now.",
+            "pause": "Pause",
+            "resume": "Resume",
+            "pauseHint": "Stops the background indexing until you resume it.",
+            "resumeHint": "Indexing is paused until you resume it.",
+            "indexNowToast": "Indexing started.",
+            "modelCard": "Embedding model",
+            "modelActive": "Active",
+            "modelLoaded": "Loaded",
+            "modelUse": "Use",
+            "modelOrigin": {
+                "bundled": "Comes with the app",
+                "downloaded": "Downloaded",
+                "builtin": "Built in"
+            },
+            "modelSwitchedToast": "Now using {{model}}.",
+            "noModel": "No embedding model is installed. Search is by words only."
         },
         "macAccount": {
             "whoTitle": "Who you are on this Mac",
@@ -2654,6 +2726,10 @@
             "empty": "No conversations imported yet.",
             "emptyLink": "Import them on the Agent data page.",
             "noMatch": "Nothing matches",
+            "mode": {
+                "semantic": "By meaning",
+                "keyword": "By words"
+            },
             "back": "Back",
             "started": "Started {{date}}",
             "ended": "Ended {{date}}",
@@ -3294,6 +3370,7 @@
         "DESKTOP_QUESTION_WITHDRAWN": "Coding job '{{jobId}}' no longer waits for an answer to this question.",
         "DESKTOP_UNAVAILABLE": "Coding jobs aren't available right now. Please try again.",
         "DESKTOP_RELEASES_UNAVAILABLE": "No Mac app release is available right now.",
+        "DESKTOP_MODEL_UNAVAILABLE": "The embedding model '{{model}}' ({{version}}) isn't available for download.",
         "DESKTOP_UPDATE_REQUIRED": "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.",
 
         "SYNC_BAD_ID": "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).",

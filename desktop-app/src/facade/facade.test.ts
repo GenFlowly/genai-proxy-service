@@ -1,7 +1,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { emptyHandlers } from './empties';
-import { createFacade, FacadeOptions, toFacadeRequest } from './facade';
+import { createFacade, FacadeOptions, onboardBody, toFacadeRequest } from './facade';
 import { HandlerRegistry } from './registry';
 import { json, ndjson } from './respond';
 import { buildRoutes } from './routes';
@@ -53,6 +53,7 @@ class FakeApi {
 
 describe('the facade', () => {
   const api = new FakeApi();
+  const defaultReply = api.reply;
   let identity: HostIdentity = LOCAL;
   let token: string | null = TOKEN;
   const log = jest.fn();
@@ -97,6 +98,41 @@ describe('the facade', () => {
     token = TOKEN;
     log.mockClear();
     accountGone.mockClear();
+  });
+
+  describe("a signed-in page's onboard (UA-446)", () => {
+    const CLAIMS = { sub: 'auth0|u1', name: 'Neel Example', email: 'n@example.com', picture: 'https://img.example/n.png' };
+
+    it("is forwarded with the account's own claims and client, never the customer id, the page's other fields kept, the reply as it came", async () => {
+      identity = SIGNED_IN;
+      api.reply = (_seen, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ customerId: 'cus_1', onboardingCompleted: true }));
+      };
+      try {
+        const response = await createFacade({ ...options(), onboardClaims: () => CLAIMS })(new Request(`${ORIGIN}/api/v1/onboard`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sub: 'cus_1', id: 'cus_1', customerId: 'cus_1', name: 'Neel', email: 'n@example.com', client: 'REACT_APP', locale: 'en' }),
+        }));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ customerId: 'cus_1', onboardingCompleted: true });
+        const [seen] = api.seen;
+        expect(seen.url).toBe('/api/v1/onboard');
+        expect(seen.headers.authorization).toBe(`Bearer ${TOKEN}`);
+        const body = JSON.parse(seen.body) as Record<string, unknown>;
+        expect(body).toEqual({ ...CLAIMS, client: 'REACT_APP', locale: 'en' });
+        expect(body.sub).not.toBe(SIGNED_IN.user.id);
+      } finally {
+        api.reply = defaultReply;
+      }
+    });
+
+    it('sends only the client when the account has no ID token, as the app does', () => {
+      expect(JSON.parse(onboardBody(JSON.stringify({ sub: 'cus_1', name: 'Neel' }), null))).toEqual({ client: 'REACT_APP' });
+      expect(JSON.parse(onboardBody('not json', CLAIMS))).toEqual({ ...CLAIMS, client: 'REACT_APP' });
+      expect(JSON.parse(onboardBody(null, CLAIMS))).toEqual({ ...CLAIMS, client: 'REACT_APP' });
+    });
   });
 
   describe('by class and identity', () => {
@@ -241,12 +277,32 @@ describe('the facade', () => {
       expect(JSON.parse(seen.body)).toEqual({ title: 'T' });
     });
 
-    it('sends a public route with no token at all, whoever the app is', async () => {
-      await call('GET', '/v1/desktop/releases');
+    it.each<[string, HostIdentity]>([
+      ['/v1/desktop/releases', LOCAL],
+      ['/v1/desktop/releases', CACHED],
+      ['/v1/desktop/releases', SIGNED_IN],
+      ['/v1/desktop/releases/download', LOCAL],
+      ['/v1/desktop/releases/download', CACHED],
+      ['/v1/desktop/releases/download', SIGNED_IN],
+      ['/v1/desktop/releases/download?model=granite-embedding&version=1.2.0', LOCAL],
+      ['/v1/desktop/releases/download?model=granite-embedding&version=1.2.0', CACHED],
+      ['/v1/desktop/releases/download?model=granite-embedding&version=1.2.0', SIGNED_IN],
+    ])('sends the public route %s as %j to our API with no Authorization header at all, the query kept (UA-464)', async (pathAndQuery, who) => {
+      identity = who;
+      const response = await call('GET', pathAndQuery);
+      expect(response.status).toBe(200);
+      expect(api.seen).toHaveLength(1);
+      expect(api.seen[0].url).toBe(`/api${pathAndQuery}`);
       expect(api.seen[0].headers.authorization).toBeUndefined();
+      expect(Object.keys(api.seen[0].headers).filter((h) => /auth|cookie|token/i.test(h))).toEqual([]);
+      expect(await response.json()).toEqual({ echoed: `/api${pathAndQuery}` });
+    });
+
+    it('sends a public route with no token even when the page sends none of its own and the app has one', async () => {
       identity = SIGNED_IN;
-      await call('GET', '/v1/desktop/releases/download');
-      expect(api.seen[1].headers.authorization).toBeUndefined();
+      const bare = await createFacade(options())(new Request(`${ORIGIN}/api/v1/desktop/releases`));
+      expect(bare.status).toBe(200);
+      expect(api.seen[0].headers.authorization).toBeUndefined();
     });
 
     it('streams a forwarded answer back as it comes, status and headers included', async () => {

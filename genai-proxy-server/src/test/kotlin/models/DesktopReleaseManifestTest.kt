@@ -1,5 +1,9 @@
 package com.genflowly.models
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -17,7 +21,18 @@ class DesktopReleaseManifestTest {
              "zip":"0.2.1/Unbiase Code-0.2.1.zip","dmg":"0.2.1/Unbiase Code-0.2.1.dmg"},
             {"version":"0.2.0","build":"51","pubDate":"2026-12-15T10:00:00Z","notes":"","zip":"0.2.0/a.zip","dmg":"0.2.0/a.dmg"}
         ]""",
-    ): String = """{"currentRelease":$currentRelease,${minimumVersion?.let { "\"minimumVersion\":$it," }.orEmpty()}"releases":$releases}"""
+        models: String? = null,
+    ): String = """{"currentRelease":$currentRelease,${minimumVersion?.let { "\"minimumVersion\":$it," }.orEmpty()}"releases":$releases${models?.let { ",\"models\":$it" }.orEmpty()}}"""
+
+    private val sha = "a".repeat(64)
+
+    /** A model entry as scripts/manifest.js addModel writes it. */
+    private fun model(id: String = "bge-small-en-v1.5", version: String = "1", extra: String = ""): String = """{
+        "id":"$id","version":"$version","name":"BGE small (English)","dims":384,"maxTokens":512,"pooling":"cls",
+        "license":"MIT","documentPrefix":"","queryPrefix":"Represent this sentence for searching relevant passages: ",
+        "variants":{"int8":"onnx/model_quantized.onnx"},
+        "files":[{"path":"onnx/model_quantized.onnx","size":34000000,"sha256":"$sha"},{"path":"tokenizer.json","size":711000,"sha256":"$sha"}],
+        "bytes":30000000,"sha256":"$sha","package":"models/$id/$version/package.zip","pubDate":"2026-12-22T12:00:00Z"$extra}"""
 
     @Test
     fun `the contract's manifest gives the current release and the minimum`() {
@@ -65,6 +80,54 @@ class DesktopReleaseManifestTest {
             val refused = assertFailsWith<IllegalArgumentException>(case) { DesktopReleaseManifest.parse(text) }
             assertTrue(!refused.message.isNullOrBlank(), case)
         }
+    }
+
+    @Test
+    fun `without models there are none`() {
+        assertEquals(emptyList(), DesktopReleaseManifest.parse(manifest()).models)
+        assertEquals(emptyList(), DesktopReleaseManifest.parse(manifest(models = "null")).models)
+        assertEquals(emptyList(), DesktopReleaseManifest.parse(manifest(models = "[]")).models)
+    }
+
+    @Test
+    fun `the models are listed with their package key and their whole entry`() {
+        val parsed = DesktopReleaseManifest.parse(manifest(models = "[${model()},${model("e5-small-v2", "3")}]"))
+        assertEquals(listOf("bge-small-en-v1.5", "e5-small-v2"), parsed.models.map { it.id })
+        val bge = parsed.models[0]
+        assertEquals("1", bge.version)
+        assertEquals("models/bge-small-en-v1.5/1/package.zip", bge.packageKey)
+        assertEquals(JsonPrimitive(384), bge.entry["dims"])
+        assertEquals("onnx/model_quantized.onnx", bge.entry["variants"]!!.jsonObject["int8"]!!.jsonPrimitive.content)
+        assertEquals(2, bge.entry["files"]!!.jsonArray.size)
+        assertEquals("2026-12-22T12:00:00Z", bge.entry["pubDate"]!!.jsonPrimitive.content)
+        assertEquals("3", parsed.models[1].version)
+    }
+
+    @Test
+    fun `a model entry the app couldn't download is left out, the others kept, and the feed still parses`() {
+        val malformed = listOf(
+            "\"a string\"",
+            "{}",
+            model(id = "has space"),
+            model().replace("\"version\":\"1\"", "\"version\":\"\""),
+            model().replace("\"package\":\"models/bge-small-en-v1.5/1/package.zip\"", "\"package\":\" \""),
+            model().replace("\"dims\":384", "\"dims\":0"),
+            model().replace("\"maxTokens\":512", "\"maxTokens\":\"512\""),
+            model().replace("\"bytes\":30000000", "\"bytes\":null"),
+            model().replace(Regex("\"files\":\\[.*?\\],"), "\"files\":[],"),
+        )
+        malformed.forEach { entry ->
+            val parsed = DesktopReleaseManifest.parse(manifest(models = "[$entry,${model("e5-small-v2")}]"))
+            assertEquals(listOf("e5-small-v2"), parsed.models.map { it.id }, entry)
+            assertEquals(DesktopVersion(0, 2, 1), parsed.current.version, entry)
+        }
+    }
+
+    @Test
+    fun `models that aren't a list are none, and the feed still parses`() {
+        val parsed = DesktopReleaseManifest.parse(manifest(models = """{"bge":{}}"""))
+        assertEquals(emptyList(), parsed.models)
+        assertEquals(DesktopVersion(0, 2, 1), parsed.current.version)
     }
 
     @Test

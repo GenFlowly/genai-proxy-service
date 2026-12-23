@@ -105,7 +105,20 @@ describe('resolveConfig', () => {
       auth0: { domain: '127.0.0.1:5555', clientId: 'test', audience: 'http://127.0.0.1:5555' },
       webBuildDir: null,
       testMode: true,
+      liveSite: false,
+      captureToken: true,
     });
+  });
+
+  it("knows the live site from the bundled page (UA-446): no host identity and the page's token on the live site and on a test page, the app's own sign-in with a web build", () => {
+    const live = resolveConfig({ target: 'production', isPackaged: true, env: {} });
+    expect([live.liveSite, live.captureToken]).toEqual([true, true]);
+    const bundled = resolveConfig({ target: 'production', isPackaged: true, env: {}, webBuildDir: '/Applications/Unbiase Code.app/Contents/Resources/web' });
+    expect([bundled.liveSite, bundled.captureToken]).toEqual([false, false]);
+    const unpackagedBundled = resolveConfig({ target: 'local', isPackaged: false, env: { GENFLOWLY_WEB_BUILD_DIR: '/work/build-mac' } });
+    expect([unpackagedBundled.liveSite, unpackagedBundled.captureToken]).toEqual([false, false]);
+    const test = resolveConfig({ target: 'local', isPackaged: false, env: { GENFLOWLY_TEST_START_URL: 'http://127.0.0.1:5555/stub' } });
+    expect([test.liveSite, test.captureToken]).toEqual([false, true]);
   });
 
   it('ignores the test page in a packaged app', () => {

@@ -86,6 +86,12 @@ export interface RunRecord {
   finish(result: RunResult): void;
 }
 
+/** What the MCP host is told about the run besides the job: its folder, and whether it gets the recall tools (UA-477). */
+export interface McpRunContext {
+  folder: string;
+  recallOn: boolean;
+}
+
 /** A job's MCP servers, offered to its CLI for the run (mcp-bridge/host.ts). */
 export interface McpRun {
   dir: string;
@@ -110,12 +116,18 @@ export interface JobLoopOptions {
   /**
    * Sets up the job's MCP servers before its CLI starts; closed when the run ends. `signal` aborts
    * when the job ends while it asks for a secret. `ask` answers the CLI's questions to the person.
+   * `run` says which folder it is and whether the recall tools go with it.
    */
-  mcp?: (job: Job, signal: AbortSignal, ask: (request: AskRequest) => Promise<AskReply>) => Promise<McpRun>;
+  mcp?: (job: Job, signal: AbortSignal, ask: (request: AskRequest) => Promise<AskReply>, run: McpRunContext) => Promise<McpRun>;
   /** The account's MCP servers the run dialog offers, when nothing is saved. */
   serverOptions?: () => Promise<McpServerOption[]>;
-  /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
-  contextPack?: (folder: string, budget: number | undefined) => ContextForRun | null;
+  /**
+   * The folder's memory and instructions for the run, within the CLI's budget, chosen for its
+   * prompt; null when there are none. `recallOn` adds the header's line about search_memory.
+   */
+  contextPack?: (folder: string, budget: number | undefined, prompt: string, recallOn: boolean) => ContextForRun | null | Promise<ContextForRun | null>;
+  /** Whether runs in a folder get the recall tools, search_memory and read_memory (UA-477); none do when absent. */
+  recall?: (folder: string) => boolean;
   learned?: LearnedNotes;
   /** The Mac's record of a run; with `review`, of the review pass that followed the job's run. */
   recordRun?: (job: Job, folder: string, agent: string, review?: { prompt: string }) => RunRecord;
@@ -326,14 +338,15 @@ export class JobLoop {
       if (!(error instanceof JobEnded) || current.ending) return;
       this.end(current, 'server');
     };
-    const mcp = await this.mcpFor(job, current.ended.signal, adapter);
+    const recallOn = this.recallFor(job, folder);
+    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn });
     if (current.ending) {
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
       return;
     }
     const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
-    const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
+    const context = await this.contextFor(job, folder, adapter, learnedDir, runDir, job.prompt, recallOn);
     const skills = this.skillsInto(job, folder, runDir);
     const learnedBefore = learnedDir ? this.options.learned!.snapshot(learnedDir) : null;
     const record = this.recordFor(job, folder, adapter.name);
@@ -401,7 +414,7 @@ export class JobLoop {
     const prompt = reviewPrompt({ task: job.prompt, result, events: happened });
     const record = this.recordFor(job, folder, adapter.name, { prompt });
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-review-'));
-    const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
+    const context = await this.contextFor(job, folder, adapter, learnedDir, runDir, prompt, false);
     const before = this.options.learned.snapshot(learnedDir);
     this.options.log('review started', { jobId: job.jobId, agent: adapter.id });
     try {
@@ -493,9 +506,9 @@ export class JobLoop {
    * The context pack, and at the levels that may write, the note about keeping learned notes, in a
    * folder of the run's own; null when there is nothing to give or it can't be built.
    */
-  private contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null, dir: string): (ContextForRun & { dir: string; file: string }) | null {
+  private async contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null, dir: string, prompt: string, recallOn: boolean): Promise<(ContextForRun & { dir: string; file: string }) | null> {
     try {
-      const pack = this.options.contextPack?.(folder, adapter.contextBudget) ?? null;
+      const pack = (await this.options.contextPack?.(folder, adapter.contextBudget, prompt, recallOn)) ?? null;
       const learned = learnedDir ? this.options.learned!.instruction(learnedDir) : null;
       if (!pack && !learned) return null;
       const text = [pack?.text.trimEnd(), learned].filter(Boolean).join('\n\n') + '\n';
@@ -539,11 +552,21 @@ export class JobLoop {
     }
   }
 
+  /** Whether this run gets the recall tools: the folder's switch, read through the app; off when it can't be read. */
+  private recallFor(job: Job, folder: string): boolean {
+    try {
+      return this.options.recall?.(folder) ?? false;
+    } catch (error) {
+      this.options.log('recall setting not read', { jobId: job.jobId, message: (error as Error).message });
+      return false;
+    }
+  }
+
   /** The job's MCP servers and the ask tool for its run, or null when they couldn't be set up. */
-  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter): Promise<McpRun | null> {
+  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext): Promise<McpRun | null> {
     if (!this.options.mcp) return null;
     try {
-      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name));
+      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name), run);
     } catch (error) {
       this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
       return null;

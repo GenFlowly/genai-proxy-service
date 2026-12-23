@@ -113,8 +113,8 @@ const ALLOWED_PERMISSIONS = new Set([
   'notifications',
 ]);
 
-/** Grants the few permissions the web app uses, and only to our origins. */
-export function permissionHandler(allowedOrigins: readonly string[]) {
+/** Grants the few permissions the web app uses, and only to our origins; `denied` names ones refused this run (hidden mode's notifications). */
+export function permissionHandler(allowedOrigins: readonly string[], denied: readonly string[] = []) {
   return (
     webContents: { getURL(): string } | null,
     permission: string,
@@ -122,6 +122,6 @@ export function permissionHandler(allowedOrigins: readonly string[]) {
     details?: { requestingUrl?: string },
   ): void => {
     const origin = details?.requestingUrl ?? webContents?.getURL() ?? '';
-    callback(ALLOWED_PERMISSIONS.has(permission) && isAllowedUrl(origin, allowedOrigins));
+    callback(ALLOWED_PERMISSIONS.has(permission) && !denied.includes(permission) && isAllowedUrl(origin, allowedOrigins));
   };
 }

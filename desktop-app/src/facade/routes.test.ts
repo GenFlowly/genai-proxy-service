@@ -101,6 +101,7 @@ describe('the route table', () => {
     ['GET', '/v1/profile', 'local:profile.get', 'forward:account'],
     ['POST', '/v1/profile/onboarding-completed', 'local:empties.ok', 'forward:account'],
     ['POST', '/v1/profile/ai-data-consent', 'local:empties.ok', 'forward:account'],
+    ['POST', '/v1/save-ai-config', 'local:empties.ok', 'forward:account'],
     ['GET', '/v1/coding-preferences', 'local:preferences.list', 'local:preferences.list'],
     ['PUT', '/v1/coding-preferences/chat/c1', 'local:preferences.set', 'local:preferences.set'],
     ['DELETE', '/v1/coding-preferences/project/p1', 'local:preferences.delete', 'local:preferences.delete'],

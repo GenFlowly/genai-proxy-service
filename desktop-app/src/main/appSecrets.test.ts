@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_SECRET_NAMES, AppSecrets, MemoryAppSecrets } from './appSecrets';
-import type { Encryptor } from '../runner/secrets';
+import { Encryptor, MemoryVault, SecretVault, SECRETS_FILE } from '../runner/secrets';
 
 /** safeStorage as a reversible scramble, so the file can be checked for the plain value. */
 function fakeEncryptor(available = true): Encryptor & { reEncrypt: boolean } {
@@ -19,6 +19,8 @@ function fakeEncryptor(available = true): Encryptor & { reEncrypt: boolean } {
   return fake;
 }
 
+const lockedHex = (plain: string) => Buffer.from(`locked:${Buffer.from(plain).toString('hex')}`).toString('base64');
+
 describe('AppSecrets', () => {
   let dir: string;
   let file: string;
@@ -27,46 +29,52 @@ describe('AppSecrets', () => {
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-secrets-'));
-    file = path.join(dir, 'app-secrets.json');
+    file = path.join(dir, SECRETS_FILE);
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('keeps a secret locked in a file only the app may read, and gives it back', async () => {
-    const secrets = new AppSecrets(file, fakeEncryptor());
+  it("keeps a secret locked in the vault's app namespace, in a file only the app may read, and gives it back", async () => {
+    const vault = new SecretVault(file, fakeEncryptor());
+    const secrets = new AppSecrets(vault);
     expect(await secrets.get(APP_SECRET_NAMES.refreshToken)).toBeNull();
     await secrets.set(APP_SECRET_NAMES.refreshToken, token);
     expect(await secrets.get(APP_SECRET_NAMES.refreshToken)).toBe(token);
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     const raw = fs.readFileSync(file, 'utf8');
     expect(raw).not.toContain(token);
-    expect(Object.keys(JSON.parse(raw))).toEqual([APP_SECRET_NAMES.refreshToken]);
+    expect(JSON.parse(raw)).toEqual({ version: 1, namespaces: { app: { [APP_SECRET_NAMES.refreshToken]: lockedHex(token) } } });
+    expect(vault.names('app')).toEqual([APP_SECRET_NAMES.refreshToken]);
+    expect(vault.names('mcp')).toEqual([]);
   });
 
-  it('forgets a secret, and leaves the others', async () => {
-    const secrets = new AppSecrets(file, fakeEncryptor());
+  it('forgets a secret, and leaves the others and the other namespace', async () => {
+    const vault = new MemoryVault();
+    const secrets = new AppSecrets(vault);
+    await vault.set('mcp', 'a', 'mcp a');
     await secrets.set('a', '1');
     await secrets.set('b', '2');
     await secrets.delete('a');
     expect(await secrets.get('a')).toBeNull();
     expect(await secrets.get('b')).toBe('2');
+    expect(await vault.get('mcp', 'a')).toBe('mcp a');
   });
 
   it("refuses to keep a secret when safeStorage can't lock it, and reads none", async () => {
-    const secrets = new AppSecrets(file, fakeEncryptor(false));
+    const secrets = new AppSecrets(new SecretVault(file, fakeEncryptor(false)));
     await expect(secrets.set('a', '1')).rejects.toThrow("can't lock a");
-    fs.writeFileSync(file, JSON.stringify({ a: Buffer.from('locked:31').toString('base64') }));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, namespaces: { app: { a: Buffer.from('locked:31').toString('base64') } } }));
     expect(await secrets.get('a')).toBeNull();
   });
 
   it('treats a value locked with a key this Mac no longer has as missing', async () => {
-    const secrets = new AppSecrets(file, fakeEncryptor());
-    fs.writeFileSync(file, JSON.stringify({ a: Buffer.from('someone-elses').toString('base64') }));
+    const secrets = new AppSecrets(new SecretVault(file, fakeEncryptor()));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, namespaces: { app: { a: Buffer.from('someone-elses').toString('base64') } } }));
     expect(await secrets.get('a')).toBeNull();
   });
 
   it('locks a value again when safeStorage asks', async () => {
     const encryptor = fakeEncryptor();
-    const secrets = new AppSecrets(file, encryptor);
+    const secrets = new AppSecrets(new SecretVault(file, encryptor));
     await secrets.set('a', 'value');
     const before = fs.readFileSync(file, 'utf8');
     encryptor.reEncrypt = true;

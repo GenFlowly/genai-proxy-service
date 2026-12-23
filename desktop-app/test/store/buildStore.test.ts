@@ -30,6 +30,45 @@ describe('the Build store', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  describe('the search index\'s hooks', () => {
+    it('hears every message once committed, local or pulled, and nothing from a transaction that rolled back', () => {
+      const heard: [string, string][] = [];
+      const stop = store.onMessage((partition, message) => heard.push([partition, message.content]));
+      const conversation = store.createConversation(local, { title: 'A' });
+      store.appendMessage(local, { conversationId: conversation.id, role: 'user', content: 'first' });
+      expect(heard).toEqual([[local, 'first']]);
+      const at = store.messages(local, conversation.id)[0];
+      store.forkConversation(local, conversation.id, at.id);
+      expect(heard).toEqual([[local, 'first'], [local, 'first']]);
+      expect(() => store.appendMessage(local, { conversationId: 'nope', role: 'user', content: 'lost' })).toThrow();
+      expect(heard).toHaveLength(2);
+      store.upsertAccount({ id: other, kind: 'customer' });
+      const theirs = store.createConversation(other, { title: 'B' });
+      store.applyPull(other, { messages: [{ id: 'm-1', conversationId: theirs.id, role: 'assistant', text: 'pulled', createdAt: '2026-12-22T12:00:00.000Z' }] });
+      expect(heard[2]).toEqual([other, 'pulled']);
+      store.applyPull(other, { messages: [{ id: 'm-1', conversationId: theirs.id, role: 'assistant', text: 'pulled', createdAt: '2026-12-22T12:00:00.000Z' }] });
+      expect(heard).toHaveLength(3);
+      stop();
+      store.appendMessage(local, { conversationId: conversation.id, role: 'user', content: 'unheard' });
+      expect(heard).toHaveLength(3);
+    });
+
+    it('lists the messages of live conversations after a cursor, oldest first, and says which conversations are dead', () => {
+      const a = store.createConversation(local, { title: 'A' });
+      const b = store.createConversation(other, { title: 'B' });
+      const m1 = store.appendMessage(local, { conversationId: a.id, role: 'user', content: 'one' });
+      const m2 = store.appendMessage(other, { conversationId: b.id, role: 'user', content: 'two' });
+      const m3 = store.appendMessage(local, { conversationId: a.id, role: 'assistant', content: 'three' });
+      expect(store.messagesForSearch(null).map((m) => m.content)).toEqual(['one', 'two', 'three']);
+      expect(store.messagesForSearch(null, 2).map((m) => m.id)).toEqual([m1.id, m2.id]);
+      expect(store.messagesForSearch({ createdAt: m2.createdAt, id: m2.id }).map((m) => m.id)).toEqual([m3.id]);
+      expect(store.messagesForSearch({ createdAt: m3.createdAt, id: m3.id })).toEqual([]);
+      store.deleteConversation(other, b.id);
+      expect(store.messagesForSearch(null).map((m) => m.content)).toEqual(['one', 'three']);
+      expect(store.deadConversations([{ partition: local, id: a.id }, { partition: other, id: b.id }, { partition: local, id: 'gone' }])).toEqual([{ partition: other, id: b.id }, { partition: local, id: 'gone' }]);
+    });
+  });
+
   describe('opening and migrating', () => {
     it('creates every table from nothing and records the schema version in its own table', () => {
       expect(store.migrated).toEqual({ from: 0, to: BUILD_SCHEMA_VERSION });

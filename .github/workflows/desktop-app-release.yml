@@ -15,6 +15,13 @@ name: Desktop app release
 # the release has no notes. A run from the Actions tab picks its stage, and can release again after
 # a failure.
 #
+# A run from the Actions tab with `model` set publishes an embedding model package instead
+# (models-publish, UA-476): scripts/models/fetch.mjs downloads the pinned revision, checks every
+# file against the manifest committed in desktop-app/resources/models/<id>/, zips the package and
+# writes its entry; the zip goes to the stage's bucket under models/<id>/<version>/package.zip and
+# the entry into releases.json's `models` (scripts/manifest.js add-model). The Mac app reads the
+# feed and downloads the package on request (UA-475).
+#
 # Secrets (organization secrets, named like the iOS release's):
 #   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
 #   MAC_DEVELOPER_ID_CERT_PASSWORD   its password
@@ -45,6 +52,11 @@ on:
         type: string
         required: false
         default: ''
+      model:
+        description: Publish this embedding model's package to the stage instead of releasing the app (models-publish).
+        type: choice
+        options: ['', granite-embedding-small-english-r2, qwen3-embedding-0.6b]
+        default: ''
 
 permissions:
   contents: read
@@ -65,6 +77,7 @@ jobs:
   # previous release's commit, the notes are made, and a bad minimum stops the run here.
   check:
     name: Check the version
+    if: ${{ !inputs.model }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
@@ -274,3 +287,65 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8"
+
+  # A model package, on request: the files from the pinned Hugging Face revision, checked against
+  # the committed manifest, zipped, uploaded, and listed in the stage's releases.json. The package
+  # first and the manifest last, so a failed upload never offers a package. A model published
+  # again replaces its entry.
+  models-publish:
+    name: Publish a model package
+    if: ${{ inputs.model != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.target || 'production' }}
+    defaults:
+      run:
+        working-directory: desktop-app
+    env:
+      MODEL: ${{ inputs.model }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Fetch the model and make the package
+        run: |
+          set -euo pipefail
+          node scripts/models/fetch.mjs --model "$MODEL" --package "$RUNNER_TEMP/package.zip" --entry "$RUNNER_TEMP/model.json"
+          VERSION="$(node -p "require('$RUNNER_TEMP/model.json').version")"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "KEY=models/$MODEL/$VERSION/package.zip" >> "$GITHUB_ENV"
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/releases.json"
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          fi
+          node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --dry-run --entry "$RUNNER_TEMP/model.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/package.zip" "s3://$BUCKET/$KEY" --content-type application/zip --only-show-errors
+          node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+            --entry "$RUNNER_TEMP/model.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors
+          echo "Published $MODEL $VERSION to $TARGET: s3://$BUCKET/$KEY and releases.json."

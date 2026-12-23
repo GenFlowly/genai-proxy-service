@@ -1,16 +1,7 @@
 import { spawn } from 'child_process';
+import fs from 'fs';
+import path from 'path';
 import { JsonFile } from './jsonFile';
-
-/**
- * Where a local MCP server's secrets live. Our app's server keeps only their names; the values never
- * leave this Mac, and never go into a CLI's MCP setup or a log.
- */
-export interface SecretStore {
-  /** The value, or null when there is none: a missing secret is never given a default. */
-  get(serverId: string, name: string): Promise<string | null>;
-  set(serverId: string, name: string, value: string): Promise<void>;
-  delete(serverId: string, name: string): Promise<void>;
-}
 
 /** What locks the secrets: Electron's safeStorage in the app, through its asynchronous calls. */
 export interface Encryptor {
@@ -30,23 +21,80 @@ export function keychainOnly(encryptor: Encryptor, mockKeychain: boolean): Encry
   return { isAsyncEncryptionAvailable: async () => false, encryptStringAsync: refuse, decryptStringAsync: refuse };
 }
 
-const key = (serverId: string, name: string) => `${serverId}/${name}`;
+/**
+ * Who a secret belongs to (UA-463): `mcp` for local MCP servers' secrets, keyed "<server id>/<NAME>";
+ * `app` for the app's own, keyed by name (appSecrets.ts).
+ */
+export type SecretNamespace = 'mcp' | 'app';
+export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app'];
+
+/** The one file every secret the app keeps lives in, in its profile. */
+export const SECRETS_FILE = 'secrets.json';
+
+/** The files earlier versions kept each namespace's secrets in, beside `secrets.json`; moved in on first open. */
+export const LEGACY_SECRET_FILES: Readonly<Record<SecretNamespace, string>> = { mcp: 'mcp-secrets.json', app: 'app-secrets.json' };
 
 /**
- * The secrets in a file in the app's profile, each locked with Electron's safeStorage (UA-232). Its
- * key is a Keychain item only Unbiase Code may read: the item's access list names the app by its code
- * signature, so any other process asking for it, a command included, gets a macOS prompt instead of
- * the key. Commands can't open the profile or the Keychain's files either (commandRules).
+ * Every secret the app keeps, by namespace. A missing secret is null, never a default. Only the
+ * names are listable; a value is read by whoever holds a namespace's view (mcpSecrets, AppSecrets),
+ * never by a page or the bridge.
  */
-export class EncryptedSecrets implements SecretStore {
-  private readonly file: JsonFile<Record<string, string>>;
+export interface Secrets {
+  get(namespace: SecretNamespace, key: string): Promise<string | null>;
+  set(namespace: SecretNamespace, key: string, value: string): Promise<void>;
+  delete(namespace: SecretNamespace, key: string): Promise<void>;
+  names(namespace: SecretNamespace): string[];
+}
+
+const LAYOUT_VERSION = 1;
+
+interface SecretsFile {
+  version: typeof LAYOUT_VERSION;
+  namespaces: Partial<Record<SecretNamespace, Record<string, string>>>;
+}
+
+const emptyFile = (): SecretsFile => ({ version: LAYOUT_VERSION, namespaces: {} });
+
+/** The flat "<key>": "<ciphertext>" map a legacy file holds, or null when it is missing or damaged. */
+function readLegacy(file: string): Record<string, string> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+}
+
+/**
+ * The secrets in `secrets.json` in the app's profile, each value locked with Electron's safeStorage
+ * (UA-232, UA-463). Its key is a Keychain item only Unbiase Code may read: the item's access list
+ * names the app by its code signature, so any other process asking for it, a command included, gets
+ * a macOS prompt instead of the key. The file is the app's alone (mode 0600); commands can't open
+ * the profile or the Keychain's files either (commandRules). The layout is versioned:
+ * `{ version: 1, namespaces: { mcp: { "<server id>/<NAME>": "<ciphertext>" }, app: { "<name>": "<ciphertext>" } } }`.
+ *
+ * On first open the files earlier versions kept (`mcp-secrets.json`, `app-secrets.json`) are moved
+ * in: their ciphertexts are locked with the same key, so they are copied as they are, read back from
+ * the new file, and only then is the old file deleted. One that can't be read stays for the next start.
+ */
+export class SecretVault implements Secrets {
+  private readonly file: JsonFile<SecretsFile>;
+  /** How many secrets each legacy file gave up on this open. */
+  readonly migrated: Readonly<Record<SecretNamespace, number>>;
 
   constructor(filePath: string, private readonly encryptor: Encryptor) {
-    this.file = new JsonFile(filePath, () => ({}));
+    this.file = new JsonFile(filePath, emptyFile);
+    this.migrated = this.migrate(path.dirname(filePath));
   }
 
-  async get(serverId: string, name: string): Promise<string | null> {
-    const locked = this.file.read()[key(serverId, name)];
+  names(namespace: SecretNamespace): string[] {
+    return Object.keys(this.read().namespaces[namespace] ?? {});
+  }
+
+  async get(namespace: SecretNamespace, key: string): Promise<string | null> {
+    const locked = this.read().namespaces[namespace]?.[key];
     if (typeof locked !== 'string' || !(await this.encryptor.isAsyncEncryptionAvailable())) return null;
     let opened: { shouldReEncrypt: boolean; result: string };
     try {
@@ -56,27 +104,110 @@ export class EncryptedSecrets implements SecretStore {
       return null;
     }
     // safeStorage's key changed (rotated, or a stronger one): lock it again with the new one.
-    if (opened.shouldReEncrypt) await this.set(serverId, name, opened.result);
+    if (opened.shouldReEncrypt) await this.set(namespace, key, opened.result);
     return opened.result;
   }
 
-  async set(serverId: string, name: string, value: string): Promise<void> {
-    if (!(await this.encryptor.isAsyncEncryptionAvailable())) throw new Error(`Unbiase Code can't lock ${name} on this Mac`);
+  async set(namespace: SecretNamespace, key: string, value: string): Promise<void> {
+    if (!(await this.encryptor.isAsyncEncryptionAvailable())) throw new Error(`Unbiase Code can't lock ${key} on this Mac`);
     const locked = (await this.encryptor.encryptStringAsync(value)).toString('base64');
-    this.file.write({ ...this.file.read(), [key(serverId, name)]: locked });
+    const current = this.read();
+    this.file.write({ ...current, namespaces: { ...current.namespaces, [namespace]: { ...current.namespaces[namespace], [key]: locked } } });
   }
 
-  async delete(serverId: string, name: string): Promise<void> {
-    const kept = this.file.read();
-    delete kept[key(serverId, name)];
-    this.file.write(kept);
+  async delete(namespace: SecretNamespace, key: string): Promise<void> {
+    const current = this.read();
+    const kept = { ...current.namespaces[namespace] };
+    delete kept[key];
+    this.file.write({ ...current, namespaces: { ...current.namespaces, [namespace]: kept } });
   }
+
+  private read(): SecretsFile {
+    const parsed = this.file.read() as Partial<SecretsFile> | null;
+    if (!parsed || parsed.version !== LAYOUT_VERSION || !parsed.namespaces || typeof parsed.namespaces !== 'object') return emptyFile();
+    return { version: LAYOUT_VERSION, namespaces: parsed.namespaces };
+  }
+
+  private migrate(folder: string): Record<SecretNamespace, number> {
+    const moved: Record<SecretNamespace, number> = { mcp: 0, app: 0 };
+    for (const namespace of SECRET_NAMESPACES) {
+      const legacyPath = path.join(folder, LEGACY_SECRET_FILES[namespace]);
+      if (!fs.existsSync(legacyPath)) continue;
+      const legacy = readLegacy(legacyPath);
+      if (!legacy) continue;
+      const current = this.read();
+      const merged = { ...legacy, ...current.namespaces[namespace] };
+      this.file.write({ ...current, namespaces: { ...current.namespaces, [namespace]: merged } });
+      const written = this.read().namespaces[namespace] ?? {};
+      if (!Object.keys(legacy).every((key) => key in written)) continue;
+      fs.rmSync(legacyPath, { force: true });
+      moved[namespace] = Object.keys(legacy).filter((key) => !(key in (current.namespaces[namespace] ?? {}))).length;
+    }
+    return moved;
+  }
+}
+
+/** For tests: every namespace's secrets in memory. */
+export class MemoryVault implements Secrets {
+  readonly values = new Map<string, string>();
+
+  async get(namespace: SecretNamespace, key: string): Promise<string | null> {
+    return this.values.get(`${namespace}:${key}`) ?? null;
+  }
+
+  async set(namespace: SecretNamespace, key: string, value: string): Promise<void> {
+    this.values.set(`${namespace}:${key}`, value);
+  }
+
+  async delete(namespace: SecretNamespace, key: string): Promise<void> {
+    this.values.delete(`${namespace}:${key}`);
+  }
+
+  names(namespace: SecretNamespace): string[] {
+    const prefix = `${namespace}:`;
+    return [...this.values.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+  }
+}
+
+/**
+ * The `mcp` namespace as the runner's MCP host and the local server test see it: a local MCP
+ * server's secrets by server and name. Our app's server keeps only their names; the values never
+ * leave this Mac, and never go into a CLI's MCP setup or a log.
+ */
+export interface SecretStore {
+  /** The value, or null when there is none: a missing secret is never given a default. */
+  get(serverId: string, name: string): Promise<string | null>;
+  /** Whether a value is kept, without reading it. */
+  has(serverId: string, name: string): Promise<boolean>;
+  set(serverId: string, name: string, value: string): Promise<void>;
+  delete(serverId: string, name: string): Promise<void>;
+}
+
+/** The bridge's view of the `mcp` namespace: it says which secrets are kept and writes the dialog's answer, but never reads a value. */
+export type SecretNames = Pick<SecretStore, 'has' | 'set' | 'delete'>;
+
+const key = (serverId: string, name: string) => `${serverId}/${name}`;
+
+/** The `mcp` namespace of a vault, for the MCP host, the local server test and the proposals' adoption. */
+export function mcpSecrets(vault: Secrets): SecretStore {
+  return {
+    get: (serverId, name) => vault.get('mcp', key(serverId, name)),
+    has: async (serverId, name) => vault.names('mcp').includes(key(serverId, name)),
+    set: (serverId, name, value) => vault.set('mcp', key(serverId, name), value),
+    delete: (serverId, name) => vault.delete('mcp', key(serverId, name)),
+  };
+}
+
+/** The `mcp` namespace of a vault with no way to read a value, for the bridge. */
+export function mcpSecretNames(vault: Secrets): SecretNames {
+  const { has, set, delete: remove } = mcpSecrets(vault);
+  return { has, set, delete: remove };
 }
 
 /**
  * The Keychain items earlier versions kept MCP secrets in, with Apple's `security` tool: their
  * access list names that tool, so any process run as the person could read one back through it, with
- * no prompt (UA-232). They are moved into EncryptedSecrets once, then deleted.
+ * no prompt (UA-232). They are moved into the vault once, then deleted.
  */
 export const LEGACY_KEYCHAIN_SERVICE = 'Unbiase Code MCP';
 
@@ -132,7 +263,7 @@ export class LegacyKeychainSecrets {
  * read back, and only then is the item deleted. It stops at the first item it can't move, which stays
  * for the next start (`remaining`), and never goes round the same item twice.
  */
-export async function moveLegacySecrets(legacy: LegacyKeychainSecrets, store: SecretStore): Promise<{ moved: number; remaining: boolean }> {
+export async function moveLegacySecrets(legacy: LegacyKeychainSecrets, store: Pick<SecretStore, 'get' | 'set'>): Promise<{ moved: number; remaining: boolean }> {
   const seen = new Set<string>();
   let moved = 0;
   for (let account = await legacy.next(); account !== null && !seen.has(account); account = await legacy.next()) {
@@ -161,17 +292,22 @@ export function after(first: Promise<unknown>, store: SecretStore): SecretStore 
   const settled = first.then(() => undefined, () => undefined);
   return {
     get: async (serverId, name) => { await settled; return store.get(serverId, name); },
+    has: async (serverId, name) => { await settled; return store.has(serverId, name); },
     set: async (serverId, name, value) => { await settled; return store.set(serverId, name, value); },
     delete: async (serverId, name) => { await settled; return store.delete(serverId, name); },
   };
 }
 
-/** For tests: secrets in memory. */
+/** For tests: the `mcp` namespace in memory, keyed "<server id>/<NAME>". */
 export class MemorySecrets implements SecretStore {
   readonly values = new Map<string, string>();
 
   async get(serverId: string, name: string): Promise<string | null> {
     return this.values.get(key(serverId, name)) ?? null;
+  }
+
+  async has(serverId: string, name: string): Promise<boolean> {
+    return this.values.has(key(serverId, name));
   }
 
   async set(serverId: string, name: string, value: string): Promise<void> {

@@ -372,6 +372,29 @@ describe('IdentityService', () => {
     }
   });
 
+  it("on the live site takes the page's token for the runner and nothing else: who the app is stays as it was (UA-446)", async () => {
+    const t = setup();
+    try {
+      const tokens: string[] = [];
+      t.service.onToken(() => tokens.push(t.service.token() ?? ''));
+      expect(t.service.state).toEqual({ mode: 'none' });
+      t.service.pageSignIn(at(3));
+      expect(t.service.state).toEqual({ mode: 'none' });
+      expect(t.service.token()).toBe(at(3));
+      expect(await t.service.accessToken()).toBe(at(3));
+      expect(tokens).toEqual([at(3)]);
+      t.service.pageSignIn(null);
+      expect(t.service.token()).toBeNull();
+      expect(await t.service.accessToken()).toBeNull();
+      expect(tokens).toEqual([at(3)]);
+      // Nothing of the page's session reaches the disk: no record, no secret.
+      expect(fs.existsSync(path.join(t.dir, 'identity.json'))).toBe(false);
+      expect(t.secrets.values.size).toBe(0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('has a line for the menus', () => {
     expect(identityLabel({ mode: 'none' })).toBe('Starting…');
     expect(identityLabel({ mode: 'local', user: { id: 'local', name: 'This Mac' } })).toBe('This Mac');

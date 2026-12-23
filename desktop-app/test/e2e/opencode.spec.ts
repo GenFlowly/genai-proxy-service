@@ -73,7 +73,9 @@ test.describe('OpenCode jobs, CI mode', () => {
 
     await jobEnded(job, 'finished', Date.now());
     expect(job.start).toMatchObject({ folder: repo, agentVersion: '2.5.1', level: 'edit' });
-    expect(job.events.map((e) => e.type)).toEqual(['message', 'command', 'file_read', 'file_edit', 'command', 'command', 'file_read', 'message', 'usage', 'final']);
+    // The first message is the context line: recall is on by default (UA-477).
+    expect(job.events.map((e) => e.type)).toEqual(['message', 'message', 'command', 'file_read', 'file_edit', 'command', 'command', 'file_read', 'message', 'usage', 'final']);
+    expect(job.events[0].text).toContain('search past work with search_memory');
     expect(job.events.filter((e) => e.type === 'command').map((e) => e.status)).toEqual(['refused', 'refused', 'refused']);
     expect(job.events.find((e) => e.type === 'file_edit')).toMatchObject({ path: 'README.md' });
     expect(job.result).toMatchObject({ exitStatus: 0, filesChanged: [{ path: 'README.md', added: 2, removed: 0 }] });

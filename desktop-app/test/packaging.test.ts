@@ -21,7 +21,14 @@ const packaging = require('../scripts/package.js') as {
   packagerOptions(target: string, options?: Record<string, unknown>): PackagerOptions;
   stageWebBuild(target: string, webDir: string | null | undefined, options?: { stageRoot?: string; log?: (line: string) => void }): string | null;
   parseArgs(argv: string[], env?: Record<string, string | undefined>): { target: string; web: string | null };
+  stageModels(target: string, options?: { modelsDir?: string; log?: (line: string) => void }): string | null;
+  modelFetched(dir: string): boolean;
+  checkNativeBinaries(arch: string, options?: { nodeModules?: string }): void;
+  nativeBinaries(arch: string): string[];
   WEB_BUILD_RESOURCE: string;
+  MODELS_RESOURCE: string;
+  BUNDLED_MODEL: string;
+  ASAR: { unpack: string; unpackDir: string };
   FUSES: Record<string, boolean>;
   bundleId(target: string): string;
   appName(target: string): string;
@@ -104,8 +111,119 @@ describe('what goes in the app', () => {
     expect(ignored(file)).toBe(true);
   });
 
-  it.each(['/dist/main/main.js', '/package.json', '/assets/icon.png', '/node_modules/x/index.js'])('keeps %s', (file) => {
+  it.each(['/dist/main/main.js', '/dist/search/embedWorker.js', '/package.json', '/assets/icon.png', '/node_modules/x/index.js',
+    '/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node', '/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node',
+    '/node_modules/@huggingface/transformers/dist/transformers.node.cjs', '/resources/agents/code-claude.yaml'])('keeps %s', (file) => {
     expect(ignored(file)).toBe(false);
+  });
+
+  it.each(['/resources/models/granite-embedding-small-english-r2/manifest.json', '/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/onnxruntime_binding.node',
+    '/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime_binding.node', '/node_modules/onnxruntime-web/dist/ort.min.js', '/node_modules/@img/sharp-wasm32/package.json'])(
+    "leaves out %s: the models are a resource, the other platforms' binaries never load", (file) => {
+      expect(ignored(file)).toBe(true);
+    });
+
+  it('keeps the native addons and the libraries they load outside the asar, where Node can open them, and the worker inside', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { minimatch } = require('minimatch') as { minimatch(file: string, pattern: string, options?: { dot?: boolean }): boolean };
+    const options = packaging.packagerOptions('production');
+    expect(options.asar).toEqual(packaging.ASAR);
+    const unpacked = (file: string) => minimatch(file, packaging.ASAR.unpack, { dot: true });
+    const unpackedDir = (dir: string) => minimatch(dir, packaging.ASAR.unpackDir, { dot: true });
+    for (const file of ['node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node', 'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib',
+      'node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node', 'node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.8.dylib']) {
+      expect(unpacked(file)).toBe(true);
+    }
+    for (const dir of ['node_modules/onnxruntime-node/bin', 'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64', 'node_modules/@img', 'node_modules/@img/sharp-libvips-darwin-arm64/lib/glib-2.0']) {
+      expect(unpackedDir(dir)).toBe(true);
+    }
+    for (const file of ['dist/search/embedWorker.js', 'dist/main/main.js', 'node_modules/@huggingface/transformers/dist/transformers.node.cjs', 'node_modules/onnxruntime-node/dist/binding.js']) {
+      expect(unpacked(file)).toBe(false);
+    }
+    expect(unpackedDir('node_modules/onnxruntime-node/dist')).toBe(false);
+    expect(unpackedDir('dist/search')).toBe(false);
+  });
+});
+
+describe('the bundled embedding model', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'package-models-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const manifest = { id: packaging.BUNDLED_MODEL, dims: 384, maxTokens: 8192, pooling: 'cls', variants: { int8: 'onnx/model_quantized.onnx', fp32: 'onnx/model.onnx' },
+    files: [{ path: 'config.json', size: 1 }, { path: 'onnx/model_quantized.onnx', size: 1 }, { path: 'onnx/model_quantized.onnx_data', size: 1 }, { path: 'onnx/model.onnx', size: 1 }, { path: 'tokenizer.json', size: 1 }] };
+  const lay = (files: string[]) => {
+    const model = path.join(dir, packaging.BUNDLED_MODEL);
+    fs.mkdirSync(path.join(model, 'onnx'), { recursive: true });
+    fs.writeFileSync(path.join(model, 'manifest.json'), JSON.stringify(manifest));
+    for (const file of files) fs.writeFileSync(path.join(model, file), 'x');
+    return model;
+  };
+
+  it("is fetched when its manifest's files for the int8 variant are there, the fp32 weights aside", () => {
+    expect(packaging.modelFetched(lay([]))).toBe(false);
+    expect(packaging.modelFetched(lay(['config.json', 'tokenizer.json', 'onnx/model_quantized.onnx']))).toBe(false);
+    expect(packaging.modelFetched(lay(['config.json', 'tokenizer.json', 'onnx/model_quantized.onnx', 'onnx/model_quantized.onnx_data']))).toBe(true);
+    expect(packaging.modelFetched(path.join(dir, 'nowhere'))).toBe(false);
+    // The checkout's own manifest is read the same way.
+    expect(typeof packaging.modelFetched(path.join(__dirname, '..', 'resources', 'models', packaging.BUNDLED_MODEL))).toBe('boolean');
+  });
+
+  it('goes into the bundle as an extra resource named as the app reads it, and a production build needs it', () => {
+    lay(['config.json', 'tokenizer.json', 'onnx/model_quantized.onnx', 'onnx/model_quantized.onnx_data']);
+    expect(packaging.stageModels('production', { modelsDir: dir })).toBe(dir);
+    expect(packaging.MODELS_RESOURCE).toBe('models');
+    expect(packaging.packagerOptions('production', { models: dir }).extraResource).toEqual([dir]);
+    expect(packaging.packagerOptions('production', { webBuild: '/w/web', models: dir }).extraResource).toEqual(['/w/web', dir]);
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'package-no-models-'));
+    try {
+      expect(() => packaging.stageModels('production', { modelsDir: empty })).toThrow(/fetch\.mjs --model granite-embedding-small-english-r2/);
+      const log = jest.fn();
+      expect(packaging.stageModels('local', { modelsDir: empty, log })).toBeNull();
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/no search model/));
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the native binaries', () => {
+  let nodeModules: string;
+  beforeEach(() => {
+    nodeModules = fs.mkdtempSync(path.join(os.tmpdir(), 'package-natives-'));
+  });
+  afterEach(() => fs.rmSync(nodeModules, { recursive: true, force: true }));
+
+  const install = (arch: string) => {
+    for (const file of packaging.nativeBinaries(arch)) {
+      fs.mkdirSync(path.dirname(path.join(nodeModules, file)), { recursive: true });
+      fs.writeFileSync(path.join(nodeModules, file), 'x');
+    }
+  };
+
+  it("are this Mac's, as installed", () => {
+    expect(() => packaging.checkNativeBinaries(process.arch)).not.toThrow();
+  });
+
+  it('must be there for the architecture built; a universal build needs both sets and says what is missing and how to get it', () => {
+    install('arm64');
+    expect(() => packaging.checkNativeBinaries('arm64', { nodeModules })).not.toThrow();
+    expect(() => packaging.checkNativeBinaries('x64', { nodeModules })).toThrow(/darwin\/x64\/onnxruntime_binding\.node/);
+    let message = '';
+    try {
+      packaging.checkNativeBinaries('universal', { nodeModules });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain('universal build needs native binaries');
+    expect(message).toContain('node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node');
+    expect(message).toContain('@img/sharp-darwin-x64');
+    expect(message).toContain('--arch arm64');
+    expect(message).not.toContain('darwin/arm64/onnxruntime_binding.node');
+    install('x64');
+    expect(() => packaging.checkNativeBinaries('universal', { nodeModules })).not.toThrow();
   });
 });
 

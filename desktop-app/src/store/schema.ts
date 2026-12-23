@@ -229,6 +229,15 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    // A failed turn's assistant message carries the turn's error, as the proxy's does (GenerateTextResponse.error).
+    version: 2,
+    statements: [
+      `alter table build_messages add column error_json text`,
+      `drop trigger if exists build_messages_no_update`,
+      ...appendOnlyGuard('build_messages', ['id', 'conversation_id', 'role', 'content', 'previous_message_id', 'sequence', 'activity_json', 'ai_vendor', 'model', 'forked_from_message_id', 'created_at', 'error_json']),
+    ],
+  },
 ];
 
 export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

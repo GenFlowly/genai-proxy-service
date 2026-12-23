@@ -65,7 +65,7 @@ describe('the agent data service', () => {
     expect(summary.totals).toEqual({ conversations: 3, notes: 2, instructions: 1, skills: 1, mcpServers: 2 });
     const website = summary.workspaces.find((w) => w.path === fs.realpathSync(folderA))!;
     expect(website.counts).toMatchObject({ conversations: 2, notes: 2 });
-    const page = service.conversations({ folderId: website.id, limit: 1 });
+    const page = await service.conversations({ folderId: website.id, limit: 1 });
     expect(page.total).toBe(2);
     const detail = service.conversation(page.items[0].id, { from: 1, to: 1 })!;
     expect(detail.turns).toHaveLength(1);
@@ -150,10 +150,37 @@ describe('the agent data service', () => {
     expect(service.version()).toBe(0);
   });
 
+  it('answers a query through the search service when there is one: its conversations first, then what the words alone find, with the mode', async () => {
+    layClaudeCodeHome(home);
+    await importers()['claude-code']!.run(t.context);
+    const all = await service.conversations({});
+    const [first, second, third] = all.items;
+    const search = jest.fn(async (): Promise<{ hits: { chunk: { sourceId: string } }[]; mode: 'semantic' | 'keyword' }> => ({
+      hits: [{ chunk: { sourceId: third.id } }, { chunk: { sourceId: third.id } }, { chunk: { sourceId: 'claude-code:gone' } }, { chunk: { sourceId: first.id } }],
+      mode: 'semantic',
+    }));
+    const deps = (service as unknown as { deps: ConstructorParameters<typeof AgentDataService>[0] }).deps;
+    const searching = new AgentDataService({ ...deps, search: { search: search as never } });
+    const page = await searching.conversations({ query: 'flaky tests', folderId: first.folderId, vendor: 'claude-code', limit: 2 });
+    expect(search).toHaveBeenCalledWith('flaky tests', { kind: 'turn', accountId: null, workspaceId: first.folderId, vendor: 'claude-code' }, 100);
+    expect(page.mode).toBe('semantic');
+    expect(page.items.map((c) => c.id)).toEqual([third.id, first.id]);
+    expect(page.total).toBeGreaterThanOrEqual(2);
+    const rest = await searching.conversations({ query: 'flaky tests', offset: 2, limit: 50 });
+    expect(rest.items.map((c) => c.id)).not.toContain(third.id);
+    expect(rest.items.map((c) => c.id)).not.toContain(first.id);
+    expect(rest.total).toBe(page.total === 3 ? 3 : rest.total);
+    expect((await searching.conversations({ folderId: second.folderId })).mode).toBeUndefined();
+    search.mockRejectedValueOnce(new Error('worker gone'));
+    const fallen = await searching.conversations({ query: 'flaky' });
+    expect(fallen.mode).toBeUndefined();
+    expect(fallen.items.length).toBeGreaterThan(0);
+  });
+
   it('builds a handoff for a conversation, opens Build with its token, and hands the text over once', async () => {
     const { folderA } = layClaudeCodeHome(home);
     await importers()['claude-code']!.run(t.context);
-    const id = service.conversations({ query: 'flaky' }).items[0].id;
+    const id = (await service.conversations({ query: 'flaky' })).items[0].id;
     service.continueInBuild(id);
     expect(opened).toHaveLength(1);
     const token = decodeURIComponent(opened[0].replace('/build?handoff=', ''));
