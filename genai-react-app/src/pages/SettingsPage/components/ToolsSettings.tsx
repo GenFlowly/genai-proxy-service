@@ -626,7 +626,7 @@ export function ToolsSettings(): React.ReactElement {
                 toolType: credentialRef,
                 authType: AUTH_TYPE,
                 credentials: values,
-            })
+            }, customerId)
             updateDraft({ credentialRef })
             setCredentialValues({})
             showToast(t('settingsPage.toolsSettings.credentialSavedToast'))

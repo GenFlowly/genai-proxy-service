@@ -36,7 +36,7 @@ const MAX_SEARCHES_MAX = 20
  */
 export function WebSearchToolSettings(): React.ReactElement {
     const { t } = useTranslation()
-    const { isAuthenticated, getAccessTokenSilently } = useAuth()
+    const { customerId, isAuthenticated, getAccessTokenSilently } = useAuth()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const [status, setStatus] = useState<ToolCredentialStatus | null>(null)
@@ -71,7 +71,7 @@ export function WebSearchToolSettings(): React.ReactElement {
     const store = async (request: Parameters<typeof storeToolCredentials>[1], doneKey: string) => {
         setBusy(true)
         try {
-            await storeToolCredentials(await getAccessTokenSilently(), request)
+            await storeToolCredentials(await getAccessTokenSilently(), request, customerId)
             showToast(t(doneKey))
             await load()
             return true

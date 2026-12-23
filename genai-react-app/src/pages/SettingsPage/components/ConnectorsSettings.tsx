@@ -321,7 +321,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: Object.fromEntries(names.map(key => [key, secret.trim()])),
-                })
+                }, customerId)
                 setSecret('')
             }
             const result = await importSpecConnector(token, {
@@ -363,7 +363,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: { [MCP_CREDENTIAL_KEY]: secret.trim() },
-                })
+                }, customerId)
                 setSecret('')
                 withKey = true
             } else {

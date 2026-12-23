@@ -321,7 +321,7 @@ describe('ConnectorsSettings', () => {
             toolType: 'EXAMPLE',
             authType: 'api_key',
             credentials: { api_key: SECRET },
-        })
+        }, 'cust-123')
         const importPayload = mockImport.mock.calls[0][1]
         expect(importPayload.specUrl).toBe(SPEC_URL)
         expect(importPayload.credentialRef).toBe('EXAMPLE')
@@ -400,7 +400,7 @@ describe('ConnectorsSettings', () => {
             toolType: 'NOTION',
             authType: 'api_key',
             credentials: { token: SECRET },
-        })
+        }, 'cust-123')
         expect(mockDiscover).toHaveBeenCalledWith('test-token', {
             serverUrl: SERVER_URL,
             credentialRef: 'NOTION',

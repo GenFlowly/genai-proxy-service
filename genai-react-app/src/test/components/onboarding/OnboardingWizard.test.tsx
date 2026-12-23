@@ -50,6 +50,7 @@ const VALID_ZILLIZ_TOKEN = 'a'.repeat(64)
 
 function baseAuth(overrides: Partial<ReturnType<typeof useAuth>> = {}) {
     return {
+        customerId: 'cust-1',
         isAuthenticated: true,
         getAccessTokenSilently: jest.fn().mockResolvedValue('token'),
         aiVendorAPIKeyStatusList: [],
@@ -398,7 +399,7 @@ describe('OnboardingWizard', () => {
             await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
             expect(storeToolCredentials).toHaveBeenCalledWith('token', {
                 toolType: 'WEB_SEARCH', authType: 'api_key', credentials: { api_key: 'tvly-key' },
-            })
+            }, 'cust-1')
         })
 
         test('shows a generic error when the save call throws', async () => {
