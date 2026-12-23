@@ -122,9 +122,14 @@ def _construct_dbos() -> None:
     try:
         from dbos import DBOS, DBOSConfig
 
+        from graph.persisted_errors import ScrubbingSerializer
+
         DBOS(
             config=DBOSConfig(
                 name="retrieval-server",
+                # Every exception DBOS writes down is reduced to its class name
+                # and redacted message first (UA-502).
+                serializer=ScrubbingSerializer(),
                 system_database_url=DATABASE_URL,
                 use_listen_notify=False,
                 dbos_system_schema=DBOS_SYSTEM_SCHEMA,

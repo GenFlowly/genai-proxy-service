@@ -30,6 +30,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import com.genflowly.models.ModelCatalogEntry
+import com.genflowly.service.CatalogKey
 import com.genflowly.models.retrieval.ConversationMessage
 import com.genflowly.models.retrieval.FileRef
 import com.genflowly.models.retrieval.ImageRef
@@ -176,6 +177,8 @@ private data class ExecuteAgentGraphPayload(
     val client: String = "internal",
     val variables: Map<String, String> = emptyMap(),
     val llm_credentials: Map<String, String>,
+    /** The SystemApiKeys row the run runs on, when it is a platform key: the retrieval server resolves it by id. */
+    val platform_key_id: String? = null,
     val llm_provider: String,
     val llm_model: String,
     val llm_max_tokens: Int = 4096,
@@ -194,10 +197,10 @@ private data class ExecuteAgentGraphPayload(
 
 // --- /models and /validate-key wire types ---
 
+/** /models lists LiteLLM's catalog: no key travels (UA-506). */
 @Serializable
 private data class ListModelsVendorCredentials(
     val provider: String,
-    val api_key: String,
     val capability: String = "all"
 )
 
@@ -212,8 +215,9 @@ private data class ListModelsResponse(val vendor_models: List<VendorModels>)
 
 // --- /probe-embedding-models wire types ---
 
+/** The retrieval server resolves the embedding key by [customer_id]; [api_key] goes once the rollout is done (UA-509). */
 @Serializable
-private data class ProbeVendorCredentials(val provider: String, val api_key: String)
+private data class ProbeVendorCredentials(val provider: String, val api_key: String, val customer_id: String? = null)
 
 @Serializable
 private data class ProbeModelsPayload(val vendors: List<ProbeVendorCredentials>)
@@ -296,9 +300,11 @@ private data class CallRefPayload(val call_id: String, val customer_id: String)
 
 // --- /voice/client-secret wire types ---
 
+/** The retrieval server resolves the OpenAI key by [customer_id]; [api_key] goes once the rollout is done (UA-509). */
 @Serializable
 private data class RealtimeClientSecretPayload(
     val api_key: String,
+    val customer_id: String? = null,
     val model: String,
     val instructions: String,
     val voice: String? = null,
@@ -323,8 +329,9 @@ data class RealtimeClientSecretResult(
 
 // --- /models/metadata wire types ---
 
+/** The retrieval server resolves the platform key by [platform_key_id]; [api_key] goes once the rollout is done (UA-509). */
 @Serializable
-private data class MetadataVendorKey(val provider: String, val api_key: String)
+private data class MetadataVendorKey(val provider: String, val api_key: String, val platform_key_id: String? = null)
 
 @Serializable
 private data class ModelMetadataPayload(val vendors: List<MetadataVendorKey>)
@@ -490,7 +497,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             val root = json.parseToJsonElement(body).jsonObject
-            val text = root["generated_response"]?.jsonPrimitive?.content
+            val text = (root["generated_response"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             val usageObj = root["usage"]?.jsonObject
             val toolCallsElement = root["tool_calls"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }
             val artifactsElement = root["generated_artifacts"]
@@ -571,7 +578,8 @@ class RetrievalServerClient(
         modelName: String? = null,
         responseSchema: kotlinx.serialization.json.JsonObject? = null,
         requestSource: String = "internal",
-        durable: Boolean = false
+        durable: Boolean = false,
+        platformKeyId: String? = null,
     ): RetrievalResult {
         logger.info { "Executing agent graph $graphId for customer $customerId (provider $llmProvider, model $llmModel, durable=$durable)" }
         return try {
@@ -582,6 +590,7 @@ class RetrievalServerClient(
                     customer_id = customerId,
                     variables = variables,
                     llm_credentials = llmCredentials,
+                    platform_key_id = platformKeyId,
                     llm_provider = llmProvider,
                     llm_model = llmModel,
                     llm_max_tokens = llmMaxTokens,
@@ -605,7 +614,9 @@ class RetrievalServerClient(
             val usageObj = root["usage"]?.jsonObject
             RetrievalResult(
                 failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
-                text = root["generated_response"]?.jsonPrimitive?.content,
+                // A run that ended in error answers 200 with generated_response null and the
+                // error as data (UA-500); JsonNull.content would read as the word "null".
+                text = (root["generated_response"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull,
                 inputTokens = usageObj?.get("input_tokens")?.jsonPrimitive?.intOrNull,
                 outputTokens = usageObj?.get("output_tokens")?.jsonPrimitive?.intOrNull,
                 totalTokens = usageObj?.get("total_tokens")?.jsonPrimitive?.intOrNull,
@@ -713,12 +724,8 @@ class RetrievalServerClient(
         val start = System.currentTimeMillis()
         val payload = json.encodeToString(
             ListModelsPayload(
-                vendors = apiKeys.map { (vendor, apiKey) ->
-                    ListModelsVendorCredentials(
-                        provider = vendor.toProviderString(),
-                        api_key = apiKey,
-                        capability = capability
-                    )
+                vendors = apiKeys.keys.map { vendor ->
+                    ListModelsVendorCredentials(provider = vendor.toProviderString(), capability = capability)
                 }
             )
         )
@@ -810,12 +817,8 @@ class RetrievalServerClient(
 
         val payload = json.encodeToString(
             ListModelsPayload(
-                vendors = apiKeysByProvider.map { (provider, apiKey) ->
-                    ListModelsVendorCredentials(
-                        provider = provider,
-                        api_key = apiKey,
-                        capability = capability
-                    )
+                vendors = apiKeysByProvider.keys.map { provider ->
+                    ListModelsVendorCredentials(provider = provider, capability = capability)
                 }
             )
         )
@@ -846,14 +849,15 @@ class RetrievalServerClient(
      * list — callers treat that as "no fresh data", never as "no models".
      */
     suspend fun probeEmbeddingModels(
-        apiKeysByProvider: Map<String, String>
+        apiKeysByProvider: Map<String, String>,
+        customerId: String? = null,
     ): List<VendorProbeResult> {
         if (apiKeysByProvider.isEmpty()) return emptyList()
 
         val payload = json.encodeToString(
             ProbeModelsPayload(
                 vendors = apiKeysByProvider.map { (provider, apiKey) ->
-                    ProbeVendorCredentials(provider = provider, api_key = apiKey)
+                    ProbeVendorCredentials(provider = provider, api_key = apiKey, customer_id = customerId)
                 }
             )
         )
@@ -1004,11 +1008,13 @@ class RetrievalServerClient(
         model: String,
         instructions: String,
         voice: String?,
-        inputTranscriptionModel: String?
+        inputTranscriptionModel: String?,
+        customerId: String? = null,
     ): RealtimeClientSecretResult {
         val payload = json.encodeToString(
             RealtimeClientSecretPayload(
                 api_key = apiKey,
+                customer_id = customerId,
                 model = model,
                 instructions = instructions,
                 voice = voice,
@@ -1046,13 +1052,13 @@ class RetrievalServerClient(
      * server answered for; a vendor-level fetch failure is reported via
      * [VendorModelMetadata.error] with an empty model list.
      */
-    suspend fun fetchModelMetadata(vendorKeys: List<Pair<AIVendor, String>>): List<VendorModelMetadata> {
-        if (vendorKeys.isEmpty()) return emptyList()
+    suspend fun fetchModelMetadata(catalogKeys: List<CatalogKey>): List<VendorModelMetadata> {
+        if (catalogKeys.isEmpty()) return emptyList()
 
         val payload = json.encodeToString(
             ModelMetadataPayload(
-                vendors = vendorKeys.map { (vendor, key) ->
-                    MetadataVendorKey(provider = vendor.toProviderString(), api_key = key)
+                vendors = catalogKeys.map { key ->
+                    MetadataVendorKey(provider = key.vendor.toProviderString(), api_key = key.apiKey, platform_key_id = key.keyId)
                 }
             )
         )
@@ -1068,7 +1074,7 @@ class RetrievalServerClient(
         }
 
         val parsed = json.decodeFromString<ModelMetadataResponse>(response.bodyAsText())
-        val keys = vendorKeys.toMap()
+        val keys = catalogKeys.associate { it.vendor to it.apiKey }
         return parsed.vendor_models.mapNotNull { vendorMetadata ->
             val vendor = aiVendorFromProviderString(vendorMetadata.provider) ?: return@mapNotNull null
             VendorModelMetadata(

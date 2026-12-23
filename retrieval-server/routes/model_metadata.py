@@ -27,6 +27,8 @@ from encoding_library.utils.retry import is_transient_http_error, retry
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from graph.credentials import resolve_api_key
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -46,7 +48,12 @@ _price_map_fetched_at: float = 0.0
 
 class VendorKey(BaseModel):
     provider: str  # "openai" | "anthropic" | "gemini"
-    api_key: str
+    # The key is resolved here: the platform key by id, else the customer's
+    # own key. `api_key` is the older contract, the last resort until the
+    # proxy stops sending it (UA-509).
+    platform_key_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    api_key: str = ""
 
 
 class ModelMetadataRequest(BaseModel):
@@ -303,8 +310,12 @@ async def _fetch_for_vendor(
         return VendorModelMetadata(
             provider=vendor.provider, models=[], error=f"unsupported provider: {vendor.provider}"
         )
+    api_key = resolve_api_key(vendor.provider, vendor.customer_id, vendor.platform_key_id, vendor.api_key,
+                              source="model_metadata")
+    if not api_key:
+        return VendorModelMetadata(provider=vendor.provider, models=[], error="no key for this vendor")
     try:
-        models = await fetcher(client, vendor.api_key, price_map)
+        models = await fetcher(client, api_key, price_map)
         with_limits = sum(1 for m in models if m.max_output_tokens)
         with_pricing = sum(1 for m in models if m.input_cost_per_mtok is not None)
         logger.info(

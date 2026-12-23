@@ -276,7 +276,7 @@ class VendorAllowlistRoutesTest {
     @Test
     fun `a refresh with a vendor refreshes that vendor alone and says how many models it stored, and when`() = testApplication {
         coEvery { systemKeys.catalogKeys() } returns listOf(CatalogKey(AIVendor.OPENAI, "SAK-1", "sk-platform"))
-        coEvery { retrieval.fetchModelMetadata(listOf(AIVendor.OPENAI to "sk-platform")) } returns listOf(
+        coEvery { retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.apiKey } == listOf(AIVendor.OPENAI to "sk-platform") }) } returns listOf(
             VendorModelMetadata(AIVendor.OPENAI, listOf(ModelCatalogEntry("gpt-5.4", 128_000, 1_050_000, 2.0, 12.0)))
         )
         setUp()
@@ -287,7 +287,7 @@ class VendorAllowlistRoutesTest {
             ModelCatalogRefreshResponse(mapOf("groq" to "1"), listOf(VendorCatalogRefreshResult("groq", 1, now.toString()))),
             json.decodeFromString<ModelCatalogRefreshResponse>(groq.bodyAsText())
         )
-        coVerify(exactly = 0) { retrieval.fetchModelMetadata(listOf(AIVendor.OPENAI to "sk-platform")) }
+        coVerify(exactly = 0) { retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.apiKey } == listOf(AIVendor.OPENAI to "sk-platform") }) }
         coVerify(exactly = 1) { catalogRepo.saveModelCatalogEntries("groq", any(), now) }
         coVerify(exactly = 0) { catalogRepo.saveModelCatalogEntries("OPENAI", any(), any()) }
 

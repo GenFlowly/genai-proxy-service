@@ -152,6 +152,7 @@ class VoiceSessionService(
             )
         return retrievalServerClient.createRealtimeClientSecret(
             apiKey = apiKey,
+            customerId = customerId,
             model = request.model,
             instructions = request.instructions,
             voice = request.voice,

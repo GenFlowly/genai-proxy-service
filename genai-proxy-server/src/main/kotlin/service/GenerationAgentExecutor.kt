@@ -297,7 +297,9 @@ class GenerationAgentExecutor(
             requestSource = agent.requestType.name.lowercase(),
             // Durable execution resolves credentials from the customer's
             // stored keys server-side — meaningless for a system key.
-            durable = !candidate.systemKey
+            durable = !candidate.systemKey,
+            // The retrieval server resolves a platform key by its id (UA-506).
+            platformKeyId = candidate.platformKeyId,
         )
         candidate.platformKeyId?.let { keyId ->
             // Calls the retrieval server ran on keys its own pool picked are on those keys already.

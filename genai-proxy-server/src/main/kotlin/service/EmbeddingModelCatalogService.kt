@@ -156,7 +156,7 @@ class EmbeddingModelCatalogService(
     ): EmbeddingCatalog? {
         val provider = vendor.toProviderString()
         val result = retrievalServerClient
-            .probeEmbeddingModels(mapOf(provider to decryptedKey))
+            .probeEmbeddingModels(mapOf(provider to decryptedKey), customerId)
             .firstOrNull { it.provider == provider }
             ?: run {
                 logger.warn { "Embedding probe returned no result for $customerId/$vendor — keeping prior list" }

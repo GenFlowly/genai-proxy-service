@@ -88,7 +88,7 @@ class ModelCatalogService(
         val keysByVendor = catalogKeys.associateBy { it.vendor }
 
         val refreshed = linkedMapOf<AIVendor, VendorCatalogRefresh>()
-        for (vendorMetadata in retrievalServerClient.fetchModelMetadata(catalogKeys.map { it.vendor to it.apiKey })) {
+        for (vendorMetadata in retrievalServerClient.fetchModelMetadata(catalogKeys)) {
             val vendor = vendorMetadata.vendor
             if (vendorMetadata.error != null) {
                 if (vendorMetadata.authFailed) {

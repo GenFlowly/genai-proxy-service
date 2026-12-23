@@ -217,15 +217,17 @@ class NoNestingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class CredentialsForTest(unittest.TestCase):
-    def test_request_credentials_cover_only_their_own_vendor(self):
-        with patch.object(credentials_module, "resolve_credentials", return_value={"xai_api_key": "k"}) as resolve:
+    def test_every_vendor_resolves_by_id_and_a_request_key_covers_only_its_own(self):
+        stored = {"xai": {"xai_api_key": "k"}, "openai": {}}
+        with patch.object(credentials_module, "resolve_credentials", side_effect=lambda c, p: stored[p]) as resolve, \
+                patch.object(credentials_module, "count"):
             same = credentials_module.credentials_for(
                 {"customer_id": "c", "llm_provider": "openai", "llm_credentials": {"openai_api_key": "sk"}})
             other = credentials_module.credentials_for(
                 {"customer_id": "c", "llm_provider": "xai", "llm_credentials": {"openai_api_key": "sk"}})
         self.assertEqual(same, {"openai_api_key": "sk"})
         self.assertEqual(other, {"xai_api_key": "k"})
-        resolve.assert_called_once_with("c", "xai")
+        self.assertEqual([c.args for c in resolve.call_args_list], [("c", "openai"), ("c", "xai")])
 
     def test_vendor_names_map_to_providers(self):
         self.assertEqual(credentials_module.provider_for_vendor("CLAUDE"), "anthropic")

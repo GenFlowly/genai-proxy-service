@@ -1,0 +1,70 @@
+package com.genflowly.providers
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.HttpRequestData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mu.KotlinLogging
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+/**
+ * A request-agent run that ended in error answers 200 with the error as data
+ * and `generated_response` null (UA-500): the result is a failure carrying
+ * that error, never the word "null" as text. The platform key the run runs
+ * on travels by id (UA-506).
+ */
+class RetrievalServerClientAgentGraphErrorTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val requests = mutableListOf<HttpRequestData>()
+
+    private fun client(body: String) = RetrievalServerClient(
+        KotlinLogging.logger("RetrievalServerClientAgentGraphErrorTest"),
+        json,
+        HttpClient(MockEngine { request ->
+            requests += request
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }) { install(HttpTimeout) },
+        "http://retrieval-server:5001"
+    )
+
+    private fun sentBody() = Json.parseToJsonElement((requests.single().body as TextContent).text).jsonObject
+
+    @Test
+    fun `a run that ended in error is a failure with the error text, not the text null`() = runTest {
+        val result = client(
+            """{"generated_response":null,"error":"The provider returned an error (openai): model not found",""" +
+                """"error_type":"provider_error","code":"TURN_PROVIDER_ERROR","params":{"provider":"openai"},"usage":{}}"""
+        ).executeAgentGraph("GRP1", "CU1", emptyMap(), mapOf("openai_api_key" to "k"), "openai", "gpt-4", durable = true)
+
+        assertNull(result.text)
+        assertEquals("The provider returned an error (openai): model not found", result.failure)
+    }
+
+    @Test
+    fun `the platform key the run runs on travels by id`() = runTest {
+        client("""{"generated_response":"ok","error":null,"usage":{}}""")
+            .executeAgentGraph("GRP1", "CU1", emptyMap(), mapOf("openai_api_key" to "k"), "openai", "m", platformKeyId = "SAK-1")
+
+        assertEquals("SAK-1", sentBody()["platform_key_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a run without a platform key sends none`() = runTest {
+        client("""{"generated_response":"ok","error":null,"usage":{}}""")
+            .executeAgentGraph("GRP1", "CU1", emptyMap(), mapOf("openai_api_key" to "k"), "openai", "m")
+
+        assertEquals(null, sentBody()["platform_key_id"]?.takeIf { it !is kotlinx.serialization.json.JsonNull })
+    }
+}

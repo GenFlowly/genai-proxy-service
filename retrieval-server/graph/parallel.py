@@ -30,6 +30,7 @@ import durable_runtime
 from activity.schema import error_fields
 from graph import messages
 from graph.credentials import provider_for_vendor
+from graph.persisted_errors import error_text
 from graph.state import RetrievalState
 
 logger = logging.getLogger(__name__)
@@ -162,7 +163,7 @@ def _recording_failure(fn, error_key: str, parallel_id: str, index: int, step_id
         except GraphBubbleUp:
             raise
         except Exception as e:
-            message = f"{type(e).__name__}: {e}"
+            message = error_text(e)
             logger.warning("Parallel %s branch %d: step %s failed — %s", parallel_id, index, step_id, message)
             shown = error_fields(messages.of_failure(e, _provider_of(state, step_id)))
             return {"scratch": {error_key: message}, "trace": [{"node": step_id, **shown}]}

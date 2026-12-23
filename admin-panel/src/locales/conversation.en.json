@@ -112,6 +112,9 @@
     },
     "coding": {
       "answer": "Answer",
+      "answered": "Answered: {{answer}}",
+      "asked": "Asked: {{question}}",
+      "asking": "asking: {{question}}",
       "billedClaude": "Billed to your own Claude login or Anthropic API key, not to Unbiase AI.",
       "billedCodex": "Billed to your own ChatGPT login or OpenAI API key, not to Unbiase AI.",
       "billedOpenCode": "Not billed to you or to Unbiase AI: OpenCode runs only its free models.",
@@ -138,6 +141,8 @@
       "title": "{{agent}} in {{workspace}}",
       "tokens": "{{input}} tokens in · {{output}} out",
       "usage": "Usage",
+      "waitingForApproval": "waiting for your approval in Unbiase Code",
+      "waitingForMac": "waiting for your Mac",
       "working": "working"
     },
     "current": {
@@ -381,6 +386,7 @@
       "rejected": "Rejected"
     },
     "notePlaceholder": "Tell it what to change",
+    "orType": "Or type an answer",
     "reject": "Reject",
     "replyNeeded": "Your reply is needed to go on.",
     "replyPlaceholder": "Type your reply",
