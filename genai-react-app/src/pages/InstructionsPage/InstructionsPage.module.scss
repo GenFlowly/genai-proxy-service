@@ -53,13 +53,6 @@
     container-type: inline-size;
 }
 
-// The commit bar keeps its one line; the title gives way first and ends in an ellipsis
-.subBarActions {
-    flex: none;
-    display: flex;
-    align-items: center;
-}
-
 // The sheet's own narrow form follows the scroll area's width
 .scroll {
     flex: 1 1 auto;

@@ -418,33 +418,31 @@ export default function InstructionWorkspace({
                         items={[]}
                         onSelectItem={noop}
                         actions={(
-                            <div className={styles.subBarActions}>
-                                <VersionCommitBar
-                                    {...barProps}
-                                    version={compact ? undefined : barProps.version}
-                                    draftFrom={stale ? draft.draftBase ?? undefined : undefined}
-                                    draftStatus={canEdit ? draft.status : null}
-                                    onShowHistory={openHistory}
-                                    menuActions={menuActions}
-                                    extraActions={committed ? compact ? (
-                                        <IconButton
-                                            icon={ICONS.CHAT_BUBBLE}
-                                            label={t('instructionsPage.sheet.useInNewChat')}
-                                            onClick={useInNewChat}
-                                            data-testid="instruction-use-in-chat"
-                                        />
-                                    ) : (
-                                        <PillButton
-                                            variant="secondary"
-                                            size="sm"
-                                            icon={ICONS.CHAT_BUBBLE}
-                                            label={t('instructionsPage.sheet.useInNewChat')}
-                                            onClick={useInNewChat}
-                                            data-testid="instruction-use-in-chat"
-                                        />
-                                    ) : undefined}
-                                />
-                            </div>
+                            <VersionCommitBar
+                                {...barProps}
+                                version={compact ? undefined : barProps.version}
+                                draftFrom={stale ? draft.draftBase ?? undefined : undefined}
+                                draftStatus={canEdit ? draft.status : null}
+                                onShowHistory={openHistory}
+                                menuActions={menuActions}
+                                extraActions={committed ? compact ? (
+                                    <IconButton
+                                        icon={ICONS.CHAT_BUBBLE}
+                                        label={t('instructionsPage.sheet.useInNewChat')}
+                                        onClick={useInNewChat}
+                                        data-testid="instruction-use-in-chat"
+                                    />
+                                ) : (
+                                    <PillButton
+                                        variant="secondary"
+                                        size="sm"
+                                        icon={ICONS.CHAT_BUBBLE}
+                                        label={t('instructionsPage.sheet.useInNewChat')}
+                                        onClick={useInNewChat}
+                                        data-testid="instruction-use-in-chat"
+                                    />
+                                ) : undefined}
+                            />
                         )}
                         data-testid="instruction-sub-bar"
                     />

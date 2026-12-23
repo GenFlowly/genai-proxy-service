@@ -18,7 +18,7 @@ export function boxPart(partId: string, info: InstructionPartResponse | undefine
         creatorName: info?.creatorName ?? '',
         visibility: readerVisibility(info?.role, info?.visibility),
         latestVersion: info?.latestVersion ?? null,
-        unavailable: info?.unavailable === true,
+        unavailable: info?.deleted ? 'deleted' : info?.unavailable === true,
     }
 }
 

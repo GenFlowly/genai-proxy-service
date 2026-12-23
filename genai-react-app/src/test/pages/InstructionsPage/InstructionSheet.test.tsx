@@ -498,18 +498,27 @@ describe('a draft whose box names a part deleted since', () => {
         expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^no longer available$/)
     })
 
-    test('a part the instruction says is not shared with you keeps its text and says so', async () => {
+    const placedOnly = (described: Record<string, unknown>) => {
         upsertInstruction({
             ...RULES, version: 7, draft: null,
             blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId: 'PRT-HID', version: null }],
-            parts: [{ partId: 'PRT-HID', name: 'Hidden rules', version: null, renderedVersion: 2, unavailable: true, text: GONE_TEXT }],
+            parts: [{ partId: 'PRT-HID', name: 'Hidden rules', version: null, renderedVersion: 2, unavailable: true, text: GONE_TEXT, ...described }],
         })
         ;(versioningService.getDraft as jest.Mock).mockResolvedValue({ publishedVersion: 7, draft: null })
+    }
+
+    test.each([
+        ['not shared, by its creator', { creatorName: 'alex' }, /^by alex · not shared with you$/],
+        ['not shared, its creator unnamed', {}, /^by the owner · not shared with you$/],
+        ['deleted', { deleted: true }, /^no longer available$/],
+    ])('a part the instruction describes as unavailable (%s) keeps its text and says so', async (_case, described, owner) => {
+        placedOnly(described)
         renderAt('/instructions/INS-RULES')
 
         const box = await screen.findByTestId('part-box-1')
-        expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^by the owner · not shared with you$/)
+        expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(owner)
         expect(within(box).getByTestId('part-box-1-text')).toHaveTextContent(GONE_TEXT.replace('\n', ' '))
+        expect(within(box).getByTestId('part-box-1-follow-latest')).toBeDisabled()
         expect(partService.getPart).not.toHaveBeenCalledWith('tok', 'PRT-HID')
     })
 

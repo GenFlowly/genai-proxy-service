@@ -30,6 +30,8 @@ export interface InstructionPartResponse {
     latestVersion?: number | null;
     /** The reader can't see the part (not shared with them, or deleted): `text` is the text it rendered with. */
     unavailable?: boolean;
+    /** The part no longer exists. */
+    deleted?: boolean;
     /** The part text this instruction version rendered with. */
     text?: string;
 }

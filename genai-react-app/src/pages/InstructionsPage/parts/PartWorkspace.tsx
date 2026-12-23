@@ -501,16 +501,14 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                         items={[]}
                         onSelectItem={noop}
                         actions={(
-                            <div className={pageStyles.subBarActions}>
-                                <VersionCommitBar
-                                    {...barProps}
-                                    version={compact ? undefined : barProps.version}
-                                    draftFrom={stale ? draft.draftBase ?? undefined : undefined}
-                                    draftStatus={canEdit ? draft.status : null}
-                                    onShowHistory={openHistory}
-                                    menuActions={menuActions}
-                                />
-                            </div>
+                            <VersionCommitBar
+                                {...barProps}
+                                version={compact ? undefined : barProps.version}
+                                draftFrom={stale ? draft.draftBase ?? undefined : undefined}
+                                draftStatus={canEdit ? draft.status : null}
+                                onShowHistory={openHistory}
+                                menuActions={menuActions}
+                            />
                         )}
                         data-testid="part-sub-bar"
                     />

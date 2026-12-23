@@ -16,92 +16,88 @@ exports[`dark theme: the page sets no colours of its own 1`] = `
     class="ConversationSubBar-module__spacer--kDkhu"
   />
   <div
-    class="subBarActions"
+    class="VersionCommitBar-module__bar--RSNRL"
+    data-testid="instruction-commit-bar"
   >
-    <div
-      class="VersionCommitBar-module__bar--RSNRL"
-      data-testid="instruction-commit-bar"
+    <span
+      class="VersionCommitBar-module__versionStatus--Aaurx "
+      data-testid="instruction-version"
     >
       <span
-        class="VersionCommitBar-module__versionStatus--Aaurx "
-        data-testid="instruction-version"
+        class="VersionCommitBar-module__versionText--cX20t"
+      >
+        v4
+      </span>
+    </span>
+    <div
+      class="VersionCommitBar-module__actions--xDjbO"
+    >
+      <button
+        class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD VersionCommitBar-module__barButton--BQRqH VersionCommitBar-module__wideOnly--ztmlc"
+        data-folds="history"
+        data-testid="instruction-history"
+        type="button"
       >
         <span
-          class="VersionCommitBar-module__versionText--cX20t"
+          data-testid="instruction-history-text"
         >
-          v4
+          History
         </span>
-      </span>
+      </button>
       <div
-        class="VersionCommitBar-module__actions--xDjbO"
+        class="VersionCommitBar-module__more--tuO03 VersionCommitBar-module__always--cmrg4"
       >
-        <button
-          class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD VersionCommitBar-module__barButton--BQRqH VersionCommitBar-module__wideOnly--ztmlc"
-          data-folds="history"
-          data-testid="instruction-history"
-          type="button"
-        >
-          <span
-            data-testid="instruction-history-text"
-          >
-            History
-          </span>
-        </button>
         <div
-          class="VersionCommitBar-module__more--tuO03 VersionCommitBar-module__always--cmrg4"
+          class="Tooltip-module__tooltipContainer--RSbJd   "
         >
-          <div
-            class="Tooltip-module__tooltipContainer--RSbJd   "
+          <button
+            aria-expanded="false"
+            aria-haspopup="menu"
+            aria-label="More actions"
+            class="ActionMenu-module__trigger--adcEg "
+            data-testid="instruction-more"
+            type="button"
           >
-            <button
-              aria-expanded="false"
-              aria-haspopup="menu"
-              aria-label="More actions"
-              class="ActionMenu-module__trigger--adcEg "
-              data-testid="instruction-more"
-              type="button"
-            >
-              <span
-                aria-hidden="true"
-                style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHZpZXdCb3g9IjAgMCAyNCAyNCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZT0iY3VycmVudENvbG9yIj4KICA8cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGQ9Ik0xMiA2Ljc1YS43NS43NSAwIDEgMSAwLTEuNS43NS43NSAwIDAgMSAwIDEuNVpNMTIgMTIuNzVhLjc1Ljc1IDAgMSAxIDAtMS41Ljc1Ljc1IDAgMCAxIDAgMS41Wk0xMiAxOC43NWEuNzUuNzUgMCAxIDEgMC0xLjUuNzUuNzUgMCAwIDEgMCAxLjVaIiAvPgo8L3N2Zz4K); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
-              />
-            </button>
-          </div>
+            <span
+              aria-hidden="true"
+              style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHZpZXdCb3g9IjAgMCAyNCAyNCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZT0iY3VycmVudENvbG9yIj4KICA8cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGQ9Ik0xMiA2Ljc1YS43NS43NSAwIDEgMSAwLTEuNS43NS43NSAwIDAgMSAwIDEuNVpNMTIgMTIuNzVhLjc1Ljc1IDAgMSAxIDAtMS41Ljc1Ljc1IDAgMCAxIDAgMS41Wk0xMiAxOC43NWEuNzUuNzUgMCAxIDEgMC0xLjUuNzUuNzUgMCAwIDEgMCAxLjVaIiAvPgo8L3N2Zz4K); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+            />
+          </button>
         </div>
-        <button
-          class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD "
-          data-testid="instruction-use-in-chat"
-          type="button"
-        >
-          <span
-            aria-hidden="true"
-            data-testid="instruction-use-in-chat-icon"
-            style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(chat-bubble.svg); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
-          />
-          <span
-            data-testid="instruction-use-in-chat-text"
-          >
-            Use in a new chat
-          </span>
-        </button>
+      </div>
+      <button
+        class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD "
+        data-testid="instruction-use-in-chat"
+        type="button"
+      >
         <span
           aria-hidden="true"
-          class="VersionCommitBar-module__divider--QF7PB"
+          data-testid="instruction-use-in-chat-icon"
+          style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(chat-bubble.svg); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
         />
-        <button
-          aria-expanded="false"
-          class="PillButton-module__pillButton--bHFPx  PillButton-module__small--wgtKD VersionCommitBar-module__barButton--BQRqH"
-          data-testid="instruction-commit"
-          disabled=""
-          type="button"
+        <span
+          data-testid="instruction-use-in-chat-text"
         >
-          <span
-            data-testid="instruction-commit-text"
-          >
-            Commit
-          </span>
-        </button>
-      </div>
+          Use in a new chat
+        </span>
+      </button>
+      <span
+        aria-hidden="true"
+        class="VersionCommitBar-module__divider--QF7PB"
+      />
+      <button
+        aria-expanded="false"
+        class="PillButton-module__pillButton--bHFPx  PillButton-module__small--wgtKD VersionCommitBar-module__barButton--BQRqH"
+        data-testid="instruction-commit"
+        disabled=""
+        type="button"
+      >
+        <span
+          data-testid="instruction-commit-text"
+        >
+          Commit
+        </span>
+      </button>
     </div>
   </div>
 </div>
