@@ -115,7 +115,8 @@ export interface Usage {
 
 /** One thing the coding agent did, in our terms. */
 export type AgentEvent =
-  | { type: 'message'; text: string }
+  /** A line about the run; a coded one carries the code and params the apps translate it by. */
+  | { type: 'message'; text: string; code?: string; params?: Record<string, string> }
   | { type: 'command'; status: 'started'; id: string; command: string }
   | { type: 'command'; status: 'finished'; id: string; command: string; exitCode: number; output: string }
   /** The CLI wouldn't run it: the level doesn't allow commands, or the CLI blocked it. */

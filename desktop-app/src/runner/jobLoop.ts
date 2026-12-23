@@ -8,7 +8,7 @@ import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import { LogFields } from './log';
-import type { AskReply, AskRequest } from './mcp-bridge/host';
+import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
 import { McpServerOption } from './mcpServers';
 import { REVIEW_MAX_TURNS, reviewPrompt } from './reviewRun';
 import { folderExists, Workspaces } from './workspaces';
@@ -86,10 +86,16 @@ export interface RunRecord {
   finish(result: RunResult): void;
 }
 
-/** What the MCP host is told about the run besides the job: its folder, and whether it gets the recall tools (UA-477). */
+/**
+ * What the MCP host is told about the run besides the job: its folder, whether it gets the recall
+ * tools (UA-477), its level, and the levels at which the CLI's commands can read a local server's
+ * secrets (the adapter's serverSecretsReadableAt, UA-571).
+ */
 export interface McpRunContext {
   folder: string;
   recallOn: boolean;
+  level: PermissionLevel;
+  secretsReadableAt: readonly PermissionLevel[];
 }
 
 /** A job's MCP servers, offered to its CLI for the run (mcp-bridge/host.ts). */
@@ -98,8 +104,8 @@ export interface McpRun {
   servers: McpStdioServer[];
   /** The server and tool the CLI's questions go through, when the host serves them (UA-480). */
   ask?: { server: string; tool: string };
-  /** Local servers left out of the run, and why. */
-  skipped: { name: string; reason: string }[];
+  /** Servers left out of the run, and why. */
+  skipped: LeftOut[];
   close(): Promise<void>;
 }
 
@@ -355,7 +361,7 @@ export class JobLoop {
       this.end(current, 'server');
     };
     const recallOn = this.recallFor(job, folder);
-    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn }, level);
+    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn, level, secretsReadableAt: adapter.serverSecretsReadableAt ?? [] });
     if (current.ending) {
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
       return;
@@ -375,7 +381,9 @@ export class JobLoop {
     let result;
     try {
       for (const left of mcp?.skipped ?? []) {
-        push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
+        push(left.message
+          ? { type: 'message', text: left.message.text, code: left.message.code, params: left.message.params }
+          : { type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
       }
       if (context?.description) push({ type: 'message', text: context.description });
       if (skills) push({ type: 'message', text: `Skills from the agent data folder: ${skills.names.join(', ')}.` });
@@ -595,10 +603,10 @@ export class JobLoop {
   }
 
   /** The job's MCP servers and the ask tool for its run, or null when they couldn't be set up. */
-  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext, level: PermissionLevel): Promise<McpRun | null> {
+  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext): Promise<McpRun | null> {
     if (!this.options.mcp) return null;
     try {
-      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name, level), run);
+      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name, run.level), run);
     } catch (error) {
       this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
       return null;

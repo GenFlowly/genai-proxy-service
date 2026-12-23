@@ -3,18 +3,25 @@ import os from 'os';
 import path from 'path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { McpStdioServer } from '../../adapters/types';
+import { createClaudeCodeAdapter } from '../../adapters/claude-code';
+import { createCodexAdapter } from '../../adapters/codex';
+import { createOpenCodeAdapter } from '../../adapters/opencode';
+import { PERMISSION_LEVELS, type McpStdioServer } from '../../adapters/types';
 import { HeldConnectors } from '../../connectors/held';
 import { BuildStore } from '../../store/buildStore';
 import { plant, scan } from '../../../test/helpers/secretScan';
 import type { ApiReply } from '../api';
+import type { JobMcpServer } from '../job';
 import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
-import { McpHost, McpHostOptions } from './host';
+import { leftOutText, McpHost, McpHostOptions } from './host';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { startFakeMcpHttp } = require('../../../test/fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string; arguments: unknown }[]; headers: Record<string, string>[]; close(): Promise<void> }> };
 
+const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+const withSecret: JobMcpServer = { kind: 'local', id: 'lms_1', name: 'Fake local', command: process.execPath, args: [FAKE_SERVER], secretNames: ['FAKE_TOKEN'] };
+const noSecret: JobMcpServer = { kind: 'local', id: 'lms_2', name: 'Plain local', command: process.execPath, args: [FAKE_SERVER], secretNames: [] };
 
 jest.setTimeout(30_000);
 
@@ -151,5 +158,33 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     expect((await cli.listTools()).tools).toEqual([{ name: 'list_items', description: 'Lists.', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } }]);
     expect(textOf(await cli.callTool({ name: 'list_items', arguments: { q: 'a' } }))).toBe('2 items');
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ name: 'list_items' }), { q: 'a' }, {});
+  });
+});
+
+describe("a Mac-run server's keys at each level, for every coding agent (UA-571)", () => {
+  const cases = [createClaudeCodeAdapter({ isPackaged: true }), createCodexAdapter({ isPackaged: true }), createOpenCodeAdapter({ isPackaged: true })]
+    .flatMap((adapter) => PERMISSION_LEVELS.map((level) => [adapter.name, level, adapter.serverSecretsReadableAt ?? []] as const));
+
+  it.each(cases)('%s at %s: a server with secrets runs only where commands can\'t read them; one without always runs', async (_cli, level, readableAt) => {
+    const t = setup({ servers: [withSecret, noSecret], level, secretsReadableAt: readableAt });
+    await t.secrets.set('lms_1', 'FAKE_TOKEN', 'tok_level_check');
+    const host = await McpHost.start(t.options);
+    try {
+      const readable = readableAt.includes(level);
+      expect(host.servers.map((s) => s.name)).toEqual(readable ? ['plain-local'] : ['fake-local', 'plain-local']);
+      expect(host.skipped).toEqual(readable ? [{
+        name: 'Fake local', reason: 'at this level, commands could read its key',
+        message: { code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'Fake local' }, text: 'Fake local is left out of this run: at this level, commands could read its key.' },
+      }] : []);
+      expect(t.options.askSecret).not.toHaveBeenCalled();
+    } finally {
+      await host.close();
+      t.cleanup();
+    }
+  });
+
+  it('holds the levels each coding agent declares', () => {
+    expect(cases.filter(([, level, readableAt]) => readableAt.includes(level)).map(([cli, level]) => `${cli} ${level}`)).toEqual(['Claude Code edit_and_run', 'Codex read', 'Codex edit_and_run']);
+    expect(leftOutText('LOCAL_MCP_SERVER_KEY_READABLE', { name: 'Browser' })).toBe('Browser is left out of this run: at this level, commands could read its key.');
   });
 });

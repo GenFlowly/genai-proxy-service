@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { McpStdioServer } from '../../adapters/types';
+import type { McpStdioServer, PermissionLevel } from '../../adapters/types';
 import type { HeldConnectors } from '../../connectors/held';
 import { callRemoteTool, checkServerUrl, connectRemote, ConnectorCallError, MCP_TIMEOUT_MS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
 import type { OperationRunner } from '../../connectors/openapiPorts';
@@ -49,6 +49,28 @@ export const ASK_USER_TOOL = 'ask_user';
 export const ASK_USER_DESCRIPTION = 'Asks the person running this task a question and waits for the answer: which option they want, or a detail only they know. Use it instead of guessing or ending with a question. Each question can offer options; the person may also type an answer.';
 const UNANSWERED: AskReply = { behavior: 'deny', message: "The person didn't answer: the run ended." };
 
+/**
+ * Why a server is left out of a run, coded as the servers' messages are (facade/orchestrator/messages.ts):
+ * the code and params for the apps to translate, the English with its params filled in as the fallback.
+ */
+export const LEFT_OUT_MESSAGES = {
+  /** UA-233, UA-571: at this level the run's commands could read what a local server starts with, its secrets among it. */
+  LOCAL_MCP_SERVER_KEY_READABLE: '{name} is left out of this run: at this level, commands could read its key.',
+} as const;
+
+export type LeftOutCode = keyof typeof LEFT_OUT_MESSAGES;
+
+export function leftOutText(code: LeftOutCode, params: Record<string, string>): string {
+  return LEFT_OUT_MESSAGES[code].replace(/\{(\w+)\}/g, (hole, name: string) => params[name] ?? hole);
+}
+
+/** A server left out of the run: its name, why in a few words, and for a coded reason the message the run shows. */
+export interface LeftOut {
+  name: string;
+  reason: string;
+  message?: { code: LeftOutCode; params: Record<string, string>; text: string };
+}
+
 /** The MCP bridge's limits for a job's connector calls (McpBridgeActivity.kt), kept when this Mac makes them itself. */
 export const MAX_CONNECTOR_CALLS = 200;
 export const MAX_CONNECTOR_ARGUMENT_CHARS = 100_000;
@@ -77,6 +99,12 @@ export interface McpHostOptions {
   tempDir?: string;
   /** What the CLI starts to reach a server's socket, before the socket's path; RELAY by default. */
   relayCommand?: { command: string; args: string[] };
+  /**
+   * The run's level and the levels at which its commands can read what another program was started
+   * with (the adapter's serverSecretsReadableAt, UA-233): at those, a local server with secrets isn't started.
+   */
+  level?: PermissionLevel;
+  secretsReadableAt?: readonly PermissionLevel[];
   /**
    * The connectors this Mac holds, in the job's partition (P-UA-41, UA-570): one it holds is served by
    * the host itself, its key read from the vault as each call is made; any other goes through our server.
@@ -185,12 +213,13 @@ interface Served {
  * - Any other connector's tools are listed and called through our server (the MCP bridge), so its
  *   key and address never reach this Mac.
  * - A local server is started here, with the secrets kept for it (secrets.ts) in its own
- *   environment only, and the CLI's calls go to it.
+ *   environment only, and the CLI's calls go to it. At a level whose commands can read another
+ *   program's environment, one with secrets is left out instead (UA-571).
  */
 export class McpHost {
   readonly servers: McpStdioServer[] = [];
-  /** Servers left out of the run: a local one's secret wasn't given or it didn't start; a connector this Mac can't call. */
-  readonly skipped: { name: string; reason: string }[] = [];
+  /** Servers left out of the run: a local one's secret wasn't given, it didn't start or its key would be readable; a connector this Mac can't call. */
+  readonly skipped: LeftOut[] = [];
   private readonly served: Served[] = [];
   private readonly clients: Client[] = [];
   /** The calls this run made to the connectors it holds, for the bridge's limit. */
@@ -416,9 +445,15 @@ export class McpHost {
     };
   }
 
-  /** Starts the local server with its secrets, and reports its tools the first time. */
+  /** Starts the local server with its secrets, and reports its tools the first time; one with secrets its commands could read is left out. */
   private async local(server: Extract<JobMcpServer, { kind: 'local' }>) {
-    const { secrets, askSecret, log } = this.options;
+    const { secrets, askSecret, log, level, secretsReadableAt } = this.options;
+    if (server.secretNames.length && level && secretsReadableAt?.includes(level)) {
+      const params = { name: server.name };
+      this.skipped.push({ name: server.name, reason: 'at this level, commands could read its key', message: { code: 'LOCAL_MCP_SERVER_KEY_READABLE', params, text: leftOutText('LOCAL_MCP_SERVER_KEY_READABLE', params) } });
+      log('mcp server skipped', { server: server.id, reason: 'secrets readable at this level', level });
+      return null;
+    }
     const env = baseEnv(this.options.env);
     for (const name of server.secretNames) {
       let value = await secrets.get(server.id, name);

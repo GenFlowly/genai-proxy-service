@@ -575,6 +575,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
         reportLocalTools: (serverId, tools) => lists.reportLocalTools(serverId, tools),
       },
+      level: run.level,
+      secretsReadableAt: run.secretsReadableAt,
       connectors: { held: heldConnectors, partition: localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION, remote },
       recordCall: (record) => void localJobs.recordMcpCall(job.jobId, record),
       secrets,
