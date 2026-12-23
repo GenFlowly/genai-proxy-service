@@ -298,5 +298,52 @@
   "commit": {
     "$source": "models/api/VersioningModels.kt CommitResponse; versioningService.ts commitDraft",
     "version": "number"
+  },
+  "codingJobRecord": {
+    "$source": "genai-proxy-server activity/coding/CodingJobRecordActivity.kt (the job's attributes as CodingAuditRepository recordClaim, recordStart and recordEnd write them for a finished job)",
+    "job": {
+      "customerId": "string",
+      "jobId": "string",
+      "runnerId": "string",
+      "status": "string",
+      "claimedAt": "string",
+      "runId": "string",
+      "nodeId": "string",
+      "prompt": "string",
+      "agent": "string",
+      "model": "string",
+      "workspace": "string",
+      "maxLevel": "string",
+      "stepName": "string",
+      "agentName": "string",
+      "timeLimitMinutes": "number",
+      "conversationId": "string",
+      "projectId": "string",
+      "resolvedLevel": "string",
+      "resolvedFrom": "string",
+      "startedAt": "string",
+      "folder": "string",
+      "agentVersion": "string",
+      "level": "string",
+      "approval": "object",
+      "endedAt": "string",
+      "finalAnswer": "string",
+      "exitStatus": "number",
+      "usage": "object",
+      "git": "object",
+      "filesChanged": "array",
+      "diffTruncated": "boolean",
+      "diffBytes": "number"
+    },
+    "events": [
+      {
+        "seq": "number",
+        "at": "string",
+        "type": "string",
+        "text": "string"
+      }
+    ],
+    "nextAfter": "number|null",
+    "mcpCalls": []
   }
 }
