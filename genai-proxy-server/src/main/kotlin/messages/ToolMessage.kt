@@ -32,6 +32,12 @@ enum class ToolMessage(
             "before any arguments exist, so only {credentialPattern} may appear there.",
         mapOf("credentialPattern" to "{{credential.*}}"),
     ),
+    TOOL_HEADER_PLAIN_TEXT_SECRET(
+        "Header '{header}' holds a key in plain text, so it would be stored with the tool as it is. Save the key once " +
+            "under a credential name, then write the header as \"Bearer {credentialExample}\": the key is kept encrypted " +
+            "and filled in only when the call is made.",
+        mapOf("credentialExample" to "{{credential.some_key}}"),
+    ),
     TOOL_MCP_TOOL_LIST_MISSING(
         "This MCP server has no approved tool list yet. Connect it and approve the tools it offers before saving, " +
             "so the agent binds a list you have seen."

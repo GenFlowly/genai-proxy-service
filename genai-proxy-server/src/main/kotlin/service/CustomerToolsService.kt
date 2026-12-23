@@ -12,6 +12,7 @@ import com.genflowly.models.api.DryRunCustomerToolRequest
 import com.genflowly.models.api.DryRunCustomerToolResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ListCustomerToolsResponse
+import com.genflowly.utils.CredentialHeaders
 import com.genflowly.utils.SecretRedaction
 import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.repository.CustomerToolsRepository
@@ -382,7 +383,8 @@ object CustomerToolValidator {
         requireInput(!url.contains("{{"), ToolMessage.TOOL_MCP_URL_HAS_PLACEHOLDER)
 
         // Headers may carry {{credential.*}} but never {{args.*}}: they are sent
-        // once per connection, before any tool call has arguments.
+        // once per connection, before any tool call has arguments. A key is
+        // never written out: it is stored as a credential and named (UA-512).
         (root["headers"] as? JsonObject)?.forEach { (headerName, value) ->
             val text = (value as? JsonPrimitive)?.contentOrNull.orEmpty()
             PLACEHOLDER_REGEX.findAll(text).forEach { match ->
@@ -400,6 +402,7 @@ object CustomerToolValidator {
                     "placeholder" to "{{$body}}"
                 )
             }
+            requireNoPlainSecret(headerName, text)
         }
 
         val manifest = request.discoveredTools.trim()
@@ -629,6 +632,9 @@ object CustomerToolValidator {
         }
 
         templated.forEach { validatePlaceholders(it, declaredArgs) }
+        (request["headers"] as? JsonObject)?.forEach { (headerName, value) ->
+            requireNoPlainSecret(headerName, (value as JsonPrimitive).content)
+        }
     }
 
     private fun validateUrl(url: String) {
@@ -720,6 +726,15 @@ object CustomerToolValidator {
     }
 
     /** The string values of an optional `{name: "value"}` map field. */
+    /** A header that spells a key out is refused: the key belongs in ToolCredentials, named by a placeholder (UA-512). */
+    private fun requireNoPlainSecret(headerName: String, value: String) {
+        requireInput(
+            !CredentialHeaders.holdsPlainSecret(headerName, value),
+            ToolMessage.TOOL_HEADER_PLAIN_TEXT_SECRET,
+            "header" to headerName,
+        )
+    }
+
     private fun stringMapValues(element: JsonElement?, label: String): List<String> {
         if (element == null || element is JsonNull) return emptyList()
         if (element !is JsonObject) invalidInput(ToolMessage.TOOL_REQUEST_FIELD_NOT_OBJECT, "field" to label)

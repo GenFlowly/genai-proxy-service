@@ -3714,6 +3714,7 @@
         "TOOL_MCP_URL_MISSING": "An MCP tool needs the server's url.",
         "TOOL_MCP_URL_NOT_HTTPS": "The MCP server url must start with https:// — a plaintext connection would expose the credential it carries.",
         "TOOL_MCP_URL_HAS_PLACEHOLDER": "The MCP server url cannot contain a placeholder. The server is fixed when the tool is connected, so no value supplied at call time can redirect it.",
+        "TOOL_HEADER_PLAIN_TEXT_SECRET": "Header '{{header}}' holds a key in plain text, so it would be stored with the tool as it is. Save the key once under a credential name, then write the header as \"Bearer {{credentialExample}}\": the key is kept encrypted and filled in only when the call is made.",
         "TOOL_MCP_HEADER_PLACEHOLDER_INVALID": "Header '{{header}}' contains '{{placeholder}}', which is not a valid placeholder. Use {{credentialExample}}.",
         "TOOL_MCP_HEADER_ARGS_PLACEHOLDER": "Header '{{header}}' uses '{{placeholder}}'. An MCP server's headers are sent when the connection opens, before any arguments exist, so only {{credentialPattern}} may appear there.",
         "TOOL_MCP_TOOL_LIST_MISSING": "This MCP server has no approved tool list yet. Connect it and approve the tools it offers before saving, so the agent binds a list you have seen.",

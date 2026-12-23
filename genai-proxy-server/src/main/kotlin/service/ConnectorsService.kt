@@ -26,6 +26,7 @@ import com.genflowly.models.api.PreviewOpenApiConnectorRequest
 import com.genflowly.models.api.PreviewOpenApiConnectorResponse
 import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.repository.CustomerToolsRepository
+import com.genflowly.utils.CredentialHeaders
 import io.ktor.client.HttpClient
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -516,13 +517,11 @@ class ConnectorsService(
      */
     private fun requireNoCredentialValues(headers: Map<String, String>) {
         headers.forEach { (name, value) ->
-            if (name.trim().lowercase() in CREDENTIAL_HEADERS) {
-                requireInput(
-                    value.contains(CREDENTIAL_PLACEHOLDER_PREFIX),
-                    ConnectorMessage.CONNECTOR_HEADER_PLAIN_TEXT_KEY,
-                    "header" to name
-                )
-            }
+            requireInput(
+                !CredentialHeaders.holdsPlainSecret(name, value),
+                ConnectorMessage.CONNECTOR_HEADER_PLAIN_TEXT_KEY,
+                "header" to name
+            )
         }
     }
 
@@ -579,12 +578,6 @@ class ConnectorsService(
         /** The selection cap the UI states, enforced here so it is a rule, not a hint. */
         const val MAX_IMPORTED_OPERATIONS = 20
 
-        /** Headers whose value is a credential often enough to insist on a ref. */
-        private val CREDENTIAL_HEADERS = setOf(
-            "authorization", "proxy-authorization", "cookie",
-            "x-api-key", "api-key", "apikey", "x-auth-token", "x-access-token",
-        )
-        private const val CREDENTIAL_PLACEHOLDER_PREFIX = "{{credential."
 
         private val NON_SLUG_CHARS = Regex("[^a-z0-9]+")
         private val NON_NAME_CHARS = Regex("[^a-z0-9]+")
