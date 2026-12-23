@@ -113,6 +113,8 @@ class HelperOnAnotherKeyTest(unittest.IsolatedAsyncioTestCase):
                          side_effect=lambda provider, *args, **kwargs: _Model(provider=provider, script=script)),
             patch.object(credentials_module, "resolve_credentials", side_effect=_resolve),
             patch.object(subagent_module, "resolve_credentials", side_effect=_resolve),
+            # The turn names a platform key; its row is not in any store here.
+            patch.object(credentials_module, "_platform_key_row", return_value=None),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

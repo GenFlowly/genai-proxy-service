@@ -158,19 +158,55 @@ class CredentialResolverTest(unittest.TestCase):
 
 
 class CredentialsForTest(unittest.TestCase):
-    """credentials_for(state): the accessor the graph nodes call."""
+    """credentials_for(state): the accessor the graph nodes call. The key is
+    resolved by id on every path (UA-506); a key the request body carried is
+    the last resort, counted, until the proxy stops sending one (UA-509)."""
 
-    def test_prefers_request_creds_in_state_without_touching_ddb(self):
-        # /retrieve path: creds supplied in the request -> used as-is, resolver not called
+    def test_the_stored_key_wins_over_the_one_the_request_carried(self):
         state = {
             "llm_credentials": {"anthropic_api_key": "sk-from-request"},
             "customer_id": "cust-1",
             "llm_provider": "anthropic",
         }
-        with patch.object(credentials, "resolve_credentials") as mock_resolve:
+        with patch.object(credentials, "resolve_credentials", return_value={"anthropic_api_key": "sk-stored"}) as m, \
+                patch.object(credentials, "count") as counted:
+            out = credentials_for(state)
+        self.assertEqual(out, {"anthropic_api_key": "sk-stored"})
+        m.assert_called_once_with("cust-1", "anthropic")
+        self.assertEqual([c.args[0] for c in counted.call_args_list], ["body_key_received_total"])
+
+    def test_the_platform_key_by_id_wins_over_both(self):
+        state = {
+            "llm_credentials": {"openai_api_key": "sk-from-request"},
+            "customer_id": "cust-1", "platform_key_id": "K1", "llm_provider": "openai",
+        }
+        with patch.object(credentials, "platform_key_credentials", return_value={"openai_api_key": "sk-platform"}) as pk, \
+                patch.object(credentials, "resolve_credentials") as m:
+            out = credentials_for(state)
+        self.assertEqual(out, {"openai_api_key": "sk-platform"})
+        pk.assert_called_once_with("K1", "openai")
+        m.assert_not_called()
+
+    def test_the_requests_key_is_the_last_resort_and_is_counted(self):
+        state = {
+            "llm_credentials": {"anthropic_api_key": "sk-from-request"},
+            "customer_id": "cust-1",
+            "llm_provider": "anthropic",
+        }
+        with patch.object(credentials, "resolve_credentials", return_value={}), \
+                patch.object(credentials, "count") as counted:
             out = credentials_for(state)
         self.assertEqual(out, {"anthropic_api_key": "sk-from-request"})
-        mock_resolve.assert_not_called()
+        self.assertEqual([c.args[0] for c in counted.call_args_list], ["body_key_received_total", "body_key_used_total"])
+
+    def test_a_store_failure_falls_back_to_the_requests_key_but_raises_without_one(self):
+        with_key = {"llm_credentials": {"openai_api_key": "sk-r"}, "customer_id": "cust-1", "llm_provider": "openai"}
+        without = {"customer_id": "cust-1", "llm_provider": "openai"}
+        with patch.object(credentials, "resolve_credentials", side_effect=RuntimeError("ddb down")), \
+                patch.object(credentials, "count"):
+            self.assertEqual(credentials_for(with_key), {"openai_api_key": "sk-r"})
+            with self.assertRaises(RuntimeError):
+                credentials_for(without)
 
     def test_resolves_from_ddb_when_state_has_no_creds(self):
         # durable /runs path: no creds in state -> resolve by customer_id

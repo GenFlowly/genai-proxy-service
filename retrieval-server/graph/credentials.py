@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import boto3
+from encoding_library.observability import count
 from encoding_library.utils import paygo
 from encoding_library.utils.platform_keys import KIND_LLM, default_pool
 from encoding_library.utils.secrets_cache import kms_decrypt
@@ -240,24 +241,72 @@ def resolve_credentials(customer_id: str, provider: str) -> dict:
 
 def credentials_for(state) -> dict:
     """
-    Credentials for the current graph run.
-
-    Prefers request-supplied credentials carried in state (the stateless
-    /retrieve path — behavior unchanged). When state carries none (the durable
-    /runs path, which deliberately keeps secrets out of checkpointed state),
-    resolves the platform key the turn runs on (state["platform_key_id"]),
-    else the customer's key from DynamoDB by customer_id. So nothing secret
-    is ever written to a checkpoint, while /retrieve is untouched.
+    Credentials for the current graph run, resolved here by id on every path:
+    the platform key the turn runs on (state["platform_key_id"]), else the
+    customer's own key from DynamoDB by customer_id. A key the request body
+    carried (state["llm_credentials"], the older /retrieve contract) is only
+    the last resort while the proxy still sends one, and is counted so the
+    rollout can see when it no longer does (UA-506, UA-509).
     """
-    creds = state.get("llm_credentials")
     provider = state["llm_provider"]
-    # Request-supplied credentials cover the request's own vendor only; a
-    # helper on another vendor resolves that vendor's key here.
-    if creds and f"{provider}_api_key" in creds:
-        return creds
-    return platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
-        state["customer_id"], provider
-    )
+    body = state.get("llm_credentials") or {}
+    body_key = body.get(f"{provider}_api_key")
+    if body_key:
+        count("body_key_received_total", source="graph", vendor=provider)
+    try:
+        resolved = platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
+            state["customer_id"], provider
+        )
+    except Exception:
+        if not body_key:
+            raise
+        logger.exception("Resolving the %s key for customer=%s failed; the request's own key runs this turn",
+                         provider, state.get("customer_id"))
+        resolved = {}
+    if resolved:
+        return resolved
+    if body_key:
+        count("body_key_used_total", source="graph", vendor=provider)
+        return body
+    return resolved
+
+
+def resolve_api_key(
+    provider: str, customer_id: Optional[str], platform_key_id: Optional[str],
+    body_api_key: Optional[str] = None, *, source: str, kind: str = "LLM",
+) -> Optional[str]:
+    """The plaintext key a one-off vendor call (model metadata, embedding
+    probe, voice) runs on: the platform key by id, else the customer's own
+    key for `provider` (`kind` LLM from CustomerVendorApiKeys, EMBEDDING via
+    the encoding library), else the key the request body carried, which is
+    counted under `source` while the proxy still sends one. None when there
+    is none."""
+    if body_api_key:
+        count("body_key_received_total", source=source, vendor=provider)
+    if platform_key_id:
+        from_platform = platform_key_credentials(platform_key_id, provider, kind=kind)
+        key = next(iter(from_platform.values()), None)
+        if key:
+            return key
+    if customer_id:
+        try:
+            if kind == "EMBEDDING":
+                from encoding_library.utils import vendor_keys
+                vendor = vendor_keys._PROVIDER_TO_VENDOR.get(provider)
+                own = vendor_keys._get_decrypted_key(customer_id, vendor) if vendor else None
+            else:
+                ddb, kms = _shared_clients()
+                own = CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key(customer_id, provider)
+        except Exception:
+            if not body_api_key:
+                raise
+            logger.exception("Resolving the %s %s key for customer=%s failed", provider, kind, customer_id)
+            own = None
+        if own:
+            return own
+    if body_api_key:
+        count("body_key_used_total", source=source, vendor=provider)
+    return body_api_key or None
 
 
 _platform_key_rows: dict[str, tuple[float, Optional[dict]]] = {}
@@ -296,13 +345,13 @@ def _retired(retire_at) -> bool:
     return when <= datetime.now(timezone.utc)
 
 
-def platform_key_credentials(key_id: Optional[str], provider: str) -> dict:
+def platform_key_credentials(key_id: Optional[str], provider: str, kind: str = "LLM") -> dict:
     """The {f'{provider}_api_key': key} dict of the platform key `key_id`, or
-    empty when there is none, it serves another vendor, or it no longer serves
-    traffic (not ACTIVE or RETIRING, or past its retirement). The decrypt
-    reads through the secrets cache: one KMS call per ciphertext per process.
-    A read that fails logs and comes back empty, so the call falls back to
-    the customer's own credentials."""
+    empty when there is none, it is of another `kind` or serves another
+    vendor, or it no longer serves traffic (not ACTIVE or RETIRING, or past
+    its retirement). The decrypt reads through the secrets cache: one KMS
+    call per ciphertext per process. A read that fails logs and comes back
+    empty, so the call falls back to the customer's own credentials."""
     if not key_id:
         return {}
     try:
@@ -310,7 +359,7 @@ def platform_key_credentials(key_id: Optional[str], provider: str) -> dict:
     except Exception:
         logger.exception("Failed to read platform key %s", key_id)
         return {}
-    if not row or row.get("kind") != "LLM" or row.get("aiVendor") != provider:
+    if not row or row.get("kind") != kind or row.get("aiVendor") != provider:
         return {}
     if row.get("status") not in _PLATFORM_KEY_USABLE or (
         row.get("status") == "RETIRING" and _retired(row.get("retireAt"))

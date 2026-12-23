@@ -97,7 +97,12 @@ class ExecuteAgentGraphRequest(BaseModel):
     # placeholders BEFORE execution (the LangGraph state schema is fixed, so
     # variables cannot ride through state).
     variables: dict[str, str] = {}
-    llm_credentials: dict
+    # The older contract carried the key here; the key is now resolved here
+    # by customer_id / platform_key_id (graph.credentials.credentials_for),
+    # and a key sent anyway is the last resort until the proxy stops (UA-509).
+    llm_credentials: dict = {}
+    # The proxy's SystemApiKeys row the turn runs on, when it is a platform key.
+    platform_key_id: Optional[str] = None
     llm_provider: str = "openai"
     llm_model: Optional[str] = None
     llm_max_tokens: int = 4096
@@ -172,7 +177,10 @@ class RetrieveRequest(BaseModel):
     # for user chat; internal utility generations override it.
     request_source: str = "conversation"
     raw_data: RawData
-    llm_credentials: dict
+    # The older contract carried the key here; the key is now resolved here
+    # by customer_id / platform_key_id (graph.credentials.credentials_for),
+    # and a key sent anyway is the last resort until the proxy stops (UA-509).
+    llm_credentials: dict = {}
     llm_provider: str = "openai"
     llm_model: Optional[str] = None
     llm_max_tokens: int = 4096

@@ -5,9 +5,10 @@ identity; this layer owns the actual vendor WebSocket.
 """
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from graph.credentials import resolve_api_key
 from voice import call_control
 
 logger = logging.getLogger(__name__)
@@ -16,7 +17,11 @@ router = APIRouter()
 
 
 class AttachCallRequest(BaseModel):
-    api_key: str
+    # The OpenAI key is resolved here by customer_id / platform_key_id;
+    # `api_key` is the older contract, the last resort until the proxy stops
+    # sending it (UA-509).
+    api_key: str = ""
+    platform_key_id: str | None = None
     call_id: str
     customer_id: str
     # Optional initial session.update payload (e.g. tool declarations).
@@ -39,10 +44,13 @@ class CallRef(BaseModel):
 
 @router.post("/voice/calls/attach")
 async def attach_call(req: AttachCallRequest) -> dict:
+    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id, req.api_key, source="voice_call")
+    if not api_key:
+        raise HTTPException(status_code=409, detail="no OpenAI key for this customer")
     try:
         control = await call_control.attach(
             call_id=req.call_id,
-            api_key=req.api_key,
+            api_key=api_key,
             customer_id=req.customer_id,
             session_update=req.session_update,
             webhook_url=req.webhook_url,
