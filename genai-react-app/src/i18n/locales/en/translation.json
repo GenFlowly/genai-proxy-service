@@ -1189,7 +1189,7 @@
             "partsFailed": "Couldn't load the parts.",
             "newPartEmpty": "Give the new part a name and some text before you commit.",
             "useInNewChat": "Use in a new chat",
-            "commitHintFirst": "Commit makes your draft v{version}. Until then only you can see it.",
+            "commitHintFirst": "Commit makes your draft v{version}, ready for chats.",
             "olderBanner": "This is v{{version}}. Chats use the latest, v{{latest}}.",
             "restore": "Restore v{{version}} into your draft",
             "backToLatest": "Back to the latest",
@@ -1203,7 +1203,8 @@
             "deleteFailed": "Couldn't delete the instruction. Only its owner can.",
             "more": "More actions",
             "partGone": "{{name}} is gone, so its text is now part of the instruction. Commit again to save it.",
-            "readOnly": "You can read this instruction. Ask its owner for edit access to change it."
+            "readOnly": "You can read this instruction. Ask its owner for edit access to change it.",
+            "cantOpen": "This instruction couldn't open in the editor. Its text is below; reload the page to try again."
         }
     },
     "layout": {

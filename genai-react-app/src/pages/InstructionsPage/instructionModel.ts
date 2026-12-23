@@ -70,3 +70,19 @@ export function countChanges(published: InstructionSnapshot, draft: InstructionS
     changes += draft.blocks.filter(block => block.type === 'newpart').length
     return Math.max(1, changes)
 }
+
+// A part's name, made from the first line of the text it holds, is at most this long.
+const NAME_FROM_TEXT_CHARS = 60
+
+/**
+ * A part's name from the text it's made of: its first line, without the
+ * heading marks people use in a prompt ("# ", a trailing " -" or ":").
+ */
+export function nameFromText(text: string): string {
+    const line = text.split('\n').map(item => item.trim()).find(Boolean) ?? ''
+    const bare = line.replace(/^#+\s*/, '').replace(/\s*(-|:)$/, '').trim()
+    if (bare.length <= NAME_FROM_TEXT_CHARS) return bare
+    const cut = bare.slice(0, NAME_FROM_TEXT_CHARS)
+    const space = cut.lastIndexOf(' ')
+    return (space > NAME_FROM_TEXT_CHARS / 2 ? cut.slice(0, space) : cut).trim()
+}

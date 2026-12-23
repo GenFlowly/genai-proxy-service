@@ -10,7 +10,7 @@ import { useLayout } from '../../context/LayoutContext'
 import { InstructionUsageResponse } from '../../models/instruction.models'
 import { VersionSummary } from '../../services/versioningService'
 import { formatServerDateOnly, formatServerTime } from '../../utils/timeUtils'
-import { committedWhen, usageSummary } from './instructionLabels'
+import { shortWhen, usageSummary } from './instructionLabels'
 import { instructionPath } from './instructionPaths'
 import styles from './InstructionsPage.module.scss'
 
@@ -132,8 +132,8 @@ function VersionsCard({ model }: { model: InstructionDockModel }) {
     const { t } = useTranslation()
     const row = (label: string, detail: string) => (
         <span className={styles.row}>
-            <span className={styles.rowLabel}>{label}</span>
-            {detail ? <span className={styles.rowDetail}>{detail}</span> : null}
+            <span className={styles.versionLabel}>{label}</span>
+            {detail ? <span className={styles.versionDetail} title={detail}>{detail}</span> : null}
         </span>
     )
     const items: SidebarListGroup['items'] = []
@@ -158,7 +158,7 @@ function VersionsCard({ model }: { model: InstructionDockModel }) {
         const reason = summary.message || (summary.reason === 'COMMITTED' ? '' : versionReasonText(summary, 'instructions', t, model.reasonContext))
         items.push({
             id: `v${summary.version}`,
-            label: row(t('instructionsPage.dock.versionRow', { version: summary.version, date: committedWhen(t, summary.createdAt) }), reason),
+            label: row(t('instructionsPage.dock.versionRow', { version: summary.version, date: shortWhen(t, summary.createdAt) }), reason),
             isActive: model.shownVersion === summary.version || (model.draftChanges === null && model.shownVersion === null && summary.version === model.version),
             ariaCurrent: 'page' as const,
             onSelect: () => model.onOpenVersion(summary.version),
@@ -167,8 +167,9 @@ function VersionsCard({ model }: { model: InstructionDockModel }) {
     }
     return (
         <SidebarWidget
-            variant="directory"
+            variant="history"
             title={t('instructionsPage.dock.versions')}
+            icon={ICONS.HISTORY}
             data-testid="instruction-versions"
             list={{
                 groups: items.length > 0 ? [{ id: 'versions', label: '', items }] : [],
@@ -178,7 +179,7 @@ function VersionsCard({ model }: { model: InstructionDockModel }) {
                 emptyText: '',
                 listAriaLabel: t('instructionsPage.dock.versions'),
                 footer: model.instructionId && model.version > 0 ? (
-                    <Link className={styles.cardLink} to={instructionPath(model.instructionId, '/history')} data-testid="instruction-all-versions">
+                    <Link className={`${styles.cardLink} ${styles.cardFooterLink}`} to={instructionPath(model.instructionId, '/history')} data-testid="instruction-all-versions">
                         {t('instructionsPage.dock.allVersions')}
                     </Link>
                 ) : undefined,
@@ -275,5 +276,9 @@ export function InstructionDockRows({ model }: { model: InstructionDockModel }):
             },
         )
     }
-    return <DetailRows label={t('instructionsPage.dock.label')} rows={rows} />
+    return (
+        <div className={styles.phoneRows}>
+            <DetailRows label={t('instructionsPage.dock.label')} rows={rows} />
+        </div>
+    )
 }

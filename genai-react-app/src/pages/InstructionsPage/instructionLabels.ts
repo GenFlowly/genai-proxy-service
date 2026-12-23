@@ -71,3 +71,14 @@ export function committedWhen(t: TFunction, createdAt: string | null | undefined
     if (at && now - at < JUST_NOW_MS) return t('instructionsPage.dock.justNow')
     return formatServerDateOnly(createdAt)
 }
+
+/** A version row's date in a narrow card: "just now", "Nov 30" this year, else "Nov 30, 2025". */
+export function shortWhen(t: TFunction, createdAt: string | null | undefined, now = new Date()): string {
+    if (!createdAt) return ''
+    const date = parseServerDate(createdAt)
+    if (!date) return ''
+    if (now.getTime() - date.getTime() < JUST_NOW_MS) return t('instructionsPage.dock.justNow')
+    return date.toLocaleDateString(undefined, date.getFullYear() === now.getFullYear()
+        ? { month: 'short', day: 'numeric' }
+        : { month: 'short', day: 'numeric', year: 'numeric' })
+}

@@ -64,6 +64,12 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
     const notFound = !!instructionId && listReady && !instruction
     const shownVersion = view === 'sheet' ? versionParam(params.get('version')) : null
     const restoreFrom = view === 'sheet' ? versionParam(params.get('restore')) : null
+    const addPartId = view === 'sheet' || view === 'new' ? params.get('addPart') : null
+    const pinParam = params.get('pin')
+    const addPart = useMemo(
+        () => (addPartId ? { partId: addPartId, version: versionParam(pinParam) } : null),
+        [addPartId, pinParam],
+    )
     const partsView: PartsView | null = view === 'library' ? 'library' : view === 'parts' ? (params.get('scope') === 'shared' ? 'shared' : 'mine') : null
 
     // A visitor with no session sees what's public; the list route answers them too.
@@ -96,6 +102,17 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
     }, [navigate])
 
     const openInstruction = useCallback((id: string) => navigate(instructionPath(id)), [navigate])
+
+    const workspaceKeyRef = useRef(workspaceKey)
+    workspaceKeyRef.current = workspaceKey
+    const created = useCallback((id: string) => {
+        aliases.current.set(id, workspaceKeyRef.current.replace(/:\d+$/, ''))
+        navigate(instructionPath(id), { replace: true })
+    }, [navigate])
+
+    const addPartDone = useCallback(() => {
+        navigate(instructionId ? instructionPath(instructionId) : NEW_INSTRUCTION_PATH, { replace: true })
+    }, [navigate, instructionId])
     const openParts = useCallback((target: PartsView) => {
         navigate(target === 'library' ? LIBRARY_PATH : target === 'shared' ? SHARED_PARTS_PATH : PARTS_PATH)
     }, [navigate])
@@ -142,8 +159,12 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
                 shownVersion={shownVersion}
                 restoreFrom={restoreFrom}
                 narrow={isNarrow}
+                instructions={instructions}
                 onLiveName={setLiveName}
                 onRestored={() => setReloads(count => count + 1)}
+                onCreated={created}
+                addPart={addPart}
+                onAddPartDone={addPartDone}
             />
         )
     }

@@ -283,7 +283,7 @@ describe('the dock', () => {
         expect(await screen.findByTestId('instruction-version-draft')).toHaveTextContent('Draftnot committed yet')
         expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · not committed yet')
         expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent('Not committed yet · only you can see it')
-        expect(screen.getByTestId('instruction-row-INS-NEW')).toHaveTextContent('Seed Pitch Reviewerdraft')
+        await waitFor(() => expect(screen.getByTestId('instruction-row-INS-NEW')).toHaveTextContent('Seed Pitch Reviewerdraft'))
     })
 
     test('a draft of a committed instruction counts its changes', async () => {

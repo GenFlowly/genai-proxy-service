@@ -216,7 +216,7 @@ exports[`dark theme: the page sets no colours of its own 1`] = `
                 class="PartBox-module__radios--R96xe"
               >
                 <div
-                  class="VersionModeRadios-module__versionMode--Ypo2K VersionModeRadios-module__row--GTZmG VersionModeRadios-module__disabled--WRwJr"
+                  class="VersionModeRadios-module__versionMode--Ypo2K VersionModeRadios-module__row--GTZmG"
                 >
                   <label
                     class="VersionModeRadios-module__radioLabel--qqV3w"
@@ -224,7 +224,6 @@ exports[`dark theme: the page sets no colours of its own 1`] = `
                     <input
                       checked=""
                       data-testid="part-box-1-follow-latest"
-                      disabled=""
                       name="part-box-version"
                       type="radio"
                     />
@@ -235,7 +234,6 @@ exports[`dark theme: the page sets no colours of its own 1`] = `
                   >
                     <input
                       data-testid="part-box-1-pin-version"
-                      disabled=""
                       name="part-box-version"
                       type="radio"
                     />
@@ -285,6 +283,25 @@ exports[`dark theme: the page sets no colours of its own 1`] = `
           19 words
            · 1 part
         </span>
+        <span
+          class="footSpacer"
+        />
+        <button
+          class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD "
+          data-testid="instruction-sheet-add-part"
+          type="button"
+        >
+          <span
+            aria-hidden="true"
+            data-testid="instruction-sheet-add-part-icon"
+            style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(add-icon.svg); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+          />
+          <span
+            data-testid="instruction-sheet-add-part-text"
+          >
+            Add a part
+          </span>
+        </button>
       </div>
     </article>
   </div>

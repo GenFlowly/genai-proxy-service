@@ -2,6 +2,8 @@ import { moderationErrorFrom } from './moderationService'
 import { HttpMethod } from "../constants/http";
 import { endpoints } from "../config/endpoints";
 import {
+    CreatedDraftResponse,
+    CreateInstructionDraftRequest,
     CreateInstructionRequest,
     GetCustomerInstructionListResponse,
     InstructionResponse,
@@ -85,6 +87,42 @@ export async function createInstruction(
     // successful call — call sites never mirror it ad hoc.
     upsertInstruction(created)
     return created
+}
+
+/**
+ * A new instruction, its author's draft alone until its first commit makes
+ * v1 (version 0: listed as "draft" to its owner, nobody else sees it). Its
+ * drafts then go through /versioning/instructions/{id}/draft.
+ */
+export async function createInstructionDraft(token: string, request: CreateInstructionDraftRequest): Promise<CreatedDraftResponse> {
+    const response = await fetchWithRetry(endpoints.instructionDraft, {
+        method: HttpMethod.POST,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(request),
+    })
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Create Instruction draft failed')
+    const created = (await response.json()) as CreatedDraftResponse
+    upsertInstruction({
+        id: created.id,
+        version: 0,
+        name: request.name ?? '',
+        instruction: '',
+        role: 'OWNER',
+        blocks: request.blocks ?? [],
+        usageCount: 0,
+        draft: { baseVersion: 0, updatedAt: new Date().toISOString() },
+    })
+    return created
+}
+
+/** The public and system instructions offered as starting points. */
+export async function getInstructionTemplates(token: string): Promise<GetCustomerInstructionListResponse> {
+    const response = await fetchWithRetry(endpoints.instructionTemplates, {
+        method: HttpMethod.GET,
+        headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Get Instruction templates failed')
+    return (await response.json()) as GetCustomerInstructionListResponse
 }
 
 /** One version of an instruction, as the caller sees it: its blocks, its rendered text and its parts. */

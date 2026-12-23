@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
     ActionMenu,
     ConversationSubBar,
+    ErrorBoundary,
     PillButton,
     ScrollArea,
     VersionCommitBar,
@@ -28,6 +29,7 @@ import { INSTRUCTION_VERSION_QUERY_KEY, VERSION_HISTORY_QUERY_KEY } from '../../
 import { InstructionResponse } from '../../models/instruction.models'
 import { SearchUserResponse } from '../../models/user.models'
 import {
+    createInstructionDraft,
     deleteInstruction,
     getInstructionSharedUsers,
     getInstructionVersion,
@@ -38,9 +40,10 @@ import { ModerationError } from '../../services/moderationService'
 import { getVersionHistory } from '../../services/versioningService'
 import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
 import { formatServerDateOnly } from '../../utils/timeUtils'
+import { ServerMessageError } from '../../utils/serverMessage'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
-import InstructionSheet from './InstructionSheet'
-import { InstructionSnapshot, countChanges, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
+import InstructionSheet, { AddPartRequest } from './InstructionSheet'
+import { InstructionSnapshot, countChanges, emptyNewParts, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
 import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
 import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
 import styles from './InstructionsPage.module.scss'
@@ -62,10 +65,17 @@ export interface InstructionWorkspaceProps {
     /** `?restore=N`: that version goes into the draft. */
     restoreFrom: number | null
     narrow: boolean
+    /** The caller's instructions, for Copy an instruction. */
+    instructions: InstructionResponse[]
     /** The draft's name as it's typed, for the sidebar's row and the phone header. */
     onLiveName: (name: string | undefined) => void
     /** History put a version into the draft: the sheet opens on it. */
     onRestored: () => void
+    /** A new instruction's first save made it: its id. */
+    onCreated: (instructionId: string) => void
+    /** `?addPart=PRT-…&pin=N`: a part to put on the sheet (from the Library). */
+    addPart?: AddPartRequest | null
+    onAddPartDone?: () => void
 }
 
 /**
@@ -75,7 +85,7 @@ export interface InstructionWorkspaceProps {
  * phone. Mounted per instruction, so the draft is the one on screen.
  */
 export default function InstructionWorkspace({
-    view, instructionId, instruction, shownVersion, restoreFrom, narrow, onLiveName, onRestored,
+    view, instructionId: routeId, instruction, shownVersion, restoreFrom, narrow, instructions, onLiveName, onRestored, onCreated, addPart, onAddPartDone,
 }: InstructionWorkspaceProps): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
@@ -84,21 +94,28 @@ export default function InstructionWorkspace({
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
     const { resetConversation } = useConversation()
 
-    const role: InstructionRole = instructionId ? instruction?.role ?? 'VIEW' : 'OWNER'
+    const role: InstructionRole = routeId ? instruction?.role ?? 'VIEW' : 'OWNER'
     const canEdit = role !== 'VIEW'
     const publishedVersion = instruction?.version ?? 0
     const committed = publishedVersion > 0
     const published = useMemo(() => snapshotOf(instruction), [instruction])
     const draft = useVersionedDraft<InstructionSnapshot>({
         type: 'instructions',
-        id: instructionId,
+        id: routeId,
         published,
         publishedVersion,
-        enabled: canEdit && (!instructionId || !!instruction),
+        enabled: canEdit && (!routeId || !!instruction),
         restoreFrom,
         same: sameSnapshot,
         onStale: refreshInstructions,
+        // A new instruction is its author's draft alone until the first commit makes v1.
+        create: async first => (await createInstructionDraft(await getAccessTokenSilently(), {
+            ...(first.name.trim() ? { name: first.name } : {}),
+            blocks: first.blocks,
+        })).id,
+        onCreated,
     })
+    const instructionId = draft.id
     const snapshot = canEdit ? draft.snapshot ?? published : published
     const changed = canEdit && draft.changed
     const commit = useVersionCommit({ resetKey: publishedVersion, committing: draft.committing })
@@ -129,8 +146,10 @@ export default function InstructionWorkspace({
         onLiveName(canEdit && draft.snapshot ? draft.snapshot.name : undefined)
     }, [canEdit, draft.snapshot, onLiveName])
 
+    // A box naming a deleted part is the sheet's to fix; it says so itself.
     useEffect(() => {
-        if (draft.commitFailure) showToast(draft.commitFailure.message)
+        const failure = draft.commitFailure
+        if (failure && !(failure instanceof ServerMessageError && failure.code === 'PART_NOT_FOUND')) showToast(failure.message)
     }, [draft.commitFailure, showToast])
 
     const createdBy = role === 'OWNER' ? user?.name || t('instructionsPage.dock.you') : moderation.ownerLabel
@@ -212,15 +231,19 @@ export default function InstructionWorkspace({
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, testId: action.testId })),
     ]
 
-    const stale = canEdit && draft.draftBase != null && draft.draftBase < publishedVersion
+    const stale = canEdit && draft.stale
+    const waitingParts = emptyNewParts(snapshot.blocks).length > 0
     const barProps = {
         commit,
         version: committed ? publishedVersion : null,
         changed,
-        valid: !isBlankSnapshot(snapshot) && !stale,
+        // A new instruction can be committed once its first save has made it
+        valid: !!instructionId && !isBlankSnapshot(snapshot) && !waitingParts && !stale,
         committing: draft.committing,
-        onCommit: canEdit && instructionId ? onCommit : undefined,
-        labels: committed ? undefined : { commitHint: t('instructionsPage.sheet.commitHintFirst') },
+        onCommit: canEdit ? onCommit : undefined,
+        labels: waitingParts
+            ? { commitHint: t('instructionsPage.sheet.newPartEmpty') }
+            : committed ? undefined : { commitHint: t('instructionsPage.sheet.commitHintFirst') },
         'data-testid': 'instruction',
     }
 
@@ -325,6 +348,8 @@ export default function InstructionWorkspace({
                 {past && (
                     <InstructionSheet
                         key={`v${past.version}`}
+                        instructionId={instructionId}
+                        record
                         snapshot={snapshotOf(past)}
                         meta={t('instructionsPage.sheet.metaVersion', { version: past.version, date: past.createdAt ? formatServerDateOnly(past.createdAt) : '' })}
                         parts={past.parts ?? []}
@@ -337,12 +362,19 @@ export default function InstructionWorkspace({
             <>
                 <div className={styles.panelNotices}>{notices}</div>
                 {(!canEdit || draft.snapshot) && (
-                    <InstructionSheet
-                        snapshot={snapshot}
-                        onChange={canEdit ? draft.update : undefined}
-                        meta={meta}
-                        parts={instruction?.parts ?? []}
-                    />
+                    <ErrorBoundary fallback={<SheetFailed text={instruction?.instruction ?? ''} />}>
+                        <InstructionSheet
+                            instructionId={instructionId}
+                            snapshot={snapshot}
+                            onChange={canEdit ? draft.update : undefined}
+                            meta={meta}
+                            parts={instruction?.parts ?? NO_PARTS}
+                            ownInstructions={instructions}
+                            commitFailure={draft.commitFailure}
+                            addPart={addPart}
+                            onAddPartDone={onAddPartDone}
+                        />
+                    </ErrorBoundary>
                 )}
             </>
         )
@@ -409,6 +441,18 @@ export default function InstructionWorkspace({
 }
 
 const noop = () => {}
+
+/** A sheet that couldn't be drawn: the instruction's text, as chats read it. */
+function SheetFailed({ text }: { text: string }) {
+    const { t } = useTranslation()
+    return (
+        <section className={styles.panelContent} role="alert" data-testid="instruction-sheet-failed">
+            <p className={styles.panelIntro}>{t('instructionsPage.sheet.cantOpen')}</p>
+            <p className={styles.plainText}>{text}</p>
+        </section>
+    )
+}
+const NO_PARTS: NonNullable<InstructionResponse['parts']> = []
 
 /** The caller's conversations that used the instruction, newest first. */
 function UsageView({ instructionId }: { instructionId: string }): React.ReactElement {

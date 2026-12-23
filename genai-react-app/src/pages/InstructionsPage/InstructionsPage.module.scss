@@ -106,6 +106,20 @@
     color: $color-text-muted;
 }
 
+.versionLabel {
+    flex: none;
+    white-space: nowrap;
+}
+
+.versionDetail {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: right;
+    font-size: 0.75rem;
+    color: $color-text-muted;
+    @include ellipsis;
+}
+
 .rowDetail {
     flex: none;
     max-width: 55%;
@@ -158,6 +172,18 @@
     &:hover {
         text-decoration: underline;
     }
+}
+
+.cardFooterLink {
+    display: inline-block;
+    padding: 0.25rem 0.75rem 0.75rem;
+}
+
+.phoneRows {
+    width: 100%;
+    max-width: 52rem;
+    margin: 0 auto;
+    padding: 0 16px 2rem;
 }
 
 .cardNote {
@@ -237,6 +263,14 @@
     margin: 0;
     font-size: 1.125rem;
     font-weight: 600;
+    color: $color-text-primary;
+}
+
+.plainText {
+    margin: 0;
+    white-space: pre-wrap;
+    font-size: 0.9375rem;
+    line-height: 1.6;
     color: $color-text-primary;
 }
 
