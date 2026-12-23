@@ -1,5 +1,6 @@
 import type { WebPreferences } from 'electron';
 import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../agent-data/model';
+import type { HostIdentity } from '../facade/types';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
@@ -48,13 +49,19 @@ export const BRIDGE_CHANNELS = {
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',
   updateAction: 'unbiase:update-action',
+  identity: 'unbiase:identity',
+  signIn: 'unbiase:sign-in',
+  signOut: 'unbiase:sign-out',
 } as const;
 
-/** The bridge's version, as the page reads it: 2 since the agent data calls. */
-export const BRIDGE_VERSION = 2;
+/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446). */
+export const BRIDGE_VERSION = 3;
 
 /** The channel the updater's state goes out on, main to page (onUpdate). */
 export const UPDATE_EVENT = 'unbiase:update';
+
+/** The channel the identity goes out on, main to page (onIdentityChange). */
+export const IDENTITY_EVENT = 'unbiase:identity-change';
 
 /** The switch that tells the preload which origins are our site; the bridge is there only on them. */
 export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
@@ -81,6 +88,8 @@ export interface SettingsBridgeDeps {
   agentData: AgentDataService;
   /** The updater, for the page's update toast. */
   updates: Pick<Updater, 'state' | 'action'>;
+  /** Who the app is, and the sign-in and sign-out the page asks for (UA-446). */
+  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<void> };
   log(event: string, fields: LogFields): void;
 }
 
@@ -246,6 +255,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (!isUpdateAction(action)) throw new Error('Not an update action.');
       await deps.updates.action(action);
     },
+    identity: async () => deps.identity.current(),
+    signIn: async () => {
+      deps.log('sign-in asked', {});
+      await deps.identity.signIn();
+    },
+    signOut: async () => {
+      deps.log('sign-out asked', {});
+      await deps.identity.signOut();
+    },
   };
 }
 
@@ -263,6 +281,13 @@ export interface UpdateTarget {
 export function sendUpdate(target: UpdateTarget | null, state: UpdateState, appOrigins: readonly string[]): boolean {
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(UPDATE_EVENT, state);
+  return true;
+}
+
+/** Tells the main window's page who the app is now, while it shows our site. Whether it was sent. */
+export function sendIdentity(target: UpdateTarget | null, identity: HostIdentity, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(IDENTITY_EVENT, identity);
   return true;
 }
 

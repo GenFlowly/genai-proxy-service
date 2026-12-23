@@ -13,9 +13,9 @@ jest.mock('electron', () => ({
   },
 }));
 
-import { appOrigins, exposeBridge, PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
+import { appOrigins, exposeBridge, PRELOAD_CHANNELS, PRELOAD_IDENTITY_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 
-type Bridge = { version: number; onUpdate(handler: unknown): () => void } & Record<keyof typeof PRELOAD_CHANNELS, (...args: unknown[]) => Promise<unknown>>;
+type Bridge = { version: number; onUpdate(handler: unknown): () => void; onIdentityChange(handler: unknown): () => void } & Record<keyof typeof PRELOAD_CHANNELS, (...args: unknown[]) => Promise<unknown>>;
 
 function onPage(origin: string, argv = ['electron', `${PRELOAD_ORIGINS_SWITCH}https://genflowly.com,https://www.genflowly.com`]) {
   Object.assign(globalThis, { window: { location: { origin } } });
@@ -45,8 +45,8 @@ describe('the preload', () => {
 
   it('gives our site the bridge, each call going to its own channel with its arguments', async () => {
     const bridge = onPage('https://genflowly.com')!;
-    expect(bridge.version).toBe(2);
-    expect(Object.keys(bridge).filter((key) => key !== 'version' && key !== 'onUpdate').sort()).toEqual(Object.keys(PRELOAD_CHANNELS).sort());
+    expect(bridge.version).toBe(3);
+    expect(Object.keys(bridge).filter((key) => !['version', 'onUpdate', 'onIdentityChange'].includes(key)).sort()).toEqual(Object.keys(PRELOAD_CHANNELS).sort());
     for (const call of Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]) {
       await bridge[call]('lms_1', 'GITHUB_TOKEN');
       expect(invoke).toHaveBeenLastCalledWith(PRELOAD_CHANNELS[call], 'lms_1', 'GITHUB_TOKEN');
@@ -69,6 +69,22 @@ describe('the preload', () => {
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).toHaveBeenCalledTimes(2);
     events.removeAllListeners();
+  });
+
+  it('passes each new identity to its handlers the same way (bridge v3)', () => {
+    const bridge = onPage('https://genflowly.com')!;
+    const handler = jest.fn();
+    const stop = bridge.onIdentityChange(handler);
+    const identity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel' } };
+    events.emit(PRELOAD_IDENTITY_EVENT, { sender: {} }, identity);
+    expect(handler.mock.calls).toEqual([[identity]]);
+    stop();
+    events.emit(PRELOAD_IDENTITY_EVENT, { sender: {} }, { mode: 'local' });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(() => bridge.onIdentityChange(1)).toThrow('onIdentityChange takes a function.');
+    expect(PRELOAD_CHANNELS.identity).toBe('unbiase:identity');
+    expect(PRELOAD_CHANNELS.signIn).toBe('unbiase:sign-in');
+    expect(PRELOAD_CHANNELS.signOut).toBe('unbiase:sign-out');
   });
 
   it('refuses a handler that is not a function', () => {

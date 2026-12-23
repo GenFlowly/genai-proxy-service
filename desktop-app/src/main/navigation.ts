@@ -1,5 +1,5 @@
 import type { AppConfig } from './config';
-import { isAllowedUrl } from './security';
+import { isAllowedUrl, originOf } from './security';
 
 /** The parts of WebContents opening a page uses, so tests can pass a fake. */
 export interface PageContents {
@@ -11,7 +11,7 @@ export interface PageContents {
 /** The address of one of the web app's pages. A path that would leave the web app's origin is refused. */
 export function pageUrl(path: string, startUrl: string): string {
   const url = new URL(path, startUrl);
-  if (!path.startsWith('/') || url.origin !== new URL(startUrl).origin) throw new Error(`Not a page of the web app: ${path}`);
+  if (!path.startsWith('/') || originOf(url) !== originOf(new URL(startUrl))) throw new Error(`Not a page of the web app: ${path}`);
   return url.href;
 }
 

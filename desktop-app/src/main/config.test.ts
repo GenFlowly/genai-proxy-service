@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { readBuildTarget, targetAppName } from './buildTarget';
-import { APP_ORIGINS, AUTH0_ORIGIN, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS } from './config';
+import { APP_ORIGINS, APP_SCHEME_ORIGIN, APP_START_URL, AUTH0_ORIGIN, AUTH0_TARGETS, auth0Target, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS, SIGN_IN_REDIRECT_URI } from './config';
 
 describe('resolveConfig', () => {
   it.each([
@@ -19,6 +19,44 @@ describe('resolveConfig', () => {
     const config = resolveConfig({ target: 'production', isPackaged: true, env: {} });
     expect(config.allowedOrigins).toEqual([...APP_ORIGINS.production, ...SIGN_IN_ORIGINS]);
     expect(config.allowedOrigins).not.toContain('http://localhost:3500');
+    expect(config.webBuildDir).toBeNull();
+  });
+
+  it('a packaged app with its web build starts on the app scheme, the only origin of ours', () => {
+    const config = resolveConfig({ target: 'production', isPackaged: true, env: {}, webBuildDir: '/Applications/Unbiase Code.app/Contents/Resources/web' });
+    expect(config.startUrl).toBe(APP_START_URL);
+    expect(config.startUrl).toBe('unbiase-app://app/');
+    expect(config.appOrigins).toEqual([APP_SCHEME_ORIGIN]);
+    expect(config.allowedOrigins).toEqual([APP_SCHEME_ORIGIN, ...SIGN_IN_ORIGINS]);
+    expect(config.webBuildDir).toBe('/Applications/Unbiase Code.app/Contents/Resources/web');
+    expect(config.apiOrigin).toBe('https://api.genflowly.com');
+  });
+
+  it('an unpackaged app serves GENFLOWLY_WEB_BUILD_DIR from the scheme; a packaged one ignores the variable', () => {
+    const env = { GENFLOWLY_WEB_BUILD_DIR: '/work/genai-react-app/build-mac' };
+    const unpackaged = resolveConfig({ target: 'local', isPackaged: false, env });
+    expect(unpackaged.startUrl).toBe(APP_START_URL);
+    expect(unpackaged.webBuildDir).toBe('/work/genai-react-app/build-mac');
+    expect(unpackaged.apiOrigin).toBe('http://localhost:3500');
+    expect(resolveConfig({ target: 'local', isPackaged: false, env: { GENFLOWLY_WEB_BUILD_DIR: '' } }).startUrl).toBe('http://localhost:3500');
+    expect(resolveConfig({ target: 'production', isPackaged: true, env }).startUrl).toBe('https://genflowly.com');
+  });
+
+  it.each([
+    ['development', 'VSKaAyEXLKM0LuZzJVhvH6RTT11LiNgE', 'https://api-development.genflowly.com'],
+    ['production', 'or3B2COf3BZX5HFPLHNVppkZanQYY8h1', 'https://api.genflowly.com'],
+  ] as const)("%s signs in with its web app's Auth0 application", (target, clientId, audience) => {
+    const config = resolveConfig({ target, isPackaged: true, env: {} });
+    expect(config.auth0).toEqual({ domain: 'auth.genflowly.com', clientId, audience });
+    expect(`https://${config.auth0.domain}`).toBe(AUTH0_ORIGIN);
+  });
+
+  it("local signs in with the environment's Auth0 application, else development's", () => {
+    expect(auth0Target('local', {})).toEqual(AUTH0_TARGETS.development);
+    expect(auth0Target('local', { GENFLOWLY_AUTH0_DOMAIN: 'x.auth0.com', GENFLOWLY_AUTH0_CLIENT_ID: 'cid', GENFLOWLY_AUTH0_AUDIENCE: 'https://api.x' }))
+      .toEqual({ domain: 'x.auth0.com', clientId: 'cid', audience: 'https://api.x' });
+    expect(auth0Target('local', { GENFLOWLY_AUTH0_CLIENT_ID: 'cid' })).toEqual({ ...AUTH0_TARGETS.development, clientId: 'cid' });
+    expect(SIGN_IN_REDIRECT_URI).toBe('http://127.0.0.1:47103/callback');
   });
 
   it("counts only the target's origins as the web app's, not the sign-in pages", () => {
@@ -61,6 +99,8 @@ describe('resolveConfig', () => {
       allowedOrigins: ['http://127.0.0.1:5555'],
       signInOrigin: 'http://127.0.0.1:5555',
       apiOrigin: 'http://127.0.0.1:5555',
+      auth0: { domain: '127.0.0.1:5555', clientId: 'test', audience: 'http://127.0.0.1:5555' },
+      webBuildDir: null,
       testMode: true,
     });
   });

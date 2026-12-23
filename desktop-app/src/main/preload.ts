@@ -39,9 +39,13 @@ export const PRELOAD_CHANNELS = {
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',
   updateAction: 'unbiase:update-action',
+  identity: 'unbiase:identity',
+  signIn: 'unbiase:sign-in',
+  signOut: 'unbiase:sign-out',
 } as const;
-export const PRELOAD_VERSION = 2;
+export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';
+export const PRELOAD_IDENTITY_EVENT = 'unbiase:identity-change';
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 /** Our site's origins, as the main process passed them; other pages get no bridge. */
@@ -50,21 +54,26 @@ export function appOrigins(argv: readonly string[]): string[] {
   return value ? value.slice(PRELOAD_ORIGINS_SWITCH.length).split(',').filter(Boolean) : [];
 }
 
+/** A subscription to one of the main process's events: the handler gets the value, never the IPC event. Returns the unsubscribe. */
+function subscription(name: string, channel: string) {
+  return (handler: unknown) => {
+    if (typeof handler !== 'function') throw new TypeError(`${name} takes a function.`);
+    const listener = (_event: unknown, value: unknown) => (handler as (value: unknown) => void)(value);
+    ipcRenderer.on(channel, listener);
+    return () => {
+      ipcRenderer.removeListener(channel, listener);
+    };
+  };
+}
+
 export function exposeBridge(): void {
   if (!appOrigins(process.argv).includes(window.location.origin)) return;
   const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
   contextBridge.exposeInMainWorld('unbiaseCode', {
     version: PRELOAD_VERSION,
     ...Object.fromEntries((Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]).map((name) => [name, call(PRELOAD_CHANNELS[name])])),
-    // The handler gets the updater's state on each change, never the IPC event. Returns the unsubscribe.
-    onUpdate: (handler: unknown) => {
-      if (typeof handler !== 'function') throw new TypeError('onUpdate takes a function.');
-      const listener = (_event: unknown, state: unknown) => (handler as (state: unknown) => void)(state);
-      ipcRenderer.on(PRELOAD_UPDATE_EVENT, listener);
-      return () => {
-        ipcRenderer.removeListener(PRELOAD_UPDATE_EVENT, listener);
-      };
-    },
+    onUpdate: subscription('onUpdate', PRELOAD_UPDATE_EVENT),
+    onIdentityChange: subscription('onIdentityChange', PRELOAD_IDENTITY_EVENT),
   });
 }
 

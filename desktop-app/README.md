@@ -2,7 +2,26 @@
 
 The Mac app: our web app in a window, plus a runner that runs coding agent steps (Claude Code, Codex, OpenCode) on this Mac. The design is on the Linear initiative [Electron App Meta Harness](https://linear.app/unbiaseai/initiative/electron-app-meta-harness-fc1065be803c/overview).
 
-The window shows the live web app, unchanged. The page gets no access to the Mac: no Node, no preload, context isolation and the sandbox on. Everything Mac-specific lives in the main process.
+The window shows the web app. The page gets no access to the Mac: no Node, context isolation and the sandbox on, and a preload that gives only our own page the bridge. Everything Mac-specific lives in the main process.
+
+## The app scheme
+
+A packaged app with a web build (see Scripts, `--web`) shows it from its own scheme, `unbiase-app://app/`, served by the main process (`src/main/appScheme.ts`), so Build opens with no network at all. Without a web build the window shows the target's live site, as `npm start` does.
+
+- **Files:** `index.html` and its assets come from `Contents/Resources/web` (or `GENFLOWLY_WEB_BUILD_DIR` in an unpackaged app). Any path without an extension gets `index.html`, for the router; a path that would leave the folder is a 404. `index.html` is never cached, the build's hashed assets are cached for good.
+- **The policy:** every HTML response carries a Content-Security-Policy: scripts from the scheme only, API calls same-origin only, images from the scheme, data URLs and https, fonts from the scheme and data URLs, no frames.
+- **The API:** the page calls `/api/...` by relative path, so every call lands on the same handler's `/api` branch, the facade (below). Nothing crosses origins, so no CORS.
+
+## The facade
+
+`src/facade/` answers the page's API calls (UA-449). `types.ts` is the contract: the identity, the partition (the Build store's: `local` as This Mac, else the account's id), the request a handler sees, the route table's line, the facade's own codes.
+
+- **The route table** (`routes.ts`): one line per route the web app calls (`genai-react-app/src/config/endpoints.ts`; a test fails on any route missing), in order, the first fit winning. Three classes: `local`, answered on this Mac by a named handler; `forward`, our API with the account's token; `public`, our API with no token (the release feed). A line's `when` narrows it: `space=build` against `space=chat`, a body saying `space: build`, or whether the Build store knows the item by id (`KnownIds`, which the store's handlers provide; without them nothing is known).
+- **By identity:** as This Mac and with a cached account, the Build routes, onboarding and the profile, and the turn's side calls (learned facts, usage, models, providers, request agents, helpers) are local, the last with empty or zero answers (`empties.ts`), so a turn as This Mac never shows a refusal; a `forward` route answers `401 LOGIN_REQUIRED` as This Mac and `503 OFFLINE` with a cached account, each naming the `feature`. Signed in, the Build store's items stay local and everything else goes to the server. Attachments need the account.
+- **Handlers** register in the `HandlerRegistry` (`registry.ts`) under the names the table uses, such as `conversations.list`, `projects.create`, `generate.stream`, `preferences.get`, `mcp.list`, `agents.list`, `search.unified`, `runs.resume`, `jobs.record`; a name with no handler yet answers `501 NOT_IMPLEMENTED_LOCALLY`.
+- **Forwarding** (`forward.ts`): the same method, path, query and body, the page's headers but the connection's own, the page's Authorization (the marker `host-identity`) replaced by the real token, the answer streamed back as it came.
+- **Answers** (`respond.ts`): JSON in the proxy's envelope (`error`, `code`, `params`), `X-Conversation-Id`, and an NDJSON stream for a generation.
+- **The log:** one line per call in `runner.log`: method, path (no query), class, identity, status and duration. Never a header, never a body.
 
 ## Menus
 
@@ -22,9 +41,9 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run e2e` | End-to-end tests in CI mode (Playwright for Electron). |
 | `npm run e2e:live` | End-to-end tests in live mode. |
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
-| `npm run package` | An unsigned app in `out/local/` that shows http://localhost:3500, like `npm start`: the local web app and, through it, the local stack. |
-| `npm run package:dev` | The same for https://development.genflowly.com, in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
-| `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
+| `npm run package` | An unsigned app in `out/local/` against the local stack. Without `-- --web <dir>` it shows http://localhost:3500, like `npm start`; with a web build (`genai-react-app`'s Mac build) it shows that from the app scheme. |
+| `npm run package:dev` | The same for development (https://api-development.genflowly.com), in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
+| `npm run package:release` | The same for production, in `out/production/`. A production build must be given a web build: `-- --web <dir>`, or `GENFLOWLY_WEB_BUILD_DIR`. |
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
@@ -38,7 +57,7 @@ Don't rename a target that has been released. An update to a bundle of another n
 
 The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
 
-- **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
+- **Sign-in:** the app's (see Who the app is): it connects with the account's token and leaves at sign-out. Our API's 401 asks the identity service for a fresh token.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
 - **Menu bar:** the logo shows whether it's signed out, connected, offline, running a job, or needs an update to run jobs (see Updates). Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` (or the Dev or Local build's own folder) records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
@@ -135,16 +154,30 @@ The proxy reads `releases.json`, and apps below the new version show a toast wit
 - **CI:** the "Desktop app release" workflow above. It signs and notarizes from organization secrets, and writes to the bucket with the target environment's AWS keys.
 - **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
 
+## Who the app is
+
+The Mac app decides who the page is and tells it through the bridge (`src/main/identity.ts`, UA-446). Three states:
+
+- **This Mac** (`local`): the first launch, and after a sign-out. Build works on the Mac alone; the web app shows a sign-in for what needs the account.
+- **Signed in** (`signedIn`): an account with a working token. The runner connects with it, and the facade forwards the account's calls with it.
+- **Offline** (`cached`): the account is remembered but its token couldn't be refreshed because Auth0 or the network is away. Build keeps working; the account's calls answer `OFFLINE`. The next good refresh signs it in again. A refresh Auth0 refuses (`invalid_grant`) signs out instead.
+
+The app keeps the access token in memory with its expiry, the refresh token locked with safeStorage in `app-secrets.json` (`src/main/appSecrets.ts`, mode 0600), and only the display fields (id, name, email, picture) in `identity.json`, never a token. An account the server no longer knows (404 or 410 with a good token) is marked `detached`; its data on this Mac stays until removed. The menu bar's menu and the app menu show the state (This Mac, the account, the account offline) with Sign In… or Sign Out.
+
+**The bridge, version 3:** `identity()`, `onIdentityChange(handler)` (returns the unsubscribe), `signIn()` and `signOut()`, next to the Settings and update calls. The page holds no token: its token getter yields the marker `host-identity`, which the facade replaces with the real token.
+
+**The runner** takes its token from the identity service and connects while there is one; a 401 from our API makes the identity service refresh once. In an unpackaged app under test (CI mode, no Auth0) the stub page's bearer token signs the app in instead, as before.
+
 ## Signing in
 
-Sign-in goes through the default browser, because macOS gives passkeys, Touch ID and Face ID only to real browsers; inside the window a passkey prompt would hang.
+Sign-in goes through the default browser, because macOS gives passkeys, Touch ID and Face ID only to real browsers; inside the window a passkey prompt would hang. The Mac app owns the flow (`src/main/auth0.ts`): the bundled page has no Auth0 client, and a page on the app scheme has no origin Auth0 would answer.
 
-1. In the Mac app, the web app asks Auth0 to return to `http://127.0.0.1:47103/callback` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`). That address must be in the Auth0 application's Allowed Callback URLs.
-2. The Mac app sees the sign-in start (`src/main/browserSignIn.ts`), opens it in the default browser, and shows "Finish signing in in your browser".
+1. The Mac app makes a PKCE verifier and a state, kept in the main process, and opens Auth0's `/authorize` in the default browser, asking it to return to `http://127.0.0.1:47103/callback` (`SIGN_IN_REDIRECT_URI` in `config.ts`). That address must be in the Auth0 application's Allowed Callback URLs. Each build target signs in with its web app's Auth0 application (`AUTH0_TARGETS`; the local target takes `GENFLOWLY_AUTH0_DOMAIN`, `_CLIENT_ID` and `_AUDIENCE`, else development's), so the account is the same as on the website.
+2. The window shows "Finish signing in in your browser" (`src/main/browserSignIn.ts`).
 3. After the sign-in, Auth0 sends the browser to the return page, which the Mac app serves on 127.0.0.1 while a sign-in is waiting. It takes only the `state` it opened.
-4. The window loads the web app with the code, and the web app finishes the sign-in. It holds the PKCE secret, so the code is useless to anyone else.
+4. The main process exchanges the code at `/oauth/token` with the verifier, tells our API who signed in (`POST /api/v1/onboard`, as the web app does), keeps the tokens and is signed in. Refreshes are `/oauth/token` with the refresh token, which rotates; sign-out revokes it at `/oauth/revoke`.
 
-With the variable unset, the web app signs in inside the window, as before.
+On the live site (`npm start`, a build without a web build) the web app still starts the sign-in itself with the return page as `redirect_uri` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`); the Mac app opens it in the browser and the window finishes it with the code, as before.
 
 ## Tests
 
@@ -166,6 +199,7 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 Switches that work only in an unpackaged app:
 
 - `GENFLOWLY_API_ORIGIN` tells the runner where the web app calls our API, when the local web app runs with `REACT_APP_BACKEND_URL` pointing at the backend directly (for example `http://localhost:8083`) instead of through `:3500`.
+- `GENFLOWLY_WEB_BUILD_DIR` serves a web build from the app scheme instead of showing `:3500`, so the packaged app's behaviour is tried without packaging: `GENFLOWLY_WEB_BUILD_DIR=../genai-react-app/build npm start` (with `GENFLOWLY_API_ORIGIN` when the local stack isn't behind `:3500`).
 
 - `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
@@ -176,7 +210,8 @@ Switches that work only in an unpackaged app:
 ## Layout
 
 ```
-src/main/      the main process: window, security, user agent, runner id, menus
+src/main/      the main process: window, the app scheme, security, identity, user agent, runner id, menus
+src/facade/    the API facade: the route table, forwarding, local answers
 test/e2e/      Playwright tests and helpers
 test/fake-server/, test/fake-cli/   the test doubles
 scripts/       packaging

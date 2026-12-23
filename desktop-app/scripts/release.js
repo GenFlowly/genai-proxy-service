@@ -176,6 +176,7 @@ async function main() {
   else if (!credentials) console.warn('No App Store Connect API key (APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER): signing without notarizing.');
 
   const [appDir] = await packageApp(target, {
+    web: process.env.GENFLOWLY_WEB_BUILD_DIR,
     arch: 'universal',
     build: process.env.BUILD_NUMBER,
     sign: identity && { identity },

@@ -1,4 +1,6 @@
 import type { MenuItemConstructorOptions } from 'electron';
+import type { HostIdentity } from '../facade/types';
+import { identityLabel } from './identity';
 import { ExternalOpener, openOutside } from './security';
 import type { UpdateAction, UpdateState } from './updater';
 
@@ -22,6 +24,26 @@ export interface UpdateMenu {
   act(action: UpdateAction): void;
   /** Opens the Update required dialog, which asks before it restarts. */
   showRequired(): void;
+}
+
+/** Who the app is and what the menus can do about it (UA-446). */
+export interface IdentityMenu {
+  identity: HostIdentity;
+  signIn(): void;
+  signOut(): void;
+}
+
+/**
+ * The identity's lines for both menus: who the app is (This Mac, the account, the account offline),
+ * then Sign In… as This Mac or Sign Out with an account.
+ */
+export function identityMenuItems(menu: IdentityMenu): MenuItemConstructorOptions[] {
+  const { identity } = menu;
+  const line = identity.mode === 'signedIn' || identity.mode === 'cached' ? `Signed in as ${identityLabel(identity)}` : identityLabel(identity);
+  const action: MenuItemConstructorOptions | null = identity.mode === 'local'
+    ? { id: 'sign-in', label: 'Sign In…', click: () => menu.signIn() }
+    : identity.mode === 'none' ? null : { id: 'sign-out', label: 'Sign Out', click: () => menu.signOut() };
+  return [{ id: 'identity', label: line, enabled: false }, ...(action ? [action] : [])];
 }
 
 /** The one update item both menus carry, by the updater's state; none when there's nothing to do. */
@@ -70,9 +92,10 @@ export function updateLine(state: UpdateState): string | null {
 /**
  * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, Go opening the web app's
  * pages, and Help opening support in the default browser. With the updater, Check for Updates…
- * follows About, then the update item when there is one.
+ * follows About, then the update item when there is one; with the identity, who the app is and
+ * Sign In… or Sign Out come before Settings….
  */
-export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void, update?: UpdateMenu): MenuItemConstructorOptions[] {
+export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void, update?: UpdateMenu, identity?: IdentityMenu): MenuItemConstructorOptions[] {
   const updateItem = update && updateMenuItem(update);
   return [
     {
@@ -82,6 +105,7 @@ export function buildMenuTemplate(appName: string, opener: ExternalOpener, openP
         ...(update ? [{ id: 'check-for-updates', label: 'Check for Updates…', click: () => update.act('check') }] : []),
         ...(updateItem ? [updateItem] : []),
         { type: 'separator' },
+        ...(identity ? [...identityMenuItems(identity), { type: 'separator' as const }] : []),
         ...(openPage ? [{ id: 'settings', label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openPage(SETTINGS_PATH) }, { type: 'separator' as const }] : []),
         { role: 'services' },
         { type: 'separator' },
