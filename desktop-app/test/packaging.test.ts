@@ -25,7 +25,8 @@ const packaging = require('../scripts/package.js') as {
   modelFetched(dir: string): boolean;
   checkNativeBinaries(arch: string, options?: { nodeModules?: string }): void;
   nativeBinaries(arch: string): string[];
-  NPM_ARM64_ADDONS: string;
+  sharpPackages(arch: string): string[];
+  addonsInstall(arch: string): string;
   WEB_BUILD_RESOURCE: string;
   MODELS_RESOURCE: string;
   BUNDLED_MODEL: string;
@@ -226,8 +227,19 @@ describe('the native binaries', () => {
       // An Intel Mac after npm ci: the two sharp packages are what the workflows' npm install step adds.
       for (const file of missing) expect(message).toContain(`  node_modules/${file}`);
       expect(message).not.toContain('onnxruntime_binding.node');
-      expect(message).toContain(packaging.NPM_ARM64_ADDONS);
+      expect(message).toContain(packaging.addonsInstall('arm64'));
     }
+  });
+
+  it("the npm command for another architecture's sharp packages pins package-lock.json's versions and forces past npm's platform check", () => {
+    const { packages } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package-lock.json'), 'utf8')) as Record<string, Record<string, { version: string }>>;
+    const sharp = packages['node_modules/@img/sharp-darwin-arm64'].version;
+    const libvips = packages['node_modules/@img/sharp-libvips-darwin-arm64'].version;
+    expect(packaging.sharpPackages('arm64')).toEqual([`@img/sharp-darwin-arm64@${sharp}`, `@img/sharp-libvips-darwin-arm64@${libvips}`]);
+    expect(packaging.addonsInstall('arm64')).toBe(
+      `npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 @img/sharp-darwin-arm64@${sharp} @img/sharp-libvips-darwin-arm64@${libvips}`,
+    );
+    expect(packaging.addonsInstall('x64')).toMatch(/^npm install --no-save --ignore-scripts --force --os=darwin --cpu=x64 @img\/sharp-darwin-x64@\d+\.\d+\.\d+ @img\/sharp-libvips-darwin-x64@\d+\.\d+\.\d+$/);
   });
 
   const failure = (arch: string) => {
@@ -261,8 +273,7 @@ describe('the native binaries', () => {
     expect(message).toContain('  node_modules/@img/sharp-darwin-arm64/package.json');
     expect(message).toContain('  node_modules/@img/sharp-libvips-darwin-arm64/package.json');
     expect(message).not.toContain('onnxruntime_binding.node');
-    expect(message).toContain(packaging.NPM_ARM64_ADDONS);
-    expect(packaging.NPM_ARM64_ADDONS).toBe('npm install --no-save --ignore-scripts --os=darwin --cpu=arm64');
+    expect(message).toContain(packaging.addonsInstall('arm64'));
     expect(message).not.toContain('--cpu=x64');
     install('arm64');
     expect(() => packaging.checkNativeBinaries('arm64', { nodeModules })).not.toThrow();
@@ -283,7 +294,7 @@ describe('the native binaries', () => {
     expect(message).toContain('universal build needs native binaries');
     expect(message).toContain('node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node');
     expect(message).toContain('@img/sharp-darwin-x64');
-    expect(message).toContain('--cpu=x64');
+    expect(message).toContain(packaging.addonsInstall('x64'));
     expect(message).toContain('--arch arm64');
     expect(message).not.toContain('darwin/arm64/onnxruntime_binding.node');
     install('x64');

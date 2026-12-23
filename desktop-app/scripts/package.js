@@ -49,8 +49,8 @@ const ASAR = {
  * The native binaries a build needs for each architecture, relative to node_modules: the ONNX
  * Runtime addon and sharp's. onnxruntime-node's tarball carries darwin/arm64 on any host; sharp's
  * platform packages are optional dependencies, and `npm ci` installs the host's only, so an arm64
- * build on an Intel runner adds them with NPM_ARM64_ADDONS. A universal app needs both sets, and
- * onnxruntime-node's npm package carries no darwin/x64 binary at all.
+ * build on an Intel runner adds them with addonsInstall('arm64'). A universal app needs both sets,
+ * and onnxruntime-node's npm package carries no darwin/x64 binary at all.
  */
 function nativeBinaries(arch) {
   return [
@@ -59,8 +59,20 @@ function nativeBinaries(arch) {
     path.join('@img', `sharp-libvips-darwin-${arch}`, 'package.json'),
   ];
 }
-/** Adds sharp's Apple silicon packages next to the host's, at package-lock.json's versions, without touching it. */
-const NPM_ARM64_ADDONS = 'npm install --no-save --ignore-scripts --os=darwin --cpu=arm64';
+/** sharp's two platform packages for an architecture, as package-lock.json pins them (the release workflows read it too). */
+function sharpPackages(arch) {
+  const { packages } = require(path.join(ROOT, 'package-lock.json'));
+  return [`@img/sharp-darwin-${arch}`, `@img/sharp-libvips-darwin-${arch}`].map((name) => `${name}@${packages[`node_modules/${name}`].version}`);
+}
+
+/**
+ * The npm command that adds sharp's packages for another architecture next to the host's, at the
+ * lockfile's versions, without touching package.json or the lockfile. npm refuses a named package
+ * for another CPU even under --os/--cpu (notsup), so --force is what lifts that check.
+ */
+function addonsInstall(arch) {
+  return `npm install --no-save --ignore-scripts --force --os=darwin --cpu=${arch} ${sharpPackages(arch).join(' ')}`;
+}
 const MINIMUM_MACOS = '13.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 const { targetIcon } = require('./targetIcon');
@@ -229,13 +241,13 @@ function checkNativeBinaries(arch, { nodeModules = path.join(ROOT, 'node_modules
   const lines = [`The ${arch} build needs native binaries that aren't in node_modules:`, ...missing.map((file) => `  node_modules/${file}`)];
   if (arch === 'universal') {
     lines.push(
-      'A universal app needs the Intel binaries next to the Apple silicon ones. sharp\'s come with `npm install --no-save --ignore-scripts --os=darwin --cpu=x64`;',
+      `A universal app needs the Intel binaries next to the Apple silicon ones. sharp's come with \`${addonsInstall('x64')}\`;`,
       'onnxruntime-node\'s npm package has no darwin/x64 folder (bin/napi-v6/darwin holds arm64 only), so the x64 addon must be taken from an ONNX Runtime macOS x64 release of the same version and put under node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/.',
       'Until then the release is Apple silicon only: node scripts/release.js --arch arm64 (the default).',
     );
   } else if (arch === 'arm64') {
     lines.push(
-      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${NPM_ARM64_ADDONS}\` (the release workflows do).`,
+      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${addonsInstall('arm64')}\` (the release workflows do).`,
       'onnxruntime-node\'s darwin/arm64 addon comes with its package on any Mac: when it is missing, run `npm ci` in desktop-app/ again.',
     );
   } else {
@@ -272,7 +284,7 @@ async function packageApp(target, options = {}) {
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, ASAR, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, NPM_ARM64_ADDONS, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, checkNativeBinaries, nativeBinaries, parseArgs };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, ASAR, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, sharpPackages, addonsInstall, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, checkNativeBinaries, nativeBinaries, parseArgs };
 
 if (require.main === module) {
   const { target, web } = parseArgs(process.argv.slice(2));

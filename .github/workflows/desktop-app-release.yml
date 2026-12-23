@@ -199,10 +199,14 @@ jobs:
         run: npm ci
 
       # The runner is Intel, so `npm ci` installs sharp's x64 packages only; the Apple silicon release
-      # needs its arm64 ones (scripts/package.js checkNativeBinaries). --os/--cpu make npm add them
-      # at package-lock.json's versions, next to the host's, without touching the lockfile.
+      # needs its arm64 ones (scripts/package.js checkNativeBinaries). They are added at
+      # package-lock.json's versions, next to the host's, without touching package.json or the
+      # lockfile; npm refuses a named package for another CPU even under --os/--cpu, so --force.
       - name: Install the Apple silicon native addons
-        run: npm install --no-save --ignore-scripts --os=darwin --cpu=arm64
+        run: |
+          SHARP=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-darwin-arm64'].version")
+          LIBVIPS=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-libvips-darwin-arm64'].version")
+          npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 "@img/sharp-darwin-arm64@$SHARP" "@img/sharp-libvips-darwin-arm64@$LIBVIPS"
 
       # The app ships the web app's Mac build (UA-443, UA-444): the window loads it from the
       # app's own scheme, so a production release refuses to build without one.
