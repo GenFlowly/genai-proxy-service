@@ -261,6 +261,23 @@ class BuildSyncSettingsTest {
     }
 
     @Test
+    fun `removing a connector that names the web search key leaves that key, whether by route or by tombstone`() = runBlocking {
+        val webSearch = com.genflowly.DynamoDBConstants.WEB_SEARCH_TOOL_TYPE
+        keys[webSearch] = true
+        push("connectors" to listOf(
+            mcp("search", "https://search.example/mcp", at(10), credentialRef = webSearch),
+            mcp("lookup", "https://lookup.example/mcp", at(10), credentialRef = webSearch),
+        ))
+
+        connectors.deleteConnector(cid, "search")
+        push("tombstones" to listOf(tombstone("connectors", "lookup")))
+
+        assertEquals(emptyList(), tools.listCustomerTools(cid))
+        coVerify(exactly = 0) { credentials.removeToolCredentials(any(), webSearch) }
+        assertEquals(setOf(webSearch), keys.keys)
+    }
+
+    @Test
     fun `the connector list says where each one works`() = runBlocking {
         keys["NOTION"] = true
         push(

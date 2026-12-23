@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.BUILT_IN_TOOL_TYPES
 import com.genflowly.messages.ConnectorMessage
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.errorResponse
@@ -369,7 +370,8 @@ class ConnectorsService(
 
     /**
      * Remove every tool the connector produced, and the key it used when nothing
-     * else of the customer's uses that key.
+     * else of the customer's uses that key and it isn't a built-in tool's
+     * ([BUILT_IN_TOOL_TYPES]).
      *
      * [DeleteConnectorResponse.removed] counts the tools the customer was shown
      * — manifest entries for an MCP server, rows for a spec — so the number in
@@ -398,7 +400,8 @@ class ConnectorsService(
         doomed.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
         codingPreferences?.removeServer(customerId, McpServerRef(LocalMcpServerService.CONNECTOR, id))
         val kept = (rows - doomed.toSet()).map { it.credentialRef.trim() }.toSet()
-        doomed.map { it.credentialRef.trim() }.filter { it.isNotEmpty() && it !in kept }.toSet()
+        doomed.map { it.credentialRef.trim() }
+            .filter { it.isNotEmpty() && it !in kept && it !in BUILT_IN_TOOL_TYPES }.toSet()
             .forEach { ref -> credentials?.removeToolCredentials(customerId, ref) }
         logger.info {
             "Disconnected ${connector.kind} connector '$id' for customer $customerId: " +

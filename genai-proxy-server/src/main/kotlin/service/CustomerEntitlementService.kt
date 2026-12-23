@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
+import com.genflowly.DynamoDBConstants.WEB_SEARCH_TOOL_TYPE
 import com.genflowly.models.AccountClass
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingVendor
@@ -13,13 +14,6 @@ import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
-
-/**
- * CustomerToolCredentials sort key of the web search key. The Settings >
- * Tools card saves it under this name and the retrieval-server's web_search
- * tool reads it.
- */
-private const val WEB_SEARCH_TOOL_TYPE = "WEB_SEARCH"
 
 /**
  * Keeps each customer's entitlement flags in step with their stored
