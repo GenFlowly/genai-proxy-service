@@ -7,6 +7,7 @@ import type { LocalServer } from '../runner/mcpServers';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretStore } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
+import type { AttachOffer, SyncEngine, SyncStatus } from '../sync/syncEngine';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 
@@ -52,9 +53,15 @@ export const BRIDGE_CHANNELS = {
   identity: 'unbiase:identity',
   signIn: 'unbiase:sign-in',
   signOut: 'unbiase:sign-out',
+  syncStatus: 'unbiase:sync-status',
+  syncNow: 'unbiase:sync-now',
+  attachLocalData: 'unbiase:attach-local-data',
+  dismissAttachOffer: 'unbiase:dismiss-attach-offer',
+  removeAccountData: 'unbiase:remove-account-data',
+  partitions: 'unbiase:partitions',
 } as const;
 
-/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446). */
+/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync calls are feature-detected within 3. */
 export const BRIDGE_VERSION = 3;
 
 /** The channel the updater's state goes out on, main to page (onUpdate). */
@@ -62,6 +69,12 @@ export const UPDATE_EVENT = 'unbiase:update';
 
 /** The channel the identity goes out on, main to page (onIdentityChange). */
 export const IDENTITY_EVENT = 'unbiase:identity-change';
+
+/** The channel the sync status goes out on, main to page (onSyncStatus). */
+export const SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
+
+/** The channel the attach offer goes out on after a sign-in, main to page (onAttachOffer). */
+export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 
 /** The switch that tells the preload which origins are our site; the bridge is there only on them. */
 export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
@@ -90,6 +103,8 @@ export interface SettingsBridgeDeps {
   updates: Pick<Updater, 'state' | 'action'>;
   /** Who the app is, and the sign-in and sign-out the page asks for (UA-446). */
   identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<void> };
+  /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461). */
+  sync: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'>;
   log(event: string, fields: LogFields): void;
 }
 
@@ -264,7 +279,37 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('sign-out asked', {});
       await deps.identity.signOut();
     },
+    syncStatus: async () => deps.sync.status(),
+    syncNow: async () => {
+      deps.log('sync now asked', {});
+      return deps.sync.syncNow();
+    },
+    attachLocalData: async () => {
+      deps.log('attach asked', {});
+      return deps.sync.attachLocalData();
+    },
+    dismissAttachOffer: async () => deps.sync.dismissAttachOffer(),
+    removeAccountData: async (accountId) => {
+      const id = idArg(accountId, 'an account');
+      deps.log('remove account data asked', { account: id });
+      await deps.sync.removeAccountData(id);
+    },
+    partitions: async () => deps.sync.partitions(),
   };
+}
+
+/** Tells the main window's page where the sync stands, while it shows our site. Whether it was sent. */
+export function sendSyncStatus(target: UpdateTarget | null, status: SyncStatus, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(SYNC_STATUS_EVENT, status);
+  return true;
+}
+
+/** Tells the main window's page that a sign-in found Build data of this Mac's own to attach, while it shows our site. */
+export function sendAttachOffer(target: UpdateTarget | null, offer: AttachOffer, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(ATTACH_OFFER_EVENT, offer);
+  return true;
 }
 
 /** The parts of the main window's WebContents an update event needs. */

@@ -36,10 +36,13 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
+import { BuildStore } from '../store/buildStore';
+import { SyncClient } from '../sync/syncClient';
+import { SyncEngine } from '../sync/syncEngine';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendIdentity, sendUpdate, settingsBridge } from './bridge';
+import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
@@ -48,7 +51,7 @@ import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
-import { buildMenuTemplate, IdentityMenu } from './menu';
+import { buildMenuTemplate, IdentityMenu, SyncMenu } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, originOf, permissionHandler } from './security';
@@ -98,6 +101,22 @@ let updater: Updater | null = null;
 let identity: IdentityService | null = null;
 // The window's browser sign-in, when a window is open: the identity service collects the code through it.
 let browserSignIn: BrowserSignIn | null = null;
+// The Build store's mirror to the account (UA-458); its status shows in the menu bar.
+let syncEngine: SyncEngine | null = null;
+// The Build store, one handle for the facade's local handlers and the sync engine, so every local write is heard.
+let buildStore: BuildStore | null = null;
+
+function openBuildStore(): BuildStore {
+  buildStore ??= new BuildStore(AgentDataPaths.under(app.getPath('userData')).indexFile);
+  return buildStore;
+}
+
+/** The sync's lines for the menu bar: offline while the account is cached or our API can't be reached, with what waits. */
+function syncMenu(): SyncMenu | undefined {
+  const status = syncEngine?.status();
+  if (!status || !status.account) return undefined;
+  return { offline: !status.online, pending: status.pendingCount };
+}
 
 function showWindow(): void {
   const window = mainWindow;
@@ -140,8 +159,8 @@ function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayA
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
-  tray.setToolTip(trayToolTip(app.getName(), state, update));
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu())));
+  tray.setToolTip(trayToolTip(app.getName(), state, update, syncMenu()));
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu(), syncMenu())));
 }
 
 function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: () => void): void {
@@ -306,6 +325,43 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string): Ide
 }
 
 /**
+ * The sync engine (UA-458): the Build store mirrored to the signed-in account over our API with
+ * the identity's token. Its status goes to the menu bar and the page; an attach offer after a
+ * sign-in opens the Account page when the window shows anything else.
+ */
+function startSync(config: AppConfig, identityService: IdentityService, runnerId: string, log: RunnerLog): SyncEngine {
+  const client = new SyncClient({
+    apiOrigin: config.apiOrigin,
+    token: () => identityService.accessToken(),
+    userAgent: desktopMarker(app.getVersion(), runnerId),
+    fetch: (url, init) => net.fetch(url, init),
+  });
+  const engine = new SyncEngine({
+    store: openBuildStore(),
+    client,
+    identity: {
+      state: () => identityService.state,
+      onChange: (listener) => identityService.onChange(listener),
+      reconnect: async () => void (await identityService.accessToken()),
+      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      detached: () => identityService.detached,
+      signOut: () => identityService.signOut(),
+    },
+    isOnline: () => net.isOnline(),
+    windowOpen: () => !!mainWindow && !mainWindow.isDestroyed(),
+    log: (event, fields) => log.write(event, fields),
+  });
+  engine.onStatus((status) => sendSyncStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
+  engine.onAttachOffer((offer) => {
+    const sent = sendAttachOffer(mainWindow?.webContents ?? null, offer, config.appOrigins);
+    const onSettings = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.getURL().includes('/settings/');
+    if (!sent || !onSettings) openPage(config, '/settings/mac-app/account');
+  });
+  syncEngine = engine;
+  return engine;
+}
+
+/**
  * The runner, signed in as the app is: it takes its token from the identity service and connects
  * while there is one. Its state and the updater's show in the menu bar. Our site's Settings page
  * reaches what lives on this Mac through the bridge.
@@ -314,6 +370,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
   const identityService = startIdentity(config, log, runnerId);
   identity = identityService;
+  const sync = startSync(config, identityService, runnerId, log);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
@@ -437,6 +494,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     agentData,
     updates,
     identity: { current: () => identityService.state, signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
+    sync,
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
@@ -454,6 +512,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     if (who.mode === 'signedIn') runner.signIn();
     else if (who.mode === 'local') runner.signOut();
   });
+  // The sync's status changes the menu bar's offline line and its count.
+  sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
+  sync.start();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
   });
@@ -497,6 +558,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     quitting = true;
     if (!jobs.running) {
       runner.stop();
+      sync.stop();
       identityService.stop();
       return;
     }
@@ -504,6 +566,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     event.preventDefault();
     void jobs.quit().finally(() => {
       runner.stop();
+      sync.stop();
       identityService.stop();
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       sweepRunFolders(runnerId);
@@ -516,6 +579,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       state: () => runner.state,
       label: () => stateLabel(runner.state),
       identity: () => identityService.state,
+      sync: () => sync.status(),
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
@@ -526,10 +590,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
       tray: () => ({
-        toolTip: trayToolTip(app.getName(), runner.state, updates.state),
-        items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
+        toolTip: trayToolTip(app.getName(), runner.state, updates.state, syncMenu()),
+        items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
       }),
-      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
+      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
   return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields) };
