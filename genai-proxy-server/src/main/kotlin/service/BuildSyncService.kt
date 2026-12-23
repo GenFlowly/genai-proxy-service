@@ -44,6 +44,7 @@ import com.genflowly.repository.ConversationRepository.BuildConversationSync
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.utils.StoredTextScrub
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
@@ -956,11 +957,11 @@ class BuildSyncService(
         put("aiConfig", buildJsonArray {
             message.aiConfig.forEach { add(buildJsonObject { put("aiVendor", it.aiVendor.name); put("model", it.model) }) }
         })
-        message.activityJson?.let { put("activityJson", it) }
+        message.activityJson?.let { put("activityJson", StoredTextScrub.json(it, Json::parseToJsonElement, StoredTextScrub::activity)) }
         message.toolCallsJson?.let { put("toolCallsJson", it) }
         message.toolResultsJson?.let { put("toolResultsJson", it) }
         message.stopReason?.let { put("stopReason", it) }
-        message.errorJson?.let { put("errorJson", it) }
+        message.errorJson?.let { put("errorJson", StoredTextScrub.json(it, Json::parseToJsonElement, StoredTextScrub::error)) }
         message.inputTokens?.let { put("inputTokens", it) }
         message.outputTokens?.let { put("outputTokens", it) }
         message.totalTokens?.let { put("totalTokens", it) }

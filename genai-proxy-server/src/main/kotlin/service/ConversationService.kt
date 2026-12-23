@@ -29,6 +29,7 @@ import com.genflowly.repository.ReadStamp
 import com.genflowly.repository.TouchResult
 import com.genflowly.utils.MemoryRedaction
 import com.genflowly.utils.SourceRedaction
+import com.genflowly.utils.StoredTextScrub
 import org.slf4j.LoggerFactory
 
 class ConversationAccessDeniedException(
@@ -299,12 +300,13 @@ class ConversationService(
                                 reasoningCostUsd = nextMsg.reasoningCostUsd,
                                 usageByModel = nextMsg.costShares(),
                                 stopReason = nextMsg.stopReason,
+                                // Rows from before replies were scrubbed at write time can hold a vendor's words (UA-514).
                                 error = nextMsg.errorJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                },
+                                }?.let(StoredTextScrub::error),
                                 activity = nextMsg.activityJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                }?.let { if (viewerIsAuthor) it else MemoryRedaction.redactActivity(it) },
+                                }?.let(StoredTextScrub::activity)?.let { if (viewerIsAuthor) it else MemoryRedaction.redactActivity(it) },
                                 learnedFacts = if (viewerIsAuthor) nextMsg.learnedFactsJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
                                 } else null,
