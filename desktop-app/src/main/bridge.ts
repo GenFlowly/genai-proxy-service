@@ -1,4 +1,5 @@
 import type { WebPreferences } from 'electron';
+import type { CliModels } from '../adapters/models';
 import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../agent-data/model';
 import type { HostIdentity } from '../facade/types';
 import type { AgentDataService } from '../agent-data/service';
@@ -74,6 +75,7 @@ export const BRIDGE_CHANNELS = {
   pauseIndexing: 'unbiase:pause-indexing',
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
+  codingModels: 'unbiase:coding-models',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync and search calls are feature-detected within 3. */
@@ -144,6 +146,8 @@ export interface SettingsBridgeDeps {
   search?: Pick<SearchService, 'status' | 'indexNow' | 'pause' | 'resume' | 'setActiveModel'>;
   /** The embedding models: the ones installed, the ones the feed offers, and their downloads (UA-475). Absent, the page gets none. */
   models?: ModelsBridgeDeps;
+  /** Each coding CLI's models, as the CLI lists them on this Mac, for the step's Model picker (UA-561). Absent, the page gets none. */
+  codingModels?(): Promise<Record<string, CliModels>>;
   log(event: string, fields: LogFields): void;
 }
 
@@ -437,6 +441,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('search model asked', { model: id });
       return service.setActiveModel(id);
     },
+    codingModels: async () => (deps.codingModels ? deps.codingModels() : {}),
   };
 }
 

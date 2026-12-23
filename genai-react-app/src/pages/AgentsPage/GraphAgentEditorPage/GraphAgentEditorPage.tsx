@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, AgentTryIt, DEFAULT_STEP_CHOICES, Icon, PillButton, RunRequestDock, TextContainer, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
-import type { CompareRun, StepChoice } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, DEFAULT_STEP_CHOICES, Icon, PillButton, RunRequestDock, TextContainer, codingAgentNodeTypes, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
+import type { CodingAgentModels, CompareRun, StepChoice } from '@genflowly/component-library'
 import type {
     AgentGraph,
     AgentSpecApi,
@@ -40,7 +40,7 @@ import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
 import { AIVendor, catalogIdFor } from '../../../constants/vendors'
 import { ICONS } from '../../../constants/icons'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
-import { folderChooser, lacksAccount } from '../../../utils/macBridge'
+import { codingModelsSource, folderChooser, lacksAccount } from '../../../utils/macBridge'
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
 import {
     AGENT_CATEGORIES,
@@ -234,6 +234,9 @@ function DesktopNeededNotice({ graphId }: { graphId?: string }) {
         </div>
     )
 }
+
+/** The coding CLIs' model lists the Mac app gave last, kept for the next editor open. */
+let lastCodingModels: CodingAgentModels | null = null
 
 // ── GraphAgentEditorPage ──────────────────────────────────────────────────────
 
@@ -836,6 +839,21 @@ export default function GraphAgentEditorPage() {
             : { ...choice, disabled: true, label: `${choice.label} · ${badge}`, description: hint }))
     }, [needsAccount, hostIdentity, t])
 
+    // In the Mac app, a Coding agent step's Model lists what each CLI on this Mac lists (UA-561),
+    // starting from the lists read last so a reopened editor doesn't flash the built-in ones.
+    const [codingModels, setCodingModels] = useState<CodingAgentModels | null>(() => (codingModelsSource() ? lastCodingModels : null))
+    useEffect(() => {
+        const read = codingModelsSource()
+        if (!read) return
+        let live = true
+        read().then(models => {
+            lastCodingModels = models
+            if (live) setCodingModels(models)
+        }).catch(() => undefined)
+        return () => { live = false }
+    }, [])
+    const nodeTypes = useMemo(() => codingAgentNodeTypes(codingModels), [codingModels])
+
     // The Mac's folder picker fills a Coding agent step's workspace: the step without one, else the first.
     const chooseFolder = folderChooser()
     const currentGraph = draft ?? openDraft ?? graph
@@ -988,6 +1006,7 @@ export default function GraphAgentEditorPage() {
                         conditionOptions={conditionOptions}
                         vendors={vendors}
                         getModelsForVendor={getModelsForVendor}
+                        nodeTypes={nodeTypes}
                         stepChoices={stepChoices}
                         banner={folderBar}
                         readOnly={isReadOnly}

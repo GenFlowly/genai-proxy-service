@@ -12,6 +12,12 @@ on:
       - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
+# One deploy at a time: CloudFormation refuses a stack that's mid-update. A newer push waits, and
+# replaces an older one that's still waiting.
+concurrency:
+  group: encoding-server-development
+  cancel-in-progress: false
+
 env:
   AWS_REGION: us-east-1
   ENCODING_CDK_PATH: encoding-server-cdk

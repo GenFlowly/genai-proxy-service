@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { cliEnv, startCli } from '../cliProcess';
 import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
+import { codexModelsFile, readCodexModels } from '../models';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions, askUserNote } from '../types';
@@ -270,6 +271,10 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
       // which isn't kept. `codex exec` also takes a key from CODEX_API_KEY, without a saved sign-in.
       const signedIn = (await run(file, ['login', 'status'], env)).code === 0 || !!env.CODEX_API_KEY;
       return { installed: true, version, signedIn, ...(!signedIn && { problem: problem('CODING_AGENT_CLI_SIGNED_OUT') }) };
+    },
+
+    async models() {
+      return readCodexModels(codexModelsFile(os.homedir()), EFFORTS);
     },
 
     async start(start: StartOptions): Promise<AgentRun> {

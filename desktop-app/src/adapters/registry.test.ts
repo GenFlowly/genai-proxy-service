@@ -43,4 +43,15 @@ describe('AdapterRegistry', () => {
     expect(await registry.check('nope')).toEqual({ installed: false });
     expect(registry.get('claude-code')?.id).toBe('claude-code');
   });
+
+  it("gives each installed CLI's list of models with the CLI's version, and leaves out the rest (UA-561)", async () => {
+    const list = { models: [{ id: 'claude-fable-5-2', name: 'Fable 5.2', family: 'Fable' }] };
+    const claude = { ...fake('claude-code', { installed: true, version: '2.1.309', signedIn: true }), models: jest.fn(async () => list) };
+    const codex = { ...fake('codex', { installed: false }), models: jest.fn(async () => list) };
+    const opencode = { ...fake('opencode', { installed: true }), models: jest.fn(async () => { throw new Error('no'); }) };
+    const registry = new AdapterRegistry([claude, codex, opencode, fake('other', { installed: true })]);
+    expect(await registry.models()).toEqual({ 'claude-code': list });
+    expect(claude.models).toHaveBeenCalledWith('2.1.309');
+    expect(codex.models).not.toHaveBeenCalled();
+  });
 });

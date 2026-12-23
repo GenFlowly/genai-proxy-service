@@ -651,6 +651,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       cancel: (id) => downloader.cancel(id),
       remove: (id) => downloader.remove(id),
     },
+    codingModels: () => adapters.models(),
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
@@ -905,6 +906,8 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
+  // The step's Model lists (UA-561), read once now so the first editor open has them at hand.
+  void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
   const { updates, showUpdateRequired, identity: who, facadeLog, buildStore: store, catalog, orchestrator, search } = started;

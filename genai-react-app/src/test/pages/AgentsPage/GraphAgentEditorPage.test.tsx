@@ -52,6 +52,7 @@ jest.mock('@genflowly/component-library', () => ({
     formatServerDateTime: (iso: string) => iso,
     formatDuration: (ms: number | null) => (ms == null ? '' : `${(ms / 1000).toFixed(1)}s`),
     Icon: ({ src }: { src: string }) => <span data-testid="icon" data-src={src} />,
+    codingAgentNodeTypes: (models: unknown) => (models ? [{ nodeType: 'CODING_AGENT', models }] : []),
     catalogIdFor: (id: string) => ({ OPENAI: 'openai', CLAUDE: 'anthropic', GEMINI: 'gemini' } as Record<string, string>)[id] ?? id,
     // Trimmed stand-in for the library's primitive metadata (hasPrompt derivation)
     DEFAULT_NODE_TYPE_INFOS: [
@@ -1567,6 +1568,42 @@ describe('GraphAgentEditorPage under a host identity', () => {
         expect(JSON.parse(code.config)).toEqual({ workspace: 'website' });
         expect(screen.getByTestId('graph-editor-workspace')).toHaveTextContent('website');
         expect(mockEditorProps.readOnly).toBe(false);
+    });
+
+    test("the Coding agent step's Model lists what each CLI on this Mac lists", async () => {
+        const lists = { 'claude-code': { models: [{ id: 'claude-fable-5-2', name: 'Fable 5.2', family: 'Fable' }] } };
+        const codingModels = jest.fn().mockResolvedValue(lists);
+        installAgentDataBridge({ codingModels });
+        authAs(LOCAL_IDENTITY);
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        await waitFor(() => expect(mockEditorProps.nodeTypes).toEqual([{ nodeType: 'CODING_AGENT', models: lists }]));
+        expect(codingModels).toHaveBeenCalledTimes(1);
+    });
+
+    test('a reopened editor starts from the lists read last, while it reads them again', async () => {
+        const lists = { codex: { models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', family: 'Sol' }] } };
+        installAgentDataBridge({ codingModels: jest.fn().mockResolvedValue(lists) });
+        authAs(LOCAL_IDENTITY);
+        const view = renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        await waitFor(() => expect(mockEditorProps.nodeTypes).toEqual([{ nodeType: 'CODING_AGENT', models: lists }]));
+        view.unmount();
+
+        const reading = jest.fn(() => new Promise(() => undefined));
+        installAgentDataBridge({ codingModels: reading });
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(mockEditorProps.nodeTypes).toEqual([{ nodeType: 'CODING_AGENT', models: lists }]);
+        expect(reading).toHaveBeenCalledTimes(1);
+    });
+
+    test('without the lists, in a browser or an older Mac app, the step keeps its built-in ones', async () => {
+        installAgentDataBridge();
+        authAs(LOCAL_IDENTITY);
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(mockEditorProps.nodeTypes).toEqual([]);
     });
 
     test('a bundled default opens read-only with Fork, and no folder bar', async () => {

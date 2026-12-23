@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
 import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths, workspaceInPersonalFolder } from '../commandRules';
+import { claudeCodeCatalogDir, readClaudeCodeModels } from '../models';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
@@ -263,6 +264,10 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
       // `claude auth status` prints JSON and exits 1 when signed out; it also prints the email, which isn't kept.
       const signedIn = isLoggedIn((await run(file, ['auth', 'status'], env)).stdout);
       return { installed: true, version, signedIn, ...(!signedIn && { problem: problem('CODING_AGENT_CLI_SIGNED_OUT') }) };
+    },
+
+    async models(version?: string) {
+      return readClaudeCodeModels(claudeCodeCatalogDir(os.homedir()), version);
     },
 
     async start(start: StartOptions): Promise<AgentRun> {
