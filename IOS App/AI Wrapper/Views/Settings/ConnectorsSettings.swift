@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Connectors: one thing connected, many tools out of it. Both flows are two steps and
 /// the first writes nothing: the customer sees exactly what they're about to get and says
-/// yes to it. Secret values go to the credential store; a connector request never
-/// carries one (ConnectorsSettings.tsx).
+/// yes to it. Secret values are sealed on the phone and go to the credential store; a
+/// connector request never carries one (ConnectorsSettings.tsx).
 struct ConnectorsSettingsView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
@@ -536,7 +536,7 @@ struct ConnectorsSettingsView: View {
             if !key.isEmpty {
                 let found = Self.credentialKeys(operations)
                 let names = found.isEmpty ? [Self.defaultSpecCredentialKey] : found
-                try await ToolsService.storeCredentials(token: token, request: StoreToolCredentialsRequest(
+                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
                     toolType: ref,
                     authType: "api_key",
                     credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) })
@@ -565,7 +565,7 @@ struct ConnectorsSettingsView: View {
             // below names the key rather than carrying it.
             let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty {
-                try await ToolsService.storeCredentials(token: token, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key]))
+                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key]))
                 secret = ""
             }
             let result = try await ConnectorsService.discoverMcp(token: token, serverUrl: trimmedUrl, credentialRef: ref, headers: Self.mcpAuthHeaders)

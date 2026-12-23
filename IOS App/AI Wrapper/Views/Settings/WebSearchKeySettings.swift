@@ -137,7 +137,7 @@ struct WebSearchKeySettingsView: View {
         defer { busy = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            _ = try await ToolsService.storeCredentials(token: token, request: request)
+            _ = try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: request)
             toasts.showToast(done)
             await load()
             return true

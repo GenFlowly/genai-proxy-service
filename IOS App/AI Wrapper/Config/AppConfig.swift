@@ -208,6 +208,7 @@ enum Endpoints {
     static func customerTool(_ name: String) -> URL { URL(string: "\(base)/tools/\(enc(name))")! }
     static func customerToolDryRun(_ name: String) -> URL { URL(string: "\(base)/tools/\(enc(name))/dry-run")! }
     static var toolCredentials: URL { URL(string: "\(base)/tool-credentials")! }
+    static var toolCredentialsSealingKey: URL { URL(string: "\(base)/tool-credentials/sealing-key")! }
     static func toolCredential(_ toolType: String) -> URL { URL(string: "\(base)/tool-credentials/\(enc(toolType))")! }
     // Connectors (OpenAPI / MCP)
     static var connectors: URL { URL(string: "\(base)/connectors")! }

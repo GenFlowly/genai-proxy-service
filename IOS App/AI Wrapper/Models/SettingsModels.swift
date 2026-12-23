@@ -159,12 +159,22 @@ struct ToolCredentialStatus: Codable, Equatable, Identifiable {
 
 struct GetToolCredentialStatusListResponse: Codable { var toolCredentialStatuses: [ToolCredentialStatus] }
 
-struct StoreToolCredentialsRequest: Codable {
+/// What to store. `ToolsService.storeCredentials` seals `credentials` on the device, so the
+/// values are never sent as they are.
+struct StoreToolCredentialsRequest {
     var toolType: String
     var authType: String
     /// Omit to update settings only; stored credentials are left untouched.
     var credentials: [String: String]?
     /// Omit to update credentials only; stored settings are left untouched.
+    var settings: [String: String]?
+}
+
+/// `POST /api/v1/tool-credentials`, as sent.
+struct StoreToolCredentialsBody: Encodable {
+    var toolType: String
+    var authType: String
+    var sealed: SealedCredential?
     var settings: [String: String]?
 }
 
