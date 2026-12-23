@@ -1,7 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { after, EncryptedSecrets, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from './secrets';
+import { after, EncryptedSecrets, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault } from './secrets';
+import { plant, scan } from '../../test/helpers/secretScan';
 
 /**
  * A stand-in for safeStorage: "locks" by reversing and tagging with its key, and can be switched
@@ -56,60 +57,77 @@ process.stdout.write('keychain: "/Users/someone/Library/Keychains/login.keychain
 
 const legacyItem = (account: string, value: string) => ({ service: LEGACY_KEYCHAIN_SERVICE, account, value });
 
-describe('EncryptedSecrets', () => {
+const locked = (key: string, plain: string) => Buffer.from(`${key}:${[...plain].reverse().join('')}`).toString('base64');
+
+describe('SecretVault (UA-463)', () => {
   let dir: string;
   let file: string;
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secrets-'));
-    file = path.join(dir, 'profile', 'mcp-secrets.json');
+    file = path.join(dir, 'profile', SECRETS_FILE);
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('keeps each secret locked, in a file only the person can open, and reads it back', async () => {
+  it('keeps each secret locked in one versioned file only the person can open, by namespace, and reads it back', async () => {
     const { encryptor } = fakeEncryptor();
-    const secrets = new EncryptedSecrets(file, encryptor);
-    await secrets.set('lms_1', 'GITHUB_TOKEN', 'ghp_"quoted\\value');
-    await secrets.set('lms_2', 'GITHUB_TOKEN', 'other');
-    expect(await secrets.get('lms_1', 'GITHUB_TOKEN')).toBe('ghp_"quoted\\value');
-    expect(await secrets.get('lms_2', 'GITHUB_TOKEN')).toBe('other');
-    expect(await secrets.get('lms_1', 'MISSING')).toBeNull();
+    const vault = new SecretVault(file, encryptor);
+    await vault.set('mcp', 'lms_1/GITHUB_TOKEN', 'ghp_"quoted\\value');
+    await vault.set('mcp', 'lms_2/GITHUB_TOKEN', 'other');
+    await vault.set('app', 'auth0.refreshToken', 'rt-1');
+    expect(await vault.get('mcp', 'lms_1/GITHUB_TOKEN')).toBe('ghp_"quoted\\value');
+    expect(await vault.get('mcp', 'lms_2/GITHUB_TOKEN')).toBe('other');
+    expect(await vault.get('app', 'auth0.refreshToken')).toBe('rt-1');
+    expect(await vault.get('mcp', 'MISSING')).toBeNull();
+    // A name is its namespace's: the same key in the other namespace is a different secret.
+    expect(await vault.get('app', 'lms_1/GITHUB_TOKEN')).toBeNull();
+    expect(await vault.get('mcp', 'auth0.refreshToken')).toBeNull();
+    expect(vault.names('mcp')).toEqual(['lms_1/GITHUB_TOKEN', 'lms_2/GITHUB_TOKEN']);
+    expect(vault.names('app')).toEqual(['auth0.refreshToken']);
     const onDisk = fs.readFileSync(file, 'utf8');
-    expect(onDisk).not.toContain('ghp_');
-    expect(onDisk).not.toContain('other');
-    expect(Object.keys(JSON.parse(onDisk))).toEqual(['lms_1/GITHUB_TOKEN', 'lms_2/GITHUB_TOKEN']);
+    for (const plain of ['ghp_', 'other', 'rt-1']) expect(onDisk).not.toContain(plain);
+    expect(JSON.parse(onDisk)).toEqual({
+      version: 1,
+      namespaces: { mcp: { 'lms_1/GITHUB_TOKEN': locked('k1', 'ghp_"quoted\\value'), 'lms_2/GITHUB_TOKEN': locked('k1', 'other') }, app: { 'auth0.refreshToken': locked('k1', 'rt-1') } },
+    });
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    // Another store on the same file, the next start of the app, reads the same.
-    expect(await new EncryptedSecrets(file, encryptor).get('lms_1', 'GITHUB_TOKEN')).toBe('ghp_"quoted\\value');
+    expect(fs.readdirSync(path.dirname(file))).toEqual([SECRETS_FILE]);
+    // Another vault on the same file, the next start of the app, reads the same.
+    expect(await new SecretVault(file, encryptor).get('mcp', 'lms_1/GITHUB_TOKEN')).toBe('ghp_"quoted\\value');
   });
 
-  it('changes and deletes one secret, leaving the others', async () => {
-    const secrets = new EncryptedSecrets(file, fakeEncryptor().encryptor);
-    await secrets.set('lms_1', 'A', '1');
-    await secrets.set('lms_1', 'B', '2');
-    await secrets.set('lms_1', 'A', '3');
-    await secrets.delete('lms_1', 'B');
-    await secrets.delete('lms_9', 'NOTHING');
-    expect(await secrets.get('lms_1', 'A')).toBe('3');
-    expect(await secrets.get('lms_1', 'B')).toBeNull();
+  it('changes and deletes one secret, leaving the others and the other namespace', async () => {
+    const vault = new SecretVault(file, fakeEncryptor().encryptor);
+    await vault.set('mcp', 'lms_1/A', '1');
+    await vault.set('mcp', 'lms_1/B', '2');
+    await vault.set('app', 'A', 'app');
+    await vault.set('mcp', 'lms_1/A', '3');
+    await vault.delete('mcp', 'lms_1/B');
+    await vault.delete('mcp', 'lms_9/NOTHING');
+    await vault.delete('app', 'NOTHING');
+    expect(await vault.get('mcp', 'lms_1/A')).toBe('3');
+    expect(await vault.get('mcp', 'lms_1/B')).toBeNull();
+    expect(await vault.get('app', 'A')).toBe('app');
+    expect(vault.names('mcp')).toEqual(['lms_1/A']);
   });
 
   it("keeps nothing in the clear when the Mac can't lock it, and says so", async () => {
     const { encryptor, state } = fakeEncryptor();
     state.available = false;
-    const secrets = new EncryptedSecrets(file, encryptor);
-    await expect(secrets.set('lms_1', 'TOKEN', 'v')).rejects.toThrow("Unbiase Code can't lock TOKEN on this Mac");
+    const vault = new SecretVault(file, encryptor);
+    await expect(vault.set('mcp', 'lms_1/TOKEN', 'v')).rejects.toThrow("Unbiase Code can't lock lms_1/TOKEN on this Mac");
     expect(fs.existsSync(file)).toBe(false);
-    expect(await secrets.get('lms_1', 'TOKEN')).toBeNull();
+    expect(await vault.get('mcp', 'lms_1/TOKEN')).toBeNull();
   });
 
   it("treats a secret locked with a key this Mac no longer has as missing, so it's asked for again", async () => {
     const { encryptor, state } = fakeEncryptor();
-    const secrets = new EncryptedSecrets(file, encryptor);
-    await secrets.set('lms_1', 'TOKEN', 'v');
+    const vault = new SecretVault(file, encryptor);
+    await vault.set('mcp', 'lms_1/TOKEN', 'v');
     state.key = 'k2';
-    expect(await secrets.get('lms_1', 'TOKEN')).toBeNull();
-    await secrets.set('lms_1', 'TOKEN', 'w');
-    expect(await secrets.get('lms_1', 'TOKEN')).toBe('w');
+    expect(await vault.get('mcp', 'lms_1/TOKEN')).toBeNull();
+    expect(vault.names('mcp')).toEqual(['lms_1/TOKEN']);
+    await vault.set('mcp', 'lms_1/TOKEN', 'w');
+    expect(await vault.get('mcp', 'lms_1/TOKEN')).toBe('w');
   });
 
   it("locks nothing with Chromium's mock keychain, whose key is public", async () => {
@@ -119,29 +137,124 @@ describe('EncryptedSecrets', () => {
     expect(await mock.isAsyncEncryptionAvailable()).toBe(false);
     await expect(mock.encryptStringAsync('v')).rejects.toThrow('the Keychain key is not in use');
     await expect(mock.decryptStringAsync(Buffer.from('x'))).rejects.toThrow('the Keychain key is not in use');
-    const secrets = new EncryptedSecrets(file, mock);
-    await expect(secrets.set('lms_1', 'TOKEN', 'v')).rejects.toThrow("can't lock TOKEN");
+    const vault = new SecretVault(file, mock);
+    await expect(vault.set('mcp', 'lms_1/TOKEN', 'v')).rejects.toThrow("can't lock lms_1/TOKEN");
     expect(fs.existsSync(file)).toBe(false);
   });
 
   it('locks a secret again when safeStorage says its key changed', async () => {
     const { encryptor, state } = fakeEncryptor();
-    const secrets = new EncryptedSecrets(file, encryptor);
-    await secrets.set('lms_1', 'TOKEN', 'v');
+    const vault = new SecretVault(file, encryptor);
+    await vault.set('mcp', 'lms_1/TOKEN', 'v');
     state.previous = 'k1';
     state.key = 'k2';
-    expect(await secrets.get('lms_1', 'TOKEN')).toBe('v');
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))['lms_1/TOKEN']).toBe(Buffer.from('k2:v').toString('base64'));
+    expect(await vault.get('mcp', 'lms_1/TOKEN')).toBe('v');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).namespaces.mcp['lms_1/TOKEN']).toBe(locked('k2', 'v'));
     state.previous = null;
-    expect(await secrets.get('lms_1', 'TOKEN')).toBe('v');
+    expect(await vault.get('mcp', 'lms_1/TOKEN')).toBe('v');
   });
 
-  it('reads an unreadable or damaged file as empty', async () => {
+  it('reads an unreadable, damaged or differently versioned file as empty', async () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, '{not json');
-    expect(await new EncryptedSecrets(file, fakeEncryptor().encryptor).get('lms_1', 'TOKEN')).toBeNull();
-    fs.writeFileSync(file, JSON.stringify({ 'lms_1/TOKEN': 42 }));
-    expect(await new EncryptedSecrets(file, fakeEncryptor().encryptor).get('lms_1', 'TOKEN')).toBeNull();
+    for (const content of ['{not json', JSON.stringify({ namespaces: { mcp: { 'lms_1/TOKEN': 42 } } }), JSON.stringify({ version: 1, namespaces: { mcp: { 'lms_1/TOKEN': 42 } } }), JSON.stringify({ version: 2, namespaces: { mcp: { 'lms_1/TOKEN': locked('k1', 'v') } } })]) {
+      fs.writeFileSync(file, content);
+      const vault = new SecretVault(file, fakeEncryptor().encryptor);
+      expect(await vault.get('mcp', 'lms_1/TOKEN')).toBeNull();
+    }
+  });
+
+  describe('the files earlier versions kept', () => {
+    const legacyPaths = () => ({ mcp: path.join(path.dirname(file), 'mcp-secrets.json'), app: path.join(path.dirname(file), 'app-secrets.json') });
+
+    it('moves mcp-secrets.json and app-secrets.json into the one file as they are, reads them back, then deletes them', async () => {
+      const legacy = legacyPaths();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(legacy.mcp, JSON.stringify({ 'lms_1/GITHUB_TOKEN': locked('k1', 'ghp_1'), 'lms_2/API_KEY': locked('k1', 'key 2'), odd: 7 }));
+      fs.writeFileSync(legacy.app, JSON.stringify({ 'auth0.refreshToken': locked('k1', 'refresh') }));
+      const { encryptor } = fakeEncryptor();
+      const vault = new SecretVault(file, encryptor);
+      expect(vault.migrated).toEqual({ mcp: 2, app: 1 });
+      expect(fs.existsSync(legacy.mcp)).toBe(false);
+      expect(fs.existsSync(legacy.app)).toBe(false);
+      expect(await vault.get('mcp', 'lms_1/GITHUB_TOKEN')).toBe('ghp_1');
+      expect(await vault.get('mcp', 'lms_2/API_KEY')).toBe('key 2');
+      expect(await vault.get('app', 'auth0.refreshToken')).toBe('refresh');
+      expect(vault.names('mcp')).toEqual(['lms_1/GITHUB_TOKEN', 'lms_2/API_KEY']);
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      // The next start finds nothing to move.
+      expect(new SecretVault(file, encryptor).migrated).toEqual({ mcp: 0, app: 0 });
+    });
+
+    it('keeps a secret the one file already has over the legacy copy, and still deletes the legacy file', async () => {
+      const legacy = legacyPaths();
+      const { encryptor } = fakeEncryptor();
+      await new SecretVault(file, encryptor).set('mcp', 'lms_1/TOKEN', 'new');
+      fs.writeFileSync(legacy.mcp, JSON.stringify({ 'lms_1/TOKEN': locked('k1', 'old'), 'lms_1/OTHER': locked('k1', 'other') }));
+      const vault = new SecretVault(file, encryptor);
+      expect(vault.migrated).toEqual({ mcp: 1, app: 0 });
+      expect(await vault.get('mcp', 'lms_1/TOKEN')).toBe('new');
+      expect(await vault.get('mcp', 'lms_1/OTHER')).toBe('other');
+      expect(fs.existsSync(legacy.mcp)).toBe(false);
+    });
+
+    it("leaves a legacy file it can't read for the next start, and moves nothing from it", async () => {
+      const legacy = legacyPaths();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(legacy.mcp, '{not json');
+      fs.writeFileSync(legacy.app, JSON.stringify(['a list']));
+      const vault = new SecretVault(file, fakeEncryptor().encryptor);
+      expect(vault.migrated).toEqual({ mcp: 0, app: 0 });
+      expect(fs.existsSync(legacy.mcp)).toBe(true);
+      expect(fs.existsSync(legacy.app)).toBe(true);
+      expect(fs.existsSync(file)).toBe(false);
+    });
+
+    it('is moved by the two-argument stores main.ts built before the one store, which share the file', async () => {
+      const legacy = legacyPaths();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(legacy.mcp, JSON.stringify({ 'lms_1/TOKEN': locked('k1', 'v') }));
+      const { encryptor } = fakeEncryptor();
+      const store = new EncryptedSecrets(legacy.mcp, encryptor);
+      expect(fs.existsSync(legacy.mcp)).toBe(false);
+      expect(await store.get('lms_1', 'TOKEN')).toBe('v');
+      expect(await store.has('lms_1', 'TOKEN')).toBe(true);
+      await store.set('lms_1', 'OTHER', 'w');
+      await store.delete('lms_1', 'TOKEN');
+      expect(await store.has('lms_1', 'TOKEN')).toBe(false);
+      expect(new SecretVault(file, encryptor).names('mcp')).toEqual(['lms_1/OTHER']);
+    });
+  });
+
+  describe('the views', () => {
+    it("the runner's reads values by server and name; the bridge's says only whether one is kept", async () => {
+      const vault = new MemoryVault();
+      const runner = mcpSecrets(vault);
+      const bridge = mcpSecretNames(vault);
+      expect('get' in bridge).toBe(false);
+      await bridge.set('lms_1', 'GITHUB_TOKEN', 'v');
+      expect(await bridge.has('lms_1', 'GITHUB_TOKEN')).toBe(true);
+      expect(await bridge.has('lms_1', 'OTHER')).toBe(false);
+      expect(await runner.get('lms_1', 'GITHUB_TOKEN')).toBe('v');
+      expect(await runner.get('lms_2', 'GITHUB_TOKEN')).toBeNull();
+      expect(vault.names('mcp')).toEqual(['lms_1/GITHUB_TOKEN']);
+      expect(vault.names('app')).toEqual([]);
+      await bridge.delete('lms_1', 'GITHUB_TOKEN');
+      expect(await runner.get('lms_1', 'GITHUB_TOKEN')).toBeNull();
+      expect(await runner.has('lms_1', 'GITHUB_TOKEN')).toBe(false);
+    });
+
+    it('a secret from the dialog is in the clear nowhere on disk, only its name is', async () => {
+      const dialog = plant('dialog');
+      const { encryptor } = fakeEncryptor();
+      const vault = new SecretVault(file, encryptor);
+      const runner = mcpSecrets(vault);
+      await runner.set('lms_1', 'GITHUB_TOKEN', dialog.token);
+      await runner.set('lms_1', 'API_KEY', dialog.key);
+      await runner.set('lms_1', 'PASSWORD', dialog.password);
+      expect(scan(dialog, { files: [file], captures: { names: JSON.stringify(vault.names('mcp')) } })).toEqual([]);
+      expect(vault.names('mcp')).toEqual(['lms_1/GITHUB_TOKEN', 'lms_1/API_KEY', 'lms_1/PASSWORD']);
+      expect(await runner.get('lms_1', 'GITHUB_TOKEN')).toBe(dialog.token);
+    });
   });
 });
 
@@ -184,7 +297,7 @@ describe('moving the legacy items (UA-232)', () => {
 
   it('locks each one in the store, reads it back, then deletes the Keychain item', async () => {
     const fake = fakeSecurity([legacyItem('lms_1/GITHUB_TOKEN', 'ghp_1'), legacyItem('lms_2/API_KEY', 'key 2'), { service: 'Other', account: 'a/b', value: 'kept' }]);
-    const store = new EncryptedSecrets(path.join(dir, 'mcp-secrets.json'), fakeEncryptor().encryptor);
+    const store = mcpSecrets(new SecretVault(path.join(dir, SECRETS_FILE), fakeEncryptor().encryptor));
     expect(await moveLegacySecrets(new LegacyKeychainSecrets(fake.bin), store)).toEqual({ moved: 2, remaining: false });
     expect(await store.get('lms_1', 'GITHUB_TOKEN')).toBe('ghp_1');
     expect(await store.get('lms_2', 'API_KEY')).toBe('key 2');
@@ -208,7 +321,7 @@ describe('moving the legacy items (UA-232)', () => {
     const fake = fakeSecurity([legacyItem('lms_1/TOKEN', 'v1'), legacyItem('lms_2/TOKEN', 'v2')]);
     const { encryptor, state } = fakeEncryptor();
     state.available = false;
-    const store = new EncryptedSecrets(path.join(dir, 'mcp-secrets.json'), encryptor);
+    const store = mcpSecrets(new SecretVault(path.join(dir, SECRETS_FILE), encryptor));
     expect(await moveLegacySecrets(new LegacyKeychainSecrets(fake.bin), store)).toEqual({ moved: 0, remaining: true });
     expect(fake.items()).toHaveLength(2);
     // Once it can, the next start moves them.
@@ -218,7 +331,7 @@ describe('moving the legacy items (UA-232)', () => {
 
   it("stops, deleting nothing, at a value that doesn't read back the same", async () => {
     const fake = fakeSecurity([legacyItem('lms_1/TOKEN', 'v1')]);
-    const forgetful: SecretStore = { get: async () => null, set: async () => undefined, delete: async () => undefined };
+    const forgetful: SecretStore = { get: async () => null, has: async () => false, set: async () => undefined, delete: async () => undefined };
     expect(await moveLegacySecrets(new LegacyKeychainSecrets(fake.bin), forgetful)).toEqual({ moved: 0, remaining: true });
     expect(fake.items()).toHaveLength(1);
   });
@@ -238,12 +351,13 @@ describe('moving the legacy items (UA-232)', () => {
     const gated = after(moving, store);
     const order: string[] = [];
     const read = gated.get('lms_1', 'TOKEN').then((value) => order.push(`read ${value}`));
+    const kept = gated.has('lms_1', 'TOKEN').then((value) => order.push(`has ${value}`));
     await new Promise((r) => setTimeout(r, 20));
     order.push('moved');
     await store.set('lms_1', 'TOKEN', 'v');
     finish();
-    await read;
-    expect(order).toEqual(['moved', 'read v']);
+    await Promise.all([read, kept]);
+    expect(order).toEqual(['moved', 'read v', 'has true']);
     const failed = after(Promise.reject(new Error('security crashed')), store);
     await failed.set('lms_1', 'OTHER', 'w');
     expect(await failed.get('lms_1', 'OTHER')).toBe('w');
@@ -252,13 +366,28 @@ describe('moving the legacy items (UA-232)', () => {
   });
 });
 
-describe('MemorySecrets', () => {
-  it('keeps secrets per server and name', async () => {
+describe('the in-memory stores', () => {
+  it('MemorySecrets keeps secrets per server and name', async () => {
     const secrets = new MemorySecrets();
     await secrets.set('a', 'TOKEN', '1');
     expect(await secrets.get('a', 'TOKEN')).toBe('1');
+    expect(await secrets.has('a', 'TOKEN')).toBe(true);
     expect(await secrets.get('b', 'TOKEN')).toBeNull();
+    expect(await secrets.has('b', 'TOKEN')).toBe(false);
     await secrets.delete('a', 'TOKEN');
     expect(await secrets.get('a', 'TOKEN')).toBeNull();
+  });
+
+  it('MemoryVault keeps secrets per namespace', async () => {
+    const vault = new MemoryVault();
+    await vault.set('mcp', 'a/TOKEN', '1');
+    await vault.set('app', 'a/TOKEN', '2');
+    expect(await vault.get('mcp', 'a/TOKEN')).toBe('1');
+    expect(await vault.get('app', 'a/TOKEN')).toBe('2');
+    expect(vault.names('mcp')).toEqual(['a/TOKEN']);
+    await vault.delete('mcp', 'a/TOKEN');
+    expect(await vault.get('mcp', 'a/TOKEN')).toBeNull();
+    expect(vault.names('mcp')).toEqual([]);
+    expect(vault.names('app')).toEqual(['a/TOKEN']);
   });
 });

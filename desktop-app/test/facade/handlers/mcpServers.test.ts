@@ -2,6 +2,7 @@ import fs from 'fs';
 import { mcpServerHandlers } from '../../../src/facade/handlers/mcpServers';
 import type { Handler } from '../../../src/facade/types';
 import { call, expectShape, fakeRequest, proxyShape, tempStore } from './fakeRequest';
+import { plant, scan } from '../../helpers/secretScan';
 
 describe('the local MCP server handlers', () => {
   let t: ReturnType<typeof tempStore>;
@@ -70,15 +71,22 @@ describe('the local MCP server handlers', () => {
     expect(t.store.localServers(local)).toEqual([]);
   });
 
-  it('keeps no secret value: a decoy sent beside the names is nowhere in the database', async () => {
-    const decoy = `decoy-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const created = await call(h['mcp.create'], { body: { name: 'Planted', command: 'npx', args: ['server'], secretNames: ['GITHUB_TOKEN'], secretValues: { GITHUB_TOKEN: decoy }, GITHUB_TOKEN: decoy, env: { GITHUB_TOKEN: decoy } } });
+  it('keeps no secret value: decoys sent beside the names are nowhere in the database, while a message typed as content is', async () => {
+    const dialog = plant('dialog');
+    const typed = plant('typed');
+    const created = await call(h['mcp.create'], { body: {
+      name: 'Planted', command: 'npx', args: ['server'], secretNames: ['GITHUB_TOKEN', 'API_KEY', 'PASSWORD'],
+      secretValues: { GITHUB_TOKEN: dialog.token, API_KEY: dialog.key, PASSWORD: dialog.password }, GITHUB_TOKEN: dialog.token, env: { API_KEY: dialog.key, PASSWORD: dialog.password },
+    } });
     expect(created.status).toBe(201);
-    expect(JSON.stringify(created.body)).not.toContain(decoy);
-    await call(h['mcp.update'], { method: 'PUT', body: { name: 'Planted', command: 'npx', args: ['server'], secretNames: ['GITHUB_TOKEN'], values: [decoy] } }, { serverId: (created.body as { id: string }).id });
+    expect(scan(dialog, { captures: { 'create reply': JSON.stringify(created.body) } })).toEqual([]);
+    await call(h['mcp.update'], { method: 'PUT', body: { name: 'Planted', command: 'npx', args: ['server'], secretNames: ['GITHUB_TOKEN'], values: [dialog.token, dialog.key, dialog.password] } }, { serverId: (created.body as { id: string }).id });
+    const conversation = t.store.createConversation(local, { title: 'Typed' });
+    t.store.appendMessage(local, { conversationId: conversation.id, role: 'user', content: `use ${typed.token} ${typed.key} ${typed.password}` });
     t.store.raw('pragma wal_checkpoint(truncate)');
     const bytes = ['', '-wal'].filter((s) => fs.existsSync(`${t.file}${s}`)).map((s) => fs.readFileSync(`${t.file}${s}`, 'latin1')).join('');
     expect(bytes).toContain('GITHUB_TOKEN');
-    expect(bytes).not.toContain(decoy);
+    expect(scan([dialog, typed], { files: [t.file], allow: [{ decoy: 'typed', where: /index\.sqlite(-wal)?$/ }] })).toEqual([]);
+    expect(scan(typed, { files: [t.file] }).map((hit) => hit.kind).sort()).toEqual(['key', 'password', 'token']);
   });
 });

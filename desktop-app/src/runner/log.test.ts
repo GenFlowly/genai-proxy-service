@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { RunnerLog, scrub } from './log';
+import { plant, scan } from '../../test/helpers/secretScan';
 
 // Fake tokens, put together here so the source holds nothing that looks like a credential.
 const b64 = (text: string) => Buffer.from(text).toString('base64url');
@@ -31,6 +32,18 @@ describe('RunnerLog', () => {
     expect(text).not.toContain(JWT);
     expect(JSON.parse(text.split('\n')[0])).toEqual({ at: '2026-12-12T10:00:00.000Z', event: 'connected', runnerId: 'r1' });
     expect(fs.statSync(path.join(dir, 'runner.log')).mode & 0o777).toBe(0o600);
+  });
+
+  it('masks a planted secret it holds wherever it is logged, so the scan finds nothing in the log (UA-463)', () => {
+    const dialog = plant('dialog');
+    const file = path.join(dir, 'runner.log');
+    const log = new RunnerLog(file, () => [dialog.token, dialog.key, dialog.password]);
+    log.write('mcp server started', { server: 'lms_1', env: `GITHUB_TOKEN=${dialog.token}`, key: dialog.key });
+    log.write(`odd ${dialog.password}`, { header: `Authorization: Bearer ${dialog.token}`, argv: ['--key', dialog.key].join(' ') });
+    expect(scan(dialog, { files: [file] })).toEqual([]);
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(lines[0]).toMatchObject({ event: 'mcp server started', server: 'lms_1', env: 'GITHUB_TOKEN=[token]', key: '[token]' });
+    expect(lines[1]).toMatchObject({ event: 'odd [token]', header: 'Authorization: Bearer [token]', argv: '--key [token]' });
   });
 
   it('rolls over past its size', () => {

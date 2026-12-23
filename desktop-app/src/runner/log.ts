@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
-const BEARER = /(Bearer\s+)\S+/gi;
+// Stops at a quote: the text is a JSON line, and the token must not take the fields after it with it.
+const BEARER = /(Bearer\s+)[^\s"\\]+/gi;
 
 /** The text with every token taken out: the ones we hold, anything after "Bearer", and JWTs. */
 export function scrub(text: string, secrets: readonly (string | null | undefined)[]): string {

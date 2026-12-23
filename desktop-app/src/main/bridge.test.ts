@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { LocalServer } from '../runner/mcpServers';
-import { MemorySecrets } from '../runner/secrets';
+import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
 import {
   APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, registerSettingsBridge,
@@ -24,12 +24,14 @@ const SYNC_STATUS: SyncStatus = {
 
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
-  const secrets = new MemorySecrets();
+  // The bridge gets the names-only view; the test reads values back through the runner's (UA-463).
+  const vault = new MemoryVault();
+  const secrets = mcpSecrets(vault);
   const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
   const log = jest.fn();
   const deps: SettingsBridgeDeps = {
     localServers: async () => [SERVER],
-    secrets,
+    secrets: mcpSecretNames(vault),
     askSecret: jest.fn(async () => 'ghp_typed_in_the_mac_window'),
     test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
     workspaces,
