@@ -1,0 +1,544 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "  Edge  API  "
+ },
+ "servers": [
+  {
+   "url": "https://api.example.com/v1/"
+  }
+ ],
+ "components": {
+  "parameters": {
+   "Limit": {
+    "name": "limit",
+    "in": "query",
+    "schema": {
+     "$ref": "#/components/schemas/Int"
+    },
+    "description": "How many"
+   },
+   "Chain1": {
+    "$ref": "#/components/parameters/Chain2"
+   },
+   "Chain2": {
+    "$ref": "#/components/parameters/Limit"
+   },
+   "Loop": {
+    "$ref": "#/components/parameters/Loop"
+   },
+   "Slash": {
+    "name": "a~b/c",
+    "in": "query",
+    "schema": {
+     "type": "string"
+    }
+   }
+  },
+  "schemas": {
+   "Int": {
+    "type": "integer"
+   },
+   "Flat": {
+    "type": "object",
+    "required": [
+     "title",
+     "count"
+    ],
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "The title"
+     },
+     "count": {
+      "$ref": "#/components/schemas/Int"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "Kind-Of": {
+      "type": "string",
+      "enum": [
+       "v0",
+       "v1",
+       "v2",
+       "v3",
+       "v4",
+       "v5",
+       "v6",
+       "v7",
+       "v8",
+       "v9",
+       "v10",
+       "v11",
+       "v12",
+       "v13",
+       "v14",
+       "v15",
+       "v16",
+       "v17",
+       "v18",
+       "v19",
+       "v20",
+       "v21",
+       "v22",
+       "v23",
+       "v24"
+      ]
+     },
+     "kind_of": {
+      "type": "string"
+     },
+     "flag": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "mixed": {
+      "type": "string",
+      "enum": [
+       "a",
+       null
+      ]
+     }
+    }
+   },
+   "Nested": {
+    "type": "object",
+    "required": [
+     "inner"
+    ],
+    "properties": {
+     "inner": {
+      "type": "object"
+     }
+    }
+   },
+   "List": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "Composed": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/Flat"
+     }
+    ]
+   }
+  }
+ },
+ "paths": {
+  "/items": {
+   "parameters": [
+    {
+     "name": "X-Trace",
+     "in": "header",
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "operationId": "listItems",
+    "summary": "List items",
+    "description": "List items",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Chain1"
+     },
+     {
+      "$ref": "#/components/parameters/Slash"
+     },
+     {
+      "name": "session",
+      "in": "cookie",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "ids",
+      "in": "query",
+      "schema": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       }
+      }
+     },
+     {
+      "name": "user-id",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "user_id",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "Authorization",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "",
+      "in": "query"
+     },
+     {
+      "name": "q",
+      "in": "body"
+     }
+    ]
+   },
+   "post": {
+    "operationId": "listItems",
+    "summary": "Hi",
+    "requestBody": {
+     "content": {
+      "application/json; charset=utf-8": {
+       "schema": {
+        "$ref": "#/components/schemas/Flat"
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "operationId": "123",
+    "summary": "  Update   the\n\titems  ",
+    "description": "Replaces them all.",
+    "requestBody": {
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "operationId": "a",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/List"
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "deprecated": true
+   },
+   "trace": {
+    "operationId": "ignored"
+   },
+   "head": {
+    "operationId": "ignored2"
+   }
+  },
+  "/items/{itemId}/parts/{partId}": {
+   "get": {
+    "operationId": "x-y.z",
+    "summary": "Get.",
+    "description": "One part. Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long ",
+    "parameters": [
+     {
+      "name": "itemId",
+      "in": "path",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   },
+   "post": {
+    "operationId": "createPart",
+    "parameters": [
+     {
+      "name": "itemId",
+      "in": "path",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "partId",
+      "in": "path",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "$ref": "#/components/requestBodies/Missing"
+    }
+   },
+   "put": {
+    "operationId": "remote",
+    "parameters": [
+     {
+      "$ref": "https://example.com/p.json#/x"
+     }
+    ]
+   },
+   "patch": {
+    "operationId": "loop",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Loop"
+     }
+    ]
+   },
+   "delete": {
+    "operationId": "toScalar",
+    "parameters": [
+     {
+      "$ref": "#/info/title"
+     }
+    ]
+   }
+  },
+  "/nested": {
+   "post": {
+    "operationId": "nested",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Nested"
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "operationId": "composed",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Composed"
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "operationId": "many",
+    "parameters": [
+     {
+      "name": "p0",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p1",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p2",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p3",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p4",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p5",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p6",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p7",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p8",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p9",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p10",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p11",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p12",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p13",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p14",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p15",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p16",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p17",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p18",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p19",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "p20",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/weird": "not a path item",
+  "/{a}": {
+   "get": {
+    "operationId": "____",
+    "parameters": [
+     {
+      "name": "a",
+      "in": "path",
+      "schema": {
+       "type": "number",
+       "enum": [
+        1,
+        2.5,
+        true
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "/b/{b}": {
+   "get": {
+    "parameters": [
+     {
+      "name": "b",
+      "in": "path",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/c": {
+   "get": {
+    "operationId": "listItems"
+   },
+   "post": {
+    "operationId": "List Items!"
+   }
+  },
+  "/ümläut": {
+   "get": {
+    "operationId": "日本",
+    "summary": "Über 😀 emoji"
+   }
+  }
+ }
+}
