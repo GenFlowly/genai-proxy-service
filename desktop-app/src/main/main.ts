@@ -10,7 +10,9 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
-import type { HostUser } from '../facade/types';
+import { HOST_TOKEN_MARKER, type HostUser } from '../facade/types';
+import { thisDevice } from '../connectors/device';
+import type { RemoteOptions } from '../connectors/mcpRemote';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
@@ -19,7 +21,8 @@ import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
-import { serverGet } from '../facade/forward';
+import { serverCall, serverGet } from '../facade/forward';
+import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
 import { LocalOrchestrator } from '../facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../facade/registry';
@@ -30,7 +33,7 @@ import { BuildStoreTooNewError } from '../store/migrations';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
-import { RunnerApi } from '../runner/api';
+import { accountOrLocal, LocalCall, RunnerApi, ServerLists } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
 import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
@@ -39,7 +42,7 @@ import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { hybridSearcher } from '../runner/mcp-bridge/hybridSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
+import { after, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -132,6 +135,21 @@ let buildStore: BuildStore | null = null;
 let appearance: AppearanceSetting | null = null;
 // Makes the app menu again: the Go tick follows the window's page, Appearance its choice.
 let refreshAppMenu: (() => void) | null = null;
+// The facade, once made: the main process's own calls as This Mac go through it, as the page's do (P-UA-41).
+let pageApi: ((raw: Request) => Promise<Response>) | null = null;
+
+/** One of the page's API calls, answered in-process by the facade. */
+const localCall: LocalCall = async (method, apiPath, body) => {
+  const api = pageApi;
+  if (!api) return { status: 503, body: null };
+  const response = await api(new Request(`${APP_SCHEME}://app${apiPath}`, {
+    method,
+    headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  }));
+  const text = await response.text().catch(() => '');
+  return { status: response.status, body: parseJson(text) };
+};
 
 /** The sync's lines for the menu bar: offline while the account is cached or our API can't be reached, with what waits. */
 function syncMenu(): SyncMenu | undefined {
@@ -342,7 +360,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
-async function existingServersFrom(api: RunnerApi): Promise<ExistingServer[]> {
+async function existingServersFrom(api: Pick<ServerLists, 'listConnectors' | 'listLocalServers'>): Promise<ExistingServer[]> {
   const [connectors, locals] = await Promise.all([api.listConnectors(), api.listLocalServers()]);
   const fromConnectors = connectors.status === 200
     ? ((connectors.body as { connectors?: { id?: unknown; kind?: unknown; label?: unknown; url?: unknown }[] } | null)?.connectors ?? [])
@@ -440,6 +458,8 @@ interface Started {
   showUpdateRequired: () => void;
   identity: IdentityService;
   facadeLog: (event: string, fields: LogFields) => void;
+  /** What the facade's connector routes need: this Mac, the vault's keys and our API. */
+  connectors: ConnectorHandlerDeps;
   buildStore: BuildStore;
   catalog: AgentCatalog;
   orchestrator: LocalOrchestrator;
@@ -466,12 +486,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     return null;
   }
   const sync = startSync(config, identityService, runnerId, log, store);
+  // Remote connectors' keys (P-UA-41): the vault's `connector` namespace.
+  const keys = connectorKeys(vault);
+  const device = thisDevice(runnerId, os.hostname());
+  // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
+  const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
   const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}) });
   localJobs.recover();
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
+  // Signed in, the connectors and local servers are our API's; as This Mac or cached, the Build store's, through the facade.
+  const lists = accountOrLocal(api, localCall, () => identityService.state.mode === 'signedIn');
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
@@ -479,7 +506,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const { secrets, names: secretNames } = localSecrets(log, vault);
-  const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath), store);
+  const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath), store);
   // The embedding models the feed offers, downloaded into the user data folder (UA-475); the one in use can't be removed.
   const downloader = new ModelDownloader({
     dir: path.join(app.getPath('userData'), 'models'),
@@ -511,7 +538,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       else search.resume('job');
       if (!running) updates.workEnded();
     },
-    serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
+    serverOptions: async () => serverOptions(...(await Promise.all([lists.listConnectors(), lists.listLocalServers()]))),
     recall: (folder) => agentDataStore.recallOn(folder),
     contextPack: async (folder, budget, prompt, recallOn) => {
       const pack = await buildRankedContextPack(agentDataStore, agentDataStore.workspace(folder), budget, prompt, (p, workspaceIds) => search.rankNotes(p, workspaceIds), { recallOn });
@@ -544,7 +571,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       api: {
         mcpTools: (jobId) => api.mcpTools(runnerId, jobId),
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
-        reportLocalTools: (serverId, tools) => api.reportLocalTools(serverId, tools),
+        reportLocalTools: (serverId, tools) => lists.reportLocalTools(serverId, tools),
       },
       secrets,
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
@@ -628,10 +655,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     if (state.kind === 'update-required' || state.kind === 'ready') requiredDialog.show(state);
   };
   registerSettingsBridge(ipcMain, settingsBridge({
-    localServers: async () => localServers(await api.listLocalServers()),
+    localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
-    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) }),
+    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => lists.reportLocalTools(id, tools) }),
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
@@ -652,6 +679,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       remove: (id) => downloader.remove(id),
     },
     codingModels: () => adapters.models(),
+    device,
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
@@ -791,7 +819,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
     };
   }
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), buildStore: store, catalog, orchestrator, search };
+  const connectors: ConnectorHandlerDeps = {
+    device,
+    keys,
+    localSecrets: secrets,
+    server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    remote,
+    log: (event, fields) => log.write(event, fields),
+  };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, search };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -910,14 +946,15 @@ async function start(): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, buildStore: store, catalog, orchestrator, search } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, search } = started;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
-  wireBuildHandlers(registry, store, { catalog, orchestrator, search });
+  wireBuildHandlers(registry, store, { catalog, orchestrator, search, connectors });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
-    api: createFacade({
+    // The same facade answers the main process's own calls as This Mac (localCall).
+    api: pageApi = createFacade({
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),
       registry,
       identity: () => who.state,

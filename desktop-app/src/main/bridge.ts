@@ -1,6 +1,7 @@
 import type { WebPreferences } from 'electron';
 import type { CliModels } from '../adapters/models';
 import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../agent-data/model';
+import type { Device } from '../connectors/device';
 import type { HostIdentity } from '../facade/types';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
@@ -76,9 +77,10 @@ export const BRIDGE_CHANNELS = {
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
   codingModels: 'unbiase:coding-models',
+  device: 'unbiase:device',
 } as const;
 
-/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync and search calls are feature-detected within 3. */
+/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync, search and device calls are feature-detected within 3. */
 export const BRIDGE_VERSION = 3;
 
 /** The channel the updater's state goes out on, main to page (onUpdate). */
@@ -148,6 +150,8 @@ export interface SettingsBridgeDeps {
   models?: ModelsBridgeDeps;
   /** Each coding CLI's models, as the CLI lists them on this Mac, for the step's Model picker (UA-561). Absent, the page gets none. */
   codingModels?(): Promise<Record<string, CliModels>>;
+  /** This Mac: the runner's id and its name, as the connectors list says where a connector works (P-UA-41). */
+  device: Device;
   log(event: string, fields: LogFields): void;
 }
 
@@ -442,6 +446,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       return service.setActiveModel(id);
     },
     codingModels: async () => (deps.codingModels ? deps.codingModels() : {}),
+    device: async () => ({ id: deps.device.id, name: deps.device.name }),
   };
 }
 

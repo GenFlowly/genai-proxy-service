@@ -23,16 +23,23 @@ export function keychainOnly(encryptor: Encryptor, mockKeychain: boolean): Encry
 
 /**
  * Who a secret belongs to (UA-463): `mcp` for local MCP servers' secrets, keyed "<server id>/<NAME>";
- * `app` for the app's own, keyed by name (appSecrets.ts).
+ * `app` for the app's own, keyed by name (appSecrets.ts); `connector` for remote connectors' keys,
+ * keyed by credentialRef, each the JSON credential map (P-UA-41).
  */
-export type SecretNamespace = 'mcp' | 'app';
-export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app'];
+export type SecretNamespace = 'mcp' | 'app' | 'connector';
+export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector'];
 
 /** The one file every secret the app keeps lives in, in its profile. */
 export const SECRETS_FILE = 'secrets.json';
 
-/** The files earlier versions kept each namespace's secrets in, beside `secrets.json`; moved in on first open. */
-export const LEGACY_SECRET_FILES: Readonly<Record<SecretNamespace, string>> = { mcp: 'mcp-secrets.json', app: 'app-secrets.json' };
+/**
+ * The files earlier versions kept each namespace's secrets in, beside `secrets.json`; moved in on
+ * first open. `connector` came after the one file, so it has none.
+ */
+export const LEGACY_SECRET_FILES = { mcp: 'mcp-secrets.json', app: 'app-secrets.json' } as const satisfies Partial<Record<SecretNamespace, string>>;
+
+/** The namespaces that had a file of their own. */
+export type LegacyNamespace = keyof typeof LEGACY_SECRET_FILES;
 
 /**
  * Every secret the app keeps, by namespace. A missing secret is null, never a default. Only the
@@ -82,7 +89,7 @@ function readLegacy(file: string): Record<string, string> | null {
 export class SecretVault implements Secrets {
   private readonly file: JsonFile<SecretsFile>;
   /** How many secrets each legacy file gave up on this open. */
-  readonly migrated: Readonly<Record<SecretNamespace, number>>;
+  readonly migrated: Readonly<Record<LegacyNamespace, number>>;
 
   constructor(filePath: string, private readonly encryptor: Encryptor) {
     this.file = new JsonFile(filePath, emptyFile);
@@ -128,9 +135,9 @@ export class SecretVault implements Secrets {
     return { version: LAYOUT_VERSION, namespaces: parsed.namespaces };
   }
 
-  private migrate(folder: string): Record<SecretNamespace, number> {
-    const moved: Record<SecretNamespace, number> = { mcp: 0, app: 0 };
-    for (const namespace of SECRET_NAMESPACES) {
+  private migrate(folder: string): Record<LegacyNamespace, number> {
+    const moved: Record<LegacyNamespace, number> = { mcp: 0, app: 0 };
+    for (const namespace of Object.keys(LEGACY_SECRET_FILES) as LegacyNamespace[]) {
       const legacyPath = path.join(folder, LEGACY_SECRET_FILES[namespace]);
       if (!fs.existsSync(legacyPath)) continue;
       const legacy = readLegacy(legacyPath);
@@ -202,6 +209,46 @@ export function mcpSecrets(vault: Secrets): SecretStore {
 export function mcpSecretNames(vault: Secrets): SecretNames {
   const { has, set, delete: remove } = mcpSecrets(vault);
   return { has, set, delete: remove };
+}
+
+/** A remote connector's credential map: key name to value, as `{{credential.<key>}}` reads it. */
+export type CredentialMap = Record<string, string>;
+
+/**
+ * The `connector` namespace (P-UA-41): a remote connector's key, by its credentialRef, kept as the
+ * JSON credential map. Only the facade's tool-credential routes write one and only the app's own
+ * connector calls read one; neither a page nor a CLI ever gets a value.
+ */
+export interface ConnectorKeys {
+  /** The map, or null when none is kept or it can't be read. */
+  get(credentialRef: string): Promise<CredentialMap | null>;
+  /** Whether one is kept, without reading it. */
+  has(credentialRef: string): boolean;
+  /** The credentialRefs kept. */
+  refs(): string[];
+  set(credentialRef: string, credentials: CredentialMap): Promise<void>;
+  delete(credentialRef: string): Promise<void>;
+}
+
+/** The `connector` namespace of a vault. */
+export function connectorKeys(vault: Secrets): ConnectorKeys {
+  return {
+    get: async (credentialRef) => {
+      const text = await vault.get('connector', credentialRef);
+      if (text === null) return null;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
+      } catch {
+        return null;
+      }
+    },
+    has: (credentialRef) => vault.names('connector').includes(credentialRef),
+    refs: () => vault.names('connector'),
+    set: (credentialRef, credentials) => vault.set('connector', credentialRef, JSON.stringify(credentials)),
+    delete: (credentialRef) => vault.delete('connector', credentialRef),
+  };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { version as VERSION } from '../../package.json';
 import { desktopMarker, parseMarker } from '../main/userAgent';
-import { RunnerApi, Unreachable, updateRequired, UpdateRequiredError } from './api';
+import { accountOrLocal, ApiReply, RunnerApi, Unreachable, updateRequired, UpdateRequiredError } from './api';
 
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 
@@ -89,5 +89,25 @@ describe('updateRequired', () => {
   it('a 426 that is not one is an ordinary reply', async () => {
     const api = new RunnerApi('http://x', () => 't', { fetch: fakeFetch({ status: 426, text: '{"code":"OTHER"}' }) });
     expect(await api.heartbeat('r', { adapters: [] })).toEqual({ status: 426, body: { code: 'OTHER' } });
+  });
+});
+
+describe('accountOrLocal (P-UA-41)', () => {
+  it("asks our API while signed in, and the page's own API on this Mac otherwise", async () => {
+    let signedIn = false;
+    const cloud = { status: 200, body: { from: 'cloud' } };
+    const api = { listConnectors: jest.fn(async () => cloud), listLocalServers: jest.fn(async () => cloud), reportLocalTools: jest.fn(async () => cloud) };
+    const local = jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: { from: 'mac' } }));
+    const lists = accountOrLocal(api, local, () => signedIn);
+    expect(await lists.listConnectors()).toEqual({ status: 200, body: { from: 'mac' } });
+    await lists.listLocalServers();
+    await lists.reportLocalTools('lms 1', [{ name: 'a' }]);
+    expect(local.mock.calls).toEqual([['GET', '/api/v1/connectors'], ['GET', '/api/v1/local-mcp-servers'], ['PUT', '/api/v1/local-mcp-servers/lms%201/tools', { tools: [{ name: 'a' }] }]]);
+    expect(api.listConnectors).not.toHaveBeenCalled();
+    signedIn = true;
+    expect(await lists.listConnectors()).toBe(cloud);
+    await lists.reportLocalTools('lms_1', []);
+    expect(api.reportLocalTools).toHaveBeenCalledWith('lms_1', []);
+    expect(local).toHaveBeenCalledTimes(3);
   });
 });

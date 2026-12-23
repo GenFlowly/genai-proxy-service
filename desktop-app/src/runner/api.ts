@@ -176,3 +176,23 @@ export class RunnerApi {
     return reply;
   }
 }
+
+/** One of the page's API calls answered on this Mac by the facade, in-process, as a reply: the path below the origin, a JSON body. */
+export type LocalCall = (method: string, path: string, body?: object) => Promise<ApiReply>;
+
+/** The runner's calls about connectors and local servers: our API's while signed in, else the Build store's (P-UA-41). */
+export type ServerLists = Pick<RunnerApi, 'listConnectors' | 'listLocalServers' | 'reportLocalTools'>;
+
+/**
+ * Those calls as This Mac or a cached account answer them: through the facade, as the page's own
+ * calls are, so a Test, a secret's dialog and a run's tool report work with no account.
+ */
+export function accountOrLocal(api: ServerLists, local: LocalCall, signedIn: () => boolean): ServerLists {
+  return {
+    listConnectors: () => (signedIn() ? api.listConnectors() : local('GET', '/api/v1/connectors')),
+    listLocalServers: () => (signedIn() ? api.listLocalServers() : local('GET', '/api/v1/local-mcp-servers')),
+    reportLocalTools: (serverId, tools) => (signedIn()
+      ? api.reportLocalTools(serverId, tools)
+      : local('PUT', `/api/v1/local-mcp-servers/${encodeURIComponent(serverId)}/tools`, { tools })),
+  };
+}

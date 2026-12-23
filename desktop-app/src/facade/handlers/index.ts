@@ -2,6 +2,7 @@ import type { BuildStore } from '../../store/buildStore';
 import type { Handler } from '../types';
 import { AgentCatalog, agentHandlers, loadBundledAgents } from './agents';
 import { StartTestRun, agentsEditHandlers } from './agentsEdit';
+import { ConnectorHandlerDeps, connectorHandlers } from './connectors';
 import { ActiveRun, conversationHandlers } from './conversations';
 import { emptyHandlers } from './empties';
 import { instructionHandlers } from './instructions';
@@ -21,11 +22,14 @@ export interface HandlerOptions {
   startTestRun?: StartTestRun;
   /** The run the Mac is in the middle of for a conversation (the orchestrator's), for a history read mid-run. */
   activeRun?: (conversationId: string) => ActiveRun | null;
+  /** What the connector routes need of the app: this Mac, the vault, our API; without them, keys are held in memory only. */
+  connectors?: ConnectorHandlerDeps;
 }
 
 /**
  * Every local handler, by name, for the facade's route table to register in one call. The names
- * are `<area>.<action>`: conversations, projects, preferences, mcp, agents, versioning, instructions, parts and empties.
+ * are `<area>.<action>`: conversations, projects, preferences, mcp, connectors, credentials (tool credentials), agents, versioning,
+ * instructions, parts and empties.
  */
 export function buildHandlers(store: BuildStore, options: HandlerOptions = {}): Record<string, Handler> {
   const catalog = options.catalog ?? new AgentCatalog(store, loadBundledAgents(options.bundledAgentsDir));
@@ -35,6 +39,7 @@ export function buildHandlers(store: BuildStore, options: HandlerOptions = {}): 
     ...projectHandlers(store),
     ...preferenceHandlers(store, (partition, id) => catalog.name(partition, id)),
     ...mcpServerHandlers(store),
+    ...connectorHandlers(store, options.connectors),
     ...agentHandlers(catalog),
     ...versioningByType(agentsEditHandlers(store, { catalog, startTestRun: options.startTestRun }), itemVersioningHandlers(items)),
     ...instructionHandlers(store, items),
@@ -60,6 +65,8 @@ function versioningByType(agents: Record<string, Handler>, items: Record<string,
 export { AgentCatalog, loadBundledAgents } from './agents';
 export { agentsEditHandlers } from './agentsEdit';
 export type { AgentsEditDeps, StartTestRun } from './agentsEdit';
+export { connectorHandlers } from './connectors';
+export type { ConnectorHandlerDeps } from './connectors';
 export { conversationHandlers } from './conversations';
 export type { ActiveRun, ConversationHandlerOptions } from './conversations';
 export { emptyHandlers } from './empties';

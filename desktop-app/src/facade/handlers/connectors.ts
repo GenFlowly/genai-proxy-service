@@ -1,0 +1,447 @@
+import type { Device } from '../../connectors/device';
+import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
+import { HeldConnectors } from '../../connectors/held';
+import { checkServerUrl, ConnectorCallError, discoverTools, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
+import { availableId, CONNECTOR_NAME, connectorNameFrom, labelFor, specSlugFor } from '../../connectors/names';
+import type { OpenApiReader } from '../../connectors/openapiPorts';
+import { isSealingKey, seal, type SealingKey } from '../../connectors/sealing';
+import { connectorKeys, MemoryVault, type ConnectorKeys, type CredentialMap, type SecretStore } from '../../runner/secrets';
+import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
+import type { ServerCall } from '../forward';
+import { message, notImplementedLocally, offline } from '../respond';
+import { hostOnly } from '../routes';
+import type { FacadeRequest, Handler } from '../types';
+import { forward } from './agentNeeds';
+import { serverOf } from './mcpServers';
+import { bodyOf, isString, json, noContent, refuse } from './replies';
+
+/** ConnectorsService.MAX_IMPORTED_OPERATIONS */
+export const MAX_IMPORTED_OPERATIONS = 20;
+/** The most tools one MCP connector keeps (LocalMcpServerService's limit for a local server's). */
+const MAX_TOOLS = 500;
+/** The credential map's authType the pages send (Settings → Connectors). */
+const AUTH_TYPE = 'api_key';
+/** CredentialHeaders.PLACEHOLDER_EXAMPLE, the literal the plain-key refusal suggests. */
+const PLACEHOLDER_EXAMPLE = `${PLACEHOLDER_PREFIX}some_key}}`;
+
+/**
+ * The retrieval server's words for a discovery that came to nothing (graph/messages.py,
+ * graph_tools/messages.py): the apps translate by the code, the English is the fallback.
+ */
+const DISCOVERY_ENGLISH: Record<string, string> = {
+  CONNECTOR_DISCOVER_NO_CREDENTIALS: 'No credentials are stored for this connector yet. Save the key first, then connect.',
+  CONNECTOR_DISCOVER_UNREACHABLE: 'Could not reach that MCP server, or it refused the credentials. Check the URL and the key.',
+  CONNECTOR_DISCOVER_NO_TOOLS: 'That server is reachable but offers no tools.',
+  UNSAFE_REQUEST_NOT_HTTPS: "Only https URLs are allowed (got '{scheme}')",
+  UNSAFE_REQUEST_NO_SCHEME: "Only https URLs are allowed (got 'no scheme')",
+  UNSAFE_REQUEST_URL_NO_HOST: 'URL has no host',
+  UNSAFE_REQUEST_HEADER_NEWLINE: "Header '{header}' contains a newline and would allow header injection",
+  TEMPLATE_ARGUMENT_MISSING: "'{name}' is not present in the call arguments",
+  TEMPLATE_CREDENTIAL_MISSING: "'{name}' is not present in the stored credentials",
+  TEMPLATE_UNRESOLVED_PLACEHOLDER: "Template still contains an unresolved placeholder after rendering — check for a malformed {example} or a value containing '{opener}'",
+  TEMPLATE_NAME_TEMPLATED: "'{name}' is not a valid name — names cannot be templated",
+};
+
+const fill = (english: string, params: Record<string, string>) => english.replace(/\{(\w+)\}/g, (hole, name: string) => params[name] ?? hole);
+
+/** A discovery that came to nothing, as the retrieval server answers one: `ok: false` with its code. */
+function noDiscovery(code: string, params: Record<string, string> = {}, serverName = ''): Response {
+  const english = DISCOVERY_ENGLISH[code] ?? DISCOVERY_ENGLISH.CONNECTOR_DISCOVER_UNREACHABLE;
+  return json({ ok: false, server_name: serverName, tool_count: 0, tools: [], error: fill(english, params), code, params: Object.keys(params).length ? params : null, detail: null });
+}
+
+/** A connector as the page lists it (models/api/Connector.kt), with where it works (contract v1 "Connector list"). */
+export interface ListedConnector {
+  id: string;
+  kind: 'mcp' | 'openapi' | 'local';
+  label: string;
+  ref: string;
+  toolCount: number;
+  credentialRef: string;
+  connectedAt: string;
+  local?: ReturnType<typeof serverOf>;
+  cloud: boolean;
+  macs: Device[];
+}
+
+function remoteConnectorOf(connector: StoredConnector, macs: Device[]): ListedConnector {
+  return {
+    id: connector.id,
+    kind: connector.kind,
+    label: connector.label,
+    ref: connector.ref,
+    toolCount: connector.kind === 'mcp' ? connector.tools.length : connector.operations.length,
+    credentialRef: connector.credentialRef,
+    connectedAt: connector.createdAt,
+    cloud: connector.inCloud,
+    macs,
+  };
+}
+
+function localConnectorOf(server: LocalMcpServer, macs: Device[]): ListedConnector {
+  return {
+    id: server.id,
+    kind: 'local',
+    label: server.name,
+    ref: [server.command, ...server.args].join(' '),
+    toolCount: server.tools.length,
+    credentialRef: '',
+    connectedAt: server.createdAt,
+    local: serverOf(server),
+    cloud: false,
+    macs,
+  };
+}
+
+const byLabel = (a: { label: string; id: string }, b: { label: string; id: string }) =>
+  a.label.toLowerCase() < b.label.toLowerCase() ? -1 : a.label.toLowerCase() > b.label.toLowerCase() ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+
+/** The MCP connect row as the cloud's connect answers it (CustomerTool), from what this Mac keeps. */
+function mcpToolRecord(connector: StoredConnector): Record<string, unknown> {
+  return {
+    name: connector.id,
+    description: `The ${connector.label} tools, from the MCP server at ${labelFor(connector.ref) || connector.ref} (${connector.tools.length} approved ${connector.tools.length === 1 ? 'tool' : 'tools'}).`,
+    parameters: '',
+    provider: 'mcp',
+    request: JSON.stringify({ url: connector.ref, ...(Object.keys(connector.headers).length && { headers: connector.headers }) }),
+    credentialRef: connector.credentialRef,
+    responseTransform: '',
+    status: 'draft',
+    version: 1,
+    origin: 'manual',
+    originRef: connector.ref,
+    lastDryRunAt: '',
+    discoveredTools: JSON.stringify(connector.tools),
+    label: connector.label,
+    createdAt: connector.createdAt,
+    updatedAt: connector.updatedAt,
+  };
+}
+
+/** A field of an operation as a tool record keeps it: JSON text. */
+const asJsonText = (value: unknown): string => (isString(value) ? value : value === undefined || value === null ? '' : JSON.stringify(value));
+
+/** An OpenAPI connector's operation as the cloud's tool list shows it (CustomerTool): read-only, the connector's key named. */
+function operationRecord(connector: StoredConnector, operation: unknown): Record<string, unknown> | null {
+  const op = operation as Record<string, unknown> | null;
+  if (!op || !isString(op.name) || !op.name) return null;
+  return {
+    name: op.name,
+    description: isString(op.description) ? op.description : '',
+    parameters: asJsonText(op.parameters),
+    provider: 'http',
+    request: asJsonText(op.request),
+    credentialRef: connector.credentialRef,
+    responseTransform: asJsonText(op.responseTransform),
+    status: 'active',
+    version: 1,
+    origin: 'openapi',
+    originRef: connector.ref,
+    lastDryRunAt: '',
+    discoveredTools: '',
+    createdAt: connector.createdAt,
+    updatedAt: connector.updatedAt,
+  };
+}
+
+/** A body's map of strings, or null when it holds anything else. */
+function stringMap(value: unknown): Record<string, string> | null {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) return null;
+  const entries = Object.entries(value as Record<string, unknown>);
+  return entries.every(([, v]) => isString(v)) ? Object.fromEntries(entries as [string, string][]) : null;
+}
+
+/** The first header that spells a key out (ConnectorsService.requireNoCredentialValues), as its refusal. */
+function plainKeyHeader(headers: Record<string, string>): Response | null {
+  const header = Object.entries(headers).find(([name, value]) => holdsPlainSecret(name, value))?.[0];
+  return header === undefined ? null : refuse(400, 'CONNECTOR_HEADER_PLAIN_TEXT_KEY', { header, credentialExample: PLACEHOLDER_EXAMPLE });
+}
+
+/** The approved tools of a connect, as discovery shapes them; null when one has no name. */
+function approvedTools(value: unknown): ConnectorTool[] | null {
+  if (!Array.isArray(value)) return null;
+  const tools: ConnectorTool[] = [];
+  for (const raw of value) {
+    const tool = raw as { name?: unknown; description?: unknown; inputSchema?: unknown } | null;
+    if (!tool || !isString(tool.name) || !tool.name.trim()) return null;
+    const schema = tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema) ? (tool.inputSchema as Record<string, unknown>) : null;
+    tools.push({
+      name: tool.name.trim(),
+      description: isString(tool.description) ? tool.description.slice(0, MAX_TOOL_DESCRIPTION_CHARS) : '',
+      ...(schema && { inputSchema: schema }),
+    });
+  }
+  return tools;
+}
+
+export interface ConnectorHandlerDeps {
+  /** This Mac, as the list names where a connector works. */
+  device?: Device;
+  /** Remote connectors' keys: the vault's `connector` namespace. */
+  keys?: ConnectorKeys;
+  /** Local MCP servers' secrets, by server and name: whether this Mac holds them all, and removing them with the server. Never read. */
+  localSecrets?: Pick<SecretStore, 'has' | 'delete'>;
+  /** Our API with the account's token, while signed in: the cloud's list, a removal, a sealed key and the key that seals it. */
+  server?: ServerCall;
+  /** How an MCP server is reached from this Mac. */
+  remote?: RemoteOptions;
+  /** The OpenAPI reader (connectors/openapi.ts); until it is wired, the OpenAPI routes answer 501. */
+  openapi?: OpenApiReader;
+  log?: (event: string, fields: Record<string, string | number | boolean>) => void;
+}
+
+/** Until the app hands in its own: a device with no name, keys held in memory only, no local secrets. */
+const NO_DEVICE: Device = { id: '', name: '' };
+const NO_SECRETS: Pick<SecretStore, 'has' | 'delete'> = { has: async () => false, delete: async () => undefined };
+
+/**
+ * The connector routes on this Mac (P-UA-41, UA-568). As This Mac or a cached account they are
+ * answered here: the list (the store's remote connectors and local servers), a removal, an MCP
+ * server's discovery and connection by its address, an OpenAPI spec's preview and import, and the
+ * tool credentials, whose keys go into the vault. Signed in, the list is the cloud's with this Mac's
+ * own laid over it, a removal of what this Mac holds goes to the cloud too, and a key is kept in the
+ * vault as well and sealed before it leaves for the cloud. No answer ever carries a key.
+ */
+export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps = {}): Record<string, Handler> {
+  const device = deps.device ?? NO_DEVICE;
+  const keys = deps.keys ?? connectorKeys(new MemoryVault());
+  const localSecrets = deps.localSecrets ?? NO_SECRETS;
+  const held = new HeldConnectors(store, keys);
+  const log = deps.log ?? (() => undefined);
+  const here = (holds: boolean): Device[] => (holds && device.id ? [device] : []);
+  const holdsAllSecrets = async (server: LocalMcpServer) => (await Promise.all(server.secretNames.map((name) => localSecrets.has(server.id, name)))).every(Boolean);
+
+  /** The partition's connectors as this Mac knows them, in the cloud's order. */
+  const localList = async (partition: Partition): Promise<ListedConnector[]> => {
+    const remote = store.connectors(partition).map((c) => remoteConnectorOf(c, here(held.holdsKey(c))));
+    const locals = await Promise.all(store.localServers(partition).map(async (s) => localConnectorOf(s, here(await holdsAllSecrets(s)))));
+    return [...remote, ...locals].sort(byLabel);
+  };
+
+  /** The names the cloud holds a key under, for a cloud that doesn't say `cloud` on its connectors itself; null when it can't say. */
+  const cloudKeyRefs = async (): Promise<string[] | null> => {
+    const reply = await deps.server?.('GET', '/v1/tool-credentials');
+    const body = reply?.ok ? ((await reply.json().catch(() => null)) as { toolCredentialStatuses?: { toolType?: unknown; connected?: unknown }[] } | null) : null;
+    return Array.isArray(body?.toolCredentialStatuses) ? body!.toolCredentialStatuses!.filter((s) => s?.connected === true && isString(s.toolType)).map((s) => s.toolType as string) : null;
+  };
+
+  /** The cloud's list with this Mac's live state laid over it, and what this Mac has that the cloud doesn't yet. */
+  const overlaid = async (partition: Partition, cloud: Record<string, unknown>[]): Promise<Record<string, unknown>[]> => {
+    const seen = new Set<string>();
+    const out: Record<string, unknown>[] = [];
+    // A remote connector is in the cloud when it needs no key or the cloud holds its key.
+    const refsInCloud = cloud.some((entry) => entry && entry.kind !== 'local' && typeof entry.cloud !== 'boolean') ? await cloudKeyRefs() : [];
+    for (const entry of cloud) {
+      if (!entry || typeof entry !== 'object' || !isString(entry.id)) continue;
+      const local = entry.kind === 'local';
+      seen.add(`${local ? 'local' : 'remote'}:${entry.id}`);
+      const others = (Array.isArray(entry.macs) ? (entry.macs as Device[]) : []).filter((m) => m && isString(m.id) && m.id !== device.id);
+      if (local) {
+        const server = store.localServer(partition, entry.id);
+        out.push({ ...entry, cloud: false, macs: [...others, ...here(!!server && (await holdsAllSecrets(server)))] });
+        continue;
+      }
+      const ref = isString(entry.credentialRef) ? entry.credentialRef : '';
+      const inCloud = typeof entry.cloud === 'boolean' ? entry.cloud : !ref || (refsInCloud ?? []).includes(ref);
+      out.push({ ...entry, cloud: inCloud, macs: [...others, ...here(!inCloud && !!ref && keys.has(ref))] });
+    }
+    for (const connector of await localList(partition)) {
+      if (!seen.has(`${connector.kind === 'local' ? 'local' : 'remote'}:${connector.id}`)) out.push(connector as unknown as Record<string, unknown>);
+    }
+    return out.sort((a, b) => byLabel({ label: String(a.label ?? ''), id: String(a.id) }, { label: String(b.label ?? ''), id: String(b.id) }));
+  };
+
+  /** The cloud's key for sealing, or null when it can't be had. */
+  const sealingKey = async (): Promise<SealingKey | null> => {
+    const reply = await deps.server?.('GET', '/v1/tool-credentials/sealing-key');
+    if (!reply?.ok) return null;
+    const body: unknown = await reply.json().catch(() => null);
+    return isSealingKey(body) ? body : null;
+  };
+
+  const mcpConnect = async (request: FacadeRequest): Promise<Response> => {
+    const body = await bodyOf(request);
+    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const serverUrl = isString(body.serverUrl) ? body.serverUrl.trim() : '';
+    if (!serverUrl) return refuse(400, 'CONNECTOR_MCP_CONNECT_URL_MISSING');
+    const headers = stringMap(body.headers);
+    if (!headers) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const plain = plainKeyHeader(headers);
+    if (plain) return plain;
+    const tools = approvedTools(body.tools ?? []);
+    if (!tools) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    if (!tools.length) return refuse(400, 'CONNECTOR_MCP_NO_TOOLS_APPROVED');
+    if (tools.length > MAX_TOOLS) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    try {
+      checkServerUrl(serverUrl, deps.remote?.allowLoopbackHttp);
+    } catch (error) {
+      const e = error as ConnectorCallError;
+      return message(400, e.code, e.params, fill(DISCOVERY_ENGLISH[e.code] ?? e.code, e.params));
+    }
+    const label = (isString(body.label) ? body.label.trim() : '') || labelFor(serverUrl);
+    const explicit = isString(body.name) ? body.name.trim() : '';
+    if (explicit && !CONNECTOR_NAME.test(explicit)) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const id = explicit || availableId(connectorNameFrom(label, serverUrl), serverUrl, (candidate) => store.connectorRefOf(request.partition, candidate), '_');
+    if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: connectorNameFrom(label, serverUrl) });
+    const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
+    const connector = store.putConnector(request.partition, { id, kind: 'mcp', label, ref: serverUrl, credentialRef, headers, tools });
+    log('connector connected', { connector: id, kind: 'mcp', tools: tools.length });
+    return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tool: mcpToolRecord(connector) });
+  };
+
+  const mcpDiscover = async (request: FacadeRequest): Promise<Response> => {
+    const body = await bodyOf(request);
+    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const serverUrl = isString(body.serverUrl) ? body.serverUrl.trim() : '';
+    if (!serverUrl) return refuse(400, 'CONNECTOR_MCP_URL_MISSING');
+    const headers = stringMap(body.headers);
+    if (!headers) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const plain = plainKeyHeader(headers);
+    if (plain) return plain;
+    const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
+    let credentials: CredentialMap = {};
+    if (credentialRef) {
+      const kept = await keys.get(credentialRef);
+      if (!kept || !Object.keys(kept).length) return noDiscovery('CONNECTOR_DISCOVER_NO_CREDENTIALS');
+      credentials = kept;
+    }
+    let found: Awaited<ReturnType<typeof discoverTools>>;
+    try {
+      const url = checkServerUrl(serverUrl, deps.remote?.allowLoopbackHttp);
+      found = await discoverTools(url, renderHeaders(headers, credentials), deps.remote);
+    } catch (error) {
+      if (error instanceof ConnectorCallError) return noDiscovery(error.code, error.params);
+      log('connector discovery failed', { reason: (error as Error).name || 'Error' });
+      return noDiscovery('CONNECTOR_DISCOVER_UNREACHABLE');
+    }
+    if (!found.tools.length) return noDiscovery('CONNECTOR_DISCOVER_NO_TOOLS', {}, found.serverName);
+    log('connector discovered', { tools: found.tools.length });
+    return json({ ok: true, server_name: found.serverName, tool_count: found.tools.length, tools: found.tools });
+  };
+
+  const openapiPreview = async (request: FacadeRequest): Promise<Response> => {
+    if (!deps.openapi) return notImplementedLocally('connectors.openapiPreview');
+    const body = await bodyOf(request);
+    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const specUrl = isString(body.specUrl) ? body.specUrl.trim() : '';
+    if (!specUrl) return refuse(400, 'CONNECTOR_SPEC_URL_MISSING');
+    return json(await deps.openapi.preview({ specUrl, credentialRef: isString(body.credentialRef) ? body.credentialRef.trim() : '' }));
+  };
+
+  const openapiImport = async (request: FacadeRequest): Promise<Response> => {
+    if (!deps.openapi) return notImplementedLocally('connectors.openapiImport');
+    const body = await bodyOf(request);
+    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    const specUrl = isString(body.specUrl) ? body.specUrl.trim() : '';
+    if (!specUrl) return refuse(400, 'CONNECTOR_IMPORT_SPEC_URL_MISSING');
+    const operations = Array.isArray(body.operations) ? body.operations : [];
+    if (!operations.length) return refuse(400, 'CONNECTOR_IMPORT_NOTHING_SELECTED');
+    if (operations.length > MAX_IMPORTED_OPERATIONS) return refuse(400, 'CONNECTOR_IMPORT_TOO_MANY_OPERATIONS', { count: String(operations.length), max: String(MAX_IMPORTED_OPERATIONS) });
+    const names = operations.map((o) => (isString((o as { name?: unknown })?.name) ? ((o as { name: string }).name).trim() : ''));
+    const duplicates = [...new Set(names.filter((name, i) => names.indexOf(name) !== i))].sort();
+    if (duplicates.length) return refuse(400, 'CONNECTOR_IMPORT_DUPLICATE_NAMES', { names: duplicates.join(', ') });
+    const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
+    const checked = await deps.openapi.importOperations({ specUrl, credentialRef, operations });
+    if ('refusal' in checked) return message(checked.refusal.status, checked.refusal.code, checked.refusal.params ?? {}, checked.refusal.error);
+    const id = availableId(specSlugFor(specUrl), specUrl, (candidate) => store.connectorRefOf(request.partition, candidate), '-');
+    if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: specSlugFor(specUrl) });
+    const connector = store.putConnector(request.partition, { id, kind: 'openapi', label: labelFor(specUrl) || specUrl, ref: specUrl, credentialRef, operations: checked.operations });
+    log('connector connected', { connector: id, kind: 'openapi', tools: checked.operations.length });
+    return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tools: checked.operations });
+  };
+
+  return {
+    /** GET /connectors */
+    'connectors.list': async (request) => {
+      if (!hostOnly(request) && deps.server) {
+        const cloud = await deps.server('GET', '/v1/connectors');
+        if (cloud && !cloud.ok) return cloud;
+        if (cloud) {
+          const body = (await cloud.json().catch(() => null)) as { connectors?: unknown } | null;
+          if (body && Array.isArray(body.connectors)) return json({ ...body, connectors: await overlaid(request.partition, body.connectors as Record<string, unknown>[]) });
+        }
+      }
+      return json({ connectors: await localList(request.partition) });
+    },
+
+    /** DELETE /connectors/:id → {id, removed, rowsDeleted}: what this Mac holds goes, with its keys; signed in, the cloud's goes too. */
+    'connectors.delete': async (request, params) => {
+      const { partition } = request;
+      const id = params.id ?? '';
+      const connector = store.connector(partition, id);
+      const server = connector ? null : store.localServer(partition, id);
+      if (!connector && !server) return hostOnly(request) ? refuse(404, 'CONNECTOR_NOT_FOUND', { id }) : forward();
+      let answer: { id: string; removed: number; rowsDeleted: number };
+      if (connector) {
+        store.deleteConnector(partition, id);
+        if (connector.credentialRef && !store.connectors(partition).some((c) => c.credentialRef === connector.credentialRef)) await keys.delete(connector.credentialRef);
+        const count = connector.kind === 'mcp' ? connector.tools.length : connector.operations.length;
+        answer = { id, removed: count, rowsDeleted: connector.kind === 'mcp' ? 1 : count };
+      } else {
+        store.deleteLocalServer(partition, id);
+        for (const name of server!.secretNames) await localSecrets.delete(server!.id, name);
+        answer = { id, removed: server!.tools.length, rowsDeleted: 1 };
+      }
+      log('connector removed', { connector: id });
+      if (!hostOnly(request) && deps.server) {
+        const cloud = await deps.server('DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
+        if (cloud?.ok) return cloud;
+      }
+      return json(answer);
+    },
+
+    /** GET /tools, as This Mac: the OpenAPI connectors' operations, so a key can be filed under the names they read. */
+    'connectors.tools': async (request) =>
+      json({ tools: store.connectors(request.partition).filter((c) => c.kind === 'openapi').flatMap((c) => c.operations.map((op) => operationRecord(c, op)).filter((r) => r !== null)) }),
+
+    /** POST /connectors/mcp/discover, as This Mac: the server's tools, nothing kept. */
+    'connectors.mcpDiscover': mcpDiscover,
+    /** POST /connectors/mcp/connect, as This Mac: the approved tools pinned on the connector. */
+    'connectors.mcpConnect': mcpConnect,
+    /** POST /connectors/openapi/preview, as This Mac. */
+    'connectors.openapiPreview': openapiPreview,
+    /** POST /connectors/openapi/import, as This Mac. */
+    'connectors.openapiImport': openapiImport,
+
+    /** GET /tool-credentials/sealing-key, in every mode: the page hands the plain key to this Mac, which seals it itself. */
+    'credentials.sealingKey': async () => json({ local: true }),
+
+    /** GET /tool-credentials, as This Mac: which keys the vault holds, never a value. */
+    'credentials.list': async () =>
+      json({ toolCredentialStatuses: keys.refs().sort().map((toolType) => ({ toolType, authType: AUTH_TYPE, connected: true, connectedAt: null, settings: null })) }),
+
+    /**
+     * POST /tool-credentials {toolType, authType, credentials, settings?}: the key goes into the vault;
+     * signed in, it is also sealed for the cloud and sent as `{sealed}`. A body that is sealed already
+     * isn't the page's to send. Settings alone need the account.
+     */
+    'credentials.store': async (request) => {
+      const body = await bodyOf(request);
+      if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+      if (body.sealed !== undefined) return refuse(400, 'INVALID_REQUEST');
+      const toolType = isString(body.toolType) ? body.toolType.trim() : '';
+      if (!toolType) return refuse(400, 'MISSING_PARAMETER', { name: 'toolType' });
+      const credentials = stringMap(body.credentials);
+      const settings = stringMap(body.settings);
+      if (!credentials || !settings) return refuse(400, 'INVALID_REQUEST_FORMAT');
+      if (!Object.keys(credentials).length) return forward();
+      const authType = isString(body.authType) && body.authType ? body.authType : AUTH_TYPE;
+      await keys.set(toolType, credentials);
+      log('connector key kept', { credentialRef: toolType });
+      if (hostOnly(request)) return json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
+      const key = await sealingKey();
+      if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
+      const sealed = seal(credentials, key, request.partition, toolType);
+      const cloud = await deps.server?.('POST', '/v1/tool-credentials', { toolType, authType, sealed, ...(body.settings !== undefined && body.settings !== null && { settings }) });
+      return cloud ?? offline('connectors');
+    },
+
+    /** DELETE /tool-credentials/:toolType: the vault's copy goes; signed in, the cloud's too. */
+    'credentials.delete': async (request, params) => {
+      const toolType = params.toolType ?? '';
+      if (toolType) await keys.delete(toolType);
+      return hostOnly(request) ? noContent() : forward();
+    },
+  };
+}

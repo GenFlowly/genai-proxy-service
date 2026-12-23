@@ -7,3 +7,9 @@ description = "Auth0 client IDs"
 targetRules = ["generic-api-key"]
 regexTarget = "line"
 regexes = ['''AUTH0_(?:SPA_)?CLIENT_ID\b''']
+
+# The sealed-key test vector (P-UA-41): a fixed, made-up AES key and iv that every app's sealing test checks against.
+[[allowlists]]
+description = "Sealed-key test vector"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)sealing-v1-aes-vector\.json$''']
