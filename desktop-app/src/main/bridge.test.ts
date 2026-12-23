@@ -9,6 +9,7 @@ import {
   sendIdentity, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
 } from './bridge';
 import type { HostIdentity } from '../facade/types';
+import type { SyncStatus } from '../sync/syncEngine';
 import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
 import { UPDATE_ACTIONS, UpdateState } from './updater';
@@ -16,6 +17,10 @@ import { UPDATE_ACTIONS, UpdateState } from './updater';
 const SERVER: LocalServer = { kind: 'local', id: 'lms_1', name: 'GitHub tools', command: 'npx', args: [], secretNames: ['GITHUB_TOKEN'] };
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
 const AVAILABLE: UpdateState = { kind: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: 'Faster runs.', dismissed: false };
+const SYNC_STATUS: SyncStatus = {
+  account: 'cus_1', phase: 'idle', online: true, lastSyncAt: '2026-12-22T10:00:00.000Z', pendingCount: 2, lastError: null, nextRetryAt: null,
+  local: { conversations: 1, agents: 0, jobs: 0 }, offer: null, detached: false,
+};
 
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
@@ -29,10 +34,21 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
     workspaces,
     chooseFolder: jest.fn(async () => '/Users/someone/site'),
+    pickFolder: jest.fn(async () => '/Users/someone/site'),
     folderExists: (folder) => folder === '/Users/someone/site',
     agentData: {} as SettingsBridgeDeps['agentData'],
     updates: { state: AVAILABLE, action: jest.fn(async () => undefined) },
     identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
+    sync: {
+      status: jest.fn(() => SYNC_STATUS),
+      syncNow: jest.fn(async () => ({ ...SYNC_STATUS, pendingCount: 0 })),
+      attachLocalData: jest.fn(async () => ({ rows: 3 })),
+      dismissAttachOffer: jest.fn(),
+      removeAccountData: jest.fn(async (id: string) => {
+        if (id !== 'cus_1') throw new Error('Not an account on this Mac.');
+      }),
+      partitions: jest.fn(() => []),
+    },
     log,
     ...overrides,
   };
@@ -146,6 +162,21 @@ describe('the Settings bridge', () => {
     (t.deps.chooseFolder as jest.Mock).mockResolvedValueOnce(null);
     expect(await t.bridge.changeFolder('old')).toBe(false);
     expect(t.workspaces.folder('old')).toBe('/Users/someone/site');
+  });
+
+  it("picks a folder for a step and keeps it under its name, unique on this Mac; the same folder keeps its name; a cancel keeps nothing", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.chooseFolder()).toEqual({ name: 'site', folder: '/Users/someone/site' });
+    expect(t.workspaces.list()).toEqual([{ name: 'site', folder: '/Users/someone/site' }]);
+    expect(await t.bridge.chooseFolder()).toEqual({ name: 'site', folder: '/Users/someone/site' });
+    (t.deps.pickFolder as jest.Mock).mockResolvedValueOnce('/Users/someone/work/site');
+    expect(await t.bridge.chooseFolder()).toEqual({ name: 'site 2', folder: '/Users/someone/work/site' });
+    (t.deps.pickFolder as jest.Mock).mockResolvedValueOnce(null);
+    expect(await t.bridge.chooseFolder()).toBeNull();
+    expect(t.workspaces.list()).toEqual([{ name: 'site', folder: '/Users/someone/site' }, { name: 'site 2', folder: '/Users/someone/work/site' }]);
+    expect(t.log).toHaveBeenCalledWith('folder chosen', { workspace: 'site 2' });
+    expect(JSON.stringify(t.log.mock.calls)).not.toContain('/Users/someone');
   });
 
   it('forgets a folder, and touches only folders this Mac has', async () => {

@@ -31,8 +31,10 @@ import { Space } from '../models/conversationHistory.models'
 import { spaceOf, spacePath } from '../hooks/useSpace'
 import { forgetConversationPath } from '../hooks/lastConversationPath'
 import { effectiveSpaceAgentId, spaceAgents } from '../hooks/useSpaceAgents'
+import { localCodeAgentConfig } from '../hooks/useLocalCodeAgent'
 import { customerAgentsCache } from '../services/defaultsCacheService'
 import { isDesktopApp } from '../utils/desktopApp'
+import { lacksAccount } from '../utils/macBridge'
 import i18n from '../i18n'
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
@@ -169,7 +171,7 @@ const ConversationUIProvider = ({ children }: { children: ReactNode }) => {
 }
 
 const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
-    const { customerId, getAccessTokenSilently, isAuthenticated, isSessionAuthenticated, logout, loginWithRedirect } = useAuth()
+    const { customerId, getAccessTokenSilently, isAuthenticated, isSessionAuthenticated, logout, loginWithRedirect, hostIdentity } = useAuth()
     const { showToast } = useToast()
 
     const {
@@ -203,6 +205,16 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         const loaded = customerId ? customerAgentsCache.getEnvelope(customerId)?.data?.agents : undefined
         if (!loaded) return selectedCodeAgentId ?? null
         return effectiveSpaceAgentId(spaceAgents(loaded, 'build'), 'build', selectedCodeAgentId ?? null)
+    }
+
+    // Build without the account (this Mac alone, or an account the server can't reach) runs a
+    // Code agent by its CLI on the host: the turn sends that CLI as the vendor, with the step's
+    // model, in place of the models card's picks, which are empty without an account.
+    const localCodeConfig = (): AIConfig | null => {
+        if (space !== 'build' || !lacksAccount(hostIdentity)) return null
+        const loaded = customerId ? customerAgentsCache.getEnvelope(customerId)?.data?.agents : undefined
+        const id = spaceAgentId()
+        return localCodeAgentConfig(loaded?.find(a => a.graphId === id), hostIdentity, space)
     }
 
 
@@ -830,7 +842,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             return null
         }
 
-        const aiConfigs = config.filter(c => c.aiVendor && c.model && c.model.trim() !== '')
+        const localCode = localCodeConfig()
+        const aiConfigs = localCode ? [localCode] : config.filter(c => c.aiVendor && c.model && c.model.trim() !== '')
         if (aiConfigs.length === 0) {
             showToast(i18n.t('toasts.ai.selectVendorAndModel'))
             return null

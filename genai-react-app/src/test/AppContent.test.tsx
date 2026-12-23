@@ -231,15 +231,62 @@ describe('AppContent', () => {
     })
 
     describe('under a host identity', () => {
-        test.each(['local', 'cached', 'signedIn'])('%s: the root is the chat, never the landing page, while /onboard is still out', (mode) => {
+        const MAC_APP = 'Mozilla/5.0 (Macintosh) GenflowlyDesktop/0.1.0 runner/abc'
+        let userAgent: jest.SpyInstance | undefined
+        afterEach(() => userAgent?.mockRestore())
+        const identity = (mode: string) => ({ mode, user: { id: 'u1', name: 'Someone' } })
+
+        test('signedIn: the root is the chat, never the landing page, while /onboard is still out', () => {
             mockUseAuth.mockReturnValue({
                 isLoading: false, isAuthenticated: false, isSessionAuthenticated: true, isOnboarding: true,
-                hostIdentity: { mode, user: { id: 'u1', name: 'Someone' } },
+                hostIdentity: identity('signedIn'),
             })
             renderAt('/')
             expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
             expect(screen.getByTestId('chat-page')).toBeInTheDocument()
-            expect(screen.getByTestId('location')).toHaveTextContent('/chat')
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat/)
+        })
+
+        test.each(['local', 'cached'])('%s: the root is Build, the page that runs without the account', (mode) => {
+            mockUseAuth.mockReturnValue({
+                isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true,
+                hostIdentity: identity(mode),
+            })
+            renderAt('/')
+            expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/build null$/)
+        })
+
+        test('the Mac app as this Mac starts on Build too, and a narrow window asks for no L2 Menu', () => {
+            userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
+            ;(useResponsiveBreakpoints as jest.Mock).mockReturnValue({ isNarrow: true, isMobile: true })
+            mockUseAuth.mockReturnValue({
+                isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true,
+                hostIdentity: identity('local'),
+            })
+            renderAt('/')
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/build null$/)
+        })
+
+        test('the Mac app signed in through the host keeps starting on Chat', () => {
+            userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
+            mockUseAuth.mockReturnValue({
+                isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true,
+                hostIdentity: identity('signedIn'),
+            })
+            renderAt('/')
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat/)
+        })
+
+        test('a reload on a Build conversation stays there', () => {
+            mockUseAuth.mockReturnValue({
+                isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true,
+                hostIdentity: identity('local'),
+            })
+            renderAt('/build/c-7')
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/build\/c-7/)
         })
     })
 

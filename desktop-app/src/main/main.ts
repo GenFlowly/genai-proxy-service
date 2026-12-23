@@ -17,6 +17,8 @@ import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
+import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
+import { LocalOrchestrator } from '../facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../facade/registry';
 import { buildRoutes } from '../facade/routes';
 import { knownIdsFrom, wireBuildHandlers } from '../facade/wiring';
@@ -27,7 +29,9 @@ import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
 import { RunnerApi } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
+import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
+import { LocalJobApi } from '../runner/localJobApi';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
@@ -38,10 +42,12 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
+import { SyncClient } from '../sync/syncClient';
+import { SyncEngine } from '../sync/syncEngine';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendIdentity, sendUpdate, settingsBridge } from './bridge';
+import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
@@ -50,7 +56,7 @@ import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
-import { buildMenuTemplate, IdentityMenu } from './menu';
+import { buildMenuTemplate, IdentityMenu, SyncMenu } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, originOf, permissionHandler } from './security';
@@ -100,6 +106,17 @@ let updater: Updater | null = null;
 let identity: IdentityService | null = null;
 // The window's browser sign-in, when a window is open: the identity service collects the code through it.
 let browserSignIn: BrowserSignIn | null = null;
+// The Build store's mirror to the account (UA-458); its status shows in the menu bar.
+let syncEngine: SyncEngine | null = null;
+// The Build store, one handle for the facade's handlers, the local runs and the sync engine, so every local write is heard.
+let buildStore: BuildStore | null = null;
+
+/** The sync's lines for the menu bar: offline while the account is cached or our API can't be reached, with what waits. */
+function syncMenu(): SyncMenu | undefined {
+  const status = syncEngine?.status();
+  if (!status || !status.account) return undefined;
+  return { offline: !status.online, pending: status.pendingCount };
+}
 
 function showWindow(): void {
   const window = mainWindow;
@@ -142,8 +159,8 @@ function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayA
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
-  tray.setToolTip(trayToolTip(app.getName(), state, update));
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu())));
+  tray.setToolTip(trayToolTip(app.getName(), state, update, syncMenu()));
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu(), syncMenu())));
 }
 
 function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: () => void): void {
@@ -308,14 +325,73 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string): Ide
 }
 
 /**
+ * The sync engine (UA-458): the Build store mirrored to the signed-in account over our API with
+ * the identity's token. Its status goes to the menu bar and the page; an attach offer after a
+ * sign-in opens the Account page when the window shows anything else.
+ */
+function startSync(config: AppConfig, identityService: IdentityService, runnerId: string, log: RunnerLog, store: BuildStore): SyncEngine {
+  const client = new SyncClient({
+    apiOrigin: config.apiOrigin,
+    token: () => identityService.accessToken(),
+    userAgent: desktopMarker(app.getVersion(), runnerId),
+    fetch: (url, init) => net.fetch(url, init),
+  });
+  const engine = new SyncEngine({
+    store,
+    client,
+    identity: {
+      state: () => identityService.state,
+      onChange: (listener) => identityService.onChange(listener),
+      reconnect: async () => void (await identityService.accessToken()),
+      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      detached: () => identityService.detached,
+      signOut: () => identityService.signOut(),
+    },
+    isOnline: () => net.isOnline(),
+    windowOpen: () => !!mainWindow && !mainWindow.isDestroyed(),
+    log: (event, fields) => log.write(event, fields),
+  });
+  engine.onStatus((status) => sendSyncStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
+  engine.onAttachOffer((offer) => {
+    const sent = sendAttachOffer(mainWindow?.webContents ?? null, offer, config.appOrigins);
+    const onSettings = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.getURL().includes('/settings/');
+    if (!sent || !onSettings) openPage(config, '/settings/mac-app/account');
+  });
+  syncEngine = engine;
+  return engine;
+}
+
+interface Started {
+  updates: Updater;
+  showUpdateRequired: () => void;
+  identity: IdentityService;
+  facadeLog: (event: string, fields: LogFields) => void;
+  buildStore: BuildStore;
+  catalog: AgentCatalog;
+  orchestrator: LocalOrchestrator;
+}
+
+/**
  * The runner, signed in as the app is: it takes its token from the identity service and connects
  * while there is one. Its state and the updater's show in the menu bar. Our site's Settings page
- * reaches what lives on this Mac through the bridge.
+ * reaches what lives on this Mac through the bridge. The job loop runs whoever the app is: it takes
+ * the Mac's own jobs from the local orchestrator and, while signed in and connected, the server's
+ * (UA-452). Null when the Build store can't be opened; the app is quitting then.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void; identity: IdentityService; facadeLog: (event: string, fields: LogFields) => void } {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Started | null {
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
   const identityService = startIdentity(config, log, runnerId);
   identity = identityService;
+  // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
+  const store = openBuildStore((event, fields) => log.write(event, fields));
+  if (!store) {
+    identityService.stop();
+    return null;
+  }
+  const sync = startSync(config, identityService, runnerId, log, store);
+  // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
+  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}) });
+  localJobs.recover();
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
@@ -327,8 +403,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const secrets = localSecrets(log);
   const { service: agentData, store: agentDataStore, job: importJob } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath));
+  // One source over both queues: the server's is polled only with a token and a connected runner; a local job never waits on it.
+  const source: JobSource = new JobSource({
+    server: api,
+    hasServer: (): boolean => identityService.token() !== null && (runner.state.kind === 'connected' || runner.state.kind === 'running'),
+    local: localJobs,
+    log: (event, fields) => log.write(event, fields ?? {}),
+  });
   const jobs = new JobLoop({
-    api,
+    api: source,
     runnerId,
     adapters,
     workspaces,
@@ -379,7 +462,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       log: (event, fields) => log.write(event, fields),
     }),
   });
-  const runner = new Runner({
+  const runner: Runner = new Runner({
     api,
     runnerId,
     deviceName: os.hostname(),
@@ -389,7 +472,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     heartbeatMs,
     updateRecheckMs,
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
-    holding: () => jobs.running?.jobId ?? null,
+    // The heartbeat names a server job only: the server never heard of a local one.
+    holding: (): string | null => source.holding(jobs.running?.jobId ?? null),
+  });
+  // The server's part of a coding-only turn, done here (UA-453): it feeds the local job queue and ends a job's CLI through the loop.
+  const catalog = new AgentCatalog(store, loadBundledAgents());
+  const orchestrator = new LocalOrchestrator({
+    store,
+    agents: catalog,
+    jobs: localJobs,
+    stopJob: (jobId) => jobs.stopJobs([jobId]),
+    pullBeforeTurn: (conversationId) => sync.pullBeforeTurn(conversationId),
+    log: (event, fields) => log.write(event, fields ?? {}),
   });
   const backend = updateBackend();
   const firstCheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS) : undefined;
@@ -412,9 +506,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   importJob.onChange((status) => {
     if (!status.running) updates.workEnded();
   });
-  // Jobs come while the runner is connected, unless a restart for an update is waiting for the running one.
+  // Jobs come whoever the app is, the server's while connected, unless a restart for an update is waiting for the running one.
   const takeJobs = () => {
-    if ((runner.state.kind === 'connected' || runner.state.kind === 'running') && !updates.holdsJobs) jobs.start();
+    if (!updates.holdsJobs) jobs.start();
   };
   // Any runner call the server refuses for this version stops the runner, signed in, and tells the updater.
   api.onUpdateRequired((required) => {
@@ -435,10 +529,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) }),
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
+    pickFolder: () => dialogs.pickFolder(mainWindow),
     folderExists,
     agentData,
     updates,
     identity: { current: () => identityService.state, signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
+    sync,
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
@@ -456,6 +552,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     if (who.mode === 'signedIn') runner.signIn();
     else if (who.mode === 'local') runner.signOut();
   });
+  // The sync's status changes the menu bar's offline line and its count.
+  sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
+  sync.start();
+  takeJobs();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
   });
@@ -471,12 +571,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       callback({ requestHeaders: details.requestHeaders });
     });
     session.defaultSession.webRequest.onCompleted({ urls: apiUrls }, (details) => capture.observeResponse(details.url, details.statusCode));
+    // The stub page signs out as the web app once did, through the sign-in service's logout page: the token goes with it.
+    session.defaultSession.webRequest.onBeforeRequest({ urls: [`${config.signInOrigin}/v2/logout*`] }, (_details, callback) => {
+      capture.signOut();
+      callback({});
+    });
   }
   runner.onState((state) => {
     showRunnerState(state, updates.state, trayActions);
     log.write('state', { state: state.kind });
     takeJobs();
-    if (state.kind === 'signed-out' || state.kind === 'update-required') jobs.pause();
     if (state.kind === 'connected' || state.kind === 'running') updates.notRequired();
     // Our API refused the token: the identity service asks Auth0 for a new one, and the runner connects again with it.
     if (state.kind === 'signed-out' && identityService.state.mode === 'signedIn') void identityService.tokenRejected(identityService.token());
@@ -499,6 +603,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     quitting = true;
     if (!jobs.running) {
       runner.stop();
+      sync.stop();
       identityService.stop();
       return;
     }
@@ -506,6 +611,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     event.preventDefault();
     void jobs.quit().finally(() => {
       runner.stop();
+      sync.stop();
       identityService.stop();
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       sweepRunFolders(runnerId);
@@ -518,6 +624,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       state: () => runner.state,
       label: () => stateLabel(runner.state),
       identity: () => identityService.state,
+      sync: () => sync.status(),
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
@@ -528,13 +635,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
       tray: () => ({
-        toolTip: trayToolTip(app.getName(), runner.state, updates.state),
-        items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
+        toolTip: trayToolTip(app.getName(), runner.state, updates.state, syncMenu()),
+        items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
       }),
-      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
+      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields) };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), buildStore: store, catalog, orchestrator };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -597,15 +704,18 @@ function packagedWebBuild(): string | null {
 }
 
 /**
- * Opens the Build store in the agent data folder's index. A store written by a newer app is
- * refused before anything is touched (design rule 13): the person is told to update, and the app
- * quits rather than run without its Build data.
+ * Opens the Build store in the agent data folder's index, once: the facade's handlers, the local
+ * runs and the sync engine share the one handle, so the sync engine hears every write. A store
+ * written by a newer app is refused before anything is touched (design rule 13): the person is
+ * told to update, and the app quits rather than run without its Build data.
  */
 function openBuildStore(log: (event: string, fields: LogFields) => void): BuildStore | null {
+  if (buildStore) return buildStore;
   const file = AgentDataPaths.under(app.getPath('userData')).indexFile;
   try {
     const store = new BuildStore(file);
     log('build store opened', { schemaFrom: store.migrated.from, schemaTo: store.migrated.to });
+    buildStore = store;
     return store;
   } catch (error) {
     if (error instanceof BuildStoreTooNewError) {
@@ -645,18 +755,17 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  const { updates, showUpdateRequired, identity: who, facadeLog } = startRunner(config, runnerId, adapters);
-  // The Build store: the page's conversations, projects, preferences, local MCP servers and Code agents on this Mac, in the agent data folder's index.
-  const buildStore = openBuildStore(facadeLog);
-  if (!buildStore) return;
-  app.on('will-quit', () => buildStore.close());
+  const started = startRunner(config, runnerId, adapters);
+  if (!started) return;
+  const { updates, showUpdateRequired, identity: who, facadeLog, buildStore: store, catalog, orchestrator } = started;
+  app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
-  wireBuildHandlers(registry, buildStore);
+  wireBuildHandlers(registry, store, { catalog, orchestrator });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     api: createFacade({
-      routes: buildRoutes(knownIdsFrom(buildStore)),
+      routes: buildRoutes(knownIdsFrom(store, orchestrator)),
       registry,
       identity: () => who.state,
       token: () => who.accessToken(),

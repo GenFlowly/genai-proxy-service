@@ -13,6 +13,7 @@ export const PRELOAD_CHANNELS = {
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
+  chooseFolder: 'unbiase:choose-folder',
   agentDataSources: 'unbiase:agent-data-sources',
   importAgentData: 'unbiase:import-agent-data',
   cancelImport: 'unbiase:cancel-import',
@@ -42,10 +43,18 @@ export const PRELOAD_CHANNELS = {
   identity: 'unbiase:identity',
   signIn: 'unbiase:sign-in',
   signOut: 'unbiase:sign-out',
+  syncStatus: 'unbiase:sync-status',
+  syncNow: 'unbiase:sync-now',
+  attachLocalData: 'unbiase:attach-local-data',
+  dismissAttachOffer: 'unbiase:dismiss-attach-offer',
+  removeAccountData: 'unbiase:remove-account-data',
+  partitions: 'unbiase:partitions',
 } as const;
 export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';
 export const PRELOAD_IDENTITY_EVENT = 'unbiase:identity-change';
+export const PRELOAD_SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
+export const PRELOAD_ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 /** Our site's origins, as the main process passed them; other pages get no bridge. */
@@ -74,6 +83,8 @@ export function exposeBridge(): void {
     ...Object.fromEntries((Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]).map((name) => [name, call(PRELOAD_CHANNELS[name])])),
     onUpdate: subscription('onUpdate', PRELOAD_UPDATE_EVENT),
     onIdentityChange: subscription('onIdentityChange', PRELOAD_IDENTITY_EVENT),
+    onSyncStatus: subscription('onSyncStatus', PRELOAD_SYNC_STATUS_EVENT),
+    onAttachOffer: subscription('onAttachOffer', PRELOAD_ATTACH_OFFER_EVENT),
   });
 }
 

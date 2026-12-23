@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "unbiase-code/facade/stream-frame",
+  "title": "One NDJSON frame of the chat stream, as the proxy's StreamChunkNdjson.kt writes it and the web app's readNdjsonStream reads it",
+  "$defs": {
+    "seq": { "type": "integer", "minimum": 0 },
+    "params": { "type": "object", "additionalProperties": { "type": "string" } },
+    "codingEvent": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "seq": { "type": "integer" },
+        "at": { "type": "string" },
+        "type": { "type": "string" },
+        "text": { "type": "string" },
+        "text_chars": { "type": "integer" },
+        "command": { "type": "string" },
+        "exitCode": { "type": "integer" },
+        "durationMs": { "type": "integer" },
+        "path": { "type": "string" },
+        "tool": { "type": "string" },
+        "status": { "type": "string" },
+        "phase": { "enum": ["claimed", "started"] },
+        "answer": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "activityEvent": {
+      "type": "object",
+      "required": ["v", "at", "type"],
+      "properties": {
+        "v": { "const": 2 },
+        "at": { "type": ["integer", "null"], "minimum": 0 },
+        "type": { "enum": ["turn.start", "step.start", "step.coding", "step.end", "turn.end"] }
+      },
+      "oneOf": [
+        {
+          "properties": { "type": { "const": "turn.start" }, "steps": { "type": "array", "items": { "type": "object", "required": ["node", "name", "kind"] } } }
+        },
+        {
+          "required": ["id", "kind", "node", "name"],
+          "properties": { "type": { "const": "step.start" }, "id": { "type": "string" }, "kind": { "const": "coding" }, "node": { "type": "string" }, "name": { "type": "string" }, "agent": { "type": "string" }, "workspace": { "type": "string" }, "model": { "type": "string" }, "saves": { "type": "string" }, "node_type": { "const": "CODING_AGENT" } }
+        },
+        {
+          "required": ["id", "node", "events"],
+          "properties": { "type": { "const": "step.coding" }, "id": { "type": "string" }, "node": { "type": "string" }, "events": { "type": "array", "items": { "$ref": "#/$defs/codingEvent" } } }
+        },
+        {
+          "required": ["id", "kind", "node", "name", "duration_ms"],
+          "properties": {
+            "type": { "const": "step.end" }, "id": { "type": "string" }, "kind": { "const": "coding" }, "node": { "type": "string" }, "name": { "type": "string" },
+            "duration_ms": { "type": "integer", "minimum": 0 }, "job": { "type": "string" }, "agent": { "type": "string" }, "exit_status": { "type": "integer" },
+            "files_changed": { "type": "array" }, "files_changed_count": { "type": "integer" }, "usage": { "type": "object" }, "diff_truncated": { "type": "boolean" },
+            "response": { "type": "string" }, "response_chars": { "type": "integer" }, "interrupted": { "const": true },
+            "error": { "type": "string" }, "error_code": { "type": "string" }, "error_params": { "$ref": "#/$defs/params" }
+          }
+        },
+        {
+          "required": ["outcome", "duration_ms"],
+          "properties": { "type": { "const": "turn.end" }, "outcome": { "enum": ["completed", "error"] }, "duration_ms": { "type": "integer", "minimum": 0 } }
+        }
+      ]
+    },
+    "awaitingInput": {
+      "type": "object",
+      "required": ["type", "request_id", "run_id", "node", "job", "prompt"],
+      "properties": {
+        "type": { "const": "coding_question" },
+        "request_id": { "type": "string" },
+        "run_id": { "type": "string" },
+        "node": { "type": "string" },
+        "job": { "type": "string" },
+        "prompt": { "type": "string" },
+        "tool": { "type": "string" },
+        "header": { "type": "string" },
+        "options": { "type": "array", "items": { "type": "object", "required": ["label"] } },
+        "multiSelect": { "type": "boolean" }
+      }
+    }
+  },
+  "type": "object",
+  "required": ["t"],
+  "oneOf": [
+    { "required": ["v", "s", "ms"], "properties": { "t": { "const": "run" }, "v": { "type": "string" }, "s": { "$ref": "#/$defs/seq" }, "ms": { "type": "integer", "minimum": 0 } }, "additionalProperties": false },
+    { "required": ["v", "s"], "properties": { "t": { "const": "c" }, "v": { "type": "string" }, "s": { "$ref": "#/$defs/seq" } }, "additionalProperties": false },
+    { "required": ["v", "s"], "properties": { "t": { "const": "ac" }, "v": { "$ref": "#/$defs/activityEvent" }, "s": { "$ref": "#/$defs/seq" } }, "additionalProperties": false },
+    { "required": ["v", "s"], "properties": { "t": { "const": "ai" }, "v": { "$ref": "#/$defs/awaitingInput" }, "s": { "$ref": "#/$defs/seq" } }, "additionalProperties": false },
+    { "required": ["v", "c", "s"], "properties": { "t": { "const": "err" }, "v": { "type": "string" }, "c": { "type": "string" }, "p": { "$ref": "#/$defs/params" }, "d": { "type": "string" }, "s": { "$ref": "#/$defs/seq" } }, "additionalProperties": false },
+    { "required": ["v", "s"], "properties": { "t": { "const": "sr" }, "v": { "type": "string" }, "s": { "$ref": "#/$defs/seq" } }, "additionalProperties": false },
+    { "required": ["status"], "properties": { "t": { "const": "done" }, "status": { "enum": ["ok", "error", "cancelled"] }, "m": { "type": "string" }, "c": { "type": "string" }, "p": { "$ref": "#/$defs/params" }, "d": { "type": "string" }, "s": { "$ref": "#/$defs/seq" } }, "additionalProperties": false }
+  ]
+}

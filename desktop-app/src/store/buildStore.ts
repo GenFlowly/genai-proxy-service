@@ -229,6 +229,89 @@ export interface SyncState {
   updatedAt: string;
 }
 
+/** How much of a partition there is, for the attach offer and the Account page. */
+export interface PartitionCounts {
+  conversations: number;
+  messages: number;
+  agents: number;
+  localAgents: number;
+  jobs: number;
+}
+
+/** The tables the server's sync routes take, in push order; preferences and local servers stay on this Mac. */
+export const PUSHED_TABLES: readonly SyncedTable[] = ['build_agents', 'build_projects', 'build_conversations', 'build_messages', 'build_jobs', 'build_job_events', 'build_job_diffs'];
+
+/** The server's table names in a push reply, mapped to the store's. */
+export const SYNC_TABLE_NAMES: Record<string, SyncedTable> = {
+  agents: 'build_agents',
+  projects: 'build_projects',
+  conversations: 'build_conversations',
+  pins: 'build_conversations',
+  messages: 'build_messages',
+  jobs: 'build_jobs',
+};
+
+/** The conversation `client` this Mac writes; a pulled conversation from any other client was run on the server. */
+export const MAC_CLIENT = 'MAC_APP';
+
+/** What one page of the server's pull carries, as the engine hands it to the store. */
+export interface PullBatch {
+  conversations?: PulledConversation[];
+  messages?: PulledMessage[];
+  projects?: PulledProject[];
+  pins?: { id: string; pinnedAt: string | null; updatedAt: string }[];
+  tombstones?: { table: 'conversations' | 'projects' | 'agents'; id: string; deletedAt: string }[];
+  agents?: { id: string; updatedAt: string; spec: unknown }[];
+}
+
+export interface PulledConversation {
+  id: string;
+  title?: string | null;
+  projectId?: string | null;
+  pinnedAt?: string | null;
+  lastReadAt?: string | null;
+  lastReplyAt?: string | null;
+  agentId?: string | null;
+  parentConversationId?: string | null;
+  client?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PulledMessage {
+  id: string;
+  conversationId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  previousMessageId?: string | null;
+  sequence?: number | null;
+  createdAt: string;
+  aiConfig?: { aiVendor?: string | null; model?: string | null }[] | null;
+  activityJson?: string | null;
+}
+
+export interface PulledProject {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PullApplied {
+  conversations: number;
+  messages: number;
+  projects: number;
+  pins: number;
+  tombstones: number;
+  agents: number;
+}
+
+/** A pushed row's key, for clearing its mark once the server took it. */
+export interface PushedKey {
+  table: SyncedTable;
+  key: Record<string, string | number>;
+}
+
 export interface Page<T> {
   items: T[];
   /** Where the next page starts, or null when this was the last one. */
@@ -561,6 +644,8 @@ export class BuildStore {
   }
 
   private depth = 0;
+  private readonly changeListeners: ((partition: Partition) => void)[] = [];
+  private readonly touchedPartitions = new Set<Partition>();
 
   /** Runs the work atomically; a transaction inside another becomes a savepoint of it. */
   private transaction<T>(work: () => T): T {
@@ -572,12 +657,34 @@ export class BuildStore {
       const result = work();
       this.depth--;
       this.db.exec(outer ? 'commit' : `release ${savepoint}`);
+      if (outer) this.flushTouched();
       return result;
     } catch (error) {
       this.depth--;
       this.db.exec(outer ? 'rollback' : `rollback to ${savepoint}; release ${savepoint}`);
+      if (outer) this.touchedPartitions.clear();
       throw error;
     }
+  }
+
+  /** Hears every partition a local write marked for sync, once the write is committed. Returns the unsubscribe. */
+  onChange(listener: (partition: Partition) => void): () => void {
+    this.changeListeners.push(listener);
+    return () => {
+      const at = this.changeListeners.indexOf(listener);
+      if (at >= 0) this.changeListeners.splice(at, 1);
+    };
+  }
+
+  private touched(partition: Partition): void {
+    this.touchedPartitions.add(partition);
+    if (this.depth === 0) this.flushTouched();
+  }
+
+  private flushTouched(): void {
+    const partitions = [...this.touchedPartitions];
+    this.touchedPartitions.clear();
+    for (const partition of partitions) for (const listener of this.changeListeners) listener(partition);
   }
 
   // Accounts
@@ -626,6 +733,7 @@ export class BuildStore {
       this.db.prepare('update build_accounts set attached_at = ?, updated_at = ? where id = ?').run(now, now, from);
       this.db.prepare(`insert into build_accounts (id, kind, display_name, created_at, updated_at) values (?, 'customer', null, ?, ?)
         on conflict(id) do update set updated_at = excluded.updated_at`).run(to, now, now);
+      if (rows) this.touched(to);
       return { rows };
     });
   }
@@ -646,6 +754,7 @@ export class BuildStore {
     this.db.prepare(`insert into build_conversations (id, account_id, title, project_id, pinned_at, agent_id, origin, parent_conversation_id, created_at, updated_at)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, partition, input.title ?? null, input.projectId ?? null, input.pinnedAt ?? null, input.agentId ?? null, input.origin ?? 'mac', input.parentConversationId ?? null, input.createdAt ?? now, now);
+    this.touched(partition);
     return this.conversation(partition, id)!;
   }
 
@@ -710,6 +819,7 @@ export class BuildStore {
     if (!sets.length) return !!this.conversation(partition, id);
     const result = this.db.prepare(`update build_conversations set ${sets.join(', ')}, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null`)
       .run(...values, this.stamp(), partition, id);
+    if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0;
   }
 
@@ -717,6 +827,7 @@ export class BuildStore {
   deleteConversation(partition: Partition, id: string): boolean {
     const now = this.stamp();
     const result = this.db.prepare('update build_conversations set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
+    if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0;
   }
 
@@ -805,6 +916,7 @@ export class BuildStore {
   createProject(partition: Partition, name: string, id = this.newId()): Project {
     const now = this.stamp();
     this.db.prepare('insert into build_projects (id, account_id, name, created_at, updated_at) values (?, ?, ?, ?, ?)').run(id, partition, name, now, now);
+    this.touched(partition);
     return this.project(partition, id)!;
   }
 
@@ -820,6 +932,7 @@ export class BuildStore {
 
   renameProject(partition: Partition, id: string, name: string): boolean {
     const result = this.db.prepare('update build_projects set name = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(name, this.stamp(), partition, id);
+    if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0;
   }
 
@@ -831,6 +944,7 @@ export class BuildStore {
       if (Number(result.changes) === 0) return false;
       this.db.prepare('update build_conversations set project_id = null, updated_at = ?, pending_sync = 1 where account_id = ? and project_id = ? and deleted_at is null').run(now, partition, id);
       this.db.prepare('update build_coding_preferences set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and scope = ? and id = ? and deleted_at is null').run(now, now, partition, 'project', id);
+      this.touched(partition);
       return true;
     });
   }
@@ -854,6 +968,7 @@ export class BuildStore {
       values.push(JOB_COLUMNS[key].toSql(job[key]));
     }
     this.db.prepare(`insert into build_jobs (${columns.join(', ')}) values (${columns.map(() => '?').join(', ')})`).run(...values);
+    this.touched(partition);
     return this.job(partition, id)!;
   }
 
@@ -887,6 +1002,7 @@ export class BuildStore {
     }
     if (!sets.length) return !!this.job(partition, id);
     const result = this.db.prepare(`update build_jobs set ${sets.join(', ')}, updated_at = ?, pending_sync = 1 where account_id = ? and id = ?`).run(...values, this.stamp(), partition, id);
+    if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0;
   }
 
@@ -898,6 +1014,7 @@ export class BuildStore {
       let seq = Number(this.db.prepare('select coalesce(max(seq), 0) as n from build_job_events where job_id = ?').get(jobId)!.n);
       const insert = this.db.prepare('insert into build_job_events (job_id, seq, account_id, event_json, created_at) values (?, ?, ?, ?, ?)');
       for (const event of events) insert.run(jobId, ++seq, partition, JSON.stringify(event), now);
+      if (events.length) this.touched(partition);
       return events.length;
     });
   }
@@ -913,6 +1030,7 @@ export class BuildStore {
       if (!this.job(partition, jobId)) throw new Error(`job ${jobId} is not in partition ${partition}`);
       const chunk = Number(this.db.prepare('select coalesce(max(chunk), 0) + 1 as n from build_job_diffs where job_id = ?').get(jobId)!.n);
       this.db.prepare('insert into build_job_diffs (job_id, chunk, account_id, text, created_at) values (?, ?, ?, ?, ?)').run(jobId, chunk, partition, text, this.stamp());
+      this.touched(partition);
       return chunk;
     });
   }
@@ -965,6 +1083,7 @@ export class BuildStore {
       on conflict(account_id, scope, id) do update set level = excluded.level, mcp_servers_json = excluded.mcp_servers_json, set_by = excluded.set_by, set_at = excluded.set_at,
         updated_at = excluded.updated_at, deleted_at = null, pending_sync = 1`)
       .run(partition, input.scope, input.id, input.level, JSON.stringify(servers), input.setBy ?? partition, now, now);
+    this.touched(partition);
     return this.preference(partition, input.scope, input.id)!;
   }
 
@@ -980,6 +1099,7 @@ export class BuildStore {
   clearPreference(partition: Partition, scope: CodingScope, id: string): boolean {
     const now = this.stamp();
     const result = this.db.prepare('update build_coding_preferences set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and scope = ? and id = ? and deleted_at is null').run(now, now, partition, scope, id);
+    if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0;
   }
 
@@ -1016,6 +1136,7 @@ export class BuildStore {
       const kept = preference.mcpServers.filter((s) => !(s.kind === ref.kind && s.id === ref.id));
       this.db.prepare('update build_coding_preferences set mcp_servers_json = ?, updated_at = ?, pending_sync = 1 where account_id = ? and scope = ? and id = ?')
         .run(JSON.stringify(kept), now, partition, preference.scope, preference.id);
+      this.touched(partition);
     }
   }
 
@@ -1026,6 +1147,7 @@ export class BuildStore {
     const id = input.id ?? this.newId();
     this.db.prepare(`insert into build_local_mcp_servers (id, account_id, name, command, args_json, secret_names_json, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, partition, input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), now, now);
+    this.touched(partition);
     return this.localServer(partition, id)!;
   }
 
@@ -1046,6 +1168,7 @@ export class BuildStore {
     this.db.prepare(`update build_local_mcp_servers set name = ?, command = ?, args_json = ?, secret_names_json = ?, tools_json = ?, tools_reported_at = ?, updated_at = ?, pending_sync = 1
       where account_id = ? and id = ?`)
       .run(input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), sameProgram ? JSON.stringify(old.tools) : '[]', sameProgram ? old.toolsReportedAt : null, this.stamp(), partition, id);
+    this.touched(partition);
     return this.localServer(partition, id);
   }
 
@@ -1056,6 +1179,7 @@ export class BuildStore {
       const result = this.db.prepare('update build_local_mcp_servers set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
       if (Number(result.changes) === 0) return false;
       this.removeServerFromPreferences(partition, { kind: 'local', id });
+      this.touched(partition);
       return true;
     });
   }
@@ -1064,6 +1188,7 @@ export class BuildStore {
     const now = this.stamp();
     const result = this.db.prepare('update build_local_mcp_servers set tools_json = ?, tools_reported_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null')
       .run(JSON.stringify(tools), now, now, partition, id);
+    if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0 ? this.localServer(partition, id) : null;
   }
 
@@ -1077,6 +1202,7 @@ export class BuildStore {
     this.db.prepare(`insert into build_agents (id, account_id, spec_json, origin, created_at, updated_at, deleted_at, pending_sync) values (?, ?, ?, ?, ?, ?, null, ?)
       on conflict(id) do update set spec_json = excluded.spec_json, origin = excluded.origin, updated_at = excluded.updated_at, deleted_at = null, pending_sync = excluded.pending_sync`)
       .run(id, partition, JSON.stringify(input.spec), input.origin, now, input.updatedAt ?? now, pending);
+    if (pending) this.touched(partition);
     return this.agent(partition, id)!;
   }
 
@@ -1100,6 +1226,7 @@ export class BuildStore {
       if (Number(result.changes) === 0) return false;
       this.db.prepare('delete from build_agent_drafts where account_id = ? and agent_id = ?').run(partition, id);
       this.db.prepare('update build_coding_preferences set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and scope = ? and id = ? and deleted_at is null').run(now, now, partition, 'agent', id);
+      this.touched(partition);
       return true;
     });
   }
@@ -1161,11 +1288,185 @@ export class BuildStore {
     return out;
   }
 
-  /** How many rows the partition still has to push. */
-  pendingCount(partition: Partition): number {
+  /** How many rows the partition still has to push, in every synced table or in the ones given. */
+  pendingCount(partition: Partition, tables: readonly SyncedTable[] = Object.keys(SYNCED_TABLES) as SyncedTable[]): number {
     let total = 0;
-    for (const table of Object.keys(SYNCED_TABLES)) total += Number(this.db.prepare(`select count(*) as n from ${table} where account_id = ? and pending_sync = 1`).get(partition)!.n);
+    for (const table of tables) total += Number(this.db.prepare(`select count(*) as n from ${table} where account_id = ? and pending_sync = 1`).get(partition)!.n);
     return total;
+  }
+
+  /** How much a partition holds: its live conversations, messages, agents (and the local ones among them) and jobs. */
+  counts(partition: Partition): PartitionCounts {
+    const count = (sql: string) => Number(this.db.prepare(sql).get(partition)!.n);
+    return {
+      conversations: count('select count(*) as n from build_conversations where account_id = ? and deleted_at is null'),
+      messages: count('select count(*) as n from build_messages where account_id = ?'),
+      agents: count('select count(*) as n from build_agents where account_id = ? and deleted_at is null'),
+      localAgents: count(`select count(*) as n from build_agents where account_id = ? and deleted_at is null and origin = 'local'`),
+      jobs: count('select count(*) as n from build_jobs where account_id = ?'),
+    };
+  }
+
+  // Pending rows, whole, for the sync engine's push (in the server's order: agents, projects, conversations, messages, jobs)
+
+  pendingAgents(partition: Partition): StoredAgent[] {
+    return this.db.prepare('select * from build_agents where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition).map(agentFrom);
+  }
+
+  /** Pending projects, tombstoned ones included. */
+  pendingProjects(partition: Partition): Project[] {
+    return this.db.prepare('select * from build_projects where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition).map(projectFrom);
+  }
+
+  /** Pending conversations, tombstoned ones included. */
+  pendingConversations(partition: Partition): Conversation[] {
+    return this.db.prepare('select * from build_conversations where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition).map(conversationFrom);
+  }
+
+  /** Pending messages, each conversation's in sequence so a message follows the one it answers. */
+  pendingMessages(partition: Partition, limit = 500): Message[] {
+    return this.db.prepare('select * from build_messages where account_id = ? and pending_sync = 1 order by conversation_id, sequence limit ?').all(partition, limit).map(messageFrom);
+  }
+
+  /** The jobs with anything pending: their record, an event or a diff chunk. */
+  pendingJobIds(partition: Partition): string[] {
+    return this.db.prepare(`select id from build_jobs where account_id = ? and pending_sync = 1
+      union select job_id from build_job_events where account_id = ? and pending_sync = 1
+      union select job_id from build_job_diffs where account_id = ? and pending_sync = 1
+      order by 1`).all(partition, partition, partition).map((row) => String(row.id));
+  }
+
+  pendingJobEvents(partition: Partition, jobId: string): JobEvent[] {
+    return this.db.prepare('select * from build_job_events where account_id = ? and job_id = ? and pending_sync = 1 order by seq').all(partition, jobId)
+      .map((row) => ({ jobId: String(row.job_id), seq: Number(row.seq), event: json(row.event_json), createdAt: String(row.created_at) }));
+  }
+
+  pendingJobDiffChunks(partition: Partition, jobId: string): { chunk: number; text: string }[] {
+    return this.db.prepare('select chunk, text from build_job_diffs where account_id = ? and job_id = ? and pending_sync = 1 order by chunk').all(partition, jobId)
+      .map((row) => ({ chunk: Number(row.chunk), text: String(row.text) }));
+  }
+
+  /** The server wants the job's events again from this sequence number (DESKTOP_EVENTS_GAP). */
+  markJobEventsPending(partition: Partition, jobId: string, fromSeq: number): void {
+    this.db.prepare('update build_job_events set pending_sync = 1 where account_id = ? and job_id = ? and seq >= ?').run(partition, jobId, fromSeq);
+  }
+
+  /**
+   * The server took a push: in one transaction the pushed rows' marks are cleared, the agents
+   * it gave server ids are rewritten everywhere they are named, the timestamps it clamped are
+   * taken, and the sync state records the push and its cursor.
+   */
+  markPushed(partition: Partition, pushed: PushedKey[], reply: { agentIds?: Record<string, string>; clamped?: { table: string; id: string; updatedAt: string }[]; cursor?: string | null }): void {
+    this.transaction(() => {
+      const byTable = new Map<SyncedTable, Record<string, string | number>[]>();
+      for (const { table, key } of pushed) byTable.set(table, [...(byTable.get(table) ?? []), key]);
+      for (const [table, keys] of byTable) this.clearPending(partition, table, keys);
+      if (reply.agentIds) this.rewriteAgentIds(partition, reply.agentIds);
+      for (const clamp of reply.clamped ?? []) this.applyClamped(partition, clamp.table, clamp.id, clamp.updatedAt);
+      this.setSyncState(partition, { lastPushAt: this.stamp(), ...(reply.cursor !== undefined && { cursor: reply.cursor }) });
+    });
+  }
+
+  /**
+   * The server named these agents by other ids: each agent row, its versions, drafts and
+   * preference, and every conversation and job that named it, take the server's id, atomically.
+   * An agent the server id already names here (pulled earlier) wins over the local copy.
+   */
+  rewriteAgentIds(partition: Partition, map: Record<string, string>): void {
+    this.transaction(() => {
+      for (const [from, to] of Object.entries(map)) {
+        if (!from || !to || from === to) continue;
+        const exists = !!this.db.prepare('select 1 from build_agents where account_id = ? and id = ?').get(partition, to);
+        if (exists) {
+          this.db.prepare('delete from build_agents where account_id = ? and id = ?').run(partition, from);
+          this.db.prepare('delete from build_agent_versions where account_id = ? and agent_id = ?').run(partition, from);
+          this.db.prepare('delete from build_agent_drafts where account_id = ? and agent_id = ?').run(partition, from);
+          this.db.prepare(`delete from build_coding_preferences where account_id = ? and scope = 'agent' and id = ?`).run(partition, from);
+        } else {
+          this.db.prepare(`update build_agents set id = ?, spec_json = json_set(spec_json, '$.graphId', ?), pending_sync = 0 where account_id = ? and id = ?`).run(to, to, partition, from);
+          this.db.prepare('update build_agent_versions set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
+          this.db.prepare('update build_agent_drafts set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
+          this.db.prepare(`update build_coding_preferences set id = ? where account_id = ? and scope = 'agent' and id = ?`).run(to, partition, from);
+        }
+        this.db.prepare('update build_conversations set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
+        this.db.prepare('update build_jobs set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
+      }
+    });
+  }
+
+  /** The server clamped a row's `updatedAt` (a clock too far ahead): the row takes the server's. */
+  applyClamped(partition: Partition, table: string, id: string, updatedAt: string): void {
+    const target = SYNC_TABLE_NAMES[table];
+    if (!target || target === 'build_messages') return;
+    this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(updatedAt, partition, id);
+  }
+
+  /**
+   * One page of the server's pull, applied with the server's own rules in one transaction:
+   * last writer wins by `updatedAt` on conversations, pins, projects and agents (a local row at
+   * least as new stays, pending or not), messages are insert-only, tombstones win over edits.
+   * Nothing written here is marked pending: it came from the server. A conversation from any
+   * client but this Mac's is `origin: 'server'`.
+   */
+  applyPull(partition: Partition, batch: PullBatch): PullApplied {
+    return this.transaction(() => {
+      const applied: PullApplied = { conversations: 0, messages: 0, projects: 0, pins: 0, tombstones: 0, agents: 0 };
+      for (const agent of batch.agents ?? []) {
+        const local = this.db.prepare('select updated_at, deleted_at from build_agents where account_id = ? and id = ?').get(partition, agent.id);
+        if (local && (!isAfter(agent.updatedAt, String(local.updated_at)) || local.deleted_at)) continue;
+        this.putAgent(partition, { id: agent.id, spec: agent.spec, origin: 'account', updatedAt: agent.updatedAt, pendingSync: false });
+        applied.agents++;
+      }
+      for (const project of batch.projects ?? []) {
+        const local = this.db.prepare('select updated_at, deleted_at from build_projects where account_id = ? and id = ?').get(partition, project.id);
+        if (local?.deleted_at) continue;
+        if (!local) {
+          this.db.prepare('insert or ignore into build_projects (id, account_id, name, created_at, updated_at, pending_sync) values (?, ?, ?, ?, ?, 0)').run(project.id, partition, project.name, project.createdAt, project.updatedAt);
+        } else if (isAfter(project.updatedAt, String(local.updated_at))) {
+          this.db.prepare('update build_projects set name = ?, updated_at = ?, pending_sync = 0 where account_id = ? and id = ?').run(project.name, project.updatedAt, partition, project.id);
+        } else continue;
+        applied.projects++;
+      }
+      for (const c of batch.conversations ?? []) {
+        const local = this.db.prepare('select updated_at, deleted_at from build_conversations where account_id = ? and id = ?').get(partition, c.id);
+        if (local?.deleted_at) continue;
+        const origin = c.client === MAC_CLIENT ? 'mac' : 'server';
+        if (!local) {
+          this.db.prepare(`insert or ignore into build_conversations (id, account_id, title, project_id, pinned_at, last_read_at, last_reply_at, agent_id, origin, parent_conversation_id, created_at, updated_at, pending_sync)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+            .run(c.id, partition, c.title ?? null, c.projectId ?? null, c.pinnedAt ?? null, c.lastReadAt ?? null, c.lastReplyAt ?? null, c.agentId ?? null, origin, c.parentConversationId ?? null, c.createdAt, c.updatedAt);
+        } else if (isAfter(c.updatedAt, String(local.updated_at))) {
+          this.db.prepare(`update build_conversations set title = ?, project_id = ?, pinned_at = ?, last_read_at = ?, last_reply_at = ?, agent_id = ?, parent_conversation_id = ?, updated_at = ?, pending_sync = 0
+            where account_id = ? and id = ?`)
+            .run(c.title ?? null, c.projectId ?? null, c.pinnedAt ?? null, c.lastReadAt ?? null, c.lastReplyAt ?? null, c.agentId ?? null, c.parentConversationId ?? null, c.updatedAt, partition, c.id);
+        } else continue;
+        applied.conversations++;
+      }
+      for (const pin of batch.pins ?? []) {
+        const local = this.db.prepare('select updated_at, pinned_at from build_conversations where account_id = ? and id = ? and deleted_at is null').get(partition, pin.id);
+        if (!local || !isAfter(pin.updatedAt, String(local.updated_at)) || str(local.pinned_at) === (pin.pinnedAt ?? null)) continue;
+        this.db.prepare('update build_conversations set pinned_at = ? where account_id = ? and id = ?').run(pin.pinnedAt ?? null, partition, pin.id);
+        applied.pins++;
+      }
+      const insertMessage = this.db.prepare(`insert or ignore into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, created_at, pending_sync)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
+      for (const m of batch.messages ?? []) {
+        const sequence = m.sequence ?? Number(this.db.prepare('select coalesce(max(sequence), 0) + 1 as n from build_messages where conversation_id = ?').get(m.conversationId)!.n);
+        const config = m.aiConfig?.[0];
+        const result = insertMessage.run(m.id, partition, m.conversationId, m.role, m.text, m.previousMessageId ?? null, sequence, m.activityJson ?? null, config?.aiVendor ?? null, config?.model ?? null, m.createdAt);
+        applied.messages += Number(result.changes);
+      }
+      for (const tombstone of batch.tombstones ?? []) {
+        const table = tombstone.table === 'conversations' ? 'build_conversations' : tombstone.table === 'projects' ? 'build_projects' : tombstone.table === 'agents' ? 'build_agents' : null;
+        if (!table) continue;
+        const local = this.db.prepare(`select updated_at from ${table} where account_id = ? and id = ? and deleted_at is null`).get(partition, tombstone.id);
+        if (!local) continue;
+        const updatedAt = isAfter(tombstone.deletedAt, String(local.updated_at)) ? tombstone.deletedAt : String(local.updated_at);
+        this.db.prepare(`update ${table} set deleted_at = ?, updated_at = ?, pending_sync = 0 where account_id = ? and id = ?`).run(tombstone.deletedAt, updatedAt, partition, tombstone.id);
+        applied.tombstones++;
+      }
+      return applied;
+    });
   }
 
   /** The rows were pushed: they are no longer pending. */
@@ -1184,6 +1485,13 @@ export class BuildStore {
     statement.run(...params);
     return [];
   }
+}
+
+/** Whether the first instant is later than the second; two unparseable or equal instants are not. */
+export function isAfter(a: string, b: string): boolean {
+  const left = Date.parse(a);
+  const right = Date.parse(b);
+  return Number.isFinite(left) && Number.isFinite(right) ? left > right : a > b;
 }
 
 function pageSize(value: number | undefined): number {

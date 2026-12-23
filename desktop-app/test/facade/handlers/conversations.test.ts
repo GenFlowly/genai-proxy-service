@@ -71,6 +71,32 @@ describe('the conversation handlers', () => {
     expect((await call(h['conversations.markRead'], { method: 'POST', query: { conversationId: 'nope' } })).body).toEqual({ status: 'success' });
   });
 
+  it('shows a run the Mac is in the middle of as the proxy does: an in-flight placeholder on the last turn and pendingRunId, skipped once the reply landed', async () => {
+    const { a, r } = seeded();
+    let active: { runId: string; responseMessageId: string; vendor: string; model: string | null } | null = null;
+    const mid = conversationHandlers(t.store, { activeRun: (id) => (id === a.id ? active : null) });
+    const read = () => call(mid['conversations.get'], { path: '/v1/chat', query: { conversationId: a.id } });
+    expect((await read()).body).toMatchObject({ pendingRunId: null });
+
+    const u2 = t.store.appendMessage(local, { conversationId: a.id, role: 'user', content: 'again', previousMessageId: r.id });
+    active = { runId: 'run_1', responseMessageId: 'resp_1', vendor: 'codex', model: null };
+    const running = await read();
+    expectShape(running.body, proxyShape('conversation'));
+    const body = running.body as { pendingRunId: string | null; promptAndResponseList: { promptMessageId: string; responses: Record<string, unknown>[] }[] };
+    expect(body.pendingRunId).toBe('run_1');
+    expect(body.promptAndResponseList[0].responses).toHaveLength(1);
+    const [turn] = body.promptAndResponseList.slice(-1);
+    expect(turn.promptMessageId).toBe(u2.id);
+    expect(turn.responses).toHaveLength(1);
+    expect(turn.responses[0]).toMatchObject({ messageId: 'resp_1', runId: 'run_1', inFlight: true, text: '', aiVendor: 'codex', model: null, conversationId: a.id, activity: null, learnedFacts: [] });
+    expect(Object.keys(turn.responses[0]).sort()).toEqual(Object.keys(body.promptAndResponseList[0].responses[0]).sort());
+
+    t.store.appendMessage(local, { id: 'resp_1', conversationId: a.id, role: 'assistant', content: 'done again', previousMessageId: u2.id, aiVendor: 'codex' });
+    const landed = (await read()).body as { pendingRunId: string | null; promptAndResponseList: { responses: { messageId: string; inFlight: boolean }[] }[] };
+    expect(landed.promptAndResponseList.at(-1)!.responses).toEqual([expect.objectContaining({ messageId: 'resp_1', inFlight: false, text: 'done again' })]);
+    expect(landed.pendingRunId).toBe('run_1');
+  });
+
   it('answers a conversation read with the proxy\'s turns: prompts, responses with their activity, title and space', async () => {
     const { a, u, r } = seeded();
     t.store.appendMessage(local, { conversationId: a.id, role: 'user', content: 'again' });

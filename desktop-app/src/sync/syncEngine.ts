@@ -1,0 +1,718 @@
+import type { HostIdentity, HostUser } from '../facade/types';
+import { Unreachable, UpdateRequiredError } from '../runner/api';
+import type { LogFields } from '../runner/log';
+import {
+  BuildStore, Conversation, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES, PushedKey, SYNC_TABLE_NAMES,
+} from '../store/buildStore';
+import type { SyncedTable } from '../store/schema';
+import { Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushJob, PushReply, Rejection, SyncClient } from './syncClient';
+
+/** A local write starts a sync this long after the last one. */
+export const DEBOUNCE_MS = 10_000;
+/** While the window is open, a sync runs this often regardless. */
+export const PERIODIC_MS = 5 * 60_000;
+/** While our API can't be reached, or the account is cached, the origin is probed this often. */
+export const PROBE_MS = 30_000;
+/** Waits between attempts after a server error or no connection. */
+export const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000];
+/** How many pushes one run makes at most: a large backlog continues on the next trigger. */
+export const MAX_PUSHES_PER_RUN = 200;
+
+/** The engine's own message codes; the apps translate them like every server message. */
+export const SYNC_CODES = {
+  UNREACHABLE: 'SYNC_UNREACHABLE',
+  SERVER_ERROR: 'SYNC_SERVER_ERROR',
+  UNAUTHORIZED: 'SYNC_UNAUTHORIZED',
+  REFUSED: 'SYNC_REFUSED',
+  UPDATE_REQUIRED: 'DESKTOP_UPDATE_REQUIRED',
+} as const;
+
+export type SyncPhase = 'signedOut' | 'idle' | 'syncing' | 'offline' | 'backoff' | 'halted';
+
+/** The first sign-in on a Mac with Build data of its own: attach it to the account, or keep it apart. */
+export interface AttachOffer {
+  account: HostUser;
+  conversations: number;
+  agents: number;
+  jobs: number;
+}
+
+export interface SyncStatus {
+  /** The partition being synced: the signed-in (or cached) account, or null. */
+  account: string | null;
+  phase: SyncPhase;
+  /** False while the account is cached or our API can't be reached. */
+  online: boolean;
+  lastSyncAt: string | null;
+  pendingCount: number;
+  /** The last run's failure, as a message code; null after a good run. */
+  lastError: string | null;
+  nextRetryAt: string | null;
+  /** What the `local` partition holds, not attached to any account. */
+  local: { conversations: number; agents: number; jobs: number };
+  offer: AttachOffer | null;
+  /** The account is gone from the server; its data here stays until removed. */
+  detached: boolean;
+}
+
+export interface PartitionInfo {
+  id: Partition;
+  displayName: string | null;
+  attachedAt: string | null;
+  current: boolean;
+  counts: PartitionCounts;
+}
+
+export interface Timers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export interface SyncEngineDeps {
+  store: BuildStore;
+  client: Pick<SyncClient, 'push' | 'pull' | 'probe'>;
+  identity: {
+    state(): HostIdentity;
+    onChange(listener: (identity: HostIdentity) => void): () => void;
+    /** Asks for a fresh token: a cached account comes back signed in when it gets one. */
+    reconnect(): Promise<void>;
+    /** Our API refused the token. */
+    tokenRejected(): Promise<void>;
+    detached(): boolean;
+    signOut(): Promise<void>;
+  };
+  isOnline(): boolean;
+  windowOpen?(): boolean;
+  log(event: string, fields?: LogFields): void;
+  timers?: Timers;
+  now?: () => number;
+  /** Lets the event loop breathe between pull pages. */
+  yieldTurn?: () => Promise<void>;
+  /** The byte cap of one push; the server's by default. */
+  pushBytes?: number;
+}
+
+/** A failed run: the code the status shows, and whether a later try may work. */
+export class SyncError extends Error {
+  constructor(readonly code: string, readonly retry = true) {
+    super(code);
+  }
+}
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Per-row refusals that keep the row pending: it goes again after the next pull. */
+const REQUEUE_CODES = new Set(['SYNC_UNKNOWN_PARENT']);
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
+/** The audit record the server keeps for a job, from the store's row: null fields left out. */
+export function jobRecord(job: Job): PushJob['record'] {
+  const record: Record<string, unknown> = { jobId: job.id };
+  for (const [key, value] of Object.entries(job)) {
+    if (key === 'id' || key === 'accountId' || value === null || value === undefined) continue;
+    record[key] = value;
+  }
+  return record as PushJob['record'];
+}
+
+interface Batch {
+  body: PushBody;
+  pushed: PushedKey[];
+  /** The batch carries agents only: their ids are mapped before anything that names them goes. */
+  agentsOnly: boolean;
+}
+
+/**
+ * The Build store's mirror to the account (UA-458): one loop per signed-in account, pushing what
+ * changed here in the server's order and under its caps, then pulling what changed there from the
+ * stored cursor. Runs on sign-in, 10 s after a local write, every 5 minutes while the window is
+ * open, when the network comes back, on Sync now, and before a local turn on a server-run
+ * conversation. One run at a time; a trigger during a run queues one more. Server errors and no
+ * connection back off (1 m, 5 m, 30 m, 2 h) and keep the marks; a 426 halts until the app is
+ * updated, local runs continuing. It reads nothing outside the Build store.
+ */
+export class SyncEngine {
+  private phase: SyncPhase = 'signedOut';
+  private lastError: string | null = null;
+  private nextRetryAt: string | null = null;
+  private attempt = 0;
+  private running: Promise<void> | null = null;
+  private again = false;
+  private offer: AttachOffer | null = null;
+  private previousMode: HostIdentity['mode'] = 'none';
+  private debounceTimer: unknown = null;
+  private periodicTimer: unknown = null;
+  private probeTimer: unknown = null;
+  private retryTimer: unknown = null;
+  private unsubscribe: (() => void)[] = [];
+  private pushBytes: number;
+  private readonly statusListeners: ((status: SyncStatus) => void)[] = [];
+  private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
+  private readonly timers: Timers;
+  private readonly now: () => number;
+  private readonly yieldTurn: () => Promise<void>;
+
+  constructor(private readonly deps: SyncEngineDeps) {
+    this.timers = deps.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) };
+    this.now = deps.now ?? Date.now;
+    this.yieldTurn = deps.yieldTurn ?? (() => new Promise((resolve) => setImmediate(resolve)));
+    this.pushBytes = deps.pushBytes ?? MAX_PUSH_BYTES;
+  }
+
+  /** Follows the identity and the store, and starts the periodic timer. */
+  start(): void {
+    this.previousMode = this.deps.identity.state().mode;
+    this.unsubscribe.push(this.deps.identity.onChange((identity) => this.identityChanged(identity)));
+    this.unsubscribe.push(this.deps.store.onChange((partition) => this.storeChanged(partition)));
+    this.schedulePeriodic();
+    this.identityChanged(this.deps.identity.state(), true);
+  }
+
+  stop(): void {
+    for (const stop of this.unsubscribe) stop();
+    this.unsubscribe = [];
+    this.cancelAll();
+    this.clear(this.periodicTimer);
+    this.periodicTimer = null;
+  }
+
+  /** The partition the engine syncs: the signed-in account's. A cached account waits. */
+  partition(): Partition | null {
+    const identity = this.deps.identity.state();
+    return identity.mode === 'signedIn' ? identity.user.id : null;
+  }
+
+  /** The account's partition whether signed in or cached, for the attach and the counts. */
+  private accountPartition(): Partition | null {
+    const identity = this.deps.identity.state();
+    return identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.id : null;
+  }
+
+  status(): SyncStatus {
+    const identity = this.deps.identity.state();
+    const account = this.accountPartition();
+    const state = account ? this.deps.store.syncState(account) : null;
+    const local = this.deps.store.counts(LOCAL_PARTITION);
+    return {
+      account,
+      phase: account ? this.phase : 'signedOut',
+      online: identity.mode === 'signedIn' && this.phase !== 'offline',
+      lastSyncAt: state ? latest(state.lastPushAt, state.lastPullAt) : null,
+      pendingCount: account ? this.deps.store.pendingCount(account, PUSHED_TABLES) : 0,
+      lastError: this.lastError,
+      nextRetryAt: this.nextRetryAt,
+      local: { conversations: local.conversations, agents: local.localAgents, jobs: local.jobs },
+      offer: this.offer,
+      detached: this.deps.identity.detached(),
+    };
+  }
+
+  onStatus(listener: (status: SyncStatus) => void): () => void {
+    this.statusListeners.push(listener);
+    return () => {
+      const at = this.statusListeners.indexOf(listener);
+      if (at >= 0) this.statusListeners.splice(at, 1);
+    };
+  }
+
+  /** Hears the attach offer the moment a sign-in raises it. */
+  onAttachOffer(listener: (offer: AttachOffer) => void): () => void {
+    this.offerListeners.push(listener);
+    return () => {
+      const at = this.offerListeners.indexOf(listener);
+      if (at >= 0) this.offerListeners.splice(at, 1);
+    };
+  }
+
+  /** Sync now: a halted engine tries once more too. */
+  async syncNow(): Promise<SyncStatus> {
+    await this.run('sync-now', true);
+    return this.status();
+  }
+
+  /**
+   * Before a local turn on a conversation the server has run turns of, while online: one sync so
+   * the conversation is current here. Anything else returns at once.
+   */
+  async pullBeforeTurn(conversationId: string): Promise<void> {
+    const partition = this.partition();
+    if (!partition || this.phase === 'offline' || this.phase === 'halted') return;
+    const conversation = this.deps.store.conversation(partition, conversationId);
+    if (!conversation || conversation.origin !== 'server') return;
+    await this.run('turn');
+  }
+
+  /** Attaches the `local` partition to the account (design rule 2); everything moved is pending, agents first. */
+  async attachLocalData(): Promise<{ rows: number }> {
+    const partition = this.accountPartition();
+    if (!partition) throw new Error('Not signed in.');
+    this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
+    const moved = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
+    this.offer = null;
+    this.deps.log('local data attached', { account: partition, rows: moved.rows });
+    this.emit();
+    void this.run('attach');
+    return moved;
+  }
+
+  /** Keep apart: the question goes away until the next sign-in. */
+  dismissAttachOffer(): void {
+    if (!this.offer) return;
+    this.offer = null;
+    this.deps.log('local data kept apart');
+    this.emit();
+  }
+
+  /** Every account with data on this Mac, with how much. */
+  partitions(): PartitionInfo[] {
+    const current = this.accountPartition();
+    return this.deps.store.accounts().filter((account) => account.kind === 'customer').map((account) => ({
+      id: account.id,
+      displayName: account.displayName,
+      attachedAt: account.attachedAt,
+      current: account.id === current,
+      counts: this.deps.store.counts(account.id),
+    }));
+  }
+
+  /**
+   * Removes an account's partition from this Mac (design rule 3): that partition alone, never the
+   * agent data folder. Removing the account in use signs it out first.
+   */
+  async removeAccountData(accountId: string): Promise<void> {
+    const account = this.deps.store.account(accountId);
+    if (!account || account.kind !== 'customer') throw new Error('Not an account on this Mac.');
+    if (accountId === this.accountPartition()) await this.deps.identity.signOut();
+    this.deps.store.removePartition(accountId);
+    this.deps.log('account data removed', { account: accountId });
+    this.emit();
+  }
+
+  private identityChanged(identity: HostIdentity, starting = false): void {
+    const previous = this.previousMode;
+    this.previousMode = identity.mode;
+    if (identity.mode === 'signedIn') {
+      this.clear(this.probeTimer);
+      this.probeTimer = null;
+      if (previous === 'local' && !starting) this.raiseOffer(identity.user);
+      if (this.phase === 'signedOut' || this.phase === 'offline') this.setPhase('idle');
+      this.attempt = 0;
+      void this.run('sign-in');
+      return;
+    }
+    if (identity.mode === 'cached') {
+      this.cancelRun();
+      this.setPhase('offline');
+      this.scheduleProbe();
+      return;
+    }
+    this.cancelAll();
+    this.offer = null;
+    this.setPhase('signedOut');
+  }
+
+  private raiseOffer(user: HostUser): void {
+    const counts = this.deps.store.counts(LOCAL_PARTITION);
+    if (counts.conversations + counts.jobs + counts.localAgents === 0) return;
+    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs };
+    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs });
+    for (const listener of this.offerListeners) listener(this.offer);
+  }
+
+  private storeChanged(partition: Partition): void {
+    if (partition !== this.partition() || this.phase === 'halted') return;
+    this.clear(this.debounceTimer);
+    this.debounceTimer = this.timers.setTimeout(() => {
+      this.debounceTimer = null;
+      void this.run('change');
+    }, DEBOUNCE_MS);
+  }
+
+  private schedulePeriodic(): void {
+    this.clear(this.periodicTimer);
+    this.periodicTimer = this.timers.setTimeout(() => {
+      this.periodicTimer = null;
+      if ((this.deps.windowOpen?.() ?? true) && this.partition() && this.phase !== 'halted') void this.run('periodic');
+      this.schedulePeriodic();
+    }, PERIODIC_MS);
+  }
+
+  /** While the account is cached or our API can't be reached: every 30 s, is the network up and the origin answering? */
+  private scheduleProbe(): void {
+    this.clear(this.probeTimer);
+    this.probeTimer = this.timers.setTimeout(() => {
+      this.probeTimer = null;
+      void this.probe();
+    }, PROBE_MS);
+  }
+
+  private async probe(): Promise<void> {
+    const identity = this.deps.identity.state();
+    if (identity.mode !== 'cached' && this.phase !== 'offline') return;
+    const reachable = this.deps.isOnline() && (await this.deps.client.probe());
+    if (!reachable) {
+      this.scheduleProbe();
+      return;
+    }
+    this.deps.log('api reachable again');
+    if (identity.mode === 'cached') {
+      await this.deps.identity.reconnect();
+      if (this.deps.identity.state().mode === 'cached') this.scheduleProbe();
+      return;
+    }
+    this.attempt = 0;
+    void this.run('network');
+  }
+
+  /** One run at a time; a trigger during a run queues one more run after it. */
+  private run(reason: string, force = false): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    if (this.phase === 'halted' && !force) return Promise.resolve();
+    this.running = this.runOnce(reason, force).finally(() => {
+      this.running = null;
+      if (this.again) {
+        this.again = false;
+        void this.run('queued');
+      }
+    });
+    return this.running;
+  }
+
+  private async runOnce(reason: string, force: boolean): Promise<void> {
+    const partition = this.partition();
+    if (!partition) return;
+    this.clear(this.retryTimer);
+    this.retryTimer = null;
+    this.clear(this.debounceTimer);
+    this.debounceTimer = null;
+    if (force) this.attempt = 0;
+    this.nextRetryAt = null;
+    this.setPhase('syncing');
+    this.deps.log('sync started', { reason, account: partition });
+    try {
+      const identity = this.deps.identity.state();
+      if (identity.mode === 'signedIn') this.deps.store.upsertAccount({ id: partition, kind: 'customer', displayName: identity.user.name });
+      const requeued = await this.push(partition);
+      await this.pull(partition);
+      if (requeued) await this.push(partition);
+      this.attempt = 0;
+      this.lastError = null;
+      this.deps.store.setSyncState(partition, { lastError: null });
+      this.setPhase('idle');
+      this.deps.log('sync finished', { account: partition, pending: this.deps.store.pendingCount(partition, PUSHED_TABLES) });
+    } catch (error) {
+      this.failed(partition, error);
+    }
+  }
+
+  private failed(partition: Partition, error: unknown): void {
+    if (this.partition() !== partition) {
+      this.setPhase(this.partition() ? 'idle' : 'signedOut');
+      return;
+    }
+    if (error instanceof UpdateRequiredError) {
+      this.lastError = SYNC_CODES.UPDATE_REQUIRED;
+      this.deps.store.setSyncState(partition, { lastError: this.lastError });
+      this.deps.log('sync halted: update required', { minimumVersion: error.minimumVersion });
+      this.setPhase('halted');
+      return;
+    }
+    const unreachable = error instanceof Unreachable;
+    const code = unreachable ? SYNC_CODES.UNREACHABLE : error instanceof SyncError ? error.code : SYNC_CODES.SERVER_ERROR;
+    if (!unreachable && !(error instanceof SyncError)) this.deps.log('sync error', { message: String((error as Error).message) });
+    this.lastError = code;
+    this.deps.store.setSyncState(partition, { lastError: code });
+    const wait = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
+    this.attempt++;
+    this.nextRetryAt = new Date(this.now() + wait).toISOString();
+    this.deps.log('sync failed', { code, retryInMs: wait });
+    this.setPhase(unreachable ? 'offline' : 'backoff');
+    this.clear(this.retryTimer);
+    this.retryTimer = this.timers.setTimeout(() => {
+      this.retryTimer = null;
+      void this.run('retry');
+    }, wait);
+    if (unreachable) this.scheduleProbe();
+  }
+
+  // Push
+
+  /** Pushes everything pending, batch by batch; true when a row was kept back for the next pull. */
+  private async push(partition: Partition): Promise<boolean> {
+    const requeued = new Set<string>();
+    for (let pushes = 0; pushes < MAX_PUSHES_PER_RUN; pushes++) {
+      const batch = this.buildBatch(partition, requeued);
+      if (!batch) break;
+      const reply = await this.deps.client.push(batch.body);
+      if (reply.status === 200) {
+        this.accept(partition, batch, isRecord(reply.body) ? (reply.body as PushReply) : {}, requeued);
+        this.emit();
+        continue;
+      }
+      const code = isRecord(reply.body) && typeof reply.body.code === 'string' ? reply.body.code : null;
+      if (reply.status === 413) {
+        if (batch.pushed.length <= 1) {
+          this.refuseRows(partition, batch.pushed, code ?? 'SYNC_TOO_LARGE');
+          continue;
+        }
+        this.pushBytes = Math.max(64 * 1024, Math.floor(this.pushBytes / 2));
+        this.deps.log('push too large: smaller batches', { bytes: this.pushBytes });
+        continue;
+      }
+      if (reply.status === 400 && code === 'SYNC_BAD_ID') {
+        const bad = batch.pushed.filter(({ key }) => Object.values(key).some((value) => typeof value === 'string' && !UUID_V4.test(value) && !String(value).startsWith('bundled:')));
+        if (!bad.length) throw new SyncError(code);
+        this.refuseRows(partition, bad, code);
+        continue;
+      }
+      if (reply.status === 401) {
+        await this.deps.identity.tokenRejected();
+        throw new SyncError(SYNC_CODES.UNAUTHORIZED);
+      }
+      if (reply.status >= 500) throw new SyncError(SYNC_CODES.SERVER_ERROR);
+      throw new SyncError(code ?? SYNC_CODES.REFUSED);
+    }
+    return requeued.size > 0;
+  }
+
+  /** Rows the server will never take: their marks go, so the next push isn't the same push. */
+  private refuseRows(partition: Partition, rows: PushedKey[], code: string): void {
+    this.deps.log('rows refused', { code, rows: rows.length });
+    this.deps.store.markPushed(partition, rows, {});
+  }
+
+  /** The next push: pending agents alone when there are any, else everything else pending, in the server's order and under the caps. */
+  private buildBatch(partition: Partition, requeued: Set<string>): Batch | null {
+    const store = this.deps.store;
+    const pushed: PushedKey[] = [];
+    const body: PushBody = {};
+    let bytes = 2;
+    const fits = (row: unknown, rows: number): boolean => {
+      const size = JSON.stringify(row).length + 1;
+      if (rows > 0 && (bytes + size > this.pushBytes || rows >= MAX_ROWS_PER_TABLE)) return false;
+      bytes += size;
+      return true;
+    };
+
+    const agents = store.pendingAgents(partition);
+    const unpushable = agents.filter((a) => a.deletedAt || a.origin !== 'local' || a.id.startsWith('bundled:'));
+    if (unpushable.length) store.clearPending(partition, 'build_agents', unpushable.map((a) => ({ id: a.id })));
+    const pushable = agents.filter((a) => !unpushable.includes(a));
+    if (pushable.length) {
+      body.agents = [];
+      for (const agent of pushable) {
+        if (!fits(agent.spec, body.agents.length)) break;
+        body.agents.push({ id: agent.id, updatedAt: agent.updatedAt, spec: agent.spec });
+        pushed.push({ table: 'build_agents', key: { id: agent.id } });
+      }
+      return { body, pushed, agentsOnly: true };
+    }
+
+    const projects = store.pendingProjects(partition);
+    const conversations = store.pendingConversations(partition);
+    const tombstones = [
+      ...projects.filter((p) => p.deletedAt).map((p) => ({ table: 'projects' as const, id: p.id, deletedAt: p.deletedAt!, key: { table: 'build_projects' as SyncedTable, key: { id: p.id } } })),
+      ...conversations.filter((c) => c.deletedAt).map((c) => ({ table: 'conversations' as const, id: c.id, deletedAt: c.deletedAt!, key: { table: 'build_conversations' as SyncedTable, key: { id: c.id } } })),
+    ];
+    let rows = 0;
+    for (const tombstone of tombstones) {
+      const row = { table: tombstone.table, id: tombstone.id, deletedAt: tombstone.deletedAt };
+      if (!fits(row, rows)) break;
+      (body.tombstones ??= []).push(row);
+      pushed.push(tombstone.key);
+      rows++;
+    }
+    rows = 0;
+    for (const project of projects.filter((p) => !p.deletedAt)) {
+      const row = { id: project.id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt };
+      if (!fits(row, rows)) break;
+      (body.projects ??= []).push(row);
+      pushed.push({ table: 'build_projects', key: { id: project.id } });
+      rows++;
+    }
+    rows = 0;
+    for (const conversation of conversations.filter((c) => !c.deletedAt)) {
+      const row = conversationRow(conversation);
+      const pin = { id: conversation.id, pinnedAt: conversation.pinnedAt, updatedAt: conversation.updatedAt };
+      if (!fits([row, pin], rows)) break;
+      (body.conversations ??= []).push(row);
+      (body.pins ??= []).push(pin);
+      pushed.push({ table: 'build_conversations', key: { id: conversation.id } });
+      rows++;
+    }
+    rows = 0;
+    for (const message of store.pendingMessages(partition, MAX_ROWS_PER_TABLE + requeued.size)) {
+      if (requeued.has(`build_messages:${message.id}`)) continue;
+      const row = messageRow(message);
+      if (!fits(row, rows)) break;
+      (body.messages ??= []).push(row);
+      pushed.push({ table: 'build_messages', key: { id: message.id } });
+      rows++;
+    }
+    rows = 0;
+    for (const jobId of store.pendingJobIds(partition)) {
+      if (requeued.has(`build_jobs:${jobId}`)) continue;
+      const job = store.job(partition, jobId);
+      if (!job) continue;
+      const record = jobRecord(job);
+      if (!fits(record, rows)) break;
+      const entry: PushJob = { record, events: [] };
+      const keys: PushedKey[] = [{ table: 'build_jobs', key: { id: jobId } }];
+      const events = store.pendingJobEvents(partition, jobId);
+      let allEvents = true;
+      for (const event of events) {
+        const row = { seq: event.seq, ...(isRecord(event.event) ? event.event : { event: event.event }) };
+        if (!fits(row, 1)) {
+          allEvents = false;
+          break;
+        }
+        entry.events.push(row);
+        keys.push({ table: 'build_job_events', key: { job_id: jobId, seq: event.seq } });
+      }
+      if (allEvents && job.endedAt) {
+        const chunks = store.pendingJobDiffChunks(partition, jobId);
+        if (chunks.length && fits(chunks.map((c) => c.text), 1)) {
+          entry.diffChunks = chunks.map((c) => c.text);
+          for (const chunk of chunks) keys.push({ table: 'build_job_diffs', key: { job_id: jobId, chunk: chunk.chunk } });
+        }
+      }
+      (body.jobs ??= []).push(entry);
+      pushed.push(...keys);
+      rows++;
+      if (!allEvents) break;
+    }
+    return pushed.length ? { body, pushed, agentsOnly: false } : null;
+  }
+
+  /** A 200: the refused rows are sorted out, then the rest is marked pushed in one transaction with the id map and the clamps. */
+  private accept(partition: Partition, batch: Batch, reply: PushReply, requeued: Set<string>): void {
+    let pushed = batch.pushed;
+    const gaps: { jobId: string; expectedSeq: number }[] = [];
+    for (const rejection of list<Rejection>(reply.rejected)) {
+      const table = SYNC_TABLE_NAMES[rejection.table];
+      if (!table) continue;
+      const ofJob = (entry: PushedKey) => (entry.table === 'build_job_events' || entry.table === 'build_job_diffs') && entry.key.job_id === rejection.id;
+      const ofRow = (entry: PushedKey) => (entry.table === table && entry.key.id === rejection.id) || (table === 'build_jobs' && ofJob(entry));
+      if (REQUEUE_CODES.has(rejection.code)) {
+        pushed = pushed.filter((entry) => !ofRow(entry));
+        requeued.add(`${table}:${rejection.id}`);
+        continue;
+      }
+      if (table === 'build_jobs' && rejection.code === 'DESKTOP_EVENTS_GAP') {
+        pushed = pushed.filter((entry) => !(entry.table === 'build_job_events' && entry.key.job_id === rejection.id) && !(entry.table === 'build_job_diffs' && entry.key.job_id === rejection.id));
+        const expected = Number(rejection.params?.expectedSeq);
+        if (Number.isFinite(expected)) gaps.push({ jobId: rejection.id, expectedSeq: expected });
+        continue;
+      }
+      this.deps.log('row refused', { table: rejection.table, code: rejection.code });
+    }
+    const agentIds = isRecord(reply.agentIds) ? Object.fromEntries(Object.entries(reply.agentIds).filter(([, v]) => typeof v === 'string')) as Record<string, string> : undefined;
+    this.deps.store.markPushed(partition, pushed, { agentIds, clamped: list<Clamp>(reply.clamped).filter((c) => isRecord(c) && typeof c.updatedAt === 'string') });
+    for (const gap of gaps) this.deps.store.markJobEventsPending(partition, gap.jobId, gap.expectedSeq);
+    if (agentIds && Object.keys(agentIds).length) this.deps.log('agents mapped', { agents: Object.keys(agentIds).length });
+  }
+
+  // Pull
+
+  /** Pages the server's changes from the stored cursor (the whole history on the first pull), applying each page as it comes. */
+  private async pull(partition: Partition): Promise<void> {
+    let since = this.deps.store.syncState(partition)?.cursor ?? null;
+    let restarted = false;
+    for (;;) {
+      const reply = await this.deps.client.pull(since, MAX_PULL_LIMIT);
+      if (reply.status === 200 && isRecord(reply.body)) {
+        const page = reply.body as unknown as PullPage;
+        const applied = this.deps.store.applyPull(partition, page as PullBatch);
+        since = typeof page.cursor === 'string' ? page.cursor : since;
+        this.deps.store.setSyncState(partition, { cursor: since, lastPullAt: new Date(this.now()).toISOString() });
+        const written = Object.values(applied).reduce((a, b) => a + b, 0);
+        if (written) this.emit();
+        if (!page.hasMore) return;
+        await this.yieldTurn();
+        continue;
+      }
+      const code = isRecord(reply.body) && typeof reply.body.code === 'string' ? reply.body.code : null;
+      if (reply.status === 400 && code === 'SYNC_CURSOR_INVALID' && !restarted) {
+        this.deps.log('cursor refused: pulling from the start');
+        restarted = true;
+        since = null;
+        this.deps.store.setSyncState(partition, { cursor: null });
+        continue;
+      }
+      if (reply.status === 401) {
+        await this.deps.identity.tokenRejected();
+        throw new SyncError(SYNC_CODES.UNAUTHORIZED);
+      }
+      if (reply.status >= 500) throw new SyncError(SYNC_CODES.SERVER_ERROR);
+      throw new SyncError(code ?? SYNC_CODES.REFUSED);
+    }
+  }
+
+  // Timers and state
+
+  private cancelRun(): void {
+    this.clear(this.debounceTimer);
+    this.clear(this.retryTimer);
+    this.debounceTimer = null;
+    this.retryTimer = null;
+    this.nextRetryAt = null;
+  }
+
+  private cancelAll(): void {
+    this.cancelRun();
+    this.clear(this.probeTimer);
+    this.probeTimer = null;
+  }
+
+  private clear(handle: unknown): void {
+    if (handle !== null && handle !== undefined) this.timers.clearTimeout(handle);
+  }
+
+  private setPhase(phase: SyncPhase): void {
+    this.phase = phase;
+    this.emit();
+  }
+
+  private emit(): void {
+    if (!this.statusListeners.length) return;
+    const status = this.status();
+    for (const listener of this.statusListeners) listener(status);
+  }
+}
+
+function conversationRow(conversation: Conversation): NonNullable<PushBody['conversations']>[number] {
+  return {
+    id: conversation.id,
+    title: conversation.title,
+    projectId: conversation.projectId,
+    lastReadAt: conversation.lastReadAt,
+    agentId: conversation.agentId,
+    client: MAC_CLIENT,
+    createdAt: conversation.createdAt,
+    updatedAt: conversation.updatedAt,
+  };
+}
+
+function messageRow(message: Message): NonNullable<PushBody['messages']>[number] {
+  return {
+    id: message.id,
+    conversationId: message.conversationId,
+    role: message.role,
+    text: message.content,
+    previousMessageId: message.previousMessageId,
+    createdAt: message.createdAt,
+    ...(message.aiVendor && { aiConfig: [{ aiVendor: message.aiVendor, model: message.model }] }),
+    ...(message.activityJson && { activityJson: message.activityJson }),
+  };
+}
+
+function latest(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}

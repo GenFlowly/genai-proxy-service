@@ -46,6 +46,22 @@ export function identityMenuItems(menu: IdentityMenu): MenuItemConstructorOption
   return [{ id: 'identity', label: line, enabled: false }, ...(action ? [action] : [])];
 }
 
+/** Where the account's sync stands, for the menu bar: offline (cached, or our API unreachable) and how much waits (UA-460). */
+export interface SyncMenu {
+  offline: boolean;
+  pending: number;
+}
+
+/** The menu bar's line while the account can't reach the server: how much waits to sync. */
+export function offlineLine(pending: number): string {
+  return pending === 0 ? 'Offline: nothing waiting to sync' : pending === 1 ? 'Offline: 1 change waiting to sync' : `Offline: ${pending} changes waiting to sync`;
+}
+
+/** The sync's line for the menu bar's menu and its tooltip; null while online. */
+export function syncLine(sync: SyncMenu | undefined): string | null {
+  return sync?.offline ? offlineLine(sync.pending) : null;
+}
+
 /** The one update item both menus carry, by the updater's state; none when there's nothing to do. */
 export function updateMenuItem(update: UpdateMenu): MenuItemConstructorOptions | null {
   const { state } = update;

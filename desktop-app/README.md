@@ -101,6 +101,7 @@ Nothing in it is any one CLI's.
   - Each permission level sets `--tools`, which decides which tools exist at all, and states the level in words. It never uses bypassPermissions.
   - Output it doesn't know fails the run as an unsupported version; it never guesses.
 - **Finding the CLI:** the adapter reads the login shell's PATH once, because an app opened from the Dock doesn't get it.
+- **MCP servers:** each server a job may use (a connector through our server, a local server with its secrets, and the app's own `unbiase` server with the ask tools) listens on a Unix socket in the run's folder (`src/runner/mcp-bridge/host.ts`). The CLI reaches a socket through `/usr/bin/nc -U`, which every Mac has; the packaged app can't relay as Node itself, because its RunAsNode fuse is off (`scripts/package.js`).
 - **Stop:** the CLI runs in a process group of its own, so stopping it ends everything it started within 2 s. When a run ends, anything it left running goes too.
 - **Tests:**
   - Every adapter passes `test/adapters/conformance.ts`, which runs against its CLI's recorded fixtures in `test/fake-cli/fixtures/<agent>/`.
@@ -164,9 +165,9 @@ The Mac app decides who the page is and tells it through the bridge (`src/main/i
 
 The app keeps the access token in memory with its expiry, the refresh token locked with safeStorage in `app-secrets.json` (`src/main/appSecrets.ts`, mode 0600), and only the display fields (id, name, email, picture) in `identity.json`, never a token. An account the server no longer knows (404 or 410 with a good token) is marked `detached`; its data on this Mac stays until removed. The menu bar's menu and the app menu show the state (This Mac, the account, the account offline) with Sign In… or Sign Out.
 
-**The bridge, version 3:** `identity()`, `onIdentityChange(handler)` (returns the unsubscribe), `signIn()` and `signOut()`, next to the Settings and update calls. The page holds no token: its token getter yields the marker `host-identity`, which the facade replaces with the real token.
+**The bridge, version 3:** `identity()`, `onIdentityChange(handler)` (returns the unsubscribe), `signIn()` and `signOut()`, next to the Settings and update calls, and `chooseFolder()`: the Mac's folder picker for a Code agent's step, answering `{ name, folder }` (the folder kept under a name unique on this Mac, so the runner never asks for it) or null on cancel. The page holds no token: its token getter yields the marker `host-identity`, which the facade replaces with the real token.
 
-**The runner** takes its token from the identity service and connects while there is one; a 401 from our API makes the identity service refresh once. In an unpackaged app under test (CI mode, no Auth0) the stub page's bearer token signs the app in instead, as before.
+**The runner** takes its token from the identity service and connects while there is one; a 401 from our API makes the identity service refresh once. In an unpackaged app under test (CI mode, no Auth0) the stub page's bearer token signs the app in instead, as before, and a navigation to the sign-in origin's `/v2/logout` signs it out.
 
 ## Signing in
 

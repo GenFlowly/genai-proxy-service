@@ -12,6 +12,9 @@ export const SHOWN_TOOL_CHIPS = 4
 
 export type AgentTileAction = 'edit' | 'fork' | 'useTemplate'
 
+/** Where an agent lives, when the page runs in a host: shipped with the app, or made on this Mac. */
+export type AgentHome = 'builtIn' | 'thisMac'
+
 /** Edit for your own agents, Fork for System ones, Use template for templates. */
 export function tileActionOf(agent: Agent): AgentTileAction {
     if (agent.isTemplate) return 'useTemplate'
@@ -31,6 +34,8 @@ interface AgentTileProps {
     /** The tile action; absent where it can't run (small screens). */
     onAction?: (action: AgentTileAction) => void
     actionBusy?: boolean
+    /** Shipped with the app (shown in place of System) or made on this Mac; absent on the website. */
+    home?: AgentHome | null
 }
 
 const ACCENT: Record<AgentPathKind, string> = {
@@ -222,6 +227,7 @@ export default function AgentTile({
     onOpenStep,
     onAction,
     actionBusy,
+    home,
 }: AgentTileProps): React.ReactElement {
     const { t } = useTranslation()
     const uses = agent.usageCount ?? 0
@@ -238,7 +244,12 @@ export default function AgentTile({
             <div className={styles.badges}>
                 <span className={styles.badge}>{agentCategory(agent).toLowerCase().replace(/_/g, ' ')}</span>
                 {agent.isSystem && !agent.isTemplate && (
-                    <span className={`${styles.badge} ${styles.badgeSystem}`}>{t('agentsPage.agentCard.systemBadge')}</span>
+                    <span className={`${styles.badge} ${styles.badgeSystem}`} data-testid="agent-tile-system-badge">
+                        {t(home === 'builtIn' ? 'agentsPage.agentTile.builtInBadge' : 'agentsPage.agentCard.systemBadge')}
+                    </span>
+                )}
+                {home === 'thisMac' && (
+                    <span className={`${styles.badge} ${styles.badgeHome}`} data-testid="agent-tile-home-badge">{t('agentsPage.agentTile.onThisMacBadge')}</span>
                 )}
                 {isDefault && (
                     <span className={`${styles.badge} ${styles.badgeDefault}`}>{t('agentsPage.agentCard.defaultBadge')}</span>

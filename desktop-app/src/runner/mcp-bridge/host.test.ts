@@ -7,7 +7,7 @@ import type { McpStdioServer } from '../../adapters/types';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { MemorySecrets } from '../secrets';
-import { APP_SERVER, ASK_TOOL, ASK_USER_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
+import { APP_SERVER, ASK_TOOL, ASK_USER_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, RELAY, runFolderPrefix, serverNames, sweepRunFolders } from './host';
 
 const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -45,7 +45,6 @@ function setup(overrides: Partial<McpHostOptions> = {}) {
     askSecret: jest.fn(async () => null),
     reported: { has: (k) => reportedKeys.has(k), add: (k) => reportedKeys.add(k) },
     env: { PATH: process.env.PATH ?? '' }, log, tempDir,
-    relayCommand: { command: process.execPath, env: {} },
     ...overrides,
   };
   return { options, api, secrets, requests, log, tempDir, reportedKeys };
@@ -58,8 +57,8 @@ async function connect(server: McpStdioServer): Promise<Client> {
   return client;
 }
 
-// A test starts node for the local server and for each relay: on a busy Mac that takes more than
-// Jest's 5 s default. 30 s, as the other tests that start MCP servers have.
+// A test starts node for the local server and netcat for each relay: on a busy Mac that takes more
+// than Jest's 5 s default. 30 s, as the other tests that start MCP servers have.
 jest.setTimeout(30_000);
 
 const textOf = (result: unknown) => ((result as { content: { text: string }[] }).content ?? []).map((c) => c.text).join('');
@@ -169,6 +168,17 @@ describe('McpHost', () => {
     fs.mkdirSync(path.join(t.tempDir, `${runFolderPrefix('0a1b2c3d-0000-0000-0000-000000000000')}other`));
     expect(sweepRunFolders(RUNNER, t.tempDir)).toBe(1);
     expect(fs.readdirSync(t.tempDir)).toEqual([`${runFolderPrefix('0a1b2c3d-0000-0000-0000-000000000000')}other`]);
+  });
+
+  it("hands the CLI macOS's netcat as the relay to each socket, never this app as Node", async () => {
+    const t = setup({ servers: [github], ask: async () => ({ behavior: 'allow' }) });
+    host = await McpHost.start(t.options);
+    for (const [n, server] of host.servers.entries()) {
+      expect(server).toEqual({ name: server.name, kind: server.kind, command: RELAY.command, args: ['-U', path.join(host.dir, `s${n}.sock`)] });
+      expect(server.command).not.toBe(process.execPath);
+      expect(server.env).toBeUndefined();
+    }
+    expect(fs.readdirSync(host.dir).sort()).toEqual(['s0.sock', 's1.sock']);
   });
 
   it('names each server as the CLI shows it, unique in the job', () => {

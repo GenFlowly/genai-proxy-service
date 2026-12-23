@@ -182,6 +182,34 @@ describe('the facade', () => {
       expect(lines).toEqual([{ t: 'delta', text: 'echo hi' }, { t: 'done', status: 'ok' }]);
     });
 
+    it('sends the original request to the server when a local handler answers the FORWARD sentinel, body included; refused as This Mac or cached', async () => {
+      const forwarding = new HandlerRegistry();
+      forwarding.register('generate.stream', async () => new Response(null, { status: 599, headers: { 'x-facade-forward': '1' } }));
+      const routes: Route[] = [{ method: 'POST', pattern: '/v1/generate-text-stream', class: 'local', handlerName: 'generate.stream', feature: 'chat' }];
+      const send = (who: HostIdentity) => {
+        identity = who;
+        return createFacade({ ...options(), registry: forwarding, routes })(new Request(`${ORIGIN}/api/v1/generate-text-stream?x=1`, {
+          method: 'POST', headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'hi', agentId: 'srv' }),
+        }));
+      };
+      const local = await send(LOCAL);
+      expect(local.status).toBe(401);
+      expect(await local.json()).toMatchObject({ code: FACADE_CODES.LOGIN_REQUIRED, params: { feature: 'chat' } });
+      const cached = await send(CACHED);
+      expect(cached.status).toBe(503);
+      expect(await cached.json()).toMatchObject({ code: FACADE_CODES.OFFLINE, params: { feature: 'chat' } });
+      expect(api.seen).toHaveLength(0);
+
+      const forwarded = await send(SIGNED_IN);
+      expect(forwarded.status).toBe(200);
+      expect(await forwarded.json()).toEqual({ echoed: '/api/v1/generate-text-stream?x=1' });
+      expect(api.seen).toHaveLength(1);
+      expect(api.seen[0]).toMatchObject({ method: 'POST', url: '/api/v1/generate-text-stream?x=1', body: JSON.stringify({ prompt: 'hi', agentId: 'srv' }) });
+      expect(api.seen[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
+      expect(log).toHaveBeenLastCalledWith('facade', expect.objectContaining({ class: 'forward', status: 200 }));
+      identity = LOCAL;
+    });
+
     it('answers 500 in the envelope when a handler throws, without the failure’s text', async () => {
       const broken = new HandlerRegistry();
       broken.register('conversations.list', async () => { throw new Error('the table /Users/x/store.sqlite is locked'); });

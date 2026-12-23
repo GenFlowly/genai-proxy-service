@@ -286,6 +286,24 @@ export interface MacAgentDataBridge extends MacBridge {
     /** Review each run for learnings (UA-404): a Mac-side switch; absent in older Mac apps. */
     reviewRuns?(): Promise<boolean>
     setReviewRuns?(on: boolean): Promise<boolean>
+    /**
+     * Opens the Mac's folder picker for a Coding agent step's workspace (UA-492): the name the
+     * step gets and the folder it stands for, remembered on the Mac; null when nothing was
+     * picked. Absent in a Mac app older than local Code agents.
+     */
+    chooseFolder?(): Promise<MacChosenFolder | null>
+}
+
+/** A folder picked for a workspace: the name a step writes, and the folder on this Mac it means. */
+export interface MacChosenFolder {
+    name: string
+    folder: string
+}
+
+/** The folder picker, or null outside the Mac app and in one without it: the field then stays a text field. */
+export function folderChooser(): (() => Promise<MacChosenFolder | null>) | null {
+    const bridge = (window as { unbiaseCode?: Partial<MacAgentDataBridge> }).unbiaseCode
+    return typeof bridge?.version === 'number' && typeof bridge.chooseFolder === 'function' ? () => bridge.chooseFolder!() : null
 }
 
 /** The address parameter a handoff token travels in, from the Mac app to the Build page. */
@@ -355,6 +373,70 @@ export function hostIdentityBridge(): HostIdentityBridge | null {
         && typeof bridge.identity === 'function' && typeof bridge.onIdentityChange === 'function'
         && typeof bridge.signIn === 'function' && typeof bridge.signOut === 'function'
     return announces ? (bridge as HostIdentityBridge) : null
+}
+
+/** Where the Mac app's sync with the account stands (desktop-app/src/sync/syncEngine.ts SyncPhase). */
+export type MacSyncPhase = 'signedOut' | 'idle' | 'syncing' | 'offline' | 'backoff' | 'halted'
+
+/** The first sign-in on a Mac with Build data of its own: attach it to the account, or keep it apart. */
+export interface MacAttachOffer {
+    account: HostUser
+    conversations: number
+    agents: number
+    jobs: number
+}
+
+export interface MacSyncStatus {
+    /** The account being synced, or null as This Mac. */
+    account: string | null
+    phase: MacSyncPhase
+    /** False while the account is cached or the server can't be reached. */
+    online: boolean
+    lastSyncAt: string | null
+    pendingCount: number
+    /** The last run's failure as a message code, or null. */
+    lastError: string | null
+    nextRetryAt: string | null
+    /** What this Mac holds that belongs to no account yet. */
+    local: { conversations: number; agents: number; jobs: number }
+    offer: MacAttachOffer | null
+    /** The account is gone from the server; its data on this Mac stays until removed. */
+    detached: boolean
+}
+
+/** An account with Build data on this Mac. */
+export interface MacPartition {
+    id: string
+    displayName: string | null
+    attachedAt: string | null
+    current: boolean
+    counts: { conversations: number; messages: number; agents: number; localAgents: number; jobs: number }
+}
+
+/** The Mac app's bridge with the sync calls (UA-461), within version 3; feature-detected. */
+export interface MacSyncBridge extends HostIdentityBridge {
+    syncStatus(): Promise<MacSyncStatus>
+    /** Runs a sync now; the status once it is done. */
+    syncNow(): Promise<MacSyncStatus>
+    /** Attaches this Mac's own Build data to the account; how many rows moved. */
+    attachLocalData(): Promise<{ rows: number }>
+    /** Keep apart: the offer goes away until the next sign-in. */
+    dismissAttachOffer(): Promise<void>
+    /** Deletes an account's data from this Mac, that account's alone. */
+    removeAccountData(accountId: string): Promise<void>
+    partitions(): Promise<MacPartition[]>
+    /** Calls the handler with each new status; returns the unsubscribe. */
+    onSyncStatus(handler: (status: MacSyncStatus) => void): () => void
+    /** Calls the handler when a sign-in finds data on this Mac to attach; returns the unsubscribe. */
+    onAttachOffer(handler: (offer: MacAttachOffer) => void): () => void
+}
+
+/** The Mac app's sync bridge, or null outside the Mac app and in one older than the sync. */
+export function syncBridge(): MacSyncBridge | null {
+    const bridge = hostIdentityBridge() as Partial<MacSyncBridge> | null
+    const has = bridge && ['syncStatus', 'syncNow', 'attachLocalData', 'dismissAttachOffer', 'removeAccountData', 'partitions', 'onSyncStatus', 'onAttachOffer']
+        .every(name => typeof bridge[name as keyof MacSyncBridge] === 'function')
+    return has ? (bridge as MacSyncBridge) : null
 }
 
 /** Whether the identity is one the host announced: the page is then that identity, and never asks Auth0. */

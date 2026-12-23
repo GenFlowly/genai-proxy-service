@@ -25,6 +25,9 @@ export const NOTHING_KNOWN: KnownIds = {
 /** This Mac, or a cached account: the store is the only place that answers. */
 export const hostOnly = (request: FacadeRequest): boolean => request.identity.mode !== 'signedIn';
 
+/** The versioning routes' `:type` for agents, the only kind this Mac versions. */
+export const VERSIONED_AGENTS = 'agents';
+
 const buildSpaceQuery = (request: FacadeRequest): boolean => request.query.get('space') === 'build';
 
 async function bodyField(request: FacadeRequest, name: string): Promise<string | null> {
@@ -148,6 +151,16 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
   /** A turn in Build: as This Mac, or into a Build conversation or with a local Code agent, or saying so. */
   const buildTurn: Route['when'] = async (request) =>
     hostOnly(request) || await buildSpace(request) || await ownedBody('conversation', 'conversationId')!(request, {}) || await ownedBody('agent', 'agentId')!(request, {});
+  /** A spec or check of the editor's graph: as This Mac, or of a Code agent, whose steps this Mac checks itself. */
+  const codeGraph: Route['when'] = async (request) =>
+    hostOnly(request) || (await request.json<{ graph?: { category?: unknown } }>())?.graph?.category === 'CODE';
+  /**
+   * A versioned item's drafts and versions: a Code agent this Mac holds is answered here; as This
+   * Mac or a cached account so is any other kind of item, whose handler refuses it, since it needs
+   * the account. Signed in, the rest is the server's.
+   */
+  const versionedLocally: Route['when'] = async (request, params) =>
+    params.type === VERSIONED_AGENTS ? hostOnly(request) || await known.agent(params.entityId, request) : hostOnly(request);
   const line = (l: Line & { class: Route['class'] }): Route => l;
   return [
     // Who the app is: locally for This Mac and a cached account, the server for an account.
@@ -241,20 +254,31 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('GET', '/v1/agents', 'agents'),
     local('POST', '/v1/agents/graph', 'agents.create', async (request) => hostOnly(request) || (await bodyField(request, 'category')) === 'CODE'),
     forward('POST', '/v1/agents/graph', 'agents'),
+    local('POST', '/v1/agents/spec', 'agents.spec', codeGraph),
     forward('POST', '/v1/agents/spec', 'agents'),
+    local('POST', '/v1/agents/check', 'agents.check', codeGraph),
     forward('POST', '/v1/agents/check', 'agents'),
+    local('POST', '/v1/agents/validate', 'agents.specValidate', hostOnly),
     forward('POST', '/v1/agents/validate', 'agents'),
+    local('POST', '/v1/agents/import', 'agents.import', hostOnly),
     forward('POST', '/v1/agents/import', 'agents'),
     local('GET', '/v1/agents/:graphId/validation', 'agents.validation', ownedParam('agent', 'graphId')),
     local('POST', '/v1/agents/:graphId/fork', 'agents.fork', ownedParam('agent', 'graphId')),
     local('GET', '/v1/agents/:graphId/export', 'agents.export', ownedParam('agent', 'graphId')),
+    local('POST', '/v1/agents/:graphId/test-runs', 'agents.testRun', ownedParam('agent', 'graphId')),
     forward('*', '/v1/agents/:graphId/test-runs', 'agents'),
     forward('*', '/v1/agents/:graphId/test-runs/*', 'agents'),
     local('GET', '/v1/agents/:graphId', 'agents.get', ownedParam('agent', 'graphId')),
     local('PUT', '/v1/agents/:graphId', 'agents.update', ownedParam('agent', 'graphId')),
     local('DELETE', '/v1/agents/:graphId', 'agents.delete', ownedParam('agent', 'graphId')),
     forward('*', '/v1/agents/*', 'agents'),
-    local('*', '/v1/versioning/agents/:id/*', 'versioning.agents', ownedParam('agent', 'id')),
+    local('GET', '/v1/versioning/:type/:entityId/draft', 'versioning.draftGet', versionedLocally),
+    local('PUT', '/v1/versioning/:type/:entityId/draft', 'versioning.draftPut', versionedLocally),
+    local('DELETE', '/v1/versioning/:type/:entityId/draft', 'versioning.draftDelete', versionedLocally),
+    local('GET', '/v1/versioning/:type/:entityId/versions', 'versioning.versions', versionedLocally),
+    local('GET', '/v1/versioning/:type/:entityId/versions/:version', 'versioning.version', versionedLocally),
+    local('POST', '/v1/versioning/:type/:entityId/restore', 'versioning.restore', versionedLocally),
+    local('POST', '/v1/versioning/:type/:entityId/commit', 'versioning.commit', versionedLocally),
     forward('*', '/v1/versioning', 'agents'),
     forward('*', '/v1/versioning/*', 'agents'),
 

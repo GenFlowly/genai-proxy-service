@@ -7,12 +7,13 @@ describe('buildHandlers', () => {
     try {
       const handlers = buildHandlers(t.store);
       expect(Object.keys(handlers).sort()).toEqual([
-        'agents.get', 'agents.list',
+        'agents.check', 'agents.create', 'agents.delete', 'agents.export', 'agents.fork', 'agents.get', 'agents.import', 'agents.list', 'agents.spec', 'agents.specValidate', 'agents.testRun', 'agents.update', 'agents.validation',
         'conversations.delete', 'conversations.fork', 'conversations.get', 'conversations.list', 'conversations.listPinned', 'conversations.markRead', 'conversations.pin', 'conversations.setTitle', 'conversations.unpin',
         'empties.aiUsage', 'empties.helpers', 'empties.learnedFacts', 'empties.models', 'empties.moderation', 'empties.providers', 'empties.requestAgents', 'empties.usage',
         'mcp.create', 'mcp.delete', 'mcp.get', 'mcp.list', 'mcp.setTools', 'mcp.update',
         'preferences.clear', 'preferences.get', 'preferences.list', 'preferences.save',
         'projects.assign', 'projects.create', 'projects.delete', 'projects.list', 'projects.listConversations', 'projects.rename', 'projects.unassign',
+        'versioning.commit', 'versioning.draftDelete', 'versioning.draftGet', 'versioning.draftPut', 'versioning.restore', 'versioning.version', 'versioning.versions',
       ]);
       for (const handler of Object.values(handlers)) expect(typeof handler).toBe('function');
     } finally {
