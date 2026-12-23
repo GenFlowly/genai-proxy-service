@@ -17,6 +17,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PartFollower
 import com.genflowly.repository.PartFollowerRepository
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -49,7 +50,10 @@ class PartVersionsTest {
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true).also {
         coEvery { it.getCustomerProfileByCustomerId(owner) } returns mapOf(DynamoDBConstants.USERNAME_KEY to AttributeValue.builder().s("maria").build())
     }
-    private val followers = mockk<PartFollowerRepository>().also { coEvery { it.followersOf(any()) } returns emptyList() }
+    private val followers = mockk<PartFollowerRepository>().also {
+        coEvery { it.followersOf(any()) } returns emptyList()
+        coEvery { it.deleteForPart(any()) } returns 0
+    }
     private val instructionNames = mapOf("INS-mine" to ("Mine" to true), "INS-theirs" to ("Theirs" to false))
     private val service = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(listOf("badword")), profiles, store.repo,
@@ -196,7 +200,7 @@ class PartVersionsTest {
     }
 
     @Test
-    fun `its creator deletes every version, draft and share of it`() = runTest {
+    fun `its creator deletes every version, draft, share and followers row of it`() = runTest {
         seedShared("one", "two")
         versioning.saveDraft(editor, VersionedType.PART, prt, SaveDraftRequest(2, null, draft("draft")))
 
@@ -206,6 +210,7 @@ class PartVersionsTest {
         assertTrue(store.versionsOf(VersionedType.PART, prt).isEmpty())
         assertTrue(store.drafts.isEmpty())
         assertTrue(parts.shares[prt].orEmpty().isEmpty())
+        coVerify { followers.deleteForPart(prt) }
     }
 
     @Test

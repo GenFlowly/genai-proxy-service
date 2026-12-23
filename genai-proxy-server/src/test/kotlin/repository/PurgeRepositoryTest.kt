@@ -240,6 +240,46 @@ class PurgeRepositoryTest {
     }
 
     @Test
+    fun `an instruction's rows in the parts' followers index go with it`() = runTest {
+        pages["${DynamoDBConstants.PART_FOLLOWERS_TABLE}/${DynamoDBConstants.PART_FOLLOWERS_INSTRUCTION_GSI}"] = listOf(listOf(
+            mapOf("partId" to s("PRT-1"), "instructionId" to s("I1")),
+            mapOf("partId" to s("PRT-2"), "instructionId" to s("I1")),
+        ))
+
+        repo.deleteInstruction("I1")
+
+        assertEquals(listOf("PRT-1", "PRT-2"), deletedKeys(DynamoDBConstants.PART_FOLLOWERS_TABLE).map { it.getValue("partId").s() })
+    }
+
+    @Test
+    fun `a part goes with every version, every share and its followers rows`() = runTest {
+        pages["${DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE}/${DynamoDBConstants.SHARED_INSTRUCTIONS_GSI_KEY}"] = listOf(listOf(
+            mapOf("sharedWithCustomerId" to s("PUBLIC"), "instructionId" to s("PRT-1")),
+        ))
+        pages["${DynamoDBConstants.PART_FOLLOWERS_TABLE}/"] = listOf(listOf(
+            mapOf("partId" to s("PRT-1"), "instructionId" to s("I1")),
+        ))
+        pages["${DynamoDBConstants.PART_TABLE}/"] = listOf(listOf(
+            mapOf("partId" to s("PRT-1"), "version" to n(1)),
+            mapOf("partId" to s("PRT-1"), "version" to n(2)),
+        ))
+
+        assertEquals(4, repo.deletePart("PRT-1"))
+        assertEquals(listOf(1, 2), deletedKeys(DynamoDBConstants.PART_TABLE).map { it.getValue("version").n().toInt() })
+        assertEquals(listOf("I1"), deletedKeys(DynamoDBConstants.PART_FOLLOWERS_TABLE).map { it.getValue("instructionId").s() })
+        assertEquals(listOf("PRT-1"), deletedKeys(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE).map { it.getValue("instructionId").s() })
+    }
+
+    @Test
+    fun `a customer's parts are found through the creator index`() = runTest {
+        pages["${DynamoDBConstants.PART_TABLE}/${DynamoDBConstants.PART_CREATOR_GSI}"] = listOf(listOf(
+            mapOf("partId" to s("PRT-1")), mapOf("partId" to s("PRT-1")), mapOf("partId" to s("PRT-2")),
+        ))
+
+        assertEquals(setOf("PRT-1", "PRT-2"), repo.partIdsByCreator("CU1"))
+    }
+
+    @Test
     fun `the files a conversation names come from attachments and tool results`() = runTest {
         pages["${DynamoDBConstants.MESSAGE_TABLE}/"] = listOf(listOf(
             mapOf("attachments" to AttributeValue.builder().l(

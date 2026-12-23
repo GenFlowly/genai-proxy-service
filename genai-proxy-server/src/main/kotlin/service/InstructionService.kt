@@ -68,7 +68,7 @@ class InstructionService(
     private val blockService: BlockService,
     private val contentFilter: ContentFilter,
     private val versions: EntityVersionRepository? = null,
-    parts: PartService? = null,
+    private val parts: PartService? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -620,6 +620,7 @@ class InstructionService(
             if (instruction != null && instruction.creator == customerId) {
                 instructionRepository.deleteInstruction(instructionId)
                 versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
+                parts?.forgetInstruction(instructionId)
                 // Hard-delete its embeddings asynchronously (same fire-and-forget
                 // convention as notes); a failure leaves orphaned vectors but
                 // never blocks or fails the delete itself.

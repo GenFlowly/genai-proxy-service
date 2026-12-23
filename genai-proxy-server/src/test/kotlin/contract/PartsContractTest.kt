@@ -1,12 +1,23 @@
 package com.genflowly.contract
 
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
+import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
+import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_TABLE
+import com.genflowly.DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY
+import com.genflowly.DynamoDBConstants.PART_FOLLOWER_MODE_KEY
+import com.genflowly.DynamoDBConstants.PART_ID_KEY
 import com.genflowly.DynamoDBConstants.PART_TABLE
+import com.genflowly.DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE
 import com.genflowly.models.Part
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
+import com.genflowly.repository.PartFollowerRepository
 import com.genflowly.repository.PartRepository
+import com.genflowly.repository.PurgeRepository
+import com.genflowly.repository.ShareRepository
+import com.genflowly.models.ShareRole
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
@@ -18,8 +29,9 @@ import kotlin.test.assertNull
 
 /**
  * Parts on DynamoDB Local: versions read back latest first and by creator, a
- * version is written once, a part deletes whole, and a customer's drafts are
- * found by kind through the versions index.
+ * version is written once, a part deletes whole, a customer's drafts are
+ * found by kind through the versions index, and the followers index is read
+ * and emptied by part and by instruction, as the account purge does.
  */
 @Tag("contract")
 class PartsContractTest {
@@ -27,9 +39,24 @@ class PartsContractTest {
     private val logger = KotlinLogging.logger("PartsContractTest")
     private val parts = PartRepository(DynamoDbLocal.client, logger)
     private val versions = EntityVersionRepository(DynamoDbLocal.client, logger)
+    private val followers = PartFollowerRepository(DynamoDbLocal.client)
+    private val purge = PurgeRepository(DynamoDbLocal.client, logger)
+    private val shares = ShareRepository(DynamoDbLocal.client, logger)
 
     @BeforeTest
-    fun setUp() = DynamoDbLocal.recreate(PART_TABLE, ENTITY_VERSIONS_TABLE)
+    fun setUp() = DynamoDbLocal.recreate(PART_TABLE, ENTITY_VERSIONS_TABLE, PART_FOLLOWERS_TABLE, INSTRUCTION_TABLE, SHARED_INSTRUCTIONS_TABLE)
+
+    private fun follow(partId: String, instructionId: String, mode: String = PartFollowerRepository.MODE_LATEST) {
+        DynamoDbLocal.client.putItem {
+            it.tableName(PART_FOLLOWERS_TABLE).item(
+                mapOf(
+                    PART_ID_KEY to AttributeValue.builder().s(partId).build(),
+                    PART_FOLLOWER_INSTRUCTION_ID_KEY to AttributeValue.builder().s(instructionId).build(),
+                    PART_FOLLOWER_MODE_KEY to AttributeValue.builder().s(mode).build(),
+                )
+            )
+        }
+    }
 
     @Test
     fun `a part's versions read back latest first and by creator, once each, and delete together`() = runTest {
@@ -64,5 +91,40 @@ class PartsContractTest {
         assertEquals(listOf("INS-1"), versions.draftIdsOf("CU1", VersionedType.INSTRUCTION))
         assertEquals(listOf("PRT-1"), versions.draftIdsOf("CU1", VersionedType.PART))
         assertEquals(listOf("INS-2"), versions.draftIdsOf("CU2", VersionedType.INSTRUCTION))
+    }
+
+    @Test
+    fun `the followers index reads by part and empties by part and by instruction`() = runTest {
+        follow("PRT-1", "INS-1")
+        follow("PRT-1", "INS-2", PartFollowerRepository.MODE_PINNED)
+        follow("PRT-2", "INS-1")
+
+        assertEquals(listOf("INS-1" to "latest", "INS-2" to "pinned"), followers.followersOf("PRT-1").map { it.instructionId to it.mode })
+        assertEquals(2, followers.deleteForInstruction("INS-1"))
+        assertEquals(listOf("INS-2"), followers.followersOf("PRT-1").map { it.instructionId })
+        assertEquals(emptyList(), followers.followersOf("PRT-2"))
+        assertEquals(1, followers.deleteForPart("PRT-1"))
+        assertEquals(emptyList(), followers.followersOf("PRT-1"))
+    }
+
+    @Test
+    fun `the account purge finds a customer's parts and deletes each with its shares and followers rows`() = runTest {
+        versions.transact(
+            listOf(parts.versionPut(Part("PRT-1", "CU1", "Citations", "one", 1)), parts.versionPut(Part("PRT-2", "CU2", "Other", "x", 1))),
+            "seed",
+        )
+        shares.shareEntityWithCustomer("PRT-1", "PUBLIC", "CU1", ShareRole.VIEW)
+        follow("PRT-1", "INS-9")
+        follow("PRT-2", "INS-1")
+
+        assertEquals(setOf("PRT-1"), purge.partIdsByCreator("CU1"))
+        purge.deletePart("PRT-1")
+        purge.deletePartFollowersOfInstruction("INS-1")
+
+        assertNull(parts.getLatestVersion("PRT-1", consistent = true))
+        assertEquals(emptyList(), shares.getSharesForEntity("PRT-1"))
+        assertEquals(emptyList(), followers.followersOf("PRT-1"))
+        assertEquals(emptyList(), followers.followersOf("PRT-2"))
+        assertEquals(1, parts.getLatestVersion("PRT-2", consistent = true))
     }
 }

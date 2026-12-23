@@ -414,11 +414,51 @@ class PurgeRepository(
             DynamoDBConstants.NODE_CONFIG_KEY, DynamoDBConstants.CUSTOMER_GRAPH_NODES_GSI_KEY
         )
 
-    /** Deletes every version of an instruction and every share of it. */
+    /** Deletes every version of an instruction, every share of it and its rows in the parts' followers index. */
     suspend fun deleteInstruction(instructionId: String): Int =
-        deleteEntityShares(instructionId) + deletePartition(
+        deleteEntityShares(instructionId) + deletePartFollowersOfInstruction(instructionId) + deletePartition(
             DynamoDBConstants.INSTRUCTION_TABLE,
             DynamoDBConstants.INSTRUCTION_ID_KEY, instructionId, DynamoDBConstants.INSTRUCTION_VERSION_KEY
+        )
+
+    /** The stored blocks (JSON) of every version of [instructionId] that has more than one text block. */
+    suspend fun instructionBlocksOf(instructionId: String): List<String> =
+        values(
+            DynamoDBConstants.INSTRUCTION_TABLE, DynamoDBConstants.INSTRUCTION_ID_KEY, instructionId,
+            DynamoDBConstants.INSTRUCTION_BLOCKS_KEY
+        )
+
+    /** The stored blocks (JSON) of every version of every instruction [creator] made that has them. */
+    suspend fun instructionBlocksByCreator(creator: String): List<String> =
+        values(
+            DynamoDBConstants.INSTRUCTION_TABLE, DynamoDBConstants.INSTRUCTION_CREATOR_KEY, creator,
+            DynamoDBConstants.INSTRUCTION_BLOCKS_KEY, DynamoDBConstants.INSTRUCTION_CREATOR_GSI_KEY
+        )
+
+    suspend fun partIdsByCreator(customerId: String): Set<String> =
+        values(
+            DynamoDBConstants.PART_TABLE, DynamoDBConstants.PART_CREATOR_KEY, customerId,
+            DynamoDBConstants.PART_ID_KEY, DynamoDBConstants.PART_CREATOR_GSI
+        ).toSet()
+
+    /** Deletes every version of a part, every share of it and its rows in the followers index. */
+    suspend fun deletePart(partId: String): Int =
+        deleteEntityShares(partId) +
+            deletePartition(
+                DynamoDBConstants.PART_FOLLOWERS_TABLE,
+                DynamoDBConstants.PART_ID_KEY, partId, DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY
+            ) +
+            deletePartition(DynamoDBConstants.PART_TABLE, DynamoDBConstants.PART_ID_KEY, partId, DynamoDBConstants.PART_VERSION_KEY)
+
+    /** Deletes the followers index rows of the parts [instructionId] places. */
+    suspend fun deletePartFollowersOfInstruction(instructionId: String): Int =
+        deleteKeys(
+            DynamoDBConstants.PART_FOLLOWERS_TABLE,
+            keys(
+                DynamoDBConstants.PART_FOLLOWERS_TABLE, DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY, instructionId,
+                listOf(DynamoDBConstants.PART_ID_KEY, DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY),
+                DynamoDBConstants.PART_FOLLOWERS_INSTRUCTION_GSI
+            )
         )
 
     /** Deletes every version of an agent graph and every share of it. */

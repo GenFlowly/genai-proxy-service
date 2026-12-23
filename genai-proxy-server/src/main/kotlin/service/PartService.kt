@@ -232,8 +232,14 @@ class PartService(
         }
         parts.delete(partId)
         versions.deleteItem(VersionedType.PART, partId)
+        followers?.deleteForPart(partId)
         shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
         logger.info { "Deleted part $partId for $customerId" }
+    }
+
+    /** Takes [instructionId], which is gone, out of the followers index of every part it placed. */
+    suspend fun forgetInstruction(instructionId: String) {
+        followers?.deleteForInstruction(instructionId)
     }
 
     /** [customerId]'s access to [part]; null when it isn't shared with them, or a block stands between them. */

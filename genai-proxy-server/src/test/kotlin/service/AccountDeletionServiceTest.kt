@@ -275,6 +275,26 @@ class AccountDeletionServiceTest {
     }
 
     @Test
+    fun `parts go with the account, except the ones System instructions place`() = runTest {
+        coEvery { purge.instructionIdsByCreator("CU1") } returns setOf("I-1", "I-2")
+        coEvery { purge.systemNodeConfigs() } returns listOf("""{"instruction_id":"I-1"}""")
+        coEvery { purge.partIdsByCreator("CU1") } returns setOf("P-1", "P-2", "P-3")
+        coEvery { purge.instructionBlocksByCreator(DynamoDBConstants.SYSTEM_GRAPH_OWNER) } returns listOf(
+            """[{"type":"text","text":"Hi"},{"type":"part","partId":"P-1","version":null}]""", "not json",
+        )
+        coEvery { purge.instructionBlocksOf("I-1") } returns listOf("""[{"type":"part","partId":"P-2","version":2}]""")
+
+        service.run(job(stage = STAGE_DISCONNECTED))
+
+        coVerify { purge.deletePart("P-3") }
+        coVerify(exactly = 0) { purge.deletePart("P-1") }
+        coVerify(exactly = 0) { purge.deletePart("P-2") }
+        coVerify { purge.deleteInstruction("I-2") }
+        coVerify { jobs.addWarning(account(), "parts_kept: 2 part(s) are used by System instructions") }
+        coVerify { versions.deleteAllOf("CU1", setOf("INSTRUCTION#I-1", "PART#P-1", "PART#P-2")) }
+    }
+
+    @Test
     fun `the sweep claims due jobs and completes those past their final sweep`() = runTest {
         val due = job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofHours(1)))
         coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
