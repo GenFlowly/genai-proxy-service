@@ -1152,7 +1152,7 @@ struct ToolsSettingsView: View {
         defer { savingCredential = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            try await ToolsService.storeCredentials(token: token, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: values))
+            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: values))
             draft.credentialRef = ref
             credentialValues = [:]
             toasts.showToast(L("settingsPage.toolsSettings.credentialSavedToast"))

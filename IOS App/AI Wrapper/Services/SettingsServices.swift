@@ -99,11 +99,32 @@ enum ToolsService {
         try await APIClient.requestJSON(Endpoints.toolCredentials, token: token, as: GetToolCredentialStatusListResponse.self).toolCredentialStatuses
     }
 
+    /// Asked for once a session: it changes only when the cloud's key is rotated.
+    private static var sealingKey: SealingKey?
+
+    static func getSealingKey(token: String) async throws -> SealingKey {
+        if let sealingKey { return sealingKey }
+        let key = try await APIClient.requestJSON(Endpoints.toolCredentialsSealingKey, token: token, as: SealingKey.self)
+        sealingKey = key
+        return key
+    }
+
+    /// The credentials are sealed here for this account and tool, and only the sealed value is
+    /// sent. A settings-only request sends no credentials at all.
     @discardableResult
-    static func storeCredentials(token: String, request: StoreToolCredentialsRequest) async throws -> ToolCredentialStatus {
+    static func storeCredentials(token: String, customerId: String?, request: StoreToolCredentialsRequest) async throws -> ToolCredentialStatus {
         do {
-            return try await APIClient.requestJSON(Endpoints.toolCredentials, method: .post, token: token, body: request, as: StoreToolCredentialsResponse.self).toolCredentialStatus
+            var body = StoreToolCredentialsBody(toolType: request.toolType, authType: request.authType, settings: request.settings)
+            if let credentials = request.credentials {
+                guard let customerId, !customerId.isEmpty else { throw UserFacingError(message: L("settingsPage.connectorsSettings.loginFirstToast")) }
+                body.sealed = try CredentialSealing.seal(credentials, customerId: customerId, toolType: request.toolType, with: try await getSealingKey(token: token))
+            }
+            return try await APIClient.requestJSON(Endpoints.toolCredentials, method: .post, token: token, body: body, as: StoreToolCredentialsResponse.self).toolCredentialStatus
+        } catch let error as UserFacingError {
+            throw error
         } catch {
+            // A rotated key is refused: the next save asks for the current one.
+            sealingKey = nil
             throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.credentialErrorToast")))
         }
     }

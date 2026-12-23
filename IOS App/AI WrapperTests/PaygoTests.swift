@@ -74,8 +74,8 @@ struct PaygoTests {
     // MARK: BYOK pages
 
     @Test func aPaygoCustomerHasNoByokSectionAndItsPagesOpenSettingsHome() {
-        #expect(SettingsNav.sections(paygo: true).map(\.key) == ["profile", "defaults", "usage", "developer"])
-        #expect(SettingsNav.sections(paygo: false).map(\.key) == ["profile", "byok", "defaults", "usage", "developer"])
+        #expect(SettingsNav.sections(paygo: true).map(\.key) == ["profile", "defaults", "connectors", "usage", "developer"])
+        #expect(SettingsNav.sections(paygo: false).map(\.key) == ["profile", "byok", "defaults", "connectors", "usage", "developer"])
 
         for page in [AppRouter.SettingsSection.llmKeys, .embeddingKeys, .vectorDb, .webSearchKey] {
             #expect(SettingsNav.isByok(page))

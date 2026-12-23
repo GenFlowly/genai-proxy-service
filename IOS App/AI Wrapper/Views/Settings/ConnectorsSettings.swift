@@ -2,8 +2,13 @@ import SwiftUI
 
 /// Connectors: one thing connected, many tools out of it. Both flows are two steps and
 /// the first writes nothing: the customer sees exactly what they're about to get and says
-/// yes to it. Secret values go to the credential store; a connector request never
-/// carries one (ConnectorsSettings.tsx).
+/// yes to it. Secret values are sealed on the phone and go to the credential store; a
+/// connector request never carries one (ConnectorsSettings.tsx).
+///
+/// Each connector is a card tagged with where it works. The phone is the cloud's side: a
+/// key is changed only where it's connected in the cloud, and a connector is removed there
+/// or where it's connected nowhere, so nothing gets stuck. One that works only on a Mac is
+/// listed with its Macs and nothing to press.
 struct ConnectorsSettingsView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
@@ -17,9 +22,16 @@ struct ConnectorsSettingsView: View {
     private static let defaultSpecCredentialKey = "api_key"
 
     @State private var connectors: [Connector] = []
+    /// Read only for connectors whose list entry doesn't say whether they're in the cloud.
+    @State private var credentialStatuses: [ToolCredentialStatus] = []
     @State private var isLoading = true
     @State private var busyConnectorId: String?
-    @State private var connectorToDisconnect: Connector?
+    @State private var connectorToRemove: Connector?
+
+    @State private var keyTarget: Connector?
+    /// Typed this session only, like `secret`.
+    @State private var keyInput = ""
+    @State private var savingKey = false
 
     @State private var chooserOpen = false
     @State private var flow: Flow?
@@ -72,10 +84,8 @@ struct ConnectorsSettingsView: View {
                 } else if connectors.isEmpty {
                     emptyState(L("settingsPage.connectorsSettings.noConnectorsYet"))
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(connectors.enumerated()), id: \.element.id) { index, connector in
-                            connectorRow(connector, isLast: index == connectors.count - 1)
-                        }
+                    VStack(spacing: 12) {
+                        ForEach(connectors) { connectorCard($0) }
                     }
                 }
             }
@@ -85,10 +95,13 @@ struct ConnectorsSettingsView: View {
             if flow == .mcp { mcpForm }
         }
         .webConfirm(
-            connectorToDisconnect.map { L("settingsPage.connectorsSettings.disconnectConfirm", ["label": $0.label, "count": $0.toolCount]) },
-            isPresented: Binding(get: { connectorToDisconnect != nil }, set: { if !$0 { connectorToDisconnect = nil } })
+            connectorToRemove.map { L("settingsPage.connectorsSettings.removeConfirm", ["name": $0.label]) },
+            isPresented: Binding(get: { connectorToRemove != nil }, set: { if !$0 { connectorToRemove = nil } })
         ) {
-            if let connector = connectorToDisconnect { Task { await disconnect(connector) } }
+            if let connector = connectorToRemove { Task { await remove(connector) } }
+        }
+        .settingsDialog(isPresented: keyTarget != nil) {
+            if let keyTarget { keyDialog(keyTarget) }
         }
         .task { await load() }
     }
@@ -97,36 +110,119 @@ struct ConnectorsSettingsView: View {
         Text(text).webText(15.2).foregroundStyle(AppTheme.textMuted)
     }
 
-    private func connectorRow(_ connector: Connector, isLast: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(connector.label)
-                    .webText(16, 600)
-                    .foregroundStyle(AppTheme.textPrimary)
+    // MARK: Cards
+
+    private func connectorCard(_ connector: Connector) -> some View {
+        let cloud = connector.isInCloud(credentialStatuses)
+        let needsKey = connector.needsKey(credentialStatuses)
+        let removable = cloud || connector.isConnectedNowhere(credentialStatuses)
+        return CredentialCard(title: connector.label, hint: L("settingsPage.connectorsSettings.toolCount", ["count": connector.toolCount])) {
+            if cloud {
+                StatusPill(kind: .ok, text: L("settingsPage.connectorsSettings.syncedWithCloud"))
+            }
+            ForEach(connector.macs) { mac in
+                StatusPill(kind: .ok, text: L("settingsPage.connectorsSettings.connectedOn", ["mac": mac.name]))
+            }
+        } content: {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(connector.ref)
                     .webText(mono: 12.8)
                     .foregroundStyle(AppTheme.textMuted)
                     .lineLimit(1)
-                    .accessibilityLabel(L(connector.kind == "mcp" ? "settingsPage.connectorsSettings.serverUrlHint" : "settingsPage.connectorsSettings.specUrlHint"))
-                    .accessibilityValue(Spoken.host(connector.ref))
+                    .accessibilityLabel(L(refHint(connector)))
+                    .accessibilityValue(connector.runsOnMac ? connector.ref : Spoken.host(connector.ref))
+                if removable && !needsKey {
+                    HStack(spacing: 8) {
+                        if cloud, !(connector.credentialRef ?? "").isEmpty {
+                            PillButton(label: L("settingsPage.connectorsSettings.changeKey"), style: .secondary, disabled: busyConnectorId == connector.id, fullWidth: true) {
+                                openKeyDialog(connector)
+                            }
+                            .accessibilityIdentifier("connector-change-key-\(connector.id)")
+                        }
+                        removeButton(connector)
+                    }
+                }
             }
-            HStack(spacing: 8) {
-                SettingsChip(text: L("settingsPage.connectorsSettings.kind_\(connector.kind)"))
-                SettingsChip(text: L("settingsPage.connectorsSettings.toolCount", ["count": connector.toolCount]))
-            }
-            PillButton(
-                label: busyConnectorId == connector.id ? L("settingsPage.connectorsSettings.disconnectingLabel") : L("settingsPage.connectorsSettings.disconnect"),
-                style: .danger,
-                disabled: busyConnectorId == connector.id
-            ) {
-                connectorToDisconnect = connector
+            if needsKey {
+                SettingsRow(label: L("settingsPage.connectorsSettings.addKeyTitle", ["name": connector.label]), separated: true) {
+                    HStack(spacing: 8) {
+                        PillButton(label: L("settingsPage.connectorsSettings.addKey"), disabled: busyConnectorId == connector.id, fullWidth: true) {
+                            openKeyDialog(connector)
+                        }
+                        .accessibilityIdentifier("connector-add-key-\(connector.id)")
+                        removeButton(connector)
+                    }
+                }
             }
         }
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) {
-            if !isLast { Rectangle().fill(AppTheme.border).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(connector.label)
+        .accessibilityIdentifier("connector-card-\(connector.id)")
+    }
+
+    private func removeButton(_ connector: Connector) -> some View {
+        let busy = busyConnectorId == connector.id
+        return PillButton(
+            label: busy ? L("settingsPage.connectorsSettings.removingLabel") : L("settingsPage.connectorsSettings.remove"),
+            style: .danger,
+            disabled: busy,
+            fullWidth: true
+        ) {
+            connectorToRemove = connector
         }
+        .accessibilityIdentifier("connector-remove-\(connector.id)")
+    }
+
+    private func refHint(_ connector: Connector) -> String {
+        switch connector.kind {
+        case "mcp": return "settingsPage.connectorsSettings.serverUrlHint"
+        case "local": return "settingsPage.connectorsSettings.localCommandHint"
+        default: return "settingsPage.connectorsSettings.specUrlHint"
+        }
+    }
+
+    // MARK: Key dialog
+
+    private func keyDialog(_ connector: Connector) -> some View {
+        let title = connector.needsKey(credentialStatuses) ? "settingsPage.connectorsSettings.addKey" : "settingsPage.connectorsSettings.changeKey"
+        let empty = keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return WebModal(title: L(title), maxWidth: 448, onClose: { if !savingKey { closeKeyDialog() } }) {
+            VStack(alignment: .leading, spacing: 0) {
+                InputTextWithHint(
+                    hint: L("settingsPage.connectorsSettings.keyHint"),
+                    placeholder: L("settingsPage.connectorsSettings.keyPlaceholder"),
+                    text: $keyInput,
+                    isSecure: true,
+                    disabled: savingKey,
+                    stacked: true
+                )
+                .accessibilityIdentifier("connector-key-input")
+                .padding(.bottom, 16)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    PillButton(label: L("settingsPage.connectorsSettings.cancel"), style: .secondary, disabled: savingKey) { closeKeyDialog() }
+                    PillButton(
+                        label: savingKey ? L("settingsPage.connectorsSettings.savingLabel") : L("settingsPage.connectorsSettings.keySave"),
+                        disabled: savingKey || empty
+                    ) {
+                        Task { await saveKey(connector) }
+                    }
+                    .accessibilityIdentifier("connector-key-save")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("connector-key-dialog")
+        }
+    }
+
+    private func openKeyDialog(_ connector: Connector) {
+        keyInput = ""
+        keyTarget = connector
+    }
+
+    private func closeKeyDialog() {
+        keyInput = ""
+        keyTarget = nil
     }
 
     // MARK: Chooser
@@ -430,7 +526,11 @@ struct ConnectorsSettingsView: View {
         defer { isLoading = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            connectors = try await ConnectorsService.listConnectors(token: token)
+            let listed = try await ConnectorsService.listConnectors(token: token)
+            if listed.contains(where: { $0.cloud == nil && !$0.runsOnMac }) {
+                credentialStatuses = try await ToolsService.getCredentialStatuses(token: token)
+            }
+            connectors = listed
         } catch {
             toasts.showToast(error.localizedDescription)
         }
@@ -484,18 +584,23 @@ struct ConnectorsSettingsView: View {
     /// The `{{credential.x}}` keys the chosen operations read at call time, so the one key
     /// pasted is stored under exactly the names the imported drafts look for.
     private static func credentialKeys(_ operations: [JSONValue]) -> [String] {
-        var keys: [String] = []
+        var source: [String] = []
         for operation in operations {
             let request = operation["request"]
-            var source = [request?["url"]?.string ?? ""]
+            source.append(request?["url"]?.string ?? "")
             for field in ["headers", "query", "body"] {
                 source += (request?[field]?.pairs ?? []).compactMap { $0.1.string }
             }
-            for text in source {
-                for match in text.matches(of: /\{\{\s*credential\.([a-zA-Z0-9_]+)\s*\}\}/) {
-                    let key = String(match.output.1)
-                    if !keys.contains(key) { keys.append(key) }
-                }
+        }
+        return credentialKeys(in: source)
+    }
+
+    private static func credentialKeys(in texts: [String]) -> [String] {
+        var keys: [String] = []
+        for text in texts {
+            for match in text.matches(of: /\{\{\s*credential\.([a-zA-Z0-9_]+)\s*\}\}/) {
+                let key = String(match.output.1)
+                if !keys.contains(key) { keys.append(key) }
             }
         }
         return keys
@@ -536,7 +641,7 @@ struct ConnectorsSettingsView: View {
             if !key.isEmpty {
                 let found = Self.credentialKeys(operations)
                 let names = found.isEmpty ? [Self.defaultSpecCredentialKey] : found
-                try await ToolsService.storeCredentials(token: token, request: StoreToolCredentialsRequest(
+                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
                     toolType: ref,
                     authType: "api_key",
                     credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) })
@@ -565,7 +670,7 @@ struct ConnectorsSettingsView: View {
             // below names the key rather than carrying it.
             let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty {
-                try await ToolsService.storeCredentials(token: token, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key]))
+                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key]))
                 secret = ""
             }
             let result = try await ConnectorsService.discoverMcp(token: token, serverUrl: trimmedUrl, credentialRef: ref, headers: Self.mcpAuthHeaders)
@@ -605,16 +710,50 @@ struct ConnectorsSettingsView: View {
         }
     }
 
-    private func disconnect(_ connector: Connector) async {
+    /// Removes it everywhere: the cloud's copy is the one every device lists.
+    private func remove(_ connector: Connector) async {
         busyConnectorId = connector.id
         defer { busyConnectorId = nil }
         do {
             let token = try await auth.getAccessTokenSilently()
             try await ConnectorsService.disconnect(token: token, id: connector.id)
-            toasts.showToast(L("settingsPage.connectorsSettings.disconnectedToast"))
+            toasts.showToast(L("settingsPage.connectorsSettings.removedToast", ["name": connector.label]))
             await load()
         } catch {
             toasts.showToast(error.localizedDescription)
         }
+    }
+
+    /// The key is filed under the names the connector's calls read it by, so a changed key
+    /// replaces the old one everywhere it was used.
+    private func saveKey(_ connector: Connector) async {
+        let key = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, let ref = connector.credentialRef, !ref.isEmpty else { return }
+        savingKey = true
+        defer { savingKey = false }
+        do {
+            let token = try await auth.getAccessTokenSilently()
+            let names = try await credentialNames(connector, token: token)
+            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
+                toolType: ref,
+                authType: "api_key",
+                credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) })
+            ))
+            closeKeyDialog()
+            toasts.showToast(L("settingsPage.connectorsSettings.keySavedToast"))
+            await load()
+        } catch {
+            toasts.showToast(error.localizedDescription)
+        }
+    }
+
+    /// The `{{credential.x}}` names the connector's stored tools read.
+    private func credentialNames(_ connector: Connector, token: String) async throws -> [String] {
+        let fallback = connector.kind == "mcp" ? Self.mcpCredentialKey : Self.defaultSpecCredentialKey
+        let rows = try await ToolsService.listTools(token: token).filter {
+            connector.kind == "mcp" ? $0.name == connector.id : $0.originRef == connector.ref
+        }
+        let names = Self.credentialKeys(in: rows.map(\.request))
+        return names.isEmpty ? [fallback] : names
     }
 }
