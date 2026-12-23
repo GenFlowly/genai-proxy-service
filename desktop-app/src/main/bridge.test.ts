@@ -6,11 +6,11 @@ import { MemorySecrets } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
 import {
   APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, registerSettingsBridge,
-  sendIdentity, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
+  MODEL_DOWNLOAD_EVENT, sendIdentity, sendModelDownload, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
 } from './bridge';
 import type { HostIdentity } from '../facade/types';
 import type { SyncStatus } from '../sync/syncEngine';
-import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
+import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
 import { UPDATE_ACTIONS, UpdateState } from './updater';
 
@@ -207,6 +207,62 @@ describe('the Settings bridge', () => {
     await expect(t.bridge.recallSetting('/Users/someone/elsewhere')).rejects.toThrow('Not a folder on this Mac.');
     await expect(t.bridge.setRecallSetting('/Users/someone/site', 'yes')).rejects.toThrow('Not a switch position.');
     await expect(t.bridge.setRecallSetting(['/Users/someone/site'], true)).rejects.toThrow('Not a folder on this Mac.');
+  });
+});
+
+describe("the bridge's embedding models (UA-475)", () => {
+  let cleanup = () => undefined as void;
+  afterEach(() => cleanup());
+  const installed = { id: 'granite-embedding-small-english-r2', dims: 384, maxTokens: 8192, documentPrefix: '', queryPrefix: '', pooling: 'cls' as const, dir: '/Applications/Unbiase Code.app/Contents/Resources/models/granite', origin: 'bundled' as const, variant: 'int8', license: 'Apache-2.0' };
+  const offered = { id: 'qwen3-embedding-0.6b', version: '1', name: 'Qwen3 Embedding 0.6B', dims: 1024, maxTokens: 32768, pooling: 'last' as const, license: 'Apache-2.0', documentPrefix: '', queryPrefix: 'Instruct: find\nQuery:', variants: { int8: 'onnx/model_quantized.onnx' }, files: [{ path: 'onnx/model_quantized.onnx', size: 5, sha256: 'a'.repeat(64) }], packageUrl: 'https://bucket.example/signed?sig=secret', bytes: 5, sha256: 'b'.repeat(64) };
+  const models = () => ({
+    installed: jest.fn(() => [installed]),
+    activeId: jest.fn(() => installed.id),
+    available: jest.fn(async () => [offered]),
+    status: jest.fn(() => [{ id: offered.id, phase: 'downloading' as const, received: 1, total: 5 }]),
+    partialBytes: jest.fn(() => 1),
+    download: jest.fn(() => new Promise(() => undefined)),
+    cancel: jest.fn(() => true),
+    remove: jest.fn(async () => undefined),
+  });
+
+  it("lists the installed and offered models without folders or links, and starts, cancels and removes downloads", async () => {
+    const deps = models();
+    const t = setup({ models: deps });
+    cleanup = t.cleanup;
+    const listing = await t.bridge.models() as { installed: unknown[]; available: unknown[]; downloads: unknown[] };
+    expect(listing.installed).toEqual([{ ...installed, dir: undefined, active: true }].map(({ dir: _d, ...rest }) => rest));
+    expect(listing.available).toEqual([{ id: offered.id, version: '1', name: offered.name, dims: 1024, maxTokens: 32768, pooling: 'last', license: 'Apache-2.0', documentPrefix: '', queryPrefix: offered.queryPrefix, variants: offered.variants, bytes: 5, partialBytes: 1 }]);
+    expect(JSON.stringify(listing)).not.toContain('sig=secret');
+    expect(JSON.stringify(listing)).not.toContain('/Applications');
+    expect(listing.downloads).toEqual([{ id: offered.id, phase: 'downloading', received: 1, total: 5 }]);
+    await t.bridge.downloadModel(offered.id);
+    expect(deps.download).toHaveBeenCalledWith(offered.id);
+    expect(await t.bridge.cancelModelDownload(offered.id)).toBe(true);
+    await t.bridge.removeModel(offered.id);
+    expect(deps.remove).toHaveBeenCalledWith(offered.id);
+    expect(t.log.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining(['model download asked', 'model download cancel asked', 'model remove asked']));
+    await expect(t.bridge.downloadModel('../x')).rejects.toThrow('Not a model.');
+    await expect(t.bridge.removeModel(42)).rejects.toThrow('Not a model.');
+  });
+
+  it('without the models dependency, lists none and refuses the actions', async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.models()).toEqual({ installed: [], available: [], downloads: [] });
+    await expect(t.bridge.downloadModel('qwen3-embedding-0.6b')).rejects.toThrow('Not a model.');
+    expect(await t.bridge.cancelModelDownload('qwen3-embedding-0.6b')).toBe(false);
+  });
+
+  it("sends a download's state to the main window's page on our site only", () => {
+    const state = { id: 'qwen3-embedding-0.6b', phase: 'installed' as const };
+    const send = jest.fn();
+    const target = (url: string) => ({ isDestroyed: () => false, getURL: () => url, send });
+    expect(sendModelDownload(target('https://genflowly.com/settings'), state, ['https://genflowly.com'])).toBe(true);
+    expect(send).toHaveBeenCalledWith(MODEL_DOWNLOAD_EVENT, state);
+    expect(sendModelDownload(target('https://evil.example/'), state, ['https://genflowly.com'])).toBe(false);
+    expect(sendModelDownload(null, state, ['https://genflowly.com'])).toBe(false);
+    expect(PRELOAD_MODEL_DOWNLOAD_EVENT).toBe(MODEL_DOWNLOAD_EVENT);
   });
 });
 

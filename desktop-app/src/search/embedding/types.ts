@@ -10,8 +10,8 @@ export interface EmbeddingModelInfo {
   queryPrefix: string;
 }
 
-/** How one vector is made of a text's token vectors when the model's export doesn't pool itself. */
-export type Pooling = 'cls' | 'mean';
+/** How one vector is made of a text's token vectors when the model's export doesn't pool itself: the first token, their mean, or the last token (Qwen3). */
+export type Pooling = 'cls' | 'mean' | 'last';
 
 /** A loaded embedding model: texts in, unit-length vectors out, in the same order. */
 export interface EmbeddingModel extends EmbeddingModelInfo {
@@ -34,6 +34,8 @@ export interface InstalledModel extends EmbeddingModelInfo {
 export interface ModelManifest {
   id: string;
   name?: string;
+  /** The package's version, for a downloaded model: it changes when the files do. */
+  version?: string;
   dims: number;
   maxTokens: number;
   license?: string;
