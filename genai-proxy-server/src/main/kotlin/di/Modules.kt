@@ -244,6 +244,16 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
     single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get()) }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
+    single { com.genflowly.repository.PartRepository(get(), get()) }
+    single { com.genflowly.repository.PartFollowerRepository(get()) }
+    single {
+        com.genflowly.service.PartService(
+            get(), get(), get(), get(), get(), get(), followers = get(),
+            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instructionId ->
+                get<InstructionService>().latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
+            },
+        )
+    }
     single {
         com.genflowly.service.VersioningService(
             get(), get(),
@@ -251,6 +261,7 @@ fun appModule(): Module = module {
                 com.genflowly.service.AgentVersionAdapter(get(), get()),
                 com.genflowly.service.InstructionVersionAdapter(get()),
                 com.genflowly.service.MemoryVersionAdapter(get(), get()),
+                com.genflowly.service.PartVersionAdapter(get()),
             ),
         )
     }

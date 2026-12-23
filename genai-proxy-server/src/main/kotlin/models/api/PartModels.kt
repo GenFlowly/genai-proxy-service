@@ -1,0 +1,34 @@
+package com.genflowly.models.api
+
+import com.genflowly.models.PartVisibility
+import com.genflowly.models.ShareRole
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class PartResponse(
+    val id: String,
+    val version: Int,
+    val name: String,
+    val text: String,
+    val role: ShareRole,
+    val creatorId: String,
+    val creatorName: String? = null,
+    val visibility: PartVisibility,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class PartListResponse(
+    val parts: List<PartResponse>,
+    /** Pass as `cursor` for the next page; null on the last one. */
+    val nextCursor: String? = null,
+)
+
+/** POST /part: v1 of a new part; [fromInstructionId] when it is made from text selected in that instruction. */
+@Serializable
+data class CreatePartRequest(
+    val name: String,
+    val text: String,
+    val fromInstructionId: String? = null,
+)

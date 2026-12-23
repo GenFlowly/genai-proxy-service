@@ -41,7 +41,7 @@ import io.ktor.server.routing.Route
 
 /**
  * The versioning system's API, the same for every versioned item
- * ({type}: agents, instructions, memories): history, one version, the
+ * ({type}: agents, instructions, memories, parts): history, one version, the
  * caller's draft, Commit and Restore.
  */
 fun Route.registerVersioningRoutes(
@@ -155,7 +155,7 @@ private const val DEFAULT_PAGE = 50
 
 private fun RouteConfig.itemParameters() {
     request {
-        pathParameter<String>("type") { description = "agents, instructions or memories" }
+        pathParameter<String>("type") { description = "agents, instructions, memories or parts" }
         pathParameter<String>("entityId") { description = "The item's id" }
     }
 }

@@ -4,7 +4,8 @@ package com.genflowly.models
 enum class VersionedType(val path: String) {
     AGENT("agents"),
     INSTRUCTION("instructions"),
-    MEMORY("memories");
+    MEMORY("memories"),
+    PART("parts");
 
     companion object {
         fun fromPath(path: String): VersionedType? = entries.firstOrNull { it.path == path }
