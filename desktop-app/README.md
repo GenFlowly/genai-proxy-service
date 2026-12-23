@@ -211,6 +211,17 @@ On the live site (`npm start`, a build without a web build) the web app still st
 
 To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev test account, and quit. The profile is kept in `~/Library/Application Support/Unbiase Code E2E`.
 
+### Running the tests hidden
+
+Every test run of the app on this Mac is hidden (UA-466): nothing of it is seen on the screen. `GENFLOWLY_HIDDEN=1` in the environment, or `--hidden` on the command line (either works in a packaged app too), puts the app in hidden mode (`src/main/hidden.ts`, `Presence`):
+
+- every window, the main one and the run, secret and Update required dialogs alike, is made with `show: false` and `skipTaskbar`, and is never shown, focused, raised or kept on top; the sign-in's waiting and failed pages load in that hidden window;
+- the Dock icon is hidden at launch and the menu bar item is never made; `activate` opens no window;
+- the native folder picker and the one error box never open (the picker answers null, the box is a log line), and the page is refused the `notifications` permission;
+- the windows keep painting (`paintWhenInitiallyHidden`, `backgroundThrottling: false`), so `webContents.capturePage` still has a picture. The e2e probe (`__unbiaseRunner`) has `hidden`, `windowVisible()` and `screenshot(path)`, which saves the main window's page as a PNG; `screenshot(app, file)` in `test/e2e/app.ts` calls it.
+
+The harness sets the switch by default: `launchApp` (`test/e2e/app.ts`), `playwright.config.ts` and `scripts/devApp.js` (so `npm start` too). A person who wants to watch sets `GENFLOWLY_VISIBLE=1`, which the three honour; `test/e2e/hidden.spec.ts` asserts the window is hidden and that a screenshot lands, and is skipped in a visible run. A packaged app for a smoke test is opened with `open -g -j <app> --args --hidden ...`, so it starts in the background with no window either.
+
 ### Test doubles
 
 - **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page and the update feed (`publishRelease`), can refuse the runner's calls as too old (`requireUpdate`), and can fail the nth call with a status, drop a connection, or delay.

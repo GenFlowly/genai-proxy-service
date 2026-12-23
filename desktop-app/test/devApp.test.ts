@@ -4,8 +4,9 @@ import os from 'os';
 import path from 'path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { prepareDevApp, BUNDLE_ID } = require('../scripts/devApp.js') as {
+const { prepareDevApp, appEnv, BUNDLE_ID } = require('../scripts/devApp.js') as {
   prepareDevApp(options: { electronApp: string; icon: string; devDir: string; name?: string; sign?: boolean }): string;
+  appEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
   BUNDLE_ID: string;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -77,6 +78,13 @@ describe('the dev app', () => {
     fs.writeFileSync(icon, 'a new icon');
     prepareDevApp(options);
     expect(fs.readFileSync(path.join(app, 'Contents', 'Resources', 'app.icns'), 'utf8')).toBe('a new icon');
+  });
+});
+
+describe("the dev app's environment", () => {
+  it('runs the app hidden unless GENFLOWLY_VISIBLE=1 asks for the window (UA-466)', () => {
+    expect(appEnv({ PATH: '/bin' })).toEqual({ PATH: '/bin', GENFLOWLY_HIDDEN: '1' });
+    expect(appEnv({ PATH: '/bin', GENFLOWLY_VISIBLE: '1' })).toEqual({ PATH: '/bin', GENFLOWLY_VISIBLE: '1' });
   });
 });
 

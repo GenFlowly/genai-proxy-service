@@ -65,6 +65,14 @@ function prepareDevApp({ electronApp, icon, devDir, name = appName('local'), sig
   return executable;
 }
 
+/**
+ * The app's environment: hidden (UA-466) unless GENFLOWLY_VISIBLE=1 asks for the window. A run
+ * from here is mostly a test on a Mac someone is working at, so nothing of it is seen by default.
+ */
+function appEnv(env) {
+  return env.GENFLOWLY_VISIBLE === '1' ? { ...env } : { ...env, GENFLOWLY_HIDDEN: '1' };
+}
+
 function electronAppPath() {
   // The electron package exports the path of its binary: <...>/Electron.app/Contents/MacOS/Electron.
   return path.resolve(require('electron'), '..', '..', '..');
@@ -80,10 +88,10 @@ function main() {
     icon: path.join(ROOT, 'assets', 'icon.icns'),
     devDir: path.join(ROOT, '.dev-app'),
   });
-  const child = spawn(executable, ['.', ...process.argv.slice(2)], { cwd: ROOT, stdio: 'inherit' });
+  const child = spawn(executable, ['.', ...process.argv.slice(2)], { cwd: ROOT, stdio: 'inherit', env: appEnv(process.env) });
   child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0));
 }
 
-module.exports = { prepareDevApp, BUNDLE_ID };
+module.exports = { prepareDevApp, appEnv, BUNDLE_ID };
 
 if (require.main === module) main();

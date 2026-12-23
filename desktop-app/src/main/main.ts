@@ -58,6 +58,7 @@ import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage,
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
+import { Presence, readHidden, windowOptions } from './hidden';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
@@ -76,6 +77,8 @@ const ASSETS = path.join(__dirname, '..', '..', 'assets');
 const BUNDLED_MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, '..', '..', 'resources', 'models');
 
 const BUILD_TARGET = readBuildTarget(path.join(__dirname, '..'), app.isPackaged);
+/** Hidden test mode (UA-466): nothing on screen, packaged or not. Every window, the Dock and the menu bar item go through it. */
+const presence = new Presence(readHidden(process.env, process.argv), app);
 
 /**
  * Runs the app under its target's name, before anything reads a path: Electron names the profile
@@ -126,11 +129,7 @@ function syncMenu(): SyncMenu | undefined {
 }
 
 function showWindow(): void {
-  const window = mainWindow;
-  if (!window || window.isDestroyed()) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  if (mainWindow) presence.show(mainWindow);
 }
 
 /**
@@ -162,9 +161,8 @@ function identityMenu(): IdentityMenu | undefined {
 }
 
 function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayActions): void {
-  if (!tray) {
-    tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
-  }
+  if (!tray) tray = presence.tray(() => new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`))));
+  if (!tray) return;
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   tray.setToolTip(trayToolTip(app.getName(), state, update, syncMenu()));
   tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu(), syncMenu())));
@@ -436,7 +434,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
-  const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
@@ -574,7 +572,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     updates.required(required.minimumVersion, required.currentRelease);
   });
   // The dialog comes up once a launch; after Not now, the menus' Update and Restart… opens it again.
-  const requiredDialog = new UpdateRequiredDialog(() => void updates.action('update-and-restart'));
+  const requiredDialog = new UpdateRequiredDialog(presence, () => void updates.action('update-and-restart'));
   let requiredShown = false;
   const showUpdateRequired = () => {
     const state = updates.state;
@@ -708,13 +706,23 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
       }),
       clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
+      // Hidden mode (UA-466): whether the run is hidden, whether the window is on screen, and a picture of its page, hidden or not.
+      hidden: presence.hidden,
+      windowVisible: (): boolean | null => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isVisible() : null),
+      screenshot: async (file: string): Promise<{ width: number; height: number; visible: boolean }> => {
+        const window = mainWindow;
+        if (!window || window.isDestroyed()) throw new Error('The app has no window to picture.');
+        const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+        await fs.promises.writeFile(file, image.toPNG());
+        return { ...image.getSize(), visible: window.isVisible() };
+      },
     };
   }
   return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), buildStore: store, catalog, orchestrator, search };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
-  const window = new BrowserWindow({
+  const window = new BrowserWindow(windowOptions({
     width: 1280,
     height: 860,
     minWidth: 900,
@@ -722,7 +730,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     title: app.getName(),
     show: false,
     webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
-  });
+  }, presence.hidden));
   const appOrigin = originOf(new URL(config.startUrl));
   const signIn = new BrowserSignIn({
     appOrigin,
@@ -731,9 +739,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
       waiting: (request) => void window.loadURL(signInWaitingPage(request, appOrigin)),
       finish: (appUrl) => {
         void window.loadURL(appUrl);
-        if (window.isMinimized()) window.restore();
-        window.show();
-        app.focus({ steal: true });
+        presence.show(window, { steal: true });
       },
       failed: (request, reason) => void window.loadURL(signInFailedPage(request, reason, appOrigin)),
     },
@@ -757,7 +763,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
   window.webContents.on('will-prevent-unload', (event) => {
     if (updater?.installing) event.preventDefault();
   });
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => presence.show(window));
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
   });
@@ -787,13 +793,11 @@ function openBuildStore(log: (event: string, fields: LogFields) => void): BuildS
     buildStore = store;
     return store;
   } catch (error) {
-    if (error instanceof BuildStoreTooNewError) {
-      log('build store refused', { code: error.code, found: error.found, supported: error.supported });
-      dialog.showErrorBox('Update Unbiase Code', error.message);
-    } else {
-      log('build store failed', { error: error instanceof Error ? error.message : String(error) });
-      dialog.showErrorBox("Unbiase Code can't open its Build data", error instanceof Error ? error.message : String(error));
-    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof BuildStoreTooNewError) log('build store refused', { code: error.code, found: error.found, supported: error.supported });
+    else log('build store failed', { error: message });
+    // The one native box the app shows; hidden mode (UA-466) has the log line alone.
+    if (!presence.hidden) dialog.showErrorBox(error instanceof BuildStoreTooNewError ? 'Update Unbiase Code' : "Unbiase Code can't open its Build data", message);
     app.quit();
     return null;
   }
@@ -814,8 +818,8 @@ async function start(): Promise<void> {
   });
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
-  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins));
-  if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
+  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins, presence.deniedPermissions));
+  presence.dock(!app.isPackaged ? path.join(ASSETS, 'icon.png') : null);
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
@@ -851,7 +855,7 @@ async function start(): Promise<void> {
   // The remembered account signs in again with its refresh token; the page hears who the app is as soon as it asks.
   void who.start();
   app.on('activate', () => {
-    if (updates.installing) return;
+    if (updates.installing || presence.hidden) return;
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
   updates.start();

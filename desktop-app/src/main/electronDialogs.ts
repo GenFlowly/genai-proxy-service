@@ -1,13 +1,17 @@
-import { app, BrowserWindow, dialog, OpenDialogOptions } from 'electron';
+import { BrowserWindow, dialog, OpenDialogOptions } from 'electron';
 import { JobDialogs } from '../runner/jobLoop';
 import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
+import { Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 import type { UpdateState } from './updater';
 
-/** A small window of our own: sandboxed like the main one, no new windows, its answers caught as navigations. */
-function localWindow(options: { title: string; width: number; height: number }): BrowserWindow {
-  const window = new BrowserWindow({
+/**
+ * A small window of our own: sandboxed like the main one, no new windows, its answers caught as
+ * navigations. In hidden mode (UA-466) it is made and loaded, but never shown.
+ */
+function localWindow(options: { title: string; width: number; height: number }, presence: Presence): BrowserWindow {
+  const window = new BrowserWindow(windowOptions({
     ...options,
     useContentSize: true,
     resizable: false,
@@ -16,15 +20,11 @@ function localWindow(options: { title: string; width: number; height: number }):
     fullscreenable: false,
     show: false,
     webPreferences: { ...WEB_PREFERENCES },
-  });
+  }, presence.hidden));
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // A question for the person goes above the main window, so it isn't missed behind it (UA-478).
-  window.setAlwaysOnTop(true, 'floating');
-  window.once('ready-to-show', () => {
-    window.show();
-    window.moveTop();
-    app.focus({ steal: true });
-  });
+  presence.float(window);
+  window.once('ready-to-show', () => presence.show(window, { float: true, steal: true }));
   return window;
 }
 
@@ -38,15 +38,16 @@ function closeOnAbort(window: BrowserWindow, signal: AbortSignal | undefined, an
 
 /**
  * The job's dialogs: the native folder picker, the run dialog, and the window for a local server's
- * secret. `testFolder` answers the folder picker in end-to-end tests, which can't drive a native panel.
+ * secret. `testFolder` answers the folder picker in end-to-end tests, which can't drive a native
+ * panel; in hidden mode (UA-466) a native panel never opens, so the picker answers null instead.
  */
 export class ElectronJobDialogs implements JobDialogs {
-  constructor(private readonly testFolder?: string) {}
+  constructor(private readonly presence: Presence, private readonly testFolder?: string) {}
 
   async chooseFolder(request: { workspace: string; stepName: string | null }, signal?: AbortSignal): Promise<string | null> {
     if (this.testFolder) return this.testFolder;
-    if (signal?.aborted) return null;
-    app.focus({ steal: true });
+    if (signal?.aborted || this.presence.hidden) return null;
+    this.presence.bringForward();
     const step = request.stepName ? ` for the step "${request.stepName}"` : '';
     const chosen = await dialog.showOpenDialog({
       title: `Choose the folder for "${request.workspace}"`,
@@ -60,6 +61,7 @@ export class ElectronJobDialogs implements JobDialogs {
   /** A folder on this Mac for a Code agent's step, picked on the app window (UA-491); null when the person cancels. */
   async pickFolder(window: BrowserWindow | null): Promise<string | null> {
     if (this.testFolder) return this.testFolder;
+    if (this.presence.hidden) return null;
     const options: OpenDialogOptions = {
       title: 'Choose a folder',
       message: 'Which folder on this Mac should the step work in? Unbiase Code remembers it by its name.',
@@ -73,7 +75,7 @@ export class ElectronJobDialogs implements JobDialogs {
   /** A local MCP server's missing secret, typed once; null when the person leaves the server out. */
   askSecret(request: { server: string; name: string }, cancelLabel?: string, signal?: AbortSignal): Promise<string | null> {
     if (signal?.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: `${request.name} for ${request.server}`, width: 480, height: 300 });
+    const window = localWindow({ title: `${request.name} for ${request.server}`, width: 480, height: 300 }, this.presence);
     return new Promise((resolve) => {
       let answered = false;
       const answer = (value: string | null) => {
@@ -97,7 +99,7 @@ export class ElectronJobDialogs implements JobDialogs {
 
   approve(request: Parameters<JobDialogs['approve']>[0], signal?: AbortSignal): ReturnType<JobDialogs['approve']> {
     if (signal?.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: `Run ${request.cli}?`, width: 520, height: 600 });
+    const window = localWindow({ title: `Run ${request.cli}?`, width: 520, height: 600 }, this.presence);
     return new Promise((resolve) => {
       let answered = false;
       const answer = (value: Awaited<ReturnType<JobDialogs['approve']>>) => {
@@ -125,17 +127,17 @@ export class UpdateRequiredDialog {
   private window: BrowserWindow | null = null;
   private minimumVersion = '';
 
-  constructor(private readonly answer: (answer: Exclude<UpdateRequiredAnswer, 'not-now'>) => void) {}
+  constructor(private readonly presence: Presence, private readonly answer: (answer: Exclude<UpdateRequiredAnswer, 'not-now'>) => void) {}
 
   /** Opens the dialog for this state, or brings it forward. */
   show(state: UpdateRequiredView): void {
     if (state.kind === 'update-required') this.minimumVersion = state.minimumVersion;
     if (this.window && !this.window.isDestroyed()) {
       this.update(state);
-      this.window.show();
+      this.presence.show(this.window, { float: true });
       return;
     }
-    const window = localWindow({ title: UPDATE_REQUIRED_TITLE, width: 460, height: 190 });
+    const window = localWindow({ title: UPDATE_REQUIRED_TITLE, width: 460, height: 190 }, this.presence);
     window.webContents.on('will-navigate', (event, url) => {
       event.preventDefault();
       const answer = parseUpdateAnswer(url);

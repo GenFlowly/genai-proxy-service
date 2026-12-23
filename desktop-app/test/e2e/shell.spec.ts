@@ -4,7 +4,7 @@ import path from 'path';
 import { version as VERSION } from '../../package.json';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
-import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, runnerState, screenshotOnFailure, windowTitled } from './app';
+import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, runnerState, screenshotOnFailure, windowPresence, windowTitled } from './app';
 
 /** The page's Node, process, bridge and module globals: all four are always undefined. */
 function pageGlobals(window: Page): Promise<string[]> {
@@ -152,8 +152,9 @@ test.describe('Mac app shell, CI mode', () => {
     const reopened = await windowTitled(app, 'Chat');
     expect(reopened.url()).toBe(`${server.url}/chat`);
     expect(server.requestsTo('/')).toHaveLength(1);
-    // Shown on ready-to-show, which can come after the page has its title.
-    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(true);
+    // Shown on ready-to-show, which can come after the page has its title; never shown in a hidden run (UA-466).
+    const { hidden } = await windowPresence(app);
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(!hidden);
   });
 
   test('closing its only window leaves the app in the menu bar, and Go → Build opens a new one', async () => {
