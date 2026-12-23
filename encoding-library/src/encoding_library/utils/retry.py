@@ -57,6 +57,42 @@ def is_transient_http_error(exc: BaseException) -> bool:
     return status == 429 or status >= 500
 
 
+# Vendor answers a retry can't fix: a refused key or exhausted credits.
+_NON_RETRIABLE_VENDOR_MARKERS = (
+    "invalid api key", "invalid_api_key", "incorrect api key", "invalid x-api-key", "api key not valid",
+    "authentication", "unauthorized", "unauthenticated", "permission denied", "permission_denied",
+    "insufficient_quota", "exceeded_current_quota",
+)
+
+
+def _status_of(exc: BaseException) -> Optional[int]:
+    """The HTTP status a vendor SDK's exception carries, on itself or its response."""
+    for holder in (exc, getattr(exc, "response", None)):
+        for attr in ("status_code", "http_status"):
+            value = getattr(holder, attr, None)
+            if isinstance(value, int):
+                return value
+    return None
+
+
+def is_retriable_vendor_error(exc: BaseException) -> bool:
+    """retry_if predicate for embedding vendors' SDK calls (Voyage, OpenAI).
+
+    Never retries a refused key (401/403, an invalid key) or exhausted
+    credits (insufficient_quota): neither heals with backoff, and each
+    attempt would log the vendor's text, which can quote the key (UA-513).
+    Other 4xx aren't retried either; rate limits, 5xx and transport errors
+    are, as before.
+    """
+    status = _status_of(exc)
+    if status in (401, 403):
+        return False
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if any(marker in text for marker in _NON_RETRIABLE_VENDOR_MARKERS):
+        return False
+    return status is None or status == 429 or status >= 500
+
+
 def _delay_for(attempt: int, base_delay: float, backoff_rate: float, max_delay: float) -> float:
     delay = min(max_delay, base_delay * (backoff_rate ** attempt))
     return random.uniform(delay / 2, delay)

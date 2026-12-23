@@ -96,14 +96,15 @@ class EncodingServerClientConversationTest {
     }
 
     @Test
-    fun `a bearer that isn't a JWT is described as such`() = runTest {
-        val client = client { respond("""{"message":"Unauthorized"}""", HttpStatusCode.Unauthorized) }
+    fun `a bearer that isn't a JWT is never sent, and never logged`() = runTest {
+        var called = false
+        val client = client { called = true; respond("""{"message":"Unauthorized"}""", HttpStatusCode.Unauthorized) }
 
-        client.encodeConversation(request, "gfy_developer_key")
+        assertNull(client.encodeConversation(request, "gfy_developer_key"))
 
-        val line = warning()
-        assertTrue(line.contains("is not a JWT"), line)
-        assertFalse(line.contains("gfy_developer_key"))
+        // A developer key stays in the proxy (UA-511).
+        assertFalse(called)
+        verify(exactly = 0) { logger.warn(any<() -> Any?>()) }
     }
 
     @Test

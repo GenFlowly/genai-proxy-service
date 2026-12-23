@@ -10,7 +10,9 @@ from decimal import Decimal
 from unittest import mock
 
 from encoding_library.utils import embedding_utils, paygo, platform_keys, usage_tracking, vendor_keys, voyage_batch
-from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, EmbeddingLimitReached, EmbeddingNoPlatformKey
+from encoding_library.utils.embedding_utils import (
+    EmbeddingKeyMissing, EmbeddingKeyRejected, EmbeddingLimitReached, EmbeddingNoPlatformKey,
+)
 from encoding_library.utils.paygo import CapReached, CustomerAccount
 from encoding_library.utils.platform_keys import KIND_EMBEDDING, PlatformKeyPool
 
@@ -224,9 +226,10 @@ class EncoderTests(Base):
 
         with mock.patch.object(self.pool, "report_rejected") as rejected, \
                 mock.patch.object(self.pool, "cool_down") as cool_down:
-            for status in (401, 429, 500):
+            # A refused key ends as EmbeddingKeyRejected, without the vendor's text (UA-513).
+            for status, raised in ((401, EmbeddingKeyRejected), (429, requests.HTTPError), (500, requests.HTTPError)):
                 with mock.patch.object(encoder, "_call_with_usage", side_effect=http_error(status)), \
-                        self.assertRaises(requests.HTTPError):
+                        self.assertRaises(raised):
                     embedding_utils.create_embeddings(["a"], encoder, customer_id="CU1")
 
         rejected.assert_called_once_with("free", "Rejected by the vendor during an embedding")

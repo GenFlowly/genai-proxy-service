@@ -51,6 +51,7 @@ class EncodingServerClient(
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping collection check/creation." }
             return
         }
+        if (!forwardable(authHeader, "/create-collections")) return
         try {
             logger.info { "Ensuring collections exist for customerId=$customerId on encoding server $baseUrl" }
             val createRes = httpClient.post("$baseUrl/create-collections") {
@@ -88,6 +89,7 @@ class EncodingServerClient(
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping note encoding for note ${request.data.noteKey}." }
             return
         }
+        if (!forwardable(bearerToken, "/encode-notes")) return
         val url = "$baseUrl/encode-notes"
         try {
             logger.info { "Sending note to encoding server: $url" }
@@ -121,6 +123,7 @@ class EncodingServerClient(
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping memory encoding for ${request.data.memoryKey}." }
             return
         }
+        if (!forwardable(bearerToken, "/encode-memories")) return
         val url = "$baseUrl/encode-memories"
         try {
             val response = httpClient.post(url) {
@@ -153,6 +156,7 @@ class EncodingServerClient(
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping instruction encoding for ${request.data.instructionId}." }
             return
         }
+        if (!forwardable(bearerToken, "/encode-instructions")) return
         val url = "$baseUrl/encode-instructions"
         try {
             val response = httpClient.post(url) {
@@ -185,6 +189,7 @@ class EncodingServerClient(
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping part encoding for ${request.data.partId}." }
             return
         }
+        if (!forwardable(bearerToken, "/encode-parts")) return
         try {
             val response = httpClient.post("$baseUrl/encode-parts") {
                 contentType(ContentType.Application.Json)
@@ -221,6 +226,7 @@ class EncodingServerClient(
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping conversation encoding for ${request.data.messageKey}." }
             return null
         }
+        if (!forwardable(bearerToken, "/encode-conversations")) return null
         val url = "$baseUrl/encode-conversations"
         try {
             val response = httpClient.post(url) {
@@ -251,6 +257,20 @@ class EncodingServerClient(
     }
 
     /**
+     * True when [bearerToken] may go to the encoding API: a signed-in user's
+     * token (a JWT), which its JWT authorizer checks. Anything else, such as
+     * a developer's `gfy_` key, never leaves the proxy (UA-511): the
+     * authorizer refuses it anyway, and sending it hands a long-lived key to
+     * a second service and its logs. The call is skipped and counted.
+     */
+    private fun forwardable(bearerToken: String, operation: String): Boolean {
+        if (isUserToken(bearerToken)) return true
+        Metrics.count("internal_client_total", 1.0, "operation" to operation, "status" to "not_a_user_token")
+        logger.info { "Not calling the encoding API $operation: the request didn't come with a user's token" }
+        return false
+    }
+
+    /**
      * The token's app and remaining lifetime, from its unverified claims, so a
      * rejection's log line shows whether the token had expired. Never the
      * token itself.
@@ -267,5 +287,11 @@ class EncodingServerClient(
         }
     } catch (e: JWTDecodeException) {
         "is not a JWT"
+    }
+
+    companion object {
+        /** Whether [token] is a user's JWT, the only bearer the encoding API is sent; never a developer key (UA-511). */
+        fun isUserToken(token: String?): Boolean =
+            token != null && runCatching { JWT.decode(token.removePrefix("Bearer ").trim()) }.isSuccess
     }
 }

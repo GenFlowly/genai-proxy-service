@@ -61,7 +61,7 @@ Every turn streams an activity log next to its content: `{"activity": <event>}` 
 Every outbound call to a third-party API MUST go through `encoding_library.utils.retry` (`@retry`, `retry_call`, or a `RetryingProxy`-wrapped client). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
-- **Embeddings**: `create_embeddings()` retries internally.
+- **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
 - **boto3 (DynamoDB/S3/KMS)** has its own built-in backoff — don't double-wrap.

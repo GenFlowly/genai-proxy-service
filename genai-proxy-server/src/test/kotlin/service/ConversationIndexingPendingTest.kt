@@ -12,6 +12,8 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PendingVectorItem
 import com.genflowly.repository.PendingVectorType
 import com.genflowly.repository.VectorSyncPendingRepository
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.coVerifyOrder
@@ -56,8 +58,11 @@ class ConversationIndexingPendingTest {
         )
     }
 
-    private fun index() {
-        service.indexExchangeAsync("CU1", "C1", "web", "What can I deduct this year?", "A1", "token")
+    /** A signed-in user's token is a JWT; anything else never goes to the encoding API (UA-511). */
+    private val userToken = JWT.create().withClaim("azp", "web-app-client").sign(Algorithm.HMAC256("test-secret"))
+
+    private fun index(token: String = userToken) {
+        service.indexExchangeAsync("CU1", "C1", "web", "What can I deduct this year?", "A1", token)
     }
 
     private fun assertNothingSent() {
@@ -73,21 +78,35 @@ class ConversationIndexingPendingTest {
 
         index()
 
-        coVerify(timeout = 2000) { encoding.encodeConversation(any(), "token") }
+        coVerify(timeout = 2000) { encoding.encodeConversation(any(), userToken) }
         coVerifyOrder {
             pending.markPending(
                 "CU1", PendingVectorType.CONVERSATION, "A1", "C1",
                 match { it.isAfter(Instant.now().plusSeconds(200)) }
             )
-            encoding.encodeConversation(any(), "token")
+            encoding.encodeConversation(any(), userToken)
         }
+    }
+
+    @Test
+    fun `a developer key never goes to the encoding API, and the next sweep embeds the exchange`() = runTest {
+        coEvery { conversations.getMessage("C1", "A1") } returns message("A1", "Home office costs.", "U1")
+        indexing(on = true)
+
+        index(token = "gfy_" + "dev0123456789abcdefghij")
+
+        coVerify(timeout = 2000) {
+            pending.markPending("CU1", PendingVectorType.CONVERSATION, "A1", "C1", match { !it.isAfter(Instant.now()) })
+        }
+        coVerify(exactly = 0) { encoding.encodeConversation(any(), any()) }
+        coVerify(exactly = 0) { encoding.ensureCollections(any(), any(), any()) }
     }
 
     @Test
     fun `an exchange the encoding API turns away is retried on the next sweep`() = runTest {
         coEvery { conversations.getMessage("C1", "A1") } returns message("A1", "Home office costs.", "U1")
         indexing(on = true)
-        coEvery { encoding.encodeConversation(any(), "token") } returns 401
+        coEvery { encoding.encodeConversation(any(), userToken) } returns 401
 
         index()
 
@@ -96,7 +115,7 @@ class ConversationIndexingPendingTest {
         }
         coVerifyOrder {
             pending.markPending("CU1", PendingVectorType.CONVERSATION, "A1", "C1", match { it.isAfter(Instant.now().plusSeconds(200)) })
-            encoding.encodeConversation(any(), "token")
+            encoding.encodeConversation(any(), userToken)
             pending.markPending("CU1", PendingVectorType.CONVERSATION, "A1", "C1", match { !it.isAfter(Instant.now()) })
         }
     }
@@ -107,9 +126,9 @@ class ConversationIndexingPendingTest {
         indexing(on = true)
 
         listOf(202, 502, null).forEachIndexed { i, answer ->
-            coEvery { encoding.encodeConversation(any(), "token") } returns answer
+            coEvery { encoding.encodeConversation(any(), userToken) } returns answer
             index()
-            coVerify(timeout = 2000, exactly = i + 1) { encoding.encodeConversation(any(), "token") }
+            coVerify(timeout = 2000, exactly = i + 1) { encoding.encodeConversation(any(), userToken) }
             Thread.sleep(100)
         }
 
@@ -173,7 +192,7 @@ class ConversationIndexingPendingTest {
 
         index()
 
-        coVerify(timeout = 2000) { encoding.encodeConversation(any(), "token") }
+        coVerify(timeout = 2000) { encoding.encodeConversation(any(), userToken) }
     }
 
     @Test

@@ -10,6 +10,7 @@ import com.genflowly.repository.ActivityDetailRepository
 import com.genflowly.service.ConversationOpensInMacAppException
 import com.genflowly.service.ConversationService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.utils.StoredTextScrub
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import com.genflowly.utils.withholdsBuildContent
 import io.github.smiley4.ktoropenapi.get
@@ -74,7 +75,7 @@ fun Route.registerGetActivityDetailRoutes(
                     conversationId, messageId, customerId, withholdBuildContent = call.withholdsBuildContent()
                 )
                 val record = message?.let { activityDetails.get(it.customerId, conversationId, messageId) }
-                if (record == null) notFound() else call.respond(record)
+                if (record == null) notFound() else call.respond(StoredTextScrub.activity(record))
             } catch (e: ConversationOpensInMacAppException) {
                 call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
             } catch (e: Exception) {

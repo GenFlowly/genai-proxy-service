@@ -15,8 +15,9 @@ name: Desktop app release
 # patch above the stage's newest release, or desktop-app/package.json's version when the stage has
 # none or is below it (so a minor or major bump there still takes effect); the build is stamped
 # with it. The notes are the run's own, else release-notes.json's entry for the version, else the
-# feat, fix and perf commits since the stage's previous release without their issue ids; with none,
-# the release has no notes. A run from the Actions tab picks its stage, and can release again after
+# Release-note: lines of the commits since the stage's previous release (never their subjects);
+# with none, the release has no notes. An entry in release-notes.json for a higher major or minor
+# than the version stops the run: package.json's version wasn't raised. A run from the Actions tab picks its stage, and can release again after
 # a failure.
 #
 # A run from the Actions tab with `model` set publishes an embedding model package instead
@@ -47,7 +48,7 @@ on:
         options: [production, development]
         default: production
       notes:
-        description: What's new, in a sentence or two. The update toast shows it. Empty takes the version's entry in desktop-app/release-notes.json, else the feat and fix commits since the last release.
+        description: What's new for the person updating, in a sentence or two of plain words. The update toast shows it. Empty takes the version's entry in desktop-app/release-notes.json, else the Release-note lines of the commits since the last release.
         type: string
         required: false
         default: ''
@@ -100,7 +101,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # The notes are the commits since the previous release
+          # The notes may come from the commits since the previous release
           fetch-depth: 0
 
       - name: Set up Node
@@ -142,13 +143,13 @@ jobs:
           ZIP="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).zip")"
           DMG="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).dmg")"
 
-          # The notes: the run's own; else release-notes.json's entry for the version; else the feat,
-          # fix and perf commits to desktop-app since the stage's previous release (manifest.js
-          # commit-notes); else none, and the toast names only the version.
+          # The notes: the run's own; else release-notes.json's entry for the version; else the
+          # Release-note: lines of the commits to desktop-app since the stage's previous release
+          # (manifest.js commit-notes); else none, and the toast names only the version.
           COMMIT_NOTES=""
           PREVIOUS="$(node scripts/manifest.js last-commit --in "$RUNNER_TEMP/releases.json")"
           if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
-            COMMIT_NOTES="$(git log --no-merges --format=%s "$PREVIOUS..HEAD" -- . | node scripts/manifest.js commit-notes)"
+            COMMIT_NOTES="$(git log --no-merges --format=%B%x00 "$PREVIOUS..HEAD" -- . | node scripts/manifest.js commit-notes)"
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \

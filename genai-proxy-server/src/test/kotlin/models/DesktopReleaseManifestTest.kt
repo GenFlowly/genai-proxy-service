@@ -102,6 +102,39 @@ class DesktopReleaseManifestTest {
         }
     }
 
+    /** A release entry as scripts/manifest.js addRelease writes it, with no arch when [arch] is null. */
+    private fun entry(version: String, arch: String? = "arm64", zip: String = "\"$version/a.zip\"") =
+        """{"version":"$version",${arch?.let { "\"arch\":\"$it\"," }.orEmpty()}"zip":$zip,"dmg":"$version/a.dmg"}"""
+
+    private fun offered(vararg entries: String, current: String = "0.4.1") =
+        DesktopReleaseManifest.parse(manifest("\"$current\"", null, "[${entries.joinToString(",")}]")).offered.map { "${it.version} ${it.arch}" }
+
+    @Test
+    fun `an arm64 current release is offered with the newest universal one before it, for Intel Macs`() {
+        val releases = arrayOf(
+            entry("0.4.1"), entry("0.4.0"), entry("0.2.12"), entry("0.2.11", arch = null), entry("0.2.10", arch = "universal"), entry("0.2.9", arch = null),
+        )
+        assertEquals(listOf("0.4.1 arm64", "0.2.11 universal"), offered(*releases))
+        val parsed = DesktopReleaseManifest.parse(manifest("\"0.4.1\"", null, "[${releases.joinToString(",")}]"))
+        assertEquals("0.2.11/a.zip", parsed.offered[1].zipKey)
+        assertEquals(parsed.current, parsed.offered[0])
+    }
+
+    @Test
+    fun `a universal current release runs on every Mac, so it is the only one offered`() {
+        assertEquals(listOf("0.4.1 universal"), offered(entry("0.4.1", arch = "universal"), entry("0.4.0"), entry("0.2.11", arch = null)))
+        assertEquals(listOf("0.4.1 arm64"), offered(entry("0.4.1"), entry("0.4.0")))
+    }
+
+    @Test
+    fun `a release above the current one, as after a rollback, or one without its zip, is never offered`() {
+        assertEquals(listOf("0.4.0 arm64", "0.2.10 universal"), offered(
+            entry("0.5.0", arch = "universal"), entry("0.4.1"), entry("0.4.0"), entry("0.2.11", arch = null, zip = "\" \""), entry("0.2.10", arch = null),
+            current = "0.4.0",
+        ))
+        assertEquals(listOf("0.4.0 arm64"), offered(entry("0.4.0"), """{"version":"0.2.11","zip":"z"}""", current = "0.4.0"))
+    }
+
     @Test
     fun `without models there are none`() {
         assertEquals(emptyList(), DesktopReleaseManifest.parse(manifest()).models)

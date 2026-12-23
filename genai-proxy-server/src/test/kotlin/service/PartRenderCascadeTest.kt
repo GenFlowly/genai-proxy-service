@@ -169,6 +169,26 @@ class PartRenderCascadeTest {
     }
 
     @Test
+    fun `an instruction that placed the part from the Library gets its next commit, and keeps its text once the part leaves the Library`() = runTest {
+        val stranger = "CU3"
+        partService.sharePart(prt, "PUBLIC", author, ShareRole.VIEW)
+        val theirs = create(stranger, "From the Library", TextBlock("Be brief."), PartBlock(prt))
+
+        commitPart("Cite every source.")
+
+        assertEquals(stranger to "Be brief.\n\nCite every source.", latest(theirs).let { it.creator to it.instructions })
+        val automatic = store.versionsOf(VersionedType.INSTRUCTION, theirs).last()
+        assertEquals("PART_UPDATED" to stranger, automatic.reason to automatic.ownerId)
+
+        partService.unsharePart(prt, "PUBLIC", author)
+        commitPart("Cite every claim.")
+
+        assertEquals(2 to "Be brief.\n\nCite every source.", latest(theirs).let { it.version to it.instructions })
+        val box = service.getInstructionVersion(stranger, theirs, 2, withParts = true)!!.parts.single()
+        assertEquals(true to "Cite every source.", box.unavailable to box.text)
+    }
+
+    @Test
     fun `every re-render bumps the instructions version of the follower's owner`() = runTest {
         create(other, "Theirs", PartBlock(prt))
         val before = cache.of(other, com.genflowly.repository.CacheVersionRepository.Resource.INSTRUCTIONS)

@@ -12,8 +12,9 @@ import {
   CLAIM_MS, clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim, windowTitled,
 } from './app';
 
-/** A release after this build's version, whatever package.json says now. */
+/** A release after this build's version, whatever package.json says now, and one after that. */
 const NEXT = VERSION.replace(/\d+$/, (patch) => String(Number(patch) + 1));
+const AFTER_NEXT = VERSION.replace(/\d+$/, (patch) => String(Number(patch) + 2));
 /** The fake updater, and the first check soon after launch instead of 30 s. */
 const FAKE_UPDATER = { GENFLOWLY_TEST_UPDATER: 'fake', GENFLOWLY_TEST_UPDATE_DELAY_MS: '300' };
 /** The fake updater with no check of its own during the test: the page asks for one. */
@@ -189,6 +190,26 @@ test.describe('Updates, CI mode', () => {
     expect(log).not.toContain('/api/v1/desktop/releases');
     expect(log).not.toContain('127.0.0.1');
     expect(log).not.toContain('"progress"');
+  });
+
+  test('a release published while one waits: Restart to Update downloads that one first and restarts into it', async () => {
+    server.publishRelease({ currentRelease: NEXT });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: FAKE_UPDATER });
+    const { app } = launched;
+    await expect.poll(() => updateKind(app), { timeout: 15_000 }).toBe('available');
+    await clickMenuItem(app, 'update');
+    await expect.poll(() => updateKind(app)).toBe('ready');
+    server.publishRelease({ currentRelease: AFTER_NEXT });
+    await clickTray(app, 'update');
+    await expect.poll(async () => (await updates(app)).calls.quitAndInstall).toBe(1);
+    const { state, calls } = await updates(app);
+    expect(state).toMatchObject({ kind: 'ready', version: AFTER_NEXT });
+    expect(calls).toEqual({ setFeedURL: [{ url: LOCAL_FEED, serverType: 'json' }], checkForUpdates: 2, quitAndInstall: 1 });
+    expect(server.requests.filter((r) => r.path === `/api/v1/desktop/releases/${AFTER_NEXT}/zip`)).toHaveLength(1);
+    const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
+    expect(log).toContain(`"event":"update overtaken","version":"${NEXT}","by":"${AFTER_NEXT}"`);
+    expect(log).toContain(`"event":"update installing","version":"${AFTER_NEXT}"`);
+    expect(log).not.toContain(`"event":"update installing","version":"${NEXT}"`);
   });
 
   test('the page hears every change over the bridge and drives the updater: Not now, Check, Update, Restart', async () => {
