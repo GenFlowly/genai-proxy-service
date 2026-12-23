@@ -74,6 +74,8 @@ export interface InstructionSheetProps {
     ownInstructions?: InstructionResponse[]
     /** The last refused commit: a box naming a deleted part turns into its text. */
     commitFailure?: Error | null
+    /** The version the draft started from: where a deleted part's text is looked up first. */
+    draftBase?: number | null
     addPart?: AddPartRequest | null
     onAddPartDone?: () => void
     'data-testid'?: string
@@ -81,6 +83,8 @@ export interface InstructionSheetProps {
 
 interface SheetContextValue {
     known: KnownParts
+    /** The owner line of a box whose part is gone. */
+    goneLabel: string
     editable: boolean
     record: boolean
     highlighted: BoxBlock | null
@@ -135,6 +139,21 @@ function SheetPartBox({ block, index, api }: { block: BoxBlock; index: number; a
     const summary = known?.summary ?? boxPart(block.partId, undefined)
     const savedText = savedTextOf(sheet.known, block)
     const renaming = naming && naming.target === block.partId
+    // Nobody can say whose a part is that can't be read and has no creator: it's gone from the reader's side.
+    if (summary.unavailable && !summary.creatorName) {
+        return (
+            <PartBox
+                part={{ ...summary, unavailable: false, visibility: 'yours', latestVersion: null }}
+                labels={{ yours: sheet.goneLabel }}
+                mode={{ version: block.version }}
+                savedText={savedText}
+                onRemove={() => api.replaceWithText(savedText)}
+                editable={sheet.editable}
+                readOnly={sheet.record}
+                data-testid={testId}
+            />
+        )
+    }
     return (
         <PartBox
             part={summary}
@@ -186,7 +205,7 @@ const matches = (instruction: InstructionResponse, query: string) => {
  * selection offers Make this a part. An empty sheet offers its starters.
  */
 export default function InstructionSheet({
-    instructionId, snapshot, onChange, record = false, meta, parts, ownInstructions = [], commitFailure, addPart, onAddPartDone,
+    instructionId, snapshot, onChange, record = false, meta, parts, ownInstructions = [], commitFailure, draftBase = null, addPart, onAddPartDone,
     'data-testid': testId = 'instruction-sheet',
 }: InstructionSheetProps): React.ReactElement {
     const { t } = useTranslation()
@@ -197,7 +216,7 @@ export default function InstructionSheet({
     const editor = useRef<BlockEditorHandle>(null)
     const scopeRef = useRef<HTMLElement>(null)
     const editable = !!onChange && !record
-    const { known, learn, rename, learnInstructionParts } = useSheetParts(parts, snapshot.blocks)
+    const { known, learn, rename, learnInstructionParts } = useSheetParts(parts, snapshot.blocks, { instructionId, baseVersion: draftBase })
     const knownRef = useRef(known)
     knownRef.current = known
     const snapshotRef = useRef(snapshot)
@@ -455,8 +474,10 @@ export default function InstructionSheet({
 
     // ── The sheet ───────────────────────────────────────────────────────────
 
+    const goneLabel = t('instructionsPage.sheet.partUnavailable')
     const context = useMemo<SheetContextValue>(() => ({
         known,
+        goneLabel,
         editable,
         record,
         highlighted,
@@ -465,7 +486,7 @@ export default function InstructionSheet({
         finishNaming,
         openPart: partId => navigate(partPath(partId)),
         createNewPart,
-    }), [known, editable, record, highlighted, naming, setNamingValue, finishNaming, navigate, createNewPart])
+    }), [known, goneLabel, editable, record, highlighted, naming, setNamingValue, finishNaming, navigate, createNewPart])
 
     const blank = isBlankSnapshot(snapshot)
     const boxes = partBlockCount(snapshot.blocks)

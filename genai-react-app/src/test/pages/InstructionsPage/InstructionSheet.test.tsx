@@ -418,6 +418,84 @@ describe('commits the server answers', () => {
     })
 })
 
+describe('a draft whose box names a part deleted since', () => {
+    const GONE_TEXT = 'Old rules -\n1. Keep each slide to one claim.'
+    // The delete froze the box into text: the latest version holds no part block.
+    const RULES: InstructionResponse = {
+        id: 'INS-RULES', version: 6, name: 'Deck rules', instruction: `Intro.\n\n${GONE_TEXT}`, role: 'OWNER', createdAt: '2026-12-23T10:00:00Z',
+        blocks: [{ type: 'text', text: `Intro.\n\n${GONE_TEXT}` }], parts: [], usageCount: 0, draft: { baseVersion: 5, updatedAt: 'now' },
+    }
+    const frozenAt = (versions: Record<number, boolean>) => jest.spyOn(versioningService, 'getVersion').mockImplementation(async (_t, _k, _id, version) => ({
+        summary: { version, reason: 'COMMITTED', createdAt: 'now', authorId: 'C1' }, text: '',
+        snapshot: { frozen: versions[version] ? { 'PRT-GONE': { name: 'Old rules', version: 2, text: GONE_TEXT } } : {} },
+    }))
+
+    beforeEach(() => {
+        upsertInstruction(RULES)
+        ;(versioningService.getDraft as jest.Mock).mockImplementation(async (_t, _type, id) => (id === 'INS-RULES'
+            ? {
+                publishedVersion: 6, rebaseable: true, draft: { baseVersion: 5, rev: 2, updatedAt: 'now' },
+                snapshot: { name: 'Deck rules', blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId: 'PRT-GONE', version: null }] },
+            }
+            : { publishedVersion: 1, draft: null }))
+        ;(partService.getPart as jest.Mock).mockImplementation(async (_t, id) => {
+            if (id === 'PRT-GONE') throw new ServerMessageError('Not found', 404, 'PART_NOT_FOUND', { name: 'PRT-GONE' })
+            return CITATIONS
+        })
+    })
+
+    test('the box shows the text the draft\'s base version froze, and says the part is no longer available', async () => {
+        const read = frozenAt({ 5: true })
+        renderAt('/instructions/INS-RULES')
+
+        const box = await screen.findByTestId('part-box-1')
+        await waitFor(() => expect(within(box).getByTestId('part-box-1-text')).toHaveTextContent(GONE_TEXT.replace('\n', ' ')))
+        expect(within(box).getByTestId('part-box-1-name')).toHaveTextContent('Old rules')
+        expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^no longer available$/)
+        expect(within(box).getByTestId('part-box-1-follow-latest')).toBeDisabled()
+        expect(read).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', 5)
+
+        const body = { error: 'The part "PRT-GONE" doesn\'t exist any more, or you can\'t see it.', code: 'PART_NOT_FOUND', params: { name: 'PRT-GONE', partId: 'PRT-GONE' } }
+        ;(versioningService.commitDraft as jest.Mock).mockRejectedValueOnce(new VersioningError(serverMessageText(body), 400, body.code, body.params))
+        typeInEditor(editor(), ' More.')
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
+        await userEvent.click(screen.getByTestId('instruction-commit'))
+        userEvent.click(screen.getByTestId('instruction-commit-confirm'))
+
+        await waitFor(() => expect(sheetBlocks()).toEqual([{ type: 'text', text: expect.stringContaining(GONE_TEXT) }]))
+        expect(mockShowToast).toHaveBeenCalledWith('Old rules is gone, so its text is now part of the instruction. Commit again to save it.')
+    })
+
+    test('without it in the base version, the version before the part became text has it', async () => {
+        const read = frozenAt({ 3: true })
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue({
+            type: 'instructions', entityId: 'INS-RULES', publishedVersion: 6, draft: null,
+            versions: [
+                { version: 6, reason: 'PART_REMOVED', createdAt: 'now', authorId: 'System', details: { partId: 'PRT-GONE' } },
+                { version: 5, reason: 'COMMITTED', createdAt: 'now', authorId: 'C1' },
+                { version: 4, reason: 'PART_REMOVED', createdAt: 'now', authorId: 'System', details: { partId: 'PRT-GONE' } },
+            ],
+        })
+        renderAt('/instructions/INS-RULES')
+
+        const box = await screen.findByTestId('part-box-1')
+        await waitFor(() => expect(within(box).getByTestId('part-box-1-text')).toHaveTextContent(GONE_TEXT.replace('\n', ' ')))
+        expect(read).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', 5)
+        expect(read).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', 3)
+        expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^no longer available$/)
+    })
+
+    test('when no version has it, the box stays empty and still says so', async () => {
+        frozenAt({})
+        renderAt('/instructions/INS-RULES')
+
+        const box = await screen.findByTestId('part-box-1')
+        await waitFor(() => expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^no longer available$/))
+        await waitFor(() => expect(versioningService.getVersionHistory).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', null, 20))
+        expect(within(box).getByTestId('part-box-1-text')).toHaveTextContent(/^$/)
+    })
+})
+
 describe('reading only', () => {
     test('shared to view: boxes read only, no Add a part, no starters, no pill', async () => {
         upsertInstruction({ ...SHARED, blocks: [{ type: 'text', text: 'Review.' }, { type: 'part', partId: 'PRT-LIB', version: 3 }], parts: TEMPLATE.parts })

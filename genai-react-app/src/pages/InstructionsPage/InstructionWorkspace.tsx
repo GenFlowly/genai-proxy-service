@@ -397,6 +397,7 @@ export default function InstructionWorkspace({
                             parts={instruction?.parts ?? NO_PARTS}
                             ownInstructions={instructions}
                             commitFailure={draft.commitFailure}
+                            draftBase={draft.draftBase}
                             addPart={addPart}
                             onAddPartDone={onAddPartDone}
                         />

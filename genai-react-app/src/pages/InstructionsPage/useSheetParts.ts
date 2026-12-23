@@ -5,7 +5,56 @@ import { useAuth } from '../../context/AuthContext'
 import { InstructionPartResponse } from '../../models/instruction.models'
 import { PartResponse } from '../../models/part.models'
 import { getPart, getPartVersion } from '../../services/partService'
+import { getVersion, getVersionHistory } from '../../services/versioningService'
 import { boxPart, readerVisibility } from './partInfo'
+
+// How far back the versions are searched for a part's frozen text.
+const FROZEN_LOOKUP_VERSIONS = 20
+
+/** A published instruction version's frozen map: the name, version and text each part rendered with. */
+interface FrozenSnapshot {
+    frozen?: Record<string, { name?: string; text?: string }>
+}
+
+/** Where the instruction can tell the text a box's part rendered with: a version that placed it. */
+export interface FrozenSource {
+    instructionId: string | null
+    /** The version the draft started from, read first. */
+    baseVersion: number | null
+}
+
+/**
+ * The name and text [partId] last rendered with in the instruction: from the
+ * draft's base version, else from the version before the part became text
+ * (or the newest one that re-rendered it). Null when no version says.
+ */
+async function findFrozen(token: string, instructionId: string, baseVersion: number | null, partId: string) {
+    const read = async (version: number) => {
+        try {
+            const found = (await getVersion<FrozenSnapshot>(token, 'instructions', instructionId, version)).snapshot?.frozen?.[partId]
+            return found?.text !== undefined ? found : null
+        } catch {
+            return null
+        }
+    }
+    if (baseVersion && baseVersion > 0) {
+        const found = await read(baseVersion)
+        if (found) return found
+    }
+    try {
+        const { versions } = await getVersionHistory(token, 'instructions', instructionId, null, FROZEN_LOOKUP_VERSIONS)
+        for (const summary of versions) {
+            if (summary.details?.partId !== partId) continue
+            const version = summary.reason === 'PART_REMOVED' ? summary.version - 1 : summary.version
+            if (version < 1 || version === baseVersion) continue
+            const found = await read(version)
+            if (found) return found
+        }
+    } catch {
+        // No versions to read: the box stays empty.
+    }
+    return null
+}
 
 /** What the sheet knows of one part: how its box names it, and the texts of its versions. */
 export interface KnownPart {
@@ -96,7 +145,7 @@ const needsLatest = (part: KnownPart | undefined) =>
  * taught by the picker and by new parts, and fetched for any box whose text
  * isn't known yet (the latest version, or the one it pins).
  */
-export function useSheetParts(seed: InstructionPartResponse[] | null | undefined, blocks: readonly Block[]) {
+export function useSheetParts(seed: InstructionPartResponse[] | null | undefined, blocks: readonly Block[], frozenSource?: FrozenSource) {
     const { getAccessTokenSilently, isAuthenticated } = useAuth()
     const [known, setKnown] = useState<KnownParts>(() => fromInstruction(seed))
     const asked = useRef(new Set<string>())
@@ -177,6 +226,30 @@ export function useSheetParts(seed: InstructionPartResponse[] | null | undefined
             }
         }
     }, [blocks, known, learn, getAccessTokenSilently, isAuthenticated])
+
+    // A box whose part can't be read and whose text the instruction's response didn't carry
+    // (the part was deleted and the latest version holds text instead): its versions tell.
+    const frozenFrom = frozenSource?.instructionId
+    const frozenBase = frozenSource?.baseVersion ?? null
+    useEffect(() => {
+        if (!isAuthenticated || !frozenFrom) return
+        for (const block of blocks) {
+            if (block.type !== 'part') continue
+            const part = known[block.partId]
+            const key = `${block.partId}@frozen`
+            if (!part?.summary.unavailable || part.frozen !== undefined || asked.current.has(key)) continue
+            asked.current.add(key)
+            void (async () => {
+                const found = await findFrozen(await getAccessTokenSilently(), frozenFrom, frozenBase, block.partId)
+                if (!found) return
+                setKnown(current => {
+                    const had = current[block.partId]
+                    if (!had) return current
+                    return { ...current, [block.partId]: { ...had, frozen: found.text, summary: { ...had.summary, name: had.summary.name || found.name || '' } } }
+                })
+            })()
+        }
+    }, [blocks, known, frozenFrom, frozenBase, getAccessTokenSilently, isAuthenticated])
 
     /** A part renamed on the sheet: its new name and latest version. */
     const rename = useCallback((partId: string, name: string, version: number) => {
