@@ -207,8 +207,27 @@ describe('the native binaries', () => {
     }
   };
 
-  it("are this Mac's, as installed", () => {
-    expect(() => packaging.checkNativeBinaries(process.arch)).not.toThrow();
+  it("the release's set is at hand: onnxruntime-node's darwin/arm64 addon is installed on any Mac, and sharp's arm64 packages are, or the check names them", () => {
+    const installed = path.join(__dirname, '..', 'node_modules');
+    const [onnx, ...sharp] = packaging.nativeBinaries('arm64');
+    expect(fs.existsSync(path.join(installed, onnx))).toBe(true);
+    const message = (() => {
+      try {
+        packaging.checkNativeBinaries('arm64');
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return '';
+    })();
+    const missing = sharp.filter((file) => !fs.existsSync(path.join(installed, file)));
+    if (!missing.length) {
+      expect(message).toBe('');
+    } else {
+      // An Intel Mac after npm ci: the two sharp packages are what the workflows' npm install step adds.
+      for (const file of missing) expect(message).toContain(`  node_modules/${file}`);
+      expect(message).not.toContain('onnxruntime_binding.node');
+      expect(message).toContain(packaging.NPM_ARM64_ADDONS);
+    }
   });
 
   const failure = (arch: string) => {
