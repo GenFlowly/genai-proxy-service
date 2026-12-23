@@ -1,22 +1,21 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { ProtectedRoute } from '../../../components/auth/ProtectedRoute';
-import { useAuth0 } from '@auth0/auth0-react';
+import { useAuth } from '../../../context/AuthContext';
 import '@testing-library/jest-dom';
 
-// Mock useAuth0 explicitly as a jest function for this test
-jest.mock('@auth0/auth0-react', () => ({
-    useAuth0: jest.fn()
+jest.mock('../../../context/AuthContext', () => ({
+    useAuth: jest.fn()
 }));
 
 describe('ProtectedRoute', () => {
     const mockLoginWithRedirect = jest.fn();
-    const mockUseAuth0 = useAuth0 as jest.Mock;
+    const mockUseAuth0 = useAuth as jest.Mock;
 
     beforeEach(() => {
         jest.clearAllMocks();
         mockUseAuth0.mockReturnValue({
-            isAuthenticated: false,
+            isSessionAuthenticated: false,
             isLoading: false,
             loginWithRedirect: mockLoginWithRedirect,
         });
@@ -24,7 +23,7 @@ describe('ProtectedRoute', () => {
 
     test('renders loading state when isLoading is true', () => {
         mockUseAuth0.mockReturnValue({
-            isAuthenticated: false,
+            isSessionAuthenticated: false,
             isLoading: true,
             loginWithRedirect: mockLoginWithRedirect,
         });
@@ -41,7 +40,7 @@ describe('ProtectedRoute', () => {
 
     test('redirects to login when unauthenticated and not loading', async () => {
         mockUseAuth0.mockReturnValue({
-            isAuthenticated: false,
+            isSessionAuthenticated: false,
             isLoading: false,
             loginWithRedirect: mockLoginWithRedirect,
         });
@@ -67,7 +66,7 @@ describe('ProtectedRoute', () => {
 
     test('renders children when authenticated', () => {
         mockUseAuth0.mockReturnValue({
-            isAuthenticated: true,
+            isSessionAuthenticated: true,
             isLoading: false,
             loginWithRedirect: mockLoginWithRedirect,
         });

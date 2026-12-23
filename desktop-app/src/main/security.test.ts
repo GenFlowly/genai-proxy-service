@@ -1,6 +1,6 @@
-import { canOpenOutside, guardNavigation, GuardedContents, isAllowedUrl, permissionHandler, WEB_PREFERENCES } from './security';
+import { canOpenOutside, guardNavigation, GuardedContents, isAllowedUrl, originOf, permissionHandler, WEB_PREFERENCES } from './security';
 
-const ALLOWED = ['http://localhost:3000', 'https://auth.genflowly.com'];
+const ALLOWED = ['http://localhost:3000', 'https://auth.genflowly.com', 'unbiase-app://app'];
 
 function fakeContents() {
   const handlers: Record<string, (...args: never[]) => void> = {};
@@ -63,8 +63,18 @@ describe('isAllowedUrl', () => {
     ['javascript:alert(1)', false],
     ['data:text/html,hi', false],
     ['not a url', false],
+    ['unbiase-app://app/build/abc?x=1', true],
+    ['unbiase-app://app', true],
+    ['unbiase-app://other/build', false],
+    ['unbiase-app://app.evil/build', false],
   ])('%s -> %s', (url, expected) => {
     expect(isAllowedUrl(url, ALLOWED)).toBe(expected);
+  });
+
+  it("spells the app scheme's origin, which the URL parser calls null", () => {
+    expect(originOf(new URL('unbiase-app://app/build'))).toBe('unbiase-app://app');
+    expect(originOf(new URL('https://genflowly.com/build'))).toBe('https://genflowly.com');
+    expect(originOf(new URL('other-scheme://app/build'))).toBe('null');
   });
 });
 

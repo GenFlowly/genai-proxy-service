@@ -1,0 +1,324 @@
+import http from 'http';
+import type { AddressInfo } from 'net';
+import { emptyHandlers } from './empties';
+import { createFacade, FacadeOptions, toFacadeRequest } from './facade';
+import { HandlerRegistry } from './registry';
+import { json, ndjson } from './respond';
+import { buildRoutes } from './routes';
+import { FACADE_CODES, HOST_TOKEN_MARKER, HostIdentity, Route } from './types';
+
+const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
+const CACHED: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
+const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel', email: 'n@example.com' } };
+const ORIGIN = 'unbiase-app://app';
+// Put together at run time so no token-shaped literal sits in the source.
+const TOKEN = ['acc', 'ess', 'tok3n'].join('-');
+
+interface Seen {
+  method: string;
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+/** A stand-in for our API, recording what reaches it. */
+class FakeApi {
+  readonly seen: Seen[] = [];
+  reply: (seen: Seen, res: http.ServerResponse) => void = (seen, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', 'x-conversation-id': 'c-9', 'content-encoding': 'identity' });
+    res.end(JSON.stringify({ echoed: seen.url }));
+  };
+  origin = '';
+  private server!: http.Server;
+
+  async start(): Promise<void> {
+    this.server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        const seen = { method: req.method ?? '', url: req.url ?? '', headers: req.headers, body };
+        this.seen.push(seen);
+        this.reply(seen, res);
+      });
+    });
+    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
+    this.origin = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
+
+  async stop(): Promise<void> {
+    this.server.closeAllConnections();
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+}
+
+describe('the facade', () => {
+  const api = new FakeApi();
+  let identity: HostIdentity = LOCAL;
+  let token: string | null = TOKEN;
+  const log = jest.fn();
+  const accountGone = jest.fn();
+  const registry = new HandlerRegistry();
+  registry.registerAll(emptyHandlers());
+  registry.register('conversations.list', async (request) => json({ conversations: [], partition: request.partition, space: request.query.get('space') }));
+  registry.register('conversations.get', async (_request, params) => json({ id: params.conversationId }));
+  registry.register('generate.stream', async (request) => {
+    const body = await request.json<{ prompt: string }>();
+    const stream = ndjson({ 'X-Conversation-Id': 'c-local-1' });
+    setTimeout(() => {
+      stream.write({ t: 'delta', text: `echo ${body?.prompt}` });
+      stream.write({ t: 'done', status: 'ok' });
+      stream.close();
+    }, 5);
+    return stream.response;
+  });
+  const options = (): FacadeOptions => ({
+    routes: buildRoutes(),
+    registry,
+    identity: () => identity,
+    token: async () => token,
+    apiOrigin: api.origin,
+    fetch: (url, init) => fetch(url, init),
+    userAgent: 'GenflowlyDesktop/0.2.1 test',
+    accountGone,
+    log,
+  });
+  const call = (method: string, pathAndQuery: string, init: { body?: unknown; headers?: Record<string, string>; routes?: Route[] } = {}) =>
+    createFacade({ ...options(), ...(init.routes && { routes: init.routes }) })(new Request(`${ORIGIN}/api${pathAndQuery}`, {
+      method,
+      headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
+      ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
+    }));
+
+  beforeAll(() => api.start());
+  afterAll(() => api.stop());
+  beforeEach(() => {
+    api.seen.length = 0;
+    identity = LOCAL;
+    token = TOKEN;
+    log.mockClear();
+    accountGone.mockClear();
+  });
+
+  describe('by class and identity', () => {
+    it.each<[string, string, HostIdentity, number, string | null]>([
+      ['GET', '/v1/conversations?space=build', LOCAL, 200, null],
+      ['GET', '/v1/conversations?space=build', CACHED, 200, null],
+      ['GET', '/v1/conversations?space=build', SIGNED_IN, 200, null],
+      ['GET', '/v1/conversations?space=chat', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
+      ['GET', '/v1/conversations?space=chat', CACHED, 503, FACADE_CODES.OFFLINE],
+      ['GET', '/v1/conversations?space=chat', SIGNED_IN, 200, null],
+      ['GET', '/v1/conversations/pinned?space=build', LOCAL, 501, FACADE_CODES.NOT_IMPLEMENTED_LOCALLY],
+      ['POST', '/v1/attachments', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
+      ['POST', '/v1/attachments', CACHED, 503, FACADE_CODES.OFFLINE],
+      ['POST', '/v1/attachments', SIGNED_IN, 200, null],
+      ['GET', '/v1/desktop/releases', LOCAL, 200, null],
+      ['GET', '/v1/desktop/releases', CACHED, 200, null],
+      ['GET', '/v1/desktop/releases', SIGNED_IN, 200, null],
+      ['GET', '/v1/instructions', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
+      ['GET', '/v1/instructions', CACHED, 503, FACADE_CODES.OFFLINE],
+      ['GET', '/v1/instructions', SIGNED_IN, 200, null],
+      ['POST', '/v1/onboard', LOCAL, 200, null],
+      ['POST', '/v1/onboard', CACHED, 200, null],
+      ['POST', '/v1/onboard', SIGNED_IN, 200, null],
+      ['GET', '/v1/profile', LOCAL, 200, null],
+      ['GET', '/v1/models?vendors=openai', LOCAL, 200, null],
+      ['GET', '/v1/models?vendors=openai', SIGNED_IN, 200, null],
+      ['GET', '/v1/unknown/route', { mode: 'none' }, 401, FACADE_CODES.LOGIN_REQUIRED],
+    ])('%s %s as %j answers %i %s', async (method, pathAndQuery, who, status, code) => {
+      identity = who;
+      const response = await call(method, pathAndQuery, { body: method === 'POST' ? {} : undefined });
+      expect(response.status).toBe(status);
+      if (code) {
+        const body = await response.json();
+        expect(body.code).toBe(code);
+        expect(typeof body.error).toBe('string');
+      }
+    });
+
+    it('names the feature a refusal is about, in the proxy’s envelope', async () => {
+      const refused = await (await call('POST', '/v1/attachments', { body: {} })).json();
+      expect(refused).toEqual({ error: 'Sign in to use attachments.', code: 'LOGIN_REQUIRED', params: { feature: 'attachments' } });
+      identity = CACHED;
+      expect(await (await call('GET', '/v1/memories')).json()).toEqual({ error: "Unbiase AI can't be reached right now.", code: 'OFFLINE', params: { feature: 'memory' } });
+      expect(await (await call('GET', '/v1/conversations/pinned?space=build')).json()).toEqual({ error: "This isn't available on this Mac yet.", code: 'NOT_IMPLEMENTED_LOCALLY', params: { handler: 'conversations.pinned' } });
+      expect(api.seen).toHaveLength(0);
+    });
+  });
+
+  describe('local answers', () => {
+    it('gives the handler the path below /api, the query, the identity and its partition', async () => {
+      const response = await call('GET', '/v1/conversations?space=build&pageSize=5');
+      expect(await response.json()).toEqual({ conversations: [], partition: 'local', space: 'build' });
+      identity = SIGNED_IN;
+      expect((await (await call('GET', '/v1/conversations?space=build')).json()).partition).toBe('cus_1');
+      identity = LOCAL;
+      expect(await (await call('GET', '/v1/conversation/c%201')).json()).toEqual({ id: 'c 1' });
+    });
+
+    it('answers the page’s profile and onboarding locally: onboarding done, no consent to ask for', async () => {
+      expect(await (await call('POST', '/v1/onboard', { body: { sub: 'x' } })).json()).toMatchObject({
+        customerId: 'local', customerName: 'This Mac', onboardingCompleted: true, aiDataConsentRequired: false, aiVendorAPIKeyStatusList: [], vectorDBConfigStatusList: [],
+      });
+      identity = CACHED;
+      expect(await (await call('GET', '/v1/profile')).json()).toEqual({ customerId: 'cus_1', name: 'Neel', isDiscoverable: false });
+      expect(await (await call('GET', '/v1/conversation/learned-facts?conversationId=c&messageId=m')).json()).toEqual({ status: 'done', facts: [] });
+      expect(await (await call('GET', '/v1/message/usage?conversationId=c&messageId=m')).json()).toMatchObject({ totalTokens: 0, costUsd: 0 });
+      expect(await (await call('GET', '/v1/models?vendors=a')).json()).toEqual({ aiVendorModelList: [] });
+      expect(await (await call('GET', '/v1/providers')).json()).toEqual({ providers: [] });
+      expect(await (await call('GET', '/v1/request-agents')).json()).toEqual({ entries: [] });
+      expect(await (await call('GET', '/v1/helpers')).json()).toEqual({ helpers: [] });
+      expect(await (await call('GET', '/v1/usage/llm?from=a&to=b')).json()).toEqual({ totalCostUsd: 0, byVendor: [], byModel: [], byDay: [] });
+      expect(await (await call('GET', '/v1/blocks')).json()).toEqual([]);
+      expect((await call('POST', '/v1/profile/onboarding-completed', { body: {} })).status).toBe(200);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it('streams a handler’s NDJSON frames through, with the conversation id in the headers', async () => {
+      const response = await call('POST', '/v1/generate-text-stream', { body: { prompt: 'hi', conversationId: '' } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/x-ndjson; charset=utf-8');
+      expect(response.headers.get('X-Conversation-Id')).toBe('c-local-1');
+      const lines = (await response.text()).trim().split('\n').map((line) => JSON.parse(line));
+      expect(lines).toEqual([{ t: 'delta', text: 'echo hi' }, { t: 'done', status: 'ok' }]);
+    });
+
+    it('answers 500 in the envelope when a handler throws, without the failure’s text', async () => {
+      const broken = new HandlerRegistry();
+      broken.register('conversations.list', async () => { throw new Error('the table /Users/x/store.sqlite is locked'); });
+      const response = await createFacade({ ...options(), registry: broken })(new Request(`${ORIGIN}/api/v1/conversations?space=build`));
+      expect(response.status).toBe(500);
+      const body = await response.json();
+      expect(body.code).toBe('INTERNAL_ERROR');
+      expect(JSON.stringify(body)).not.toContain('store.sqlite');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('store.sqlite');
+    });
+  });
+
+  describe('forwarding', () => {
+    it('keeps the method, path, query, headers and body, and swaps the marker for the real token', async () => {
+      identity = SIGNED_IN;
+      const response = await call('PUT', '/v1/instruction/i1?x=1&y=two', { body: { title: 'T' }, headers: { 'x-trace': 'kept', 'if-match': '"3"' } });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ echoed: '/api/v1/instruction/i1?x=1&y=two' });
+      expect(response.headers.get('x-conversation-id')).toBe('c-9');
+      expect(response.headers.get('content-encoding')).toBeNull();
+      const [seen] = api.seen;
+      expect(seen.method).toBe('PUT');
+      expect(seen.headers.authorization).toBe(`Bearer ${TOKEN}`);
+      expect(seen.headers['content-type']).toBe('application/json');
+      expect(seen.headers['x-trace']).toBe('kept');
+      expect(seen.headers['if-match']).toBe('"3"');
+      expect(seen.headers['user-agent']).toBe('GenflowlyDesktop/0.2.1 test');
+      expect(seen.headers.origin).toBeUndefined();
+      expect(JSON.parse(seen.body)).toEqual({ title: 'T' });
+    });
+
+    it('sends a public route with no token at all, whoever the app is', async () => {
+      await call('GET', '/v1/desktop/releases');
+      expect(api.seen[0].headers.authorization).toBeUndefined();
+      identity = SIGNED_IN;
+      await call('GET', '/v1/desktop/releases/download');
+      expect(api.seen[1].headers.authorization).toBeUndefined();
+    });
+
+    it('streams a forwarded answer back as it comes, status and headers included', async () => {
+      identity = SIGNED_IN;
+      api.reply = (_seen, res) => {
+        res.writeHead(201, { 'content-type': 'application/x-ndjson', 'x-response-message-id': 'rm-1' });
+        res.write('{"t":"delta","text":"a"}\n');
+        setTimeout(() => res.end('{"t":"done"}\n'), 10);
+      };
+      try {
+        const response = await call('POST', '/v1/generate-text-stream', { body: { conversationId: 'c-server' } });
+        expect(response.status).toBe(201);
+        expect(response.headers.get('x-response-message-id')).toBe('rm-1');
+        expect(await response.text()).toBe('{"t":"delta","text":"a"}\n{"t":"done"}\n');
+      } finally {
+        api.reply = (seen, res) => res.end(JSON.stringify({ echoed: seen.url }));
+      }
+    });
+
+    it("answers OFFLINE when the server can't be reached, or there is no token to send", async () => {
+      identity = SIGNED_IN;
+      const unreachable = await createFacade({ ...options(), apiOrigin: 'http://127.0.0.1:9' })(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+      expect(unreachable.status).toBe(503);
+      expect((await unreachable.json()).code).toBe('OFFLINE');
+      token = null;
+      const response = await call('GET', '/v1/instructions');
+      expect(response.status).toBe(503);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it('refuses a page that sends a real-looking token of its own, and takes one with no Authorization header', async () => {
+      identity = SIGNED_IN;
+      const odd = await createFacade(options())(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: 'Bearer something-else' } }));
+      expect(odd.status).toBe(400);
+      const bare = await createFacade(options())(new Request(`${ORIGIN}/api/v1/instructions`));
+      expect(bare.status).toBe(200);
+      expect(api.seen).toHaveLength(1);
+      expect(api.seen[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it('tells the identity service when the server says the account is gone, on the account routes only', async () => {
+      identity = SIGNED_IN;
+      api.reply = (_seen, res) => res.writeHead(410).end();
+      try {
+        await call('GET', '/v1/instructions');
+        expect(accountGone).not.toHaveBeenCalled();
+        await call('GET', '/v1/profile');
+        expect(accountGone).toHaveBeenCalledTimes(1);
+        await call('POST', '/v1/onboard', { body: {} });
+        expect(accountGone).toHaveBeenCalledTimes(2);
+      } finally {
+        api.reply = (seen, res) => res.end(JSON.stringify({ echoed: seen.url }));
+      }
+    });
+  });
+
+  describe('the log', () => {
+    it('records method, path, class, identity, status and duration, never a header or a body', async () => {
+      identity = SIGNED_IN;
+      await call('PUT', '/v1/instruction/i1?q=secret%20search', { body: { title: 'the body text' }, headers: { 'x-trace': 'header-value' } });
+      await call('GET', '/v1/conversations?space=build');
+      const lines = log.mock.calls.map(([event, fields]) => ({ event, ...fields }));
+      expect(lines).toEqual([
+        { event: 'facade', method: 'PUT', path: '/v1/instruction/i1', class: 'forward', identity: 'signedIn', status: 200, ms: expect.any(Number) },
+        { event: 'facade', method: 'GET', path: '/v1/conversations', class: 'local', identity: 'signedIn', status: 200, ms: expect.any(Number) },
+      ]);
+      const text = JSON.stringify(log.mock.calls);
+      for (const forbidden of [TOKEN, HOST_TOKEN_MARKER, 'header-value', 'the body text', 'secret', 'x-trace', 'authorization']) expect(text).not.toContain(forbidden);
+    });
+  });
+
+  describe('toFacadeRequest', () => {
+    it('takes the path below /api, parses the body once, and gives the partition', async () => {
+      const raw = new Request(`${ORIGIN}/api/v1/project?x=1`, { method: 'POST', body: '{"name":"Site"}' });
+      const request = toFacadeRequest(raw, SIGNED_IN);
+      expect(request.path).toBe('/v1/project');
+      expect(request.query.get('x')).toBe('1');
+      expect(request.partition).toBe('cus_1');
+      expect(await request.json()).toEqual({ name: 'Site' });
+      expect(await request.text()).toBe('{"name":"Site"}');
+      expect(await request.body()).toBe('{"name":"Site"}');
+      const bad = toFacadeRequest(new Request(`${ORIGIN}/api/v1/project`, { method: 'POST', body: 'not json' }), LOCAL);
+      expect(await bad.json()).toBeNull();
+      expect(await bad.text()).toBe('not json');
+      const get = toFacadeRequest(new Request(`${ORIGIN}/api`), { mode: 'none' });
+      expect(get.path).toBe('/');
+      expect(get.partition).toBe('local');
+      expect(await get.body()).toBeNull();
+    });
+  });
+});
+
+describe('HandlerRegistry', () => {
+  it('registers each name once and lists them sorted', () => {
+    const registry = new HandlerRegistry();
+    const handler = async () => json({});
+    registry.registerAll({ 'b.two': handler, 'a.one': handler });
+    expect(registry.names()).toEqual(['a.one', 'b.two']);
+    expect(registry.has('a.one')).toBe(true);
+    expect(registry.get('c.none')).toBeUndefined();
+    expect(() => registry.register('a.one', handler)).toThrow('already registered');
+  });
+});

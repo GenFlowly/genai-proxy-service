@@ -25,6 +25,7 @@ import com.genflowly.activity.conversation.registerGetCustomerConversationsPagin
 import com.genflowly.activity.conversation.registerGetPinnedConversationsRoutes
 import com.genflowly.activity.project.registerProjectRoutes
 import com.genflowly.activity.search.registerSearchRoutes
+import com.genflowly.activity.sync.registerBuildSyncRoutes
 import com.genflowly.activity.conversation.registerForkConversationRoutes
 import com.genflowly.activity.conversation.registerMarkConversationReadRoutes
 import com.genflowly.activity.conversation.registerPinConversationRoutes
@@ -133,6 +134,8 @@ object Routes {
     const val DESKTOP_JOB_MCP_TOOLS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/tools"
     const val DESKTOP_JOB_MCP_CALL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/call"
     const val DESKTOP_RELEASES = "$API_V1/desktop/releases"
+    // The Mac app's offline-first Build sync: one path, POST pushes and GET pulls.
+    const val SYNC_BUILD = "$API_V1/sync/build"
     const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
@@ -356,6 +359,7 @@ fun Application.configureRouting(
     paygoCaps: com.genflowly.service.PaygoCapService? = null,
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
+    buildSync: com.genflowly.service.BuildSyncService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -395,6 +399,7 @@ fun Application.configureRouting(
         registerRunRoutes(runsClient, customerProfileService, conversationService)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
+        buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }

@@ -1,6 +1,5 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useAuth0 } from '@auth0/auth0-react'
 import ShareModal, { VisibilityMode } from '../../common/ShareModal/ShareModal'
 import { ConversationSubBar, Icon, IconButton, OutlineSheet } from '@genflowly/component-library'
 import { useAuth } from '../../../context/AuthContext'
@@ -29,8 +28,7 @@ import { ModerationError } from '../../../services/moderationService'
 export default function ConversationHeader(): React.ReactElement | null {
     const { t } = useTranslation()
     const { conversationId, conversationTitle, conversationRole, resetConversation } = useConversation()
-    const { getAccessTokenSilently } = useAuth0()
-    const { entitlements } = useAuth()
+    const { entitlements, getAccessTokenSilently } = useAuth()
     const { toggleRightSidebar, setLeftSidebarExpanded } = useLayout()
     const { isNarrow } = useResponsiveBreakpoints()
     const [isOutlineOpen, setOutlineOpen] = useState(false)

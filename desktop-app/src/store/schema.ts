@@ -1,0 +1,266 @@
+/**
+ * The Build store's tables, in `agent-data/index.sqlite` beside the history index's (design
+ * rules 11-13). Every table is prefixed `build_`: the history index already owns `conversations`
+ * and `events` in the same file. Every row carries `account_id`, the partition (`local` before any
+ * sign-in, else the customer id), and `updated_at` in UTC; what can be deleted carries a
+ * `deleted_at` tombstone; what sync pushes carries `pending_sync`.
+ *
+ * A migration is a list of statements run in order inside one transaction. A released migration
+ * is never edited: the next change is the next version.
+ */
+export interface Migration {
+  version: number;
+  statements: string[];
+}
+
+/** The columns of an append-only table that may never change once the row is in. */
+function appendOnlyGuard(table: string, columns: string[]): string[] {
+  return [
+    `create trigger if not exists ${table}_no_update before update of ${columns.join(', ')} on ${table}
+      begin select raise(abort, '${table} is append-only'); end`,
+    `create trigger if not exists ${table}_no_delete before delete on ${table}
+      begin select raise(abort, '${table} is append-only'); end`,
+  ];
+}
+
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    statements: [
+      `create table build_accounts (
+        id text primary key,
+        kind text not null,
+        display_name text,
+        attached_at text,
+        detached_at text,
+        created_at text not null,
+        updated_at text not null
+      )`,
+      `create table build_conversations (
+        id text primary key,
+        account_id text not null,
+        title text,
+        project_id text,
+        pinned_at text,
+        last_read_at text,
+        last_reply_at text,
+        agent_id text,
+        space text not null default 'build',
+        origin text not null default 'mac',
+        parent_conversation_id text,
+        vendors text,
+        created_at text not null,
+        updated_at text not null,
+        deleted_at text,
+        pending_sync integer not null default 1
+      )`,
+      `create index build_conversations_updated on build_conversations(account_id, updated_at desc)`,
+      `create index build_conversations_pinned on build_conversations(account_id, pinned_at desc)`,
+      `create index build_conversations_project on build_conversations(account_id, project_id, updated_at desc)`,
+      `create table build_messages (
+        id text primary key,
+        account_id text not null,
+        conversation_id text not null,
+        role text not null,
+        content text not null,
+        previous_message_id text,
+        sequence integer not null,
+        activity_json text,
+        ai_vendor text,
+        model text,
+        forked_from_message_id text,
+        created_at text not null,
+        pending_sync integer not null default 1
+      )`,
+      `create index build_messages_conversation on build_messages(conversation_id, sequence)`,
+      `create index build_messages_account on build_messages(account_id, pending_sync)`,
+      ...appendOnlyGuard('build_messages', ['id', 'conversation_id', 'role', 'content', 'previous_message_id', 'sequence', 'activity_json', 'ai_vendor', 'model', 'forked_from_message_id', 'created_at']),
+      `create table build_projects (
+        id text primary key,
+        account_id text not null,
+        name text not null,
+        space text not null default 'build',
+        created_at text not null,
+        updated_at text not null,
+        deleted_at text,
+        pending_sync integer not null default 1
+      )`,
+      `create index build_projects_account on build_projects(account_id, updated_at desc)`,
+      `create table build_jobs (
+        id text primary key,
+        account_id text not null,
+        runner_id text,
+        agent text,
+        agent_id text,
+        agent_name text,
+        agent_version text,
+        model text,
+        workspace text,
+        folder text,
+        level text,
+        max_level text,
+        resolved_level text,
+        resolved_from text,
+        approval_json text,
+        preferences_json text,
+        settings_json text,
+        prompt text,
+        conversation_id text,
+        project_id text,
+        run_id text,
+        node_id text,
+        step_name text,
+        time_limit_minutes integer,
+        status text not null,
+        exit_status integer,
+        final_answer text,
+        files_changed_json text,
+        diff_bytes integer,
+        diff_truncated integer,
+        usage_json text,
+        git_json text,
+        error_code text,
+        error_params_json text,
+        test_run integer not null default 0,
+        claimed_at text,
+        started_at text,
+        ended_at text,
+        created_at text not null,
+        updated_at text not null,
+        pending_sync integer not null default 1
+      )`,
+      `create index build_jobs_account on build_jobs(account_id, updated_at desc)`,
+      `create index build_jobs_conversation on build_jobs(account_id, conversation_id)`,
+      `create table build_job_events (
+        job_id text not null,
+        seq integer not null,
+        account_id text not null,
+        event_json text not null,
+        created_at text not null,
+        pending_sync integer not null default 1,
+        primary key (job_id, seq)
+      )`,
+      ...appendOnlyGuard('build_job_events', ['job_id', 'seq', 'event_json', 'created_at']),
+      `create table build_job_diffs (
+        job_id text not null,
+        chunk integer not null,
+        account_id text not null,
+        text text not null,
+        created_at text not null,
+        pending_sync integer not null default 1,
+        primary key (job_id, chunk)
+      )`,
+      ...appendOnlyGuard('build_job_diffs', ['job_id', 'chunk', 'text', 'created_at']),
+      `create table build_job_questions (
+        question_id text primary key,
+        account_id text not null,
+        job_id text not null,
+        request_id text not null,
+        request_json text not null,
+        status text not null,
+        reply text,
+        selections_json text,
+        asked_at text not null,
+        answered_at text,
+        updated_at text not null
+      )`,
+      `create index build_job_questions_job on build_job_questions(job_id, asked_at)`,
+      `create table build_coding_preferences (
+        account_id text not null,
+        scope text not null,
+        id text not null,
+        level text not null,
+        mcp_servers_json text not null default '[]',
+        set_by text not null,
+        set_at text not null,
+        updated_at text not null,
+        deleted_at text,
+        pending_sync integer not null default 1,
+        primary key (account_id, scope, id)
+      )`,
+      `create table build_local_mcp_servers (
+        id text primary key,
+        account_id text not null,
+        name text not null,
+        command text not null,
+        args_json text not null default '[]',
+        secret_names_json text not null default '[]',
+        tools_json text not null default '[]',
+        tools_reported_at text,
+        created_at text not null,
+        updated_at text not null,
+        deleted_at text,
+        pending_sync integer not null default 1
+      )`,
+      `create index build_local_mcp_servers_account on build_local_mcp_servers(account_id)`,
+      `create table build_agents (
+        id text primary key,
+        account_id text not null,
+        spec_json text not null,
+        origin text not null,
+        created_at text not null,
+        updated_at text not null,
+        deleted_at text,
+        pending_sync integer not null default 1
+      )`,
+      `create index build_agents_account on build_agents(account_id, updated_at desc)`,
+      `create table build_agent_drafts (
+        agent_id text not null,
+        account_id text not null,
+        draft_json text not null,
+        updated_at text not null,
+        primary key (account_id, agent_id)
+      )`,
+      `create table build_agent_versions (
+        agent_id text not null,
+        version integer not null,
+        account_id text not null,
+        spec_json text not null,
+        created_at text not null,
+        primary key (agent_id, version)
+      )`,
+      `create table build_sync_state (
+        account_id text primary key,
+        cursor text,
+        last_push_at text,
+        last_pull_at text,
+        last_error text,
+        updated_at text not null
+      )`,
+    ],
+  },
+];
+
+export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+
+/** The tables whose rows sync pushes, with their id column(s), in the order a push sends them. */
+export const SYNCED_TABLES = {
+  build_agents: ['id'],
+  build_projects: ['id'],
+  build_conversations: ['id'],
+  build_messages: ['id'],
+  build_jobs: ['id'],
+  build_job_events: ['job_id', 'seq'],
+  build_job_diffs: ['job_id', 'chunk'],
+  build_coding_preferences: ['scope', 'id'],
+  build_local_mcp_servers: ['id'],
+} as const;
+
+export type SyncedTable = keyof typeof SYNCED_TABLES;
+
+/** Every table that carries `account_id`, for attaching a partition. */
+export const PARTITIONED_TABLES = [
+  'build_conversations',
+  'build_messages',
+  'build_projects',
+  'build_jobs',
+  'build_job_events',
+  'build_job_diffs',
+  'build_job_questions',
+  'build_coding_preferences',
+  'build_local_mcp_servers',
+  'build_agents',
+  'build_agent_drafts',
+  'build_agent_versions',
+  'build_sync_state',
+] as const;

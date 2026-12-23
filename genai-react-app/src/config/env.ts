@@ -3,6 +3,9 @@ export const config = {
         domain: process.env.REACT_APP_AUTH0_DOMAIN ?? '',
         clientId: process.env.REACT_APP_AUTH0_CLIENT_ID ?? '',
         audience: process.env.REACT_APP_AUTH0_AUDIENCE ?? '',
+        // A build without an Auth0 application (the Mac build) mounts no Auth0Provider; the host's
+        // identity signs the page in, and without one the page is signed out.
+        configured: !!(process.env.REACT_APP_AUTH0_DOMAIN && process.env.REACT_APP_AUTH0_CLIENT_ID),
     },
     backend: {
         baseUrl: process.env.REACT_APP_BACKEND_URL ?? 'https://api-development.genflowly.com',
@@ -16,6 +19,11 @@ export const config = {
         // listed in this Auth0 application's Allowed Callback URLs. Empty: the Mac app signs in
         // inside its window, where passkeys and Touch ID can't work.
         signInCallback: process.env.REACT_APP_DESKTOP_SIGNIN_CALLBACK ?? '',
+    },
+    host: {
+        // A fake host identity for Playwright and the local stack: local, cached or signedIn.
+        // Empty: the page takes the identity its host announces, if any.
+        identity: process.env.REACT_APP_HOST_IDENTITY ?? '',
     },
     landing: {
         // Where the front page's GitHub links go; empty hides them.

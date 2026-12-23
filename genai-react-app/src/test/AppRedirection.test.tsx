@@ -7,7 +7,7 @@ const mockNavigate = jest.fn();
 
 jest.mock('../config/env', () => ({
     config: {
-        auth0: { domain: 'd', clientId: 'c', audience: 'a' },
+        auth0: { domain: 'd', clientId: 'c', audience: 'a', configured: true },
         backend: { baseUrl: 'b' },
         desktop: { signInCallback: 'http://127.0.0.1:47103/callback' },
     }

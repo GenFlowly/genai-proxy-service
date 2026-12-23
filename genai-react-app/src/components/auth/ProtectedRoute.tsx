@@ -1,12 +1,13 @@
 import React, { useEffect } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../../context/AuthContext'
 
 interface ProtectedRouteProps {
     children: React.ReactElement
 }
 
+/** A page for a signed-in person: the session (Auth0's, or the host's identity) is enough to show it. */
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
-    const { isAuthenticated, isLoading, loginWithRedirect } = useAuth0()
+    const { isSessionAuthenticated: isAuthenticated, isLoading, loginWithRedirect } = useAuth()
 
     useEffect(() => {
         if (!isLoading && !isAuthenticated) {

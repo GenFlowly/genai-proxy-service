@@ -1,11 +1,13 @@
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { BUILD_TARGETS } from '../src/main/config';
+import os from 'os';
+import { BUILD_TARGETS, WEB_BUILD_RESOURCE } from '../src/main/config';
 import { targetAppName } from '../src/main/buildTarget';
 
 interface PackagerOptions {
   [key: string]: unknown;
+  extraResource?: string[];
   appBundleId: string;
   arch: string;
   buildVersion: string;
@@ -17,6 +19,9 @@ interface PackagerOptions {
 /* eslint-disable @typescript-eslint/no-require-imports */
 const packaging = require('../scripts/package.js') as {
   packagerOptions(target: string, options?: Record<string, unknown>): PackagerOptions;
+  stageWebBuild(target: string, webDir: string | null | undefined, options?: { stageRoot?: string; log?: (line: string) => void }): string | null;
+  parseArgs(argv: string[], env?: Record<string, string | undefined>): { target: string; web: string | null };
+  WEB_BUILD_RESOURCE: string;
   FUSES: Record<string, boolean>;
   bundleId(target: string): string;
   appName(target: string): string;
@@ -100,6 +105,47 @@ describe('what goes in the app', () => {
 
   it.each(['/dist/main/main.js', '/package.json', '/assets/icon.png', '/node_modules/x/index.js'])('keeps %s', (file) => {
     expect(ignored(file)).toBe(false);
+  });
+});
+
+describe('the web build', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'package-web-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('is staged under its resource name, as the app reads it, and goes into the bundle as an extra resource', () => {
+    const web = path.join(dir, 'build-mac');
+    fs.mkdirSync(path.join(web, 'static'), { recursive: true });
+    fs.writeFileSync(path.join(web, 'index.html'), '<title>App</title>');
+    fs.writeFileSync(path.join(web, 'static', 'main.js'), '1');
+    const staged = packaging.stageWebBuild('production', web, { stageRoot: path.join(dir, 'out') })!;
+    expect(path.basename(staged)).toBe(packaging.WEB_BUILD_RESOURCE);
+    expect(packaging.WEB_BUILD_RESOURCE).toBe(WEB_BUILD_RESOURCE);
+    expect(fs.readFileSync(path.join(staged, 'index.html'), 'utf8')).toBe('<title>App</title>');
+    expect(fs.existsSync(path.join(staged, 'static', 'main.js'))).toBe(true);
+    expect(packaging.packagerOptions('production', { webBuild: staged }).extraResource).toEqual([staged]);
+    expect(packaging.packagerOptions('production').extraResource).toBeUndefined();
+  });
+
+  it('is required for a production build, and a folder without index.html is refused', () => {
+    expect(() => packaging.stageWebBuild('production', null, { log: () => undefined })).toThrow(/--web <dir>/);
+    expect(() => packaging.stageWebBuild('development', dir, { stageRoot: path.join(dir, 'out') })).toThrow(/no index.html/);
+  });
+
+  it.each(['local', 'development'])('may be left out of a %s build for now, with a note', (target) => {
+    const log = jest.fn();
+    expect(packaging.stageWebBuild(target, undefined, { log })).toBeNull();
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/no web build given/));
+  });
+
+  it('comes from --web or GENFLOWLY_WEB_BUILD_DIR, after the target', () => {
+    expect(packaging.parseArgs([], {})).toEqual({ target: 'local', web: null });
+    expect(packaging.parseArgs(['development', '--web', '/w'], {})).toEqual({ target: 'development', web: '/w' });
+    expect(packaging.parseArgs(['--web=/w', 'production'], {})).toEqual({ target: 'production', web: '/w' });
+    expect(packaging.parseArgs(['local'], { GENFLOWLY_WEB_BUILD_DIR: '/env' })).toEqual({ target: 'local', web: '/env' });
+    expect(packaging.parseArgs(['--web', '/w'], { GENFLOWLY_WEB_BUILD_DIR: '/env' })).toEqual({ target: 'local', web: '/w' });
   });
 });
 

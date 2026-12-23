@@ -1,0 +1,33 @@
+import { buildHandlers } from '../../../src/facade/handlers';
+import { fakeRequest, tempStore } from './fakeRequest';
+
+describe('buildHandlers', () => {
+  it('names every local handler once, for the route table to register in one call', () => {
+    const t = tempStore();
+    try {
+      const handlers = buildHandlers(t.store);
+      expect(Object.keys(handlers).sort()).toEqual([
+        'agents.get', 'agents.list',
+        'conversations.delete', 'conversations.fork', 'conversations.get', 'conversations.list', 'conversations.listPinned', 'conversations.markRead', 'conversations.pin', 'conversations.setTitle', 'conversations.unpin',
+        'empties.aiUsage', 'empties.helpers', 'empties.learnedFacts', 'empties.models', 'empties.moderation', 'empties.providers', 'empties.requestAgents', 'empties.usage',
+        'mcp.create', 'mcp.delete', 'mcp.get', 'mcp.list', 'mcp.setTools', 'mcp.update',
+        'preferences.clear', 'preferences.get', 'preferences.list', 'preferences.save',
+        'projects.assign', 'projects.create', 'projects.delete', 'projects.list', 'projects.listConversations', 'projects.rename', 'projects.unassign',
+      ]);
+      for (const handler of Object.values(handlers)) expect(typeof handler).toBe('function');
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('names a bundled agent for a preference through the catalog', async () => {
+    const t = tempStore();
+    try {
+      const handlers = buildHandlers(t.store);
+      const response = await handlers['preferences.save'](fakeRequest({ method: 'PUT', body: { level: 'edit' } }), { scope: 'agent', id: 'bundled:claude-code' });
+      expect(await response.json()).toMatchObject({ name: 'Claude Code', level: 'edit' });
+    } finally {
+      t.cleanup();
+    }
+  });
+});

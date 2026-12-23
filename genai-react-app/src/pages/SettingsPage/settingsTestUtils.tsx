@@ -2,7 +2,7 @@ import React from 'react'
 import { render, RenderResult } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { SettingsShellContext, SettingsShellValue } from './SettingsShellContext'
-import type { MacAgentDataBridge, MacBridge, MacTerminalSwitchState } from '../../utils/macBridge'
+import type { HostIdentity, HostIdentityBridge, MacAgentDataBridge, MacBridge, MacTerminalSwitchState } from '../../utils/macBridge'
 
 /** Renders one settings page the way the shell does: in a router, with the shell context. */
 export function renderSettingsPage(
@@ -92,6 +92,40 @@ export function installAgentDataBridge(overrides: Partial<MacAgentDataBridge> = 
         ...overrides,
     }
     ;(window as { unbiaseCode?: MacBridge }).unbiaseCode = bridge
+    return bridge
+}
+
+/** A fake identity bridge with a way to announce the next identity, as a host does after a sign-in. */
+export interface FakeHostIdentityBridge extends HostIdentityBridge {
+    identity: jest.Mock
+    onIdentityChange: jest.Mock
+    signIn: jest.Mock
+    signOut: jest.Mock
+    announce(identity: HostIdentity): void
+}
+
+/**
+ * Puts a fake version-3 bridge on window that announces `identity`, as the Mac app with host
+ * identities does, or any host that has only the identity calls. Spread a bridge from
+ * `installAgentDataBridge()` into `overrides` for a Mac app that has both.
+ */
+export function installIdentityBridge(identity: HostIdentity, overrides: Partial<HostIdentityBridge> & Record<string, unknown> = {}): FakeHostIdentityBridge {
+    const handlers = new Set<(identity: HostIdentity) => void>()
+    const bridge: FakeHostIdentityBridge = {
+        version: 3,
+        identity: jest.fn().mockResolvedValue(identity),
+        onIdentityChange: jest.fn().mockImplementation((handler: (identity: HostIdentity) => void) => {
+            handlers.add(handler)
+            return () => {
+                handlers.delete(handler)
+            }
+        }),
+        signIn: jest.fn().mockResolvedValue(undefined),
+        signOut: jest.fn().mockResolvedValue(undefined),
+        announce: next => handlers.forEach(handler => handler(next)),
+    }
+    Object.assign(bridge, overrides)
+    ;(window as { unbiaseCode?: unknown }).unbiaseCode = bridge
     return bridge
 }
 

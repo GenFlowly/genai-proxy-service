@@ -1,6 +1,6 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import { RunnerState, stateLabel } from '../runner/runner';
-import { SETTINGS_PATH, updateLine, updateMenuItem } from './menu';
+import { IdentityMenu, identityMenuItems, SETTINGS_PATH, updateLine, updateMenuItem } from './menu';
 import type { UpdateAction, UpdateState } from './updater';
 
 export interface TrayActions {
@@ -23,14 +23,15 @@ export function trayToolTip(appName: string, state: RunnerState, update?: Update
 }
 
 /**
- * The menu bar item's menu: the runner's state and the update's, the update item when there is one,
- * then the window, the Build page, the web app's Settings, the log folder, and Quit, the way out
- * once the window is closed.
+ * The menu bar item's menu: who the app is with Sign In… or Sign Out, the runner's state and the
+ * update's, the update item when there is one, then the window, the Build page, the web app's
+ * Settings, the log folder, and Quit, the way out once the window is closed.
  */
-export function trayMenuTemplate(state: RunnerState, actions: TrayActions, update?: UpdateState): MenuItemConstructorOptions[] {
+export function trayMenuTemplate(state: RunnerState, actions: TrayActions, update?: UpdateState, identity?: IdentityMenu): MenuItemConstructorOptions[] {
   const line = update && updateLine(update);
   const item = update && updateMenuItem({ state: update, act: (action) => actions.update(action), showRequired: () => actions.showUpdateRequired() });
   return [
+    ...(identity ? [...identityMenuItems(identity), { type: 'separator' as const }] : []),
     { id: 'state', label: stateLabel(state), enabled: false },
     ...(line ? [{ id: 'update-state', label: line, enabled: false }] : []),
     { type: 'separator' },

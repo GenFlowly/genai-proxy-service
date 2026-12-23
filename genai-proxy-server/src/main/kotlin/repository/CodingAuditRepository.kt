@@ -12,8 +12,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import mu.KLogger
 import software.amazon.awssdk.core.SdkBytes
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -34,6 +38,16 @@ data class CodingJobRecord(val fields: Map<String, AttributeValue>)
 
 /** A page of a job's events, oldest first, and the sequence number to read on from. */
 data class CodingEventPage(val events: List<String>, val nextAfter: Int?)
+
+/** What storing a Mac-run job's events found. */
+sealed class LocalEventsResult {
+    /** How many of the batch were new. */
+    data class Stored(val stored: Int) : LocalEventsResult()
+    /** The batch skips numbers: the Mac sends again from [expectedSeq]. */
+    data class Gap(val expectedSeq: Int) : LocalEventsResult()
+    /** The account has no Mac-run job by that id. */
+    data object NotFound : LocalEventsResult()
+}
 
 /**
  * The audit record of every coding job: the CodingJobs item (what ran, where, at which level, how
@@ -183,6 +197,131 @@ class CodingAuditRepository(
             logger.info("Coding job $jobId of $customerId ended $status")
         } catch (_: ConditionalCheckFailedException) {
         }
+    }
+
+    // ─── Mac-run jobs, mirrored by the Build sync ────────────────────────────
+
+    /**
+     * The record of a job that ran on the Mac without the server (source "mac"), as the Mac
+     * pushes it: written once under the account, with no claim before it; a jobId already
+     * present changes nothing (false). The record's own fields are kept as they come, apart from
+     * the keys, the source and the event count, which the server owns.
+     */
+    suspend fun putLocalJob(customerId: String, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
+        val jobId = record.str("jobId") ?: return@withContext false
+        val item = buildMap {
+            for ((key, value) in record) {
+                if (key in SERVER_OWNED || value !is JsonPrimitive) {
+                    if (value is JsonObject || value is kotlinx.serialization.json.JsonArray) put(key, s(value.toString()))
+                    continue
+                }
+                when {
+                    value.isString -> value.content.takeIf { it.isNotBlank() }?.let { put(key, s(it)) }
+                    value.booleanOrNull != null -> put(key, AttributeValue.builder().bool(value.boolean).build())
+                    value.longOrNull != null -> put(key, AttributeValue.builder().n(value.content).build())
+                    value.doubleOrNull != null -> put(key, AttributeValue.builder().n(value.content).build())
+                }
+            }
+            put(CUSTOMER_ID_KEY, s(customerId))
+            put(CODING_JOB_ID_KEY, s(jobId))
+            put("source", s(SOURCE_MAC))
+            put("lastSeq", n(0))
+            if (record.str("status") == null) put("status", s(RUNNING))
+            if (record.str("claimedAt") == null) put("claimedAt", s(record.str("startedAt") ?: now().toString()))
+        }
+        try {
+            dynamoDbClient.putItem(
+                PutItemRequest.builder().tableName(CODING_JOBS_TABLE).item(item)
+                    .conditionExpression("attribute_not_exists(#j)")
+                    .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
+                    .build()
+            )
+            logger.info("Coding job $jobId of $customerId mirrored from the Mac")
+            true
+        } catch (_: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
+    /** The account's job [jobId] when the Mac ran it (source "mac"); null for any other job or account. */
+    suspend fun getLocalJob(customerId: String, jobId: String): CodingJobRecord? =
+        getJob(customerId, jobId)?.takeIf { it.fields["source"]?.s() == SOURCE_MAC }
+
+    /**
+     * Stores a Mac-run job's events, continuing from the ones already stored: the batch may
+     * repeat stored events (a retry) but not skip past the next expected number. Each event is
+     * stored once, and the job's lastSeq follows.
+     */
+    suspend fun putLocalEvents(customerId: String, jobId: String, events: List<JsonObject>): LocalEventsResult = withContext(Dispatchers.IO) {
+        val job = dynamoDbClient.getItem(
+            GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                .projectionExpression("#s, lastSeq").expressionAttributeNames(mapOf("#s" to "source")).consistentRead(true).build()
+        ).item()
+        if (job.isNullOrEmpty() || job["source"]?.s() != SOURCE_MAC) return@withContext LocalEventsResult.NotFound
+        val lastSeq = job["lastSeq"]?.n()?.toIntOrNull() ?: 0
+        val seqs = events.mapNotNull { (it["seq"] as? JsonPrimitive)?.intOrNull }.sorted()
+        if (seqs.isEmpty()) return@withContext LocalEventsResult.Stored(0)
+        if (seqs.first() > lastSeq + 1) return@withContext LocalEventsResult.Gap(lastSeq + 1)
+        var expected = seqs.first()
+        for (seq in seqs) {
+            if (seq > expected) return@withContext LocalEventsResult.Gap(expected)
+            if (seq == expected) expected++
+        }
+        var stored = 0
+        for (event in events.sortedBy { (it["seq"] as? JsonPrimitive)?.intOrNull ?: 0 }) {
+            val seq = (event["seq"] as? JsonPrimitive)?.intOrNull ?: continue
+            if (seq <= lastSeq) continue
+            try {
+                dynamoDbClient.putItem(
+                    PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
+                        .item(eventKey(jobId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
+                        .conditionExpression("attribute_not_exists(#k)")
+                        .expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY))
+                        .build()
+                )
+                stored++
+            } catch (_: ConditionalCheckFailedException) {
+            }
+        }
+        val newLast = seqs.last()
+        if (newLast > lastSeq) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                        .updateExpression("SET lastSeq = :l")
+                        .conditionExpression("attribute_not_exists(lastSeq) OR lastSeq < :l")
+                        .expressionAttributeValues(mapOf(":l" to n(newLast)))
+                        .build()
+                )
+            } catch (_: ConditionalCheckFailedException) {
+            }
+        }
+        LocalEventsResult.Stored(stored)
+    }
+
+    /**
+     * Stores a Mac-run job's diff, sent as [chunks] in order, once: a job whose diff is already
+     * stored keeps it (false). Only for the account's own Mac-run job.
+     */
+    suspend fun putLocalDiff(customerId: String, jobId: String, chunks: List<String>): Boolean = withContext(Dispatchers.IO) {
+        val diff = chunks.joinToString("")
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                    .updateExpression("SET diffBytes = :b, diffChunks = :c")
+                    .conditionExpression("attribute_exists(#j) AND #s = :mac AND attribute_not_exists(diffChunks)")
+                    .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#s" to "source"))
+                    .expressionAttributeValues(mapOf(
+                        ":b" to n(diff.toByteArray(Charsets.UTF_8).size), ":c" to n(if (diff.isEmpty()) 0 else (diff.toByteArray(Charsets.UTF_8).size + DIFF_CHUNK_BYTES - 1) / DIFF_CHUNK_BYTES),
+                        ":mac" to s(SOURCE_MAC),
+                    ))
+                    .build()
+            )
+        } catch (_: ConditionalCheckFailedException) {
+            return@withContext false
+        }
+        putDiff(jobId, diff)
+        true
     }
 
     /** Stores the diff in chunks under the item limit; how many. */
@@ -393,6 +532,10 @@ class CodingAuditRepository(
 
     companion object {
         const val RUNNING = "running"
+        /** The source of a job the Mac ran without the server, mirrored by the Build sync. */
+        const val SOURCE_MAC = "mac"
+        /** Record fields the server sets itself on a mirrored job. */
+        private val SERVER_OWNED = setOf(CUSTOMER_ID_KEY, CODING_JOB_ID_KEY, "source", "lastSeq", "mcpCalls", "diffBytes", "diffChunks")
         const val EVENT_PREFIX = "e#"
         const val DIFF_PREFIX = "diff#"
         const val MCP_CALL_PREFIX = "mcp#"

@@ -157,6 +157,28 @@ object DynamoDBConstants {
     // updatedAt), which lists the Build page newest activity first.
     const val BUILD_CUSTOMER_ID_KEY = "buildCustomerId"
     const val CONVERSATION_BUILD_UPDATED_GSI_KEY = "buildUpdatedAtIndex"
+    // The Mac app's offline-first Build sync (BuildSyncService). syncSeq is a
+    // per-customer sequence number, written on every build-space write of a
+    // Conversation, Message, CustomerProjects or CustomerGraphs row, and the
+    // sort key of Conversation's sparse syncIndex (buildCustomerId, syncSeq):
+    // the pull pages the build space in one total order. The counter is the
+    // BUILD_SYNC_SEQ_KEY number attribute on the customer's CustomerPreferences
+    // item, advanced in the same transaction as the row it numbers.
+    const val SYNC_SEQ_KEY = "syncSeq"
+    const val CONVERSATION_SYNC_GSI_KEY = "syncIndex"
+    const val BUILD_SYNC_SEQ_KEY = "buildSyncSeq"
+    // When a build row's synced fields (title, project, read mark; a project's
+    // name) and its pin were last set, by a sync push or on the server: the
+    // clocks last-writer-wins compares, apart from updatedAt, which every
+    // message bumps.
+    const val SYNC_UPDATED_AT_KEY = "syncUpdatedAt"
+    const val PIN_UPDATED_AT_KEY = "pinUpdatedAt"
+    // The agent a build conversation runs: a graph id, or a "bundled:" id of
+    // an agent the Mac app ships.
+    const val CONVERSATION_AGENT_ID_KEY = "agentId"
+    // The Mac app's own id of a graph it created offline, kept on the live
+    // graph row so a push that names it again finds the same agent.
+    const val GRAPH_SYNC_CLIENT_ID_KEY = "syncClientId"
     // Conversation this one was forked from (POST /conversation/fork). Never
     // removed or updated after creation; the sidebar uses it to draw the fork
     // tree. A dangling value (parent archived/deleted) renders the fork flat.

@@ -29,7 +29,7 @@ jest.mock('../../../hooks/useConversationOutline', () => ({
         scrollToTurn: jest.fn(),
     }),
 }))
-jest.mock('../../../context/AuthContext', () => ({ useAuth: () => ({ entitlements: { canShare: true } }) }))
+jest.mock('../../../context/AuthContext', () => ({ useAuth: () => ({ entitlements: { canShare: true }, getAccessTokenSilently: jest.fn() }) }))
 jest.mock('../../../context/AIContext', () => ({
     useAI: () => ({ setSelectedInstructionId: jest.fn(), setSystemPrompt: jest.fn() }),
 }))
@@ -37,7 +37,6 @@ jest.mock('../../../hooks/useLoadedInstruction', () => ({ useLoadedInstruction: 
 jest.mock('../../../hooks/useSharedItemModeration', () => ({
     useSharedItemModeration: () => ({ owner: undefined, ownerLabel: '', actions: [], dialogs: null }),
 }))
-jest.mock('@auth0/auth0-react', () => ({ useAuth0: () => ({ getAccessTokenSilently: jest.fn() }) }))
 jest.mock('../../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }))
 jest.mock('../../../components/widgets/ConversationHistoryWidget/ConversationHistoryComponent', () => () => <div />)
 jest.mock('../../../components/widgets/SidebarWidgets/AIVendorWidget/AIVendorWidget', () => () => <section />)

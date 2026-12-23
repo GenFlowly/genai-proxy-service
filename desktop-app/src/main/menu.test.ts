@@ -90,6 +90,20 @@ describe('buildMenuTemplate', () => {
     expect(act).not.toHaveBeenCalled();
   });
 
+  it('shows who the app is before Settings…, with Sign In… or Sign Out (UA-446)', () => {
+    const signIn = jest.fn();
+    const local = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, { identity: { mode: 'local', user: { id: 'local', name: 'This Mac' } }, signIn, signOut: jest.fn() })[0].submenu as Item[];
+    const labels = local.map((item) => item.label ?? item.role ?? item.type);
+    expect(labels.indexOf('This Mac')).toBeLessThan(labels.indexOf('Settings…'));
+    expect(labels).toContain('Sign In…');
+    expect(labels).not.toContain('Sign Out');
+    (local.find((item) => item.id === 'sign-in')!.click as () => void)();
+    expect(signIn).toHaveBeenCalledTimes(1);
+    const signedIn = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, { identity: { mode: 'signedIn', user: { id: 'c', name: 'Neel' } }, signIn, signOut: jest.fn() })[0].submenu as Item[];
+    expect(signedIn.map((item) => item.label)).toEqual(expect.arrayContaining(['Signed in as Neel', 'Sign Out']));
+    expect(buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn())[0].submenu).not.toContainEqual(expect.objectContaining({ id: 'identity' }));
+  });
+
   it('opens support in the default browser from Help', () => {
     const opener = { openExternal: jest.fn() };
     const help = buildMenuTemplate('Unbiase Code', opener)[4];

@@ -950,6 +950,11 @@
             "done": "Done",
             "justNow": "Just now"
         },
+        "accountPanel": {
+            "title": "Chat needs your Unbiase AI account",
+            "body": "Build runs on this Mac. Chat runs on the server, with your account.",
+            "signIn": "Sign in"
+        },
         "approval": {
             "approve": "Approve",
             "askForChanges": "Ask for changes",
@@ -2628,7 +2633,11 @@
             "defaultBadge": "Default",
             "failedToSave": "Could not save agent preference",
             "noCodeAgents": "Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.",
-            "openCodeAgents": "Make one in Agents"
+            "openCodeAgents": "Make one in Agents",
+            "signInBadge": "Sign in",
+            "offlineBadge": "Offline",
+            "needsSignIn": "This agent has steps that run on the server. Sign in to use them.",
+            "needsServer": "This agent has steps that run on the server, which can't be reached right now."
         }
     },
     "toasts": {
@@ -3198,6 +3207,17 @@
         "DESKTOP_UNAVAILABLE": "Coding jobs aren't available right now. Please try again.",
         "DESKTOP_RELEASES_UNAVAILABLE": "No Mac app release is available right now.",
         "DESKTOP_UPDATE_REQUIRED": "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.",
+
+        "SYNC_BAD_ID": "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).",
+        "SYNC_TOO_LARGE": "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.",
+        "SYNC_CURSOR_INVALID": "The sync cursor isn't one of this account's. Start the pull again.",
+        "SYNC_BAD_ROW": "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.",
+        "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",
+        "SYNC_UNKNOWN_CONVERSATION": "Message '{{id}}' belongs to a conversation the server doesn't have.",
+        "SYNC_UNKNOWN_AGENT": "Conversation '{{id}}' names an agent the server doesn't know.",
+        "SYNC_AGENT_NOT_CODING": "Agent '{{id}}' has a step that isn't a Coding agent step; only coding agents sync from the Mac.",
+        "SYNC_AGENT_INVALID": "Agent '{{id}}' can't be imported: {{detail}}",
+
         "INTERNAL_ERROR": "Internal server error",
         "INVALID_REQUEST": "Invalid request",
         "INVALID_REQUEST_FORMAT": "Invalid request format",
@@ -3557,7 +3577,24 @@
         "VERSION_CHANGED_SINCE_DRAFT": "v{{current}} was committed after your draft started from v{{base}}. Restore v{{current}} or discard your draft to continue.",
         "VERSION_DRAFT_CHANGED": "Your draft was saved somewhere else since you opened it. Reload to see it.",
         "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
-        "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit."
+        "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
+        "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
+        "OFFLINE": "You're offline, and {{feature}} needs the server.",
+        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet."
+    },
+    "serverMessageParams": {
+        "feature": {
+            "llm-steps": "agents with LLM steps",
+            "steps": "agents with LLM steps",
+            "connectors": "connectors",
+            "web-search": "web search",
+            "chat": "Chat",
+            "memories": "memories",
+            "attachments": "attachments",
+            "account": "account settings",
+            "search": "search",
+            "sync": "sync"
+        }
     },
     "versionDraft": {
         "current": "v{{version}}",

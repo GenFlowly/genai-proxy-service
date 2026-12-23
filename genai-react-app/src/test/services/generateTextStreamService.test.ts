@@ -446,6 +446,19 @@ describe('generateTextStreamService', () => {
     });
 
     test.each([
+        ['LOGIN_REQUIRED', 'llm-steps', 'Sign in to use agents with LLM steps.'],
+        ['OFFLINE', 'chat', "You're offline, and Chat needs the server."],
+    ])("generateTextStream shows the host's 401 %s as its text, without ending the session", async (code, feature, text) => {
+        mockFetchWithRetry.mockResolvedValue(refused(401, 'Unauthorized', JSON.stringify({ error: code, code, params: { feature } })));
+
+        const error = await generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn())
+            .catch((e: any) => e);
+
+        expect(error.message).toBe(text);
+        expect(error.error).toBeUndefined();
+    });
+
+    test.each([
         ['a 403 with no body', refused(403, 'Forbidden')],
         ['a 403 whose body names no code', refused(403, 'Forbidden', '{"error":"Forbidden"}')],
         ['a 401 that names a code', refused(401, 'Unauthorized', '{"error":"x","code":"CONVERSATION_WRITE_FORBIDDEN"}')],
@@ -685,5 +698,14 @@ describe('readNdjsonStream, resuming a durable run', () => {
         const frame = '{"t":"done","status":"error","m":"x","c":"TURN_CONNECTION_LOST"}';
         await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
             .rejects.toThrow(/^Connection to the retrieval server was lost mid-response\.$/);
+    });
+
+    test("the host's refusal in a done frame names the feature in the app's words, never the code", async () => {
+        const frame = '{"t":"done","status":"error","m":"LOGIN_REQUIRED","c":"LOGIN_REQUIRED","p":{"feature":"llm-steps"}}';
+        await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
+            .rejects.toThrow(/^Sign in to use agents with LLM steps\.$/);
+        const offline = '{"t":"err","v":"OFFLINE","c":"OFFLINE","p":{"feature":"web-search"}}';
+        await expect(readNdjsonStream(responseOf([offline]), { onDelta: jest.fn() }))
+            .rejects.toThrow(/^You're offline, and web search needs the server\.$/);
     });
 });

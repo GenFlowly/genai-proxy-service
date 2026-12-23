@@ -1,4 +1,5 @@
 import type { WebPreferences } from 'electron';
+import { APP_SCHEME } from './config';
 
 /**
  * Every window's page: no Node, isolated and sandboxed. The main window adds only the preload that
@@ -15,6 +16,15 @@ export const WEB_PREFERENCES: Readonly<WebPreferences> = Object.freeze({
   webviewTag: false,
 });
 
+/**
+ * A URL's origin as our lists spell it. The URL parser gives the app's own scheme, like any
+ * scheme it doesn't know, the origin "null", so that one is put together from its parts.
+ */
+export function originOf(url: URL): string {
+  return url.protocol === `${APP_SCHEME}:` ? `${url.protocol}//${url.host}` : url.origin;
+}
+
+/** Web pages on our origins, and the page on the app's own scheme. */
 export function isAllowedUrl(rawUrl: string, allowedOrigins: readonly string[]): boolean {
   let url: URL;
   try {
@@ -22,8 +32,8 @@ export function isAllowedUrl(rawUrl: string, allowedOrigins: readonly string[]):
   } catch {
     return false;
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  return allowedOrigins.includes(url.origin);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:' && url.protocol !== `${APP_SCHEME}:`) return false;
+  return allowedOrigins.includes(originOf(url));
 }
 
 /** Links handed to the default browser: web pages and email only, never files or scripts. */

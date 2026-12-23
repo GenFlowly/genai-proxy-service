@@ -5,14 +5,16 @@ import type { LocalServer } from '../runner/mcpServers';
 import { MemorySecrets } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
 import {
-  APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BridgeEvent, fromSettingsPage, mainWindowPreferences, registerSettingsBridge,
-  sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
+  APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, registerSettingsBridge,
+  sendIdentity, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
 } from './bridge';
+import type { HostIdentity } from '../facade/types';
 import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
 import { UPDATE_ACTIONS, UpdateState } from './updater';
 
 const SERVER: LocalServer = { kind: 'local', id: 'lms_1', name: 'GitHub tools', command: 'npx', args: [], secretNames: ['GITHUB_TOKEN'] };
+const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
 const AVAILABLE: UpdateState = { kind: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: 'Faster runs.', dismissed: false };
 
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
@@ -30,6 +32,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     folderExists: (folder) => folder === '/Users/someone/site',
     agentData: {} as SettingsBridgeDeps['agentData'],
     updates: { state: AVAILABLE, action: jest.fn(async () => undefined) },
+    identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
     log,
     ...overrides,
   };
@@ -258,5 +261,31 @@ describe("the main window's page", () => {
     expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
     expect(PRELOAD_UPDATE_EVENT).toBe(UPDATE_EVENT);
     expect(PRELOAD_ORIGINS_SWITCH).toBe(APP_ORIGINS_SWITCH);
+  });
+});
+
+describe('the identity (bridge v3)', () => {
+  it('tells the page who the app is, and runs the sign-in and sign-out it asks for, logging the ask', async () => {
+    const { bridge, deps, log, cleanup } = setup();
+    try {
+      expect(await bridge.identity()).toEqual(LOCAL);
+      await bridge.signIn();
+      await bridge.signOut();
+      expect(deps.identity.signIn).toHaveBeenCalledTimes(1);
+      expect(deps.identity.signOut).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining(['sign-in asked', 'sign-out asked']));
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('sends the identity only to the main window showing our site', () => {
+    const send = jest.fn();
+    const target = (url: string) => ({ isDestroyed: () => false, getURL: () => url, send });
+    expect(sendIdentity(target('unbiase-app://app/build'), LOCAL, ['unbiase-app://app'])).toBe(true);
+    expect(send).toHaveBeenCalledWith(IDENTITY_EVENT, LOCAL);
+    expect(sendIdentity(target('https://auth.genflowly.com/u/login'), LOCAL, ['unbiase-app://app'])).toBe(false);
+    expect(sendIdentity(null, LOCAL, ['unbiase-app://app'])).toBe(false);
+    expect(BRIDGE_VERSION).toBe(3);
   });
 });

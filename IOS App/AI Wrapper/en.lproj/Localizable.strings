@@ -2585,6 +2585,17 @@
 "serverMessages.DESKTOP_UNAVAILABLE" = "Coding jobs aren't available right now. Please try again.";
 "serverMessages.DESKTOP_RELEASES_UNAVAILABLE" = "No Mac app release is available right now.";
 "serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
+
+"serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
+"serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
+"serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
+"serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
+"serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
+"serverMessages.SYNC_UNKNOWN_CONVERSATION" = "Message '{{id}}' belongs to a conversation the server doesn't have.";
+"serverMessages.SYNC_UNKNOWN_AGENT" = "Conversation '{{id}}' names an agent the server doesn't know.";
+"serverMessages.SYNC_AGENT_NOT_CODING" = "Agent '{{id}}' has a step that isn't a Coding agent step; only coding agents sync from the Mac.";
+"serverMessages.SYNC_AGENT_INVALID" = "Agent '{{id}}' can't be imported: {{detail}}";
+
 "serverMessages.INTERNAL_ERROR" = "Internal server error";
 "serverMessages.INVALID_REQUEST" = "Invalid request";
 "serverMessages.INVALID_REQUEST_FORMAT" = "Invalid request format";
@@ -2945,6 +2956,9 @@
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_MISSING_REWORDED" = "The server's tools have changed since you approved them (no longer offered: {{missing}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_ADDED_REWORDED" = "The server's tools have changed since you approved them (newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED_REWORDED" = "The server's tools have changed since you approved them (no longer offered: {{missing}}; newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
+"serverMessages.LOGIN_REQUIRED" = "Sign in to use {{feature}}.";
+"serverMessages.OFFLINE" = "You're offline, and {{feature}} needs the server.";
+"serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac without the server yet.";
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";
 "agentsPage.detailsSheet.viewSteps" = "View steps";

@@ -21,6 +21,11 @@ export const SW_UPDATE_AVAILABLE_EVENT = 'sw-update-available'
 export type SwUpdateAvailableEvent = CustomEvent<ServiceWorkerRegistration>
 
 export function register(config?: Config) {
+    // REACT_APP_SERVICE_WORKER=false: a build served by a host of its own (the Mac app's app
+    // scheme) that has no use for a cached shell.
+    if (process.env.REACT_APP_SERVICE_WORKER === 'false') {
+        return
+    }
     if (process.env.NODE_ENV !== 'production' || !('serviceWorker' in navigator)) {
         return
     }

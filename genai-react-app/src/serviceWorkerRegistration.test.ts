@@ -2,6 +2,7 @@ import { register, unregister } from './serviceWorkerRegistration'
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV
 const ORIGINAL_PUBLIC_URL = process.env.PUBLIC_URL
+const ORIGINAL_SERVICE_WORKER = process.env.REACT_APP_SERVICE_WORKER
 
 function setServiceWorkerMock(overrides: Partial<ServiceWorkerContainer> = {}) {
     const serviceWorker = {
@@ -25,12 +26,27 @@ describe('serviceWorkerRegistration', () => {
     afterEach(() => {
         process.env.NODE_ENV = ORIGINAL_NODE_ENV
         process.env.PUBLIC_URL = ORIGINAL_PUBLIC_URL
+        if (ORIGINAL_SERVICE_WORKER === undefined) delete process.env.REACT_APP_SERVICE_WORKER
+        else process.env.REACT_APP_SERVICE_WORKER = ORIGINAL_SERVICE_WORKER
         delete (navigator as any).serviceWorker
         jest.restoreAllMocks()
     })
 
     test('register() no-ops outside production', () => {
         process.env.NODE_ENV = 'test'
+        const serviceWorker = setServiceWorkerMock()
+        const addEventListenerSpy = jest.spyOn(window, 'addEventListener')
+
+        register()
+
+        expect(addEventListenerSpy).not.toHaveBeenCalledWith('load', expect.anything())
+        expect(serviceWorker.register).not.toHaveBeenCalled()
+    })
+
+    test('register() no-ops when the build turns the service worker off, even in production', () => {
+        process.env.NODE_ENV = 'production'
+        process.env.PUBLIC_URL = ''
+        process.env.REACT_APP_SERVICE_WORKER = 'false'
         const serviceWorker = setServiceWorkerMock()
         const addEventListenerSpy = jest.spyOn(window, 'addEventListener')
 

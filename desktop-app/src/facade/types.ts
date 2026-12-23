@@ -1,0 +1,92 @@
+/**
+ * The contract between the facade (the app scheme's `/api` branch), its handlers and the identity
+ * service. Design: Linear I-3 "Design: offline-first Build", rules 1-3 and 7-10. Everything that
+ * answers the page's API calls builds on these types; nothing here knows a database or a window.
+ */
+
+/** Who the app is. The same shape the page gets through the bridge (`HostIdentity` in macBridge.ts). */
+export type HostIdentity =
+  | { mode: 'none' }
+  | { mode: 'local'; user: { id: 'local'; name: 'This Mac' } }
+  | { mode: 'cached'; user: HostUser }
+  | { mode: 'signedIn'; user: HostUser };
+
+export interface HostUser {
+  /** The customer id, the Build store's partition for this account. */
+  id: string;
+  name: string;
+  email?: string;
+  picture?: string;
+}
+
+/** The Build store's partition a request reads and writes: `local` before any sign-in, else the customer id. */
+export type PartitionId = string;
+
+export const LOCAL_PARTITION: PartitionId = 'local';
+
+/** The partition of an identity, or null for `none` (the page is then the website, with no facade). */
+export function partitionOf(identity: HostIdentity): PartitionId | null {
+  if (identity.mode === 'none') return null;
+  return identity.mode === 'local' ? LOCAL_PARTITION : identity.user.id;
+}
+
+/** How a route is answered. Every route the page calls is in exactly one class (design rule 7). */
+export type RouteClass = 'local' | 'forward' | 'public';
+
+/** One API call from the page, as a handler sees it. `path` is below `/api`, so `/v1/conversations`. */
+export interface FacadeRequest {
+  method: string;
+  url: URL;
+  path: string;
+  query: URLSearchParams;
+  headers: Headers;
+  identity: HostIdentity;
+  partition: PartitionId;
+  /** The body as text, read once; empty for a GET. */
+  text(): Promise<string>;
+  /** The body parsed as JSON, or null when it isn't JSON. */
+  json<T = unknown>(): Promise<T | null>;
+}
+
+/** The named parts of a route's pattern, such as `conversationId` in `/v1/conversation/:conversationId`. */
+export type RouteParams = Record<string, string>;
+
+export type Handler = (request: FacadeRequest, params: RouteParams) => Promise<Response>;
+
+/**
+ * One line of the route table: method, a pattern with `:name` parts (and `*` for the rest), its
+ * class and, for `local`, its handler: by name, looked up in the registry at request time, so
+ * handler modules plug in on their own; or given directly.
+ */
+export interface Route {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS' | '*';
+  pattern: string;
+  class: RouteClass;
+  /**
+   * Narrows a pattern that depends on more than the path, such as `space=build` against
+   * `space=chat`, or whether the Build store knows the item; the first line whose `when` holds wins.
+   */
+  when?: (request: FacadeRequest, params: RouteParams) => boolean | Promise<boolean>;
+  handler?: Handler;
+  handlerName?: string;
+  /** What a refusal of this route names (`LOGIN_REQUIRED` and `OFFLINE` carry it as `feature`). */
+  feature?: Feature;
+}
+
+/** The message codes the facade itself sends. The apps translate them like every server message. */
+export const FACADE_CODES = {
+  /** A route or feature that needs the account, asked for with no account. Params: `feature`. */
+  LOGIN_REQUIRED: 'LOGIN_REQUIRED',
+  /** A route that needs our server, asked for while the account is cached. Params: `feature`. */
+  OFFLINE: 'OFFLINE',
+  /** A local route whose handler isn't in this build yet. */
+  NOT_IMPLEMENTED_LOCALLY: 'NOT_IMPLEMENTED_LOCALLY',
+} as const;
+
+export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];
+
+/** What a refusal names, so the message can say what needs the account. */
+export type Feature = 'steps' | 'connectors' | 'attachments' | 'chat' | 'account' | 'search' | 'sync' | string;
+
+/** The marker the page's token getter yields under a host identity. The facade never forwards it. */
+export const HOST_TOKEN_MARKER = 'host-identity';

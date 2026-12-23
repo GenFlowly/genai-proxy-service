@@ -169,6 +169,7 @@ describe('AppContent', () => {
     })
 
     test('/settings redirects to login when unauthenticated', async () => {
+        mockUseAuth.mockReturnValue({ isLoading: false, isSessionAuthenticated: false, loginWithRedirect: mockLoginWithRedirect })
         renderAt('/settings')
         // ProtectedRoute calls loginWithRedirect for unauthenticated users
         await screen.findByText('Loading...').catch(() => {})
@@ -179,6 +180,7 @@ describe('AppContent', () => {
     })
 
     test('/memory redirects to login when unauthenticated', async () => {
+        mockUseAuth.mockReturnValue({ isLoading: false, isSessionAuthenticated: false, loginWithRedirect: mockLoginWithRedirect })
         renderAt('/memory')
         await screen.findByText('Loading...').catch(() => {})
         expect(mockLoginWithRedirect).toHaveBeenCalledWith({
@@ -188,21 +190,13 @@ describe('AppContent', () => {
     })
 
     test('/settings renders SettingsPage when authenticated', () => {
-        mockUseAuth0.mockReturnValue({
-            isAuthenticated: true,
-            isLoading: false,
-            loginWithRedirect: mockLoginWithRedirect,
-        })
+        mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true, loginWithRedirect: mockLoginWithRedirect })
         renderAt('/settings')
         expect(screen.getByTestId('settings-page')).toBeInTheDocument()
     })
 
     test('/memory renders MemoryPage when authenticated', () => {
-        mockUseAuth0.mockReturnValue({
-            isAuthenticated: true,
-            isLoading: false,
-            loginWithRedirect: mockLoginWithRedirect,
-        })
+        mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true, loginWithRedirect: mockLoginWithRedirect })
         renderAt('/memory')
         expect(screen.getByTestId('memory-page')).toBeInTheDocument()
     })
@@ -223,6 +217,29 @@ describe('AppContent', () => {
             renderAt(path)
             expect(screen.getByTestId('chat-page')).toBeInTheDocument()
             expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat null$/)
+        })
+
+        test.each(['/build', '/build/abc'])('%s renders the page in a browser whose host announces an identity', (path) => {
+            mockUseAuth.mockReturnValue({
+                isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true,
+                hostIdentity: { mode: 'local', user: { id: 'local', name: 'This Mac' } },
+            })
+            renderAt(path)
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent(path)
+        })
+    })
+
+    describe('under a host identity', () => {
+        test.each(['local', 'cached', 'signedIn'])('%s: the root is the chat, never the landing page, while /onboard is still out', (mode) => {
+            mockUseAuth.mockReturnValue({
+                isLoading: false, isAuthenticated: false, isSessionAuthenticated: true, isOnboarding: true,
+                hostIdentity: { mode, user: { id: 'u1', name: 'Someone' } },
+            })
+            renderAt('/')
+            expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent('/chat')
         })
     })
 
