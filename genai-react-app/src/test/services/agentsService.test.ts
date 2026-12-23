@@ -242,4 +242,19 @@ describe('agentsService', () => {
             await expect(forkAgent(mockToken, 'g-sys')).rejects.toThrow('Fork agent failed: 500 Internal Server Error');
         });
     });
+
+    describe('a refusal from the Mac app', () => {
+        test("a save refused for the account (LOGIN_REQUIRED, feature steps) comes back in the app's words", async () => {
+            const refused = () => ({
+                ok: false,
+                status: 403,
+                statusText: 'Forbidden',
+                json: async () => ({ error: 'Sign in to use steps.', code: 'LOGIN_REQUIRED', params: { feature: 'steps' } }),
+            });
+            (apiUtils.fetchWithRetry as jest.Mock).mockResolvedValueOnce(refused());
+            await expect(createGraphAgent(mockToken, { name: 'x' } as CreateGraphAgentRequest)).rejects.toThrow('Sign in to use agents with LLM steps.');
+            (apiUtils.fetchWithRetry as jest.Mock).mockResolvedValueOnce(refused());
+            await expect(updateAgent(mockToken, 'g1', { name: 'x' } as UpdateAgentRequest)).rejects.toThrow('Sign in to use agents with LLM steps.');
+        });
+    });
 });

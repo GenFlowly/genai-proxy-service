@@ -45,7 +45,10 @@
             "importIssuesBody": "Nothing was written. Fix these issues and import it again:",
             "importIssueLine": "Line {{line}}",
             "importIssuesClose": "Close",
-            "noSearchMatchesTitle": "No agents match “{{query}}”"
+            "noSearchMatchesTitle": "No agents match “{{query}}”",
+            "accountPanelTitle": "Agents with LLM steps need your Unbiase AI account",
+            "accountPanelBody": "Code agents run on this Mac. Agents with other steps run on the server, with your account.",
+            "accountPanelSignIn": "Sign in"
         },
         "categories": {
             "code": "Code",
@@ -165,6 +168,11 @@
             "systemBanner": "This is a shared system agent — it is read-only. Fork it to make an editable copy.",
             "unsavedChangesWarning": "You have unsaved changes. Leave without saving?",
             "exportFailed": "The agent couldn’t be exported.",
+            "stepNeedsSignIn": "This step runs on the server. Sign in to use it.",
+            "stepNeedsServer": "This step runs on the server, which can't be reached right now.",
+            "workspaceFolder": "Workspace folder",
+            "noWorkspaceYet": "No folder chosen yet",
+            "chooseFolder": "Choose folder…",
             "tryIt": {
                 "title": "Try it",
                 "placeholder": "Ask what a person would ask this agent",
@@ -227,6 +235,8 @@
             "INSTRUCTION_PERSONA": "Instruction persona"
         },
         "agentTile": {
+            "builtInBadge": "Built in",
+            "onThisMacBadge": "On this Mac",
             "createdBy": "Created by: {{name}}",
             "createdBySystem": "System",
             "createdByYou": "You",

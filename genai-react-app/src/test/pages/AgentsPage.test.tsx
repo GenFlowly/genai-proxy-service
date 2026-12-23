@@ -16,6 +16,7 @@ import { createTestQueryClient } from '../utils/queryWrapper';
 import { customerAgentsCache } from '../../services/defaultsCacheService';
 import { chainAgent, ownAgent, systemAgent, templateAgent } from './AgentsPage/agentFixtures';
 import type { Agent } from '../../models/agents.models';
+import { HostIdentity, LOCAL_IDENTITY } from '../../utils/macBridge';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
 
@@ -729,5 +730,125 @@ describe('AgentsPage', () => {
             await userEvent.click(screen.getByTestId('menu-create-agent-button'));
             expect(mockNavigate).toHaveBeenCalledWith('/agents/new');
         });
+    });
+});
+
+// ── Under a host identity (the Mac app) ───────────────────────────────────────
+
+describe('AgentsPage under a host identity', () => {
+    const mockLogin = jest.fn();
+    const ADA = { id: 'cust-1', name: 'Ada' };
+    const CACHED: HostIdentity = { mode: 'cached', user: ADA };
+    const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: ADA };
+    const bundledAgent = codeAgent({ graphId: 'bundled:codex', name: 'Codex', isSystem: true, category: 'CODE' });
+    const mintedAgent = codeAgent({ graphId: '6f1d2c3b-4a5e-4f60-8a9b-0c1d2e3f4a5b', name: 'Fix my site' });
+    const serverCodeAgent = codeAgent({ graphId: 'GRPCODE000002', name: 'Server fixer' });
+
+    const authAs = (hostIdentity: HostIdentity | null) => (useAuth as jest.Mock).mockImplementation(() => ({
+        getAccessTokenSilently: mockGetAccessTokenSilently,
+        loginWithRedirect: mockLogin,
+        customerName: 'nkrt',
+        aiConfigPreferences: mockAiPreferences,
+        isAuthenticated: true,
+        isOnboarding: false,
+        customerId,
+        cacheVersions: { agents: 1, requestAgents: 1, projects: 0 },
+        hostIdentity,
+    }));
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        window.localStorage.clear();
+        mockGetAccessTokenSilently.mockResolvedValue(mockToken);
+        client = createTestQueryClient();
+        customerSeq += 1;
+        customerId = `CU-HOST-${customerSeq}`;
+        (requestAgentsService.getRequestAgents as jest.Mock).mockResolvedValue({ entries: [] });
+        (useWindowSize as jest.Mock).mockReturnValue({ width: 1440 });
+    });
+
+    test('on the website nothing changes: Conversation first, every category lists its agents, no pills about where agents live', async () => {
+        authAs(null);
+        withAgents([systemAgent(), ownAgent(), mintedAgent]);
+        renderPage();
+        await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
+        expect(screen.getByTestId('agents-category-conversation')).toHaveAttribute('aria-current', 'true');
+        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agents-category-code'));
+        expect(screen.getByTestId(`agent-tile-${mintedAgent.graphId}`)).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-tile-home-badge')).not.toBeInTheDocument();
+    });
+
+    test('as this Mac: Code opens first, bundled defaults say Built in and fork, your agents say On this Mac', async () => {
+        authAs(LOCAL_IDENTITY);
+        withAgents([bundledAgent, mintedAgent, systemAgent()]);
+        renderPage();
+        await waitFor(() => expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument());
+        expect(screen.getByTestId('agents-category-code')).toHaveAttribute('aria-current', 'true');
+        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
+        const bundled = tile('bundled:codex');
+        expect(bundled.getByTestId('agent-tile-system-badge')).toHaveTextContent('Built in');
+        expect(bundled.queryByText('System')).not.toBeInTheDocument();
+        expect(bundled.queryByTestId('agent-tile-home-badge')).not.toBeInTheDocument();
+        expect(bundled.getByTestId('agent-tile-action-fork')).toBeInTheDocument();
+        const minted = tile(mintedAgent.graphId);
+        expect(minted.getByTestId('agent-tile-home-badge')).toHaveTextContent('On this Mac');
+        expect(minted.getByTestId('agent-tile-action-edit')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-tile-GRPSYSTEM0001')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('create-agent-button'));
+        expect(mockNavigate).toHaveBeenCalledWith('/agents/new');
+    });
+
+    test('as this Mac, every other category asks for the account, and Sign in starts the host sign-in', async () => {
+        authAs(LOCAL_IDENTITY);
+        withAgents([bundledAgent, mintedAgent, systemAgent()]);
+        renderPage();
+        await waitFor(() => expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument());
+        await userEvent.click(screen.getByTestId('agents-category-conversation'));
+        const panel = within(screen.getByTestId('agents-needs-account'));
+        expect(panel.getByText('Agents with LLM steps need your Unbiase AI account')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-tile-GRPSYSTEM0001')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agents-grid')).not.toBeInTheDocument();
+        await userEvent.click(panel.getByTestId('agents-needs-account-sign-in'));
+        expect(mockLogin).toHaveBeenCalledTimes(1);
+        await userEvent.click(screen.getByTestId('agents-category-memory'));
+        expect(screen.getByTestId('agents-needs-account')).toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agents-category-code'));
+        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument();
+    });
+
+    test('a link to another category as this Mac lands on the panel; a link to Code on the agents', async () => {
+        authAs(LOCAL_IDENTITY);
+        withAgents([bundledAgent]);
+        renderPage('/agents?category=INSTRUCTIONS');
+        expect(await screen.findByTestId('agents-needs-account')).toBeInTheDocument();
+        expect(screen.getByTestId('agents-category-instructions')).toHaveAttribute('aria-current', 'true');
+    });
+
+    test('as a cached account: the same panel, and only the agents this Mac minted say On this Mac', async () => {
+        authAs(CACHED);
+        withAgents([bundledAgent, mintedAgent, serverCodeAgent, ownAgent()]);
+        renderPage();
+        await waitFor(() => expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument());
+        expect(screen.getByTestId('agents-category-code')).toHaveAttribute('aria-current', 'true');
+        expect(tile('bundled:codex').getByTestId('agent-tile-system-badge')).toHaveTextContent('Built in');
+        expect(tile(mintedAgent.graphId).getByTestId('agent-tile-home-badge')).toHaveTextContent('On this Mac');
+        expect(tile(serverCodeAgent.graphId).queryByTestId('agent-tile-home-badge')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agents-category-conversation'));
+        expect(screen.getByTestId('agents-needs-account')).toBeInTheDocument();
+    });
+
+    test('signed in through the host: Conversation first and every category open, as on the website', async () => {
+        authAs(SIGNED_IN);
+        withAgents([systemAgent(), ownAgent(), mintedAgent, serverCodeAgent]);
+        renderPage();
+        await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
+        expect(screen.getByTestId('agents-category-conversation')).toHaveAttribute('aria-current', 'true');
+        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
+        expect(tile('GRPSYSTEM0001').getByTestId('agent-tile-system-badge')).toHaveTextContent('System');
+        await userEvent.click(screen.getByTestId('agents-category-code'));
+        expect(tile(mintedAgent.graphId).getByTestId('agent-tile-home-badge')).toHaveTextContent('On this Mac');
+        expect(tile(serverCodeAgent.graphId).queryByTestId('agent-tile-home-badge')).not.toBeInTheDocument();
     });
 });

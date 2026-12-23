@@ -286,6 +286,24 @@ export interface MacAgentDataBridge extends MacBridge {
     /** Review each run for learnings (UA-404): a Mac-side switch; absent in older Mac apps. */
     reviewRuns?(): Promise<boolean>
     setReviewRuns?(on: boolean): Promise<boolean>
+    /**
+     * Opens the Mac's folder picker for a Coding agent step's workspace (UA-492): the name the
+     * step gets and the folder it stands for, remembered on the Mac; null when nothing was
+     * picked. Absent in a Mac app older than local Code agents.
+     */
+    chooseFolder?(): Promise<MacChosenFolder | null>
+}
+
+/** A folder picked for a workspace: the name a step writes, and the folder on this Mac it means. */
+export interface MacChosenFolder {
+    name: string
+    folder: string
+}
+
+/** The folder picker, or null outside the Mac app and in one without it: the field then stays a text field. */
+export function folderChooser(): (() => Promise<MacChosenFolder | null>) | null {
+    const bridge = (window as { unbiaseCode?: Partial<MacAgentDataBridge> }).unbiaseCode
+    return typeof bridge?.version === 'number' && typeof bridge.chooseFolder === 'function' ? () => bridge.chooseFolder!() : null
 }
 
 /** The address parameter a handoff token travels in, from the Mac app to the Build page. */
