@@ -53,14 +53,24 @@ export type RouteParams = Record<string, string>;
 
 export type Handler = (request: FacadeRequest, params: RouteParams) => Promise<Response>;
 
-/** One line of the route table: method, a pattern with `:name` parts, its class and, for `local`, its handler. */
+/**
+ * One line of the route table: method, a pattern with `:name` parts (and `*` for the rest), its
+ * class and, for `local`, its handler: by name, looked up in the registry at request time, so
+ * handler modules plug in on their own; or given directly.
+ */
 export interface Route {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS' | '*';
   pattern: string;
   class: RouteClass;
-  /** Narrows a pattern that depends on a query value, such as `space=build` against `space=chat`. */
-  when?: (request: FacadeRequest) => boolean;
+  /**
+   * Narrows a pattern that depends on more than the path, such as `space=build` against
+   * `space=chat`, or whether the Build store knows the item; the first line whose `when` holds wins.
+   */
+  when?: (request: FacadeRequest, params: RouteParams) => boolean | Promise<boolean>;
   handler?: Handler;
+  handlerName?: string;
+  /** What a refusal of this route names (`LOGIN_REQUIRED` and `OFFLINE` carry it as `feature`). */
+  feature?: Feature;
 }
 
 /** The message codes the facade itself sends. The apps translate them like every server message. */
@@ -69,6 +79,8 @@ export const FACADE_CODES = {
   LOGIN_REQUIRED: 'LOGIN_REQUIRED',
   /** A route that needs our server, asked for while the account is cached. Params: `feature`. */
   OFFLINE: 'OFFLINE',
+  /** A local route whose handler isn't in this build yet. */
+  NOT_IMPLEMENTED_LOCALLY: 'NOT_IMPLEMENTED_LOCALLY',
 } as const;
 
 export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];

@@ -16,6 +16,10 @@ import { TerminalSwitch } from '../agent-data/terminalSwitch';
 import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
+import { emptyHandlers } from '../facade/empties';
+import { createFacade } from '../facade/facade';
+import { HandlerRegistry } from '../facade/registry';
+import { buildRoutes } from '../facade/routes';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
@@ -306,7 +310,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string): Ide
  * while there is one. Its state and the updater's show in the menu bar. Our site's Settings page
  * reaches what lives on this Mac through the bridge.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void; identity: IdentityService } {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void; identity: IdentityService; facadeLog: (event: string, fields: LogFields) => void } {
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
   const identityService = startIdentity(config, log, runnerId);
   identity = identityService;
@@ -528,7 +532,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
-  return { updates, showUpdateRequired, identity: identityService };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields) };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -597,14 +601,6 @@ async function start(): Promise<void> {
     env: process.env,
     webBuildDir: app.isPackaged ? packagedWebBuild() : null,
   });
-  // The window's page, and its API calls, come from the app scheme when a web build is there.
-  protocol.handle(APP_SCHEME, createAppSchemeHandler({
-    webBuildDir: config.webBuildDir,
-    api: async () => new Response(JSON.stringify({ error: 'Not implemented locally', code: 'NOT_IMPLEMENTED_LOCALLY' }), {
-      status: 501,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-    }),
-  }));
   const runnerId = getOrCreateRunnerId(fileRunnerIdStore(path.join(app.getPath('userData'), 'runner.json')));
   const userAgent = buildUserAgent(session.defaultSession.getUserAgent(), {
     name: app.getName(),
@@ -623,7 +619,24 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  const { updates, showUpdateRequired, identity: who } = startRunner(config, runnerId, adapters);
+  const { updates, showUpdateRequired, identity: who, facadeLog } = startRunner(config, runnerId, adapters);
+  // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
+  const registry = new HandlerRegistry();
+  registry.registerAll(emptyHandlers());
+  protocol.handle(APP_SCHEME, createAppSchemeHandler({
+    webBuildDir: config.webBuildDir,
+    api: createFacade({
+      routes: buildRoutes(),
+      registry,
+      identity: () => who.state,
+      token: () => who.accessToken(),
+      apiOrigin: config.apiOrigin,
+      fetch: (url, init) => net.fetch(url, init),
+      userAgent: desktopMarker(app.getVersion(), runnerId),
+      accountGone: () => who.accountGone(),
+      log: facadeLog,
+    }),
+  }));
   showAppMenu(config, updates, showUpdateRequired);
   updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);

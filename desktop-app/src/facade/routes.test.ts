@@ -1,0 +1,196 @@
+import fs from 'fs';
+import path from 'path';
+import { buildRoutes, featureOf, hostOnly, KnownIds, matchPath, matchRoute, NOTHING_KNOWN } from './routes';
+import { toFacadeRequest } from './facade';
+import type { HostIdentity, Route } from './types';
+
+const ENDPOINTS = path.join(__dirname, '..', '..', '..', 'genai-react-app', 'src', 'config', 'endpoints.ts');
+
+const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
+const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel' } };
+
+function request(method: string, pathAndQuery: string, identity: HostIdentity = LOCAL, body?: unknown) {
+  return toFacadeRequest(new Request(`unbiase-app://app/api${pathAndQuery}`, { method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) }), identity);
+}
+
+/**
+ * Every path the web app calls, from its endpoints.ts: each template below `/api/v1`, its
+ * interpolations as `:p` and its query string dropped.
+ */
+function webPaths(): string[] {
+  const source = fs.readFileSync(ENDPOINTS, 'utf8');
+  const paths = new Set<string>();
+  for (const match of source.matchAll(/\$\{BASE\}\$\{API_PREFIX\}([^`]*)`/g)) {
+    const template = match[1].replace(/\$\{[^}]*\}/g, ':p').split('?')[0];
+    paths.add(`/v1${template}`);
+  }
+  return [...paths].sort();
+}
+
+describe('matchPath', () => {
+  it('takes literal parts, named parts and a trailing rest', () => {
+    expect(matchPath('/v1/conversations', '/v1/conversations')).toEqual({});
+    expect(matchPath('/v1/conversations', '/v1/conversations/pinned')).toBeNull();
+    expect(matchPath('/v1/conversation/:conversationId', '/v1/conversation/c%201')).toEqual({ conversationId: 'c 1' });
+    expect(matchPath('/v1/conversation/:conversationId', '/v1/conversation/')).toBeNull();
+    expect(matchPath('/v1/conversation/:conversationId', '/v1/conversation/c/messages')).toBeNull();
+    expect(matchPath('/v1/versioning/agents/:id/*', '/v1/versioning/agents/g1/versions/3')).toEqual({ id: 'g1', rest: 'versions/3' });
+    expect(matchPath('/v1/*', '/v1')).toBeNull();
+    expect(matchPath('/v1/*', '/v1/anything/at/all')).toEqual({ rest: 'anything/at/all' });
+    expect(matchPath('/v1/conversation/:conversationId', '/v1/conversation/%E0%A4%A')).toBeNull();
+  });
+});
+
+describe('the route table', () => {
+  const routes = buildRoutes();
+
+  it('has a line for every path the web app calls', () => {
+    const paths = webPaths();
+    expect(paths.length).toBeGreaterThan(80);
+    const unmatched = paths.filter((p) => !routes.some((route) => route.pattern !== '/v1/*' && matchPath(route.pattern, p)));
+    expect(unmatched).toEqual([]);
+  });
+
+  it('names a handler on every local line and a feature on every forward line, and ends with the catch-all', () => {
+    for (const route of routes) {
+      if (route.class === 'local') expect(route.handlerName).toMatch(/^[a-z]+\.[a-zA-Z]+$/);
+      if (route.class === 'forward' && route.pattern !== '/v1/*') expect(route.feature).toBeTruthy();
+    }
+    expect(routes[routes.length - 1]).toEqual({ method: '*', pattern: '/v1/*', class: 'forward' });
+    expect(routes.filter((r) => r.class === 'public').map((r) => r.pattern)).toEqual(['/v1/desktop/releases', '/v1/desktop/releases/download']);
+  });
+
+  const classOf = async (method: string, pathAndQuery: string, identity: HostIdentity, body?: unknown, table: readonly Route[] = routes) => {
+    const matched = await matchRoute(table, request(method, pathAndQuery, identity, body));
+    return matched ? `${matched.route.class}${matched.route.handlerName ? `:${matched.route.handlerName}` : ''}${matched.route.feature ? `:${matched.route.feature}` : ''}` : 'none';
+  };
+
+  it.each([
+    ['GET', '/v1/conversations?space=build&pageSize=10', 'local:conversations.list', 'local:conversations.list'],
+    ['GET', '/v1/conversations?space=chat', 'forward:chat', 'forward:chat'],
+    ['GET', '/v1/conversations', 'forward:chat', 'forward:chat'],
+    ['GET', '/v1/conversations/pinned?space=build', 'local:conversations.pinned', 'local:conversations.pinned'],
+    ['GET', '/v1/projects?space=build', 'local:projects.list', 'local:projects.list'],
+    ['GET', '/v1/projects/conversations?space=chat&projectId=p', 'forward:chat', 'forward:chat'],
+    ['POST', '/v1/conversation/pin?conversationId=c1', 'local:conversations.pin', 'forward:chat'],
+    ['POST', '/v1/conversation/read?conversationId=c1', 'local:conversations.read', 'forward:chat'],
+    ['POST', '/v1/conversation/fork?conversationId=c1&messageId=m', 'local:conversations.fork', 'forward:chat'],
+    ['GET', '/v1/conversation/c1', 'local:conversations.get', 'forward:chat'],
+    ['DELETE', '/v1/conversation/c1', 'local:conversations.delete', 'forward:chat'],
+    ['GET', '/v1/conversation/c1/messages/m1/activity-detail', 'local:conversations.activityDetail', 'forward:chat'],
+    ['GET', '/v1/conversation/learned-facts?conversationId=c1&messageId=m1', 'local:empties.learnedFacts', 'forward:chat'],
+    ['POST', '/v1/conversation/share', 'forward:sharing', 'forward:sharing'],
+    ['GET', '/v1/conversation/shared?conversationId=c1', 'forward:sharing', 'forward:sharing'],
+    ['POST', '/v1/project/rename?projectId=p1', 'local:projects.rename', 'forward:chat'],
+    ['DELETE', '/v1/project?projectId=p1', 'local:projects.delete', 'forward:chat'],
+    ['POST', '/v1/generate-text-stream', 'local:generate.stream', 'forward:chat'],
+    ['POST', '/v1/generations/cancel?responseMessageId=r1', 'local:generate.cancel', 'forward:chat'],
+    ['GET', '/v1/runs/r1/stream?conversationId=c1&fromSeq=0', 'local:runs.reattach', 'forward:chat'],
+    ['POST', '/v1/runs/r1/resume?conversationId=c1', 'local:runs.resume', 'forward:chat'],
+    ['GET', '/v1/message/usage?conversationId=c1&messageId=m1', 'local:empties.aiUsage', 'forward:chat'],
+    ['GET', '/v1/models?vendors=openai', 'local:empties.models', 'forward:chat'],
+    ['GET', '/v1/providers', 'local:empties.providers', 'forward:chat'],
+    ['GET', '/v1/request-agents', 'local:empties.requestAgents', 'forward:agents'],
+    ['PUT', '/v1/request-agents/CONVERSATION', 'forward:agents', 'forward:agents'],
+    ['GET', '/v1/helpers', 'local:empties.helpers', 'forward:agents'],
+    ['DELETE', '/v1/helpers/h1', 'forward:agents', 'forward:agents'],
+    ['GET', '/v1/usage/llm?from=a&to=b', 'local:empties.usage', 'forward:account'],
+    ['GET', '/v1/blocks', 'local:empties.blocks', 'forward:sharing'],
+    ['POST', '/v1/reports', 'forward:sharing', 'forward:sharing'],
+    ['POST', '/v1/onboard', 'local:onboard.post', 'forward:account'],
+    ['GET', '/v1/profile', 'local:profile.get', 'forward:account'],
+    ['POST', '/v1/profile/onboarding-completed', 'local:empties.ok', 'forward:account'],
+    ['POST', '/v1/profile/ai-data-consent', 'local:empties.ok', 'forward:account'],
+    ['GET', '/v1/coding-preferences', 'local:preferences.list', 'local:preferences.list'],
+    ['PUT', '/v1/coding-preferences/chat/c1', 'local:preferences.set', 'local:preferences.set'],
+    ['DELETE', '/v1/coding-preferences/project/p1', 'local:preferences.delete', 'local:preferences.delete'],
+    ['GET', '/v1/local-mcp-servers', 'local:mcp.list', 'local:mcp.list'],
+    ['POST', '/v1/local-mcp-servers', 'local:mcp.create', 'local:mcp.create'],
+    ['PUT', '/v1/local-mcp-servers/lms_1', 'local:mcp.update', 'local:mcp.update'],
+    ['PUT', '/v1/local-mcp-servers/lms_1/tools', 'local:mcp.tools', 'local:mcp.tools'],
+    ['GET', '/v1/coding-jobs/j1', 'local:jobs.record', 'local:jobs.record'],
+    ['GET', '/v1/coding-jobs/j1/diff', 'local:jobs.diff', 'local:jobs.diff'],
+    ['GET', '/v1/agents', 'local:agents.list', 'forward:agents'],
+    ['GET', '/v1/agents/g1', 'local:agents.get', 'forward:agents'],
+    ['PUT', '/v1/agents/g1', 'local:agents.update', 'forward:agents'],
+    ['DELETE', '/v1/agents/g1', 'local:agents.delete', 'forward:agents'],
+    ['GET', '/v1/agents/g1/validation', 'local:agents.validation', 'forward:agents'],
+    ['POST', '/v1/agents/g1/fork', 'local:agents.fork', 'forward:agents'],
+    ['GET', '/v1/agents/g1/export?format=yaml', 'local:agents.export', 'forward:agents'],
+    ['GET', '/v1/agents/g1/test-runs', 'forward:agents', 'forward:agents'],
+    ['POST', '/v1/agents/spec', 'forward:agents', 'forward:agents'],
+    ['POST', '/v1/agents/import', 'forward:agents', 'forward:agents'],
+    ['GET', '/v1/versioning/agents/g1/versions?limit=50', 'local:versioning.agents', 'forward:agents'],
+    ['GET', '/v1/versioning/instructions/i1/draft', 'forward:agents', 'forward:agents'],
+    ['GET', '/v1/search?q=x&types=conversation&space=build', 'local:search.unified', 'local:search.unified'],
+    ['GET', '/v1/search?q=x&types=conversation', 'forward:search', 'forward:search'],
+    ['POST', '/v1/attachments', 'forward:attachments', 'forward:attachments'],
+    ['GET', '/v1/attachments/url?attachmentId=a', 'forward:attachments', 'forward:attachments'],
+    ['GET', '/v1/desktop/releases', 'public', 'public'],
+    ['GET', '/v1/desktop/releases/download', 'public', 'public'],
+    ['GET', '/v1/instructions', 'forward:instructions', 'forward:instructions'],
+    ['DELETE', '/v1/instruction/i1', 'forward:instructions', 'forward:instructions'],
+    ['POST', '/v1/store-api-key', 'forward:account', 'forward:account'],
+    ['GET', '/v1/memories', 'forward:memory', 'forward:memory'],
+    ['POST', '/v1/memories/MEM%231/move', 'forward:memory', 'forward:memory'],
+    ['GET', '/v1/connectors', 'forward:connectors', 'forward:connectors'],
+    ['POST', '/v1/tools/t1/dry-run', 'forward:connectors', 'forward:connectors'],
+    ['DELETE', '/v1/developer/api-keys/k1', 'forward:account', 'forward:account'],
+    ['DELETE', '/v1/account', 'forward:account', 'forward:account'],
+    ['DELETE', '/v1/indexing/chats', 'forward:sync', 'forward:sync'],
+    ['GET', '/v1/users/search?username=x', 'forward:sharing', 'forward:sharing'],
+    ['GET', '/v1/something/new', 'forward', 'forward'],
+  ])('%s %s: %s as This Mac, %s signed in with nothing known locally', async (method, pathAndQuery, asLocal, asSignedIn) => {
+    expect(await classOf(method, pathAndQuery, LOCAL)).toBe(asLocal);
+    expect(await classOf(method, pathAndQuery, { mode: 'cached', user: SIGNED_IN.user })).toBe(asLocal);
+    expect(await classOf(method, pathAndQuery, SIGNED_IN)).toBe(asSignedIn);
+  });
+
+  it('reads the Build space from the body for a new project and a turn', async () => {
+    expect(await classOf('POST', '/v1/project', SIGNED_IN, { name: 'Site', space: 'build' })).toBe('local:projects.create');
+    expect(await classOf('POST', '/v1/project', SIGNED_IN, { name: 'Site', space: 'chat' })).toBe('forward:chat');
+    expect(await classOf('POST', '/v1/project', SIGNED_IN, { name: 'Site' })).toBe('forward:chat');
+    expect(await classOf('POST', '/v1/project', LOCAL, { name: 'Site' })).toBe('local:projects.create');
+    expect(await classOf('POST', '/v1/generate-text-stream', SIGNED_IN, { conversationId: '', space: 'build' })).toBe('local:generate.stream');
+    expect(await classOf('POST', '/v1/generate-text-stream', SIGNED_IN, { conversationId: 'c-server' })).toBe('forward:chat');
+    expect(await classOf('POST', '/v1/agents/graph', SIGNED_IN, { category: 'CODE' })).toBe('local:agents.create');
+    expect(await classOf('POST', '/v1/agents/graph', SIGNED_IN, { category: 'CONVERSATION' })).toBe('forward:agents');
+  });
+
+  it('signed in, an item the Build store knows is local, by id', async () => {
+    const known: KnownIds = {
+      ...NOTHING_KNOWN,
+      conversation: async (id) => id === 'c-local',
+      project: async (id) => id === 'p-local',
+      agent: async (id) => id === 'g-local',
+      run: async (id) => id === 'r-local',
+      responseMessage: async (id) => id === 'm-local',
+    };
+    const table = buildRoutes(known);
+    expect(await classOf('GET', '/v1/conversation/c-local', SIGNED_IN, undefined, table)).toBe('local:conversations.get');
+    expect(await classOf('GET', '/v1/conversation/c-server', SIGNED_IN, undefined, table)).toBe('forward:chat');
+    expect(await classOf('POST', '/v1/conversation/pin?conversationId=c-local', SIGNED_IN, undefined, table)).toBe('local:conversations.pin');
+    expect(await classOf('POST', '/v1/conversation/title', SIGNED_IN, { conversationId: 'c-local' }, table)).toBe('local:conversations.title');
+    expect(await classOf('POST', '/v1/conversation/title', SIGNED_IN, { conversationId: 'c-server' }, table)).toBe('forward:chat');
+    expect(await classOf('POST', '/v1/project/rename?projectId=p-local', SIGNED_IN, undefined, table)).toBe('local:projects.rename');
+    expect(await classOf('POST', '/v1/generate-text-stream', SIGNED_IN, { conversationId: 'c-local' }, table)).toBe('local:generate.stream');
+    expect(await classOf('POST', '/v1/generate-text-stream', SIGNED_IN, { conversationId: '', agentId: 'g-local' }, table)).toBe('local:generate.stream');
+    expect(await classOf('POST', '/v1/generations/cancel?responseMessageId=m-local', SIGNED_IN, undefined, table)).toBe('local:generate.cancel');
+    expect(await classOf('GET', '/v1/runs/r-local/stream?conversationId=c', SIGNED_IN, undefined, table)).toBe('local:runs.reattach');
+    expect(await classOf('GET', '/v1/agents/g-local', SIGNED_IN, undefined, table)).toBe('local:agents.get');
+    expect(await classOf('GET', '/v1/versioning/agents/g-local/draft', SIGNED_IN, undefined, table)).toBe('local:versioning.agents');
+    expect(await classOf('GET', '/v1/message/usage?conversationId=c-local&messageId=m', SIGNED_IN, undefined, table)).toBe('local:empties.aiUsage');
+  });
+
+  it('names what a forwarded route is about', () => {
+    expect(featureOf('/v1/attachments')).toBe('attachments');
+    expect(featureOf('/v1/connectors/mcp/discover')).toBe('connectors');
+    expect(featureOf('/v1/instructions/search')).toBe('instructions');
+    expect(featureOf('/v1/memories/m')).toBe('memory');
+    expect(featureOf('/v1/conversations')).toBe('chat');
+    expect(featureOf('/v1/agents/spec')).toBe('agents');
+    expect(featureOf('/v1/store-api-key')).toBe('account');
+    expect(hostOnly(request('GET', '/v1/x', LOCAL))).toBe(true);
+    expect(hostOnly(request('GET', '/v1/x', SIGNED_IN))).toBe(false);
+  });
+});

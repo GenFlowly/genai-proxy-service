@@ -1,0 +1,108 @@
+import type { LogFields } from '../runner/log';
+import { carriesMarker, FetchLike, forward } from './forward';
+import type { HandlerRegistry } from './registry';
+import { loginRequired, message, notImplementedLocally, offline } from './respond';
+import { featureOf, matchRoute } from './routes';
+import { FacadeRequest, HostIdentity, LOCAL_PARTITION, partitionOf, Route, RouteClass } from './types';
+
+export interface FacadeOptions {
+  routes: readonly Route[];
+  registry: HandlerRegistry;
+  identity: () => HostIdentity;
+  /** The account's access token for a forward, refreshed when needed; null when there is none now. */
+  token: () => Promise<string | null>;
+  apiOrigin: string;
+  fetch: FetchLike;
+  userAgent?: string;
+  /** Hears a forwarded call about the account that the server answered 404 or 410: the account is gone. */
+  accountGone?: () => void;
+  /** One line per call: method, path, class, status, duration. Never a header, never a body. */
+  log: (event: string, fields: LogFields) => void;
+}
+
+/** Routes whose 404 or 410 means the account itself is gone from the server. */
+const ACCOUNT_ROUTES = ['/v1/onboard', '/v1/profile'];
+
+/** The request as a handler sees it: the path below /api, the parsed query, the body read once. */
+export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeRequest & { body(): Promise<string | null> } {
+  const url = new URL(raw.url);
+  const path = url.pathname.replace(/^\/api(?=\/|$)/, '') || '/';
+  let text: Promise<string> | null = null;
+  const readText = (): Promise<string> => {
+    if (!text) text = raw.method === 'GET' || raw.method === 'HEAD' ? Promise.resolve('') : raw.text();
+    return text;
+  };
+  return {
+    method: raw.method,
+    url,
+    path,
+    query: url.searchParams,
+    headers: raw.headers,
+    identity,
+    partition: partitionOf(identity) ?? LOCAL_PARTITION,
+    text: readText,
+    json: async <T,>() => {
+      const body = await readText();
+      if (!body) return null;
+      try {
+        return JSON.parse(body) as T;
+      } catch {
+        return null;
+      }
+    },
+    body: async () => (raw.method === 'GET' || raw.method === 'HEAD' ? null : readText()),
+  };
+}
+
+/**
+ * The /api branch of the app scheme (design rules 7 to 10): the route table decides the class, the
+ * identity decides the answer. `local` is answered by the named handler, or 501 until one is
+ * registered. `forward` goes to our API with the real token when signed in; as This Mac it is
+ * 401 LOGIN_REQUIRED, with a cached account 503 OFFLINE. `public` always goes to our API, with no
+ * token. A route not in the table is forwarded.
+ */
+export function createFacade(options: FacadeOptions): (raw: Request) => Promise<Response> {
+  const forwardOptions = { apiOrigin: options.apiOrigin, fetch: options.fetch, userAgent: options.userAgent };
+  const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'none' }> => {
+    const matched = await matchRoute(options.routes, request);
+    const routeClass: RouteClass = matched?.route.class ?? 'forward';
+    if (matched && routeClass === 'local') {
+      const { route, params } = matched;
+      const handler = route.handler ?? (route.handlerName ? options.registry.get(route.handlerName) : undefined);
+      if (!handler) return { response: notImplementedLocally(route.handlerName ?? route.pattern), routeClass };
+      return { response: await handler(request, params), routeClass };
+    }
+    const feature = matched?.route.feature ?? featureOf(request.path);
+    if (routeClass === 'forward') {
+      if (request.identity.mode === 'cached') return { response: offline(feature), routeClass };
+      if (request.identity.mode !== 'signedIn') return { response: loginRequired(feature), routeClass };
+    }
+    const token = routeClass === 'public' ? null : await options.token();
+    if (routeClass === 'forward' && !token) return { response: offline(feature), routeClass };
+    if (routeClass === 'forward' && !carriesMarker(request.headers) && request.headers.has('authorization')) {
+      // A page under a host identity never holds a token; one that sends something else is not our page.
+      return { response: message(400, 'INVALID_AUTHORIZATION', {}, 'The page sent an Authorization header that is not the host marker.'), routeClass };
+    }
+    let response: Response;
+    try {
+      response = await forward(request, await request.body(), token, forwardOptions);
+    } catch {
+      return { response: offline(feature), routeClass };
+    }
+    if (routeClass === 'forward' && (response.status === 404 || response.status === 410) && ACCOUNT_ROUTES.includes(request.path)) options.accountGone?.();
+    return { response, routeClass };
+  };
+  return async (raw: Request): Promise<Response> => {
+    const started = Date.now();
+    const request = toFacadeRequest(raw, options.identity());
+    let outcome: { response: Response; routeClass: RouteClass | 'none' };
+    try {
+      outcome = await answer(raw, request);
+    } catch (error) {
+      options.log('facade failed', { method: request.method, path: request.path, reason: (error as Error).name || 'Error' });
+      outcome = { response: message(500, 'INTERNAL_ERROR', {}, 'The Mac app could not answer.'), routeClass: 'none' };
+    }
+    options.log('facade', { method: request.method, path: request.path, class: outcome.routeClass, identity: request.identity.mode, status: outcome.response.status, ms: Date.now() - started });
+    return outcome.response;
+  };
+}

@@ -10,7 +10,18 @@ A packaged app with a web build (see Scripts, `--web`) shows it from its own sch
 
 - **Files:** `index.html` and its assets come from `Contents/Resources/web` (or `GENFLOWLY_WEB_BUILD_DIR` in an unpackaged app). Any path without an extension gets `index.html`, for the router; a path that would leave the folder is a 404. `index.html` is never cached, the build's hashed assets are cached for good.
 - **The policy:** every HTML response carries a Content-Security-Policy: scripts from the scheme only, API calls same-origin only, images from the scheme, data URLs and https, fonts from the scheme and data URLs, no frames.
-- **The API:** the page calls `/api/...` by relative path, so every call lands on the same handler's `/api` branch, the facade (`src/facade/`), which answers locally or forwards to our API with the app's own token. Nothing crosses origins, so no CORS.
+- **The API:** the page calls `/api/...` by relative path, so every call lands on the same handler's `/api` branch, the facade (below). Nothing crosses origins, so no CORS.
+
+## The facade
+
+`src/facade/` answers the page's API calls (UA-449). `types.ts` is the contract: the identity, the partition (the Build store's: `local` as This Mac, else the account's id), the request a handler sees, the route table's line, the facade's own codes.
+
+- **The route table** (`routes.ts`): one line per route the web app calls (`genai-react-app/src/config/endpoints.ts`; a test fails on any route missing), in order, the first fit winning. Three classes: `local`, answered on this Mac by a named handler; `forward`, our API with the account's token; `public`, our API with no token (the release feed). A line's `when` narrows it: `space=build` against `space=chat`, a body saying `space: build`, or whether the Build store knows the item by id (`KnownIds`, which the store's handlers provide; without them nothing is known).
+- **By identity:** as This Mac and with a cached account, the Build routes, onboarding and the profile, and the turn's side calls (learned facts, usage, models, providers, request agents, helpers) are local, the last with empty or zero answers (`empties.ts`), so a turn as This Mac never shows a refusal; a `forward` route answers `401 LOGIN_REQUIRED` as This Mac and `503 OFFLINE` with a cached account, each naming the `feature`. Signed in, the Build store's items stay local and everything else goes to the server. Attachments need the account.
+- **Handlers** register in the `HandlerRegistry` (`registry.ts`) under the names the table uses, such as `conversations.list`, `projects.create`, `generate.stream`, `preferences.get`, `mcp.list`, `agents.list`, `search.unified`, `runs.resume`, `jobs.record`; a name with no handler yet answers `501 NOT_IMPLEMENTED_LOCALLY`.
+- **Forwarding** (`forward.ts`): the same method, path, query and body, the page's headers but the connection's own, the page's Authorization (the marker `host-identity`) replaced by the real token, the answer streamed back as it came.
+- **Answers** (`respond.ts`): JSON in the proxy's envelope (`error`, `code`, `params`), `X-Conversation-Id`, and an NDJSON stream for a generation.
+- **The log:** one line per call in `runner.log`: method, path (no query), class, identity, status and duration. Never a header, never a body.
 
 ## Menus
 
