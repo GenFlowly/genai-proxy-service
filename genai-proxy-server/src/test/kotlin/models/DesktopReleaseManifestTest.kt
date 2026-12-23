@@ -13,7 +13,7 @@ class DesktopReleaseManifestTest {
         currentRelease: String = "\"0.2.1\"",
         minimumVersion: String? = "\"0.2.0\"",
         releases: String = """[
-            {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"Updates now arrive inside the app.",
+            {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","arch":"arm64","notes":"Updates now arrive inside the app.",
              "zip":"0.2.1/Unbiase Code-0.2.1.zip","dmg":"0.2.1/Unbiase Code-0.2.1.dmg"},
             {"version":"0.2.0","build":"51","pubDate":"2026-12-15T10:00:00Z","notes":"","zip":"0.2.0/a.zip","dmg":"0.2.0/a.dmg"}
         ]""",
@@ -27,7 +27,26 @@ class DesktopReleaseManifestTest {
         assertEquals("Updates now arrive inside the app.", parsed.current.notes)
         assertEquals("0.2.1/Unbiase Code-0.2.1.zip", parsed.current.zipKey)
         assertEquals("0.2.1/Unbiase Code-0.2.1.dmg", parsed.current.dmgKey)
+        assertEquals("arm64", parsed.current.arch)
         assertEquals(DesktopVersion(0, 2, 0), parsed.minimumVersion)
+    }
+
+    @Test
+    fun `a release without an arch, from before the key, is universal, and so is a blank one`() {
+        val universal = """[{"version":"0.2.1","zip":"z","dmg":"d"}]"""
+        assertEquals("universal", DesktopReleaseManifest.parse(manifest(releases = universal)).current.arch)
+        val blank = """[{"version":"0.2.1","zip":"z","dmg":"d","arch":"  "}]"""
+        assertEquals("universal", DesktopReleaseManifest.parse(manifest(releases = blank)).current.arch)
+        val nulled = """[{"version":"0.2.1","zip":"z","dmg":"d","arch":null}]"""
+        assertEquals("universal", DesktopReleaseManifest.parse(manifest(releases = nulled)).current.arch)
+    }
+
+    @Test
+    fun `the arch is passed on as written, trimmed, the release workflow having checked it`() {
+        val spaced = """[{"version":"0.2.1","zip":"z","dmg":"d","arch":" arm64 "}]"""
+        assertEquals("arm64", DesktopReleaseManifest.parse(manifest(releases = spaced)).current.arch)
+        val explicit = """[{"version":"0.2.1","zip":"z","dmg":"d","arch":"universal"}]"""
+        assertEquals("universal", DesktopReleaseManifest.parse(manifest(releases = explicit)).current.arch)
     }
 
     @Test
@@ -38,6 +57,7 @@ class DesktopReleaseManifestTest {
         assertEquals(DesktopVersion(1, 0, 0), parsed.current.version)
         assertEquals("", parsed.current.notes)
         assertNull(parsed.current.pubDate)
+        assertEquals("universal", parsed.current.arch)
     }
 
     @Test

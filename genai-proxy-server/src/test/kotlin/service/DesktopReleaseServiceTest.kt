@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -50,9 +51,9 @@ class DesktopReleaseServiceTest {
     @AfterTest
     fun tearDown() = scope.shutdown()
 
-    private fun manifest(current: String = "0.2.1", minimum: String? = "0.2.0"): String =
+    private fun manifest(current: String = "0.2.1", minimum: String? = "0.2.0", arch: String? = "arm64"): String =
         """{"currentRelease":"$current",${minimum?.let { "\"minimumVersion\":\"$it\"," }.orEmpty()}"releases":[
-            {"version":"$current","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"Updates now arrive inside the app.",
+            {"version":"$current","build":"57","pubDate":"2026-12-22T10:00:00Z",${arch?.let { "\"arch\":\"$it\"," }.orEmpty()}"notes":"Updates now arrive inside the app.",
              "zip":"$current/Unbiase Code-$current.zip","dmg":"$current/Unbiase Code-$current.dmg"},
             {"version":"0.1.0","build":"40","pubDate":"2026-12-01T10:00:00Z","notes":"First.","zip":"0.1.0/a.zip","dmg":"0.1.0/a.dmg"}]}"""
 
@@ -75,16 +76,26 @@ class DesktopReleaseServiceTest {
     }
 
     @Test
-    fun `the feed is Electron's format with the current release only`() = runBlocking {
+    fun `the feed is Electron's format with the current release only, its arch on the entry and in updateTo`() = runBlocking {
         val feed = Json.parseToJsonElement(service.feed().toString())
         val expected = Json.parseToJsonElement(
-            """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[{"version":"0.2.1","updateTo":{
+            """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[{"version":"0.2.1","arch":"arm64","updateTo":{
                 "version":"0.2.1","name":"Unbiase Code 0.2.1","notes":"Updates now arrive inside the app.",
                 "pub_date":"2026-12-22T10:00:00Z",
-                "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600"}}]}""",
+                "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600","arch":"arm64"}}]}""",
         )
         assertEquals(expected, feed)
         coVerify(exactly = 1) { store.presignGet("0.2.1/Unbiase Code-0.2.1.zip", Duration.ofHours(1)) }
+    }
+
+    @Test
+    fun `a release without an arch is universal in the feed, with the Squirrel keys as they were`() = runBlocking {
+        bucket = { manifest(arch = null) }
+        val entry = service.feed()!!["releases"]!!.jsonArray.single().jsonObject
+        assertEquals("universal", entry["arch"]!!.jsonPrimitive.content)
+        assertEquals("universal", entry["updateTo"]!!.jsonObject["arch"]!!.jsonPrimitive.content)
+        assertEquals(setOf("version", "arch", "updateTo"), entry.keys)
+        assertEquals(setOf("version", "name", "notes", "pub_date", "url", "arch"), entry["updateTo"]!!.jsonObject.keys)
     }
 
     @Test
@@ -94,7 +105,7 @@ class DesktopReleaseServiceTest {
         assertEquals(setOf("currentRelease", "releases"), feed.keys)
         assertEquals(1, feed["releases"]!!.jsonArray.size)
         assertEquals(
-            setOf("version", "name", "notes", "pub_date", "url"),
+            setOf("version", "name", "notes", "pub_date", "url", "arch"),
             feed["releases"]!!.jsonArray[0].jsonObject["updateTo"]!!.jsonObject.keys,
         )
     }

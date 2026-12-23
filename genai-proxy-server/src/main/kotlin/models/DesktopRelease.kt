@@ -31,7 +31,17 @@ data class DesktopRelease(
     /** The keys of its zip (for updates) and its DMG (for downloads) in the releases bucket. */
     val zipKey: String,
     val dmgKey: String,
-)
+    /**
+     * The Macs it runs on, as the manifest says: "arm64" (Apple silicon only, every release since
+     * 2026-12-23) or [ARCH_UNIVERSAL] (Apple silicon and Intel), which a release without the key is.
+     * The feed passes it on; an Intel Mac's app declines a release it can't run.
+     */
+    val arch: String = ARCH_UNIVERSAL,
+) {
+    companion object {
+        const val ARCH_UNIVERSAL = "universal"
+    }
+}
 
 /**
  * releases.json at the root of the releases bucket, which the release workflow writes: the current
@@ -53,6 +63,7 @@ data class DesktopReleaseManifest(val current: DesktopRelease, val minimumVersio
         val notes: String? = null,
         val zip: String? = null,
         val dmg: String? = null,
+        val arch: String? = null,
     )
 
     companion object {
@@ -65,7 +76,8 @@ data class DesktopReleaseManifest(val current: DesktopRelease, val minimumVersio
          * The manifest in [text]. Keys it doesn't know are ignored; it is malformed
          * (IllegalArgumentException, saying why) when it isn't JSON of this shape, a version isn't
          * major.minor.patch, the current release isn't listed with its zip and DMG, or the minimum
-         * is above the current release.
+         * is above the current release. A release's `arch` is passed on as written (trimmed);
+         * absent or blank, the release is universal. The release workflow checks the value.
          */
         fun parse(text: String): DesktopReleaseManifest {
             val file = try {
@@ -83,8 +95,9 @@ data class DesktopReleaseManifest(val current: DesktopRelease, val minimumVersio
             val zip = current.zip?.takeIf { it.isNotBlank() }
             val dmg = current.dmg?.takeIf { it.isNotBlank() }
             require(zip != null && dmg != null) { "the current release has no zip or no DMG" }
+            val arch = current.arch?.trim()?.takeIf { it.isNotEmpty() } ?: DesktopRelease.ARCH_UNIVERSAL
             return DesktopReleaseManifest(
-                DesktopRelease(currentVersion, current.pubDate, current.notes.orEmpty(), zip, dmg),
+                DesktopRelease(currentVersion, current.pubDate, current.notes.orEmpty(), zip, dmg, arch),
                 minimum,
             )
         }

@@ -24,8 +24,9 @@ fun Route.registerDesktopReleaseRoutes(releases: DesktopReleaseService) {
         summary = "The Mac app's update feed"
         description = "No sign-in. Electron's JSON update feed: currentRelease, minimumVersion (the lowest " +
             "version that may run coding agents; absent when there is none) and the current release under " +
-            "releases[].updateTo, whose url is a link to its zip that works for an hour. 404 " +
-            "DESKTOP_RELEASES_UNAVAILABLE when no release is published."
+            "releases[].updateTo, whose url is a link to its zip that works for an hour. releases[].arch " +
+            "(and updateTo.arch) says which Macs the release runs on: arm64 (Apple silicon only) or " +
+            "universal. 404 DESKTOP_RELEASES_UNAVAILABLE when no release is published."
     }) {
         call.response.header(HttpHeaders.CacheControl, "no-store")
         val feed = releases.feed()
