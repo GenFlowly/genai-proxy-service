@@ -7,6 +7,7 @@ import type { LocalServer } from '../runner/mcpServers';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretStore } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
+import type { SearchService, SearchStatus } from '../search/searchService';
 import type { AttachOffer, SyncEngine, SyncStatus } from '../sync/syncEngine';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
@@ -60,9 +61,14 @@ export const BRIDGE_CHANNELS = {
   dismissAttachOffer: 'unbiase:dismiss-attach-offer',
   removeAccountData: 'unbiase:remove-account-data',
   partitions: 'unbiase:partitions',
+  searchStatus: 'unbiase:search-status',
+  indexNow: 'unbiase:index-now',
+  pauseIndexing: 'unbiase:pause-indexing',
+  resumeIndexing: 'unbiase:resume-indexing',
+  setActiveModel: 'unbiase:set-active-model',
 } as const;
 
-/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync calls are feature-detected within 3. */
+/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync and search calls are feature-detected within 3. */
 export const BRIDGE_VERSION = 3;
 
 /** The channel the updater's state goes out on, main to page (onUpdate). */
@@ -76,6 +82,9 @@ export const SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
 
 /** The channel the attach offer goes out on after a sign-in, main to page (onAttachOffer). */
 export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
+
+/** The channel the local search index's status goes out on, main to page (onSearchStatus, UA-472). */
+export const SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
 
 /** The switch that tells the preload which origins are our site; the bridge is there only on them. */
 export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
@@ -108,6 +117,8 @@ export interface SettingsBridgeDeps {
   identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<void> };
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461). */
   sync: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'>;
+  /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
+  search?: Pick<SearchService, 'status' | 'indexNow' | 'pause' | 'resume' | 'setActiveModel'>;
   log(event: string, fields: LogFields): void;
 }
 
@@ -162,6 +173,10 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
   };
   // A second Set… for the same secret while its window is open gets the same answer, not a second window.
   const asking = new Map<string, Promise<boolean>>();
+  const search = (): NonNullable<SettingsBridgeDeps['search']> => {
+    if (!deps.search) throw new Error('Search is not available in this Mac app.');
+    return deps.search;
+  };
 
   return {
     localSecrets: async () => {
@@ -307,7 +322,38 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       await deps.sync.removeAccountData(id);
     },
     partitions: async () => deps.sync.partitions(),
+    searchStatus: async () => search().status(),
+    // Index now returns at once: the pass runs on, and the status events say where it stands.
+    indexNow: async () => {
+      const service = search();
+      deps.log('index now asked', {});
+      void service.indexNow().catch(() => undefined);
+    },
+    pauseIndexing: async () => {
+      const service = search();
+      service.pause('user');
+      return service.status();
+    },
+    resumeIndexing: async () => {
+      const service = search();
+      service.resume('user');
+      return service.status();
+    },
+    setActiveModel: async (modelId) => {
+      const service = search();
+      const id = idArg(modelId, 'a model');
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(id)) throw new Error('Not a model.');
+      deps.log('search model asked', { model: id });
+      return service.setActiveModel(id);
+    },
   };
+}
+
+/** Tells the main window's page where the search index stands, while it shows our site. Whether it was sent. */
+export function sendSearchStatus(target: UpdateTarget | null, status: SearchStatus, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(SEARCH_STATUS_EVENT, status);
+  return true;
 }
 
 /** Tells the main window's page where the sync stands, while it shows our site. Whether it was sent. */

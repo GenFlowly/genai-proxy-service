@@ -646,6 +646,8 @@ export class BuildStore {
   private depth = 0;
   private readonly changeListeners: ((partition: Partition) => void)[] = [];
   private readonly touchedPartitions = new Set<Partition>();
+  private readonly messageListeners: ((partition: Partition, message: Message) => void)[] = [];
+  private writtenMessages: Message[] = [];
 
   /** Runs the work atomically; a transaction inside another becomes a savepoint of it. */
   private transaction<T>(work: () => T): T {
@@ -662,7 +664,10 @@ export class BuildStore {
     } catch (error) {
       this.depth--;
       this.db.exec(outer ? 'rollback' : `rollback to ${savepoint}; release ${savepoint}`);
-      if (outer) this.touchedPartitions.clear();
+      if (outer) {
+        this.touchedPartitions.clear();
+        this.writtenMessages = [];
+      }
       throw error;
     }
   }
@@ -685,6 +690,41 @@ export class BuildStore {
     const partitions = [...this.touchedPartitions];
     this.touchedPartitions.clear();
     for (const partition of partitions) for (const listener of this.changeListeners) listener(partition);
+    const messages = this.writtenMessages;
+    this.writtenMessages = [];
+    for (const message of messages) for (const listener of this.messageListeners) listener(message.accountId, message);
+  }
+
+  /** Hears every message written to the store, local or pulled from the account, once it is committed (the search index follows them). Returns the unsubscribe. */
+  onMessage(listener: (partition: Partition, message: Message) => void): () => void {
+    this.messageListeners.push(listener);
+    return () => {
+      const at = this.messageListeners.indexOf(listener);
+      if (at >= 0) this.messageListeners.splice(at, 1);
+    };
+  }
+
+  private wrote(message: Message | null): void {
+    if (!message) return;
+    this.writtenMessages.push(message);
+    if (this.depth === 0) this.flushTouched();
+  }
+
+  /**
+   * Messages of every partition's live conversations, oldest first, after a cursor (the search
+   * index's backfill): `after` is the last message taken, by its time and id.
+   */
+  messagesForSearch(after: { createdAt: string; id: string } | null, limit = 500): Message[] {
+    const rows = this.db.prepare(`select m.* from build_messages m join build_conversations c on c.account_id = m.account_id and c.id = m.conversation_id
+      where c.deleted_at is null and (? is null or m.created_at > ? or (m.created_at = ? and m.id > ?)) order by m.created_at, m.id limit ?`)
+      .all(after?.createdAt ?? null, after?.createdAt ?? '', after?.createdAt ?? '', after?.id ?? '', Math.max(1, limit));
+    return rows.map(messageFrom);
+  }
+
+  /** The conversations that are tombstoned or gone, among the given (partition, id) pairs: what the search index should forget. */
+  deadConversations(pairs: { partition: Partition; id: string }[]): { partition: Partition; id: string }[] {
+    const alive = this.db.prepare('select 1 from build_conversations where account_id = ? and id = ? and deleted_at is null');
+    return pairs.filter((pair) => !alive.get(pair.partition, pair.id));
   }
 
   // Accounts
@@ -856,7 +896,9 @@ export class BuildStore {
         patch.vendors = [...vendors];
       }
       this.updateConversation(partition, input.conversationId, patch);
-      return this.message(partition, id)!;
+      const written = this.message(partition, id)!;
+      this.wrote(written);
+      return written;
     });
   }
 
@@ -1455,6 +1497,7 @@ export class BuildStore {
         const config = m.aiConfig?.[0];
         const result = insertMessage.run(m.id, partition, m.conversationId, m.role, m.text, m.previousMessageId ?? null, sequence, m.activityJson ?? null, config?.aiVendor ?? null, config?.model ?? null, m.createdAt);
         applied.messages += Number(result.changes);
+        if (Number(result.changes)) this.wrote(this.message(partition, m.id));
       }
       for (const tombstone of batch.tombstones ?? []) {
         const table = tombstone.table === 'conversations' ? 'build_conversations' : tombstone.table === 'projects' ? 'build_projects' : tombstone.table === 'agents' ? 'build_agents' : null;
