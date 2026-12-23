@@ -1,5 +1,6 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import type { HostIdentity } from '../facade/types';
+import { Appearance, APPEARANCES } from './appearance';
 import { identityLabel } from './identity';
 import { ExternalOpener, openOutside } from './security';
 import { DownloadProgress, percentDownloaded, UpdateAction, UpdateState } from './updater';
@@ -17,6 +18,53 @@ export const GO_PAGES: readonly { id: string; label: string; path: string; accel
 
 /** The web app's Settings page, which Settings… (⌘,) and the menu bar's Settings… open. */
 export const SETTINGS_PATH = '/settings';
+
+/** Whether a Go page is the one open: the path itself or a page under it, such as /chat/<id>. */
+export function isGoPageOpen(currentPath: string | null | undefined, pagePath: string): boolean {
+  return currentPath === pagePath || (currentPath ?? '').startsWith(`${pagePath}/`);
+}
+
+/** The appearance the app has and how to change it, for View › Appearance (UA-521). */
+export interface AppearanceMenu {
+  current: Appearance;
+  set(value: Appearance): void;
+}
+
+/**
+ * The web app's page the window shows, for the Go menu's tick, and the appearance. Without it the
+ * Go items carry no tick and View is the standard menu.
+ */
+export interface PageMenu {
+  /** The path of the page open in the window; null when the window shows no page of the web app. */
+  path: string | null;
+  appearance?: AppearanceMenu;
+}
+
+/** View › Appearance: Light, Dark and System, the one in effect ticked. */
+export function appearanceMenuItems(menu: AppearanceMenu): MenuItemConstructorOptions[] {
+  return APPEARANCES.map(({ id, label, value }) => ({ id, label, type: 'radio' as const, checked: menu.current === value, click: () => menu.set(value) }));
+}
+
+/** The standard View menu, with Appearance first when the app offers it. */
+export function viewMenu(appearance?: AppearanceMenu): MenuItemConstructorOptions {
+  if (!appearance) return { role: 'viewMenu' };
+  return {
+    label: 'View',
+    submenu: [
+      { id: 'appearance', label: 'Appearance', submenu: appearanceMenuItems(appearance) },
+      { type: 'separator' },
+      { role: 'reload' },
+      { role: 'forceReload' },
+      { role: 'toggleDevTools' },
+      { type: 'separator' },
+      { role: 'resetZoom' },
+      { role: 'zoomIn' },
+      { role: 'zoomOut' },
+      { type: 'separator' },
+      { role: 'togglefullscreen' },
+    ],
+  };
+}
 
 /** The updater's state and what its menu items do, for the app menu and the menu bar's menu. */
 export interface UpdateMenu {
@@ -123,9 +171,10 @@ export function updateLine(state: UpdateState): string | null {
  * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, Go opening the web app's
  * pages, and Help opening support in the default browser. With the updater, Check for Updates…
  * follows About, then the update item when there is one; with the identity, who the app is and
- * Sign In… or Sign Out come before Settings….
+ * Sign In… or Sign Out come before Settings…. With the page, Go ticks the page that is open and
+ * View offers Appearance: the web app's own navbar is gone inside the Mac app (UA-521).
  */
-export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void, update?: UpdateMenu, identity?: IdentityMenu): MenuItemConstructorOptions[] {
+export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu): MenuItemConstructorOptions[] {
   const updateItem = update && updateMenuItem(update);
   return [
     {
@@ -147,10 +196,13 @@ export function buildMenuTemplate(appName: string, opener: ExternalOpener, openP
       ],
     },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
+    viewMenu(page?.appearance),
     ...(openPage ? [{
       label: 'Go',
-      submenu: GO_PAGES.map(({ id, label, path, accelerator }) => ({ id, label, accelerator, click: () => openPage(path) })),
+      submenu: GO_PAGES.map(({ id, label, path, accelerator }) => ({
+        id, label, accelerator, click: () => openPage(path),
+        ...(page ? { type: 'checkbox' as const, checked: isGoPageOpen(page.path, path) } : {}),
+      })),
     }] : []),
     { role: 'windowMenu' },
     {

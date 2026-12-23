@@ -61,7 +61,7 @@ const tempProfiles = new Set<string>();
  * watching. In CI mode pass the fake server's page as startUrl.
  */
 export async function launchApp(
-  options: { startUrl?: string; userDataDir?: string; env?: Record<string, string> } = {},
+  options: { startUrl?: string; userDataDir?: string; env?: Record<string, string>; systemColorScheme?: boolean } = {},
 ): Promise<LaunchedApp> {
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-e2e-'));
   if (!options.userDataDir) tempProfiles.add(userDataDir);
@@ -76,7 +76,9 @@ export async function launchApp(
   };
   delete env.ELECTRON_RUN_AS_NODE;
   if (options.startUrl) env.GENFLOWLY_TEST_START_URL = options.startUrl;
-  const app = await electron.launch({ args: [APP_DIR], env });
+  // Playwright emulates a light prefers-color-scheme on every page unless told not to: a test of the
+  // app's own appearance asks for the system's, so the page sees nativeTheme as a person does (UA-521).
+  const app = await electron.launch({ args: [APP_DIR], env, ...(options.systemColorScheme && { colorScheme: null }) });
   launch.app = app;
   launch.process = app.process();
   const window = await app.firstWindow();
@@ -197,6 +199,20 @@ export async function clickMenuItem(app: ElectronApplication, id: string): Promi
     if (!item) throw new Error(`no menu item ${itemId}`);
     item.click();
   }, id);
+}
+
+/** Which of these app menu items carry a tick, in the order given (UA-521). */
+export async function tickedMenuItems(app: ElectronApplication, ids: readonly string[]): Promise<string[]> {
+  return app.evaluate(({ Menu }, itemIds) => itemIds.filter((id) => Menu.getApplicationMenu()?.getMenuItemById(id)?.checked === true), [...ids]);
+}
+
+/** The labels of the items of the app menu's submenu with this label, such as Go. */
+export async function menuLabels(app: ElectronApplication, menuLabel: string): Promise<string[]> {
+  return app.evaluate(({ Menu }, label) => {
+    const menu = Menu.getApplicationMenu()?.items.find((item) => item.label === label);
+    if (!menu?.submenu) throw new Error(`no menu ${label}`);
+    return menu.submenu.items.filter((item) => item.type !== 'separator').map((item) => item.label);
+  }, menuLabel);
 }
 
 /** The app's window with this title, once it is open. */

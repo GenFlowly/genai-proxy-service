@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react'
+import { isDesktopApp } from '../utils/desktopApp'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type EffectiveTheme = 'light' | 'dark'
@@ -15,7 +16,12 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined)
 
+// Inside the Mac app the appearance is the app's: View › Appearance sets nativeTheme, which the page
+// meets as prefers-color-scheme, so the page stays in system mode there (UA-521).
+const inMacApp = (): boolean => isDesktopApp(navigator.userAgent)
+
 const getInitialThemeMode = (): ThemeMode => {
+    if (inMacApp()) return 'system'
     return (localStorage.getItem('theme') as ThemeMode | null) || 'system'
 }
 
@@ -62,6 +68,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
     }, [themeMode])
 
     const setThemeMode = (mode: ThemeMode) => {
+        if (inMacApp()) return
         setThemeModeState(mode)
         localStorage.setItem('theme', mode)
     }

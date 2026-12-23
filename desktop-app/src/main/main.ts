@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import fs from 'fs';
 import type { SQLInputValue } from 'node:sqlite';
 import os from 'os';
@@ -51,6 +51,7 @@ import type { EmbedWorkerHandle, FromEmbedWorker, ToEmbedWorker } from '../searc
 import { SearchService } from '../search/searchService';
 import { SyncClient } from '../sync/syncClient';
 import { SyncEngine } from '../sync/syncEngine';
+import { AppearanceSetting } from './appearance';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
@@ -65,10 +66,10 @@ import { Presence, readHidden, windowOptions } from './hidden';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
-import { buildMenuTemplate, IdentityMenu, SyncMenu } from './menu';
+import { AppearanceMenu, buildMenuTemplate, IdentityMenu, PageMenu, SyncMenu } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
-import { ExternalOpener, guardAppScheme, guardNavigation, originOf, permissionHandler } from './security';
+import { ExternalOpener, guardAppScheme, guardNavigation, isAllowedUrl, originOf, permissionHandler } from './security';
 import { AutoUpdaterLike, Updater, UpdateState } from './updater';
 import { LocalUpdateFiles } from './updateFiles';
 import { buildUserAgent, desktopMarker } from './userAgent';
@@ -126,6 +127,10 @@ let browserSignIn: BrowserSignIn | null = null;
 let syncEngine: SyncEngine | null = null;
 // The Build store, one handle for the facade's handlers, the local runs and the sync engine, so every local write is heard.
 let buildStore: BuildStore | null = null;
+// View › Appearance (UA-521): kept across launches, applied through nativeTheme.
+let appearance: AppearanceSetting | null = null;
+// Makes the app menu again: the Go tick follows the window's page, Appearance its choice.
+let refreshAppMenu: (() => void) | null = null;
 
 /** The sync's lines for the menu bar: offline while the account is cached or our API can't be reached, with what waits. */
 function syncMenu(): SyncMenu | undefined {
@@ -149,7 +154,22 @@ function openPage(config: AppConfig, pagePath: string): void {
     return;
   }
   showWindow();
-  void navigateTo(window.webContents, pagePath, config);
+  void navigateTo(window.webContents, pagePath, config).finally(() => refreshAppMenu?.());
+}
+
+/** The path of the web app's page the window shows; null with no window or another page in it, such as sign-in. */
+function currentPagePath(config: AppConfig): string | null {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return null;
+  const url = window.webContents.getURL();
+  return isAllowedUrl(url, config.appOrigins) ? new URL(url).pathname : null;
+}
+
+/** The page the Go menu ticks and the appearance View offers (UA-521). */
+function pageMenu(config: AppConfig): PageMenu {
+  const setting = appearance;
+  const appearanceMenu: AppearanceMenu | undefined = setting ? { current: setting.current, set: (value) => { setting.set(value); refreshAppMenu?.(); } } : undefined;
+  return { path: currentPagePath(config), appearance: appearanceMenu };
 }
 
 /** The identity's menu lines and actions; a sign-in asked from a menu shows the window, where the waiting page is. */
@@ -179,7 +199,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  }, identityMenu())));
+  }, identityMenu(), pageMenu(config))));
 }
 
 /**
@@ -814,9 +834,13 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
   window.webContents.on('will-prevent-unload', (event) => {
     if (updater?.installing || quitRequested) event.preventDefault();
   });
+  // The Go menu's tick follows the page, whether the menu, a link or the page's router changed it (UA-521).
+  window.webContents.on('did-navigate', () => refreshAppMenu?.());
+  window.webContents.on('did-navigate-in-page', () => refreshAppMenu?.());
   window.once('ready-to-show', () => presence.show(window));
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
+    refreshAppMenu?.();
   });
   mainWindow = window;
   void window.loadURL(url);
@@ -904,6 +928,9 @@ async function start(): Promise<void> {
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.
   guardAppScheme(session.defaultSession, () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null), config.appOrigins,
     (details) => facadeLog('app scheme request refused', { resourceType: details.resourceType, webContents: details.webContentsId ?? null }));
+  appearance = new AppearanceSetting(new JsonFile<{ appearance?: unknown }>(path.join(app.getPath('userData'), 'appearance.json'), () => ({})), nativeTheme);
+  appearance.apply();
+  refreshAppMenu = () => showAppMenu(config, updates, showUpdateRequired);
   showAppMenu(config, updates, showUpdateRequired);
   updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);
