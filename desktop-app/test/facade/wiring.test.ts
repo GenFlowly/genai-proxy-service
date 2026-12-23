@@ -8,7 +8,7 @@ import { knownIdsFrom, ROUTE_ALIASES, wireBuildHandlers } from '../../src/facade
 import { LocalJobApi } from '../../src/runner/localJobApi';
 import { fakeRequest, FakeRequestInit, tempStore } from './handlers/fakeRequest';
 
-/** The local routes whose handlers other agents are still building; every other local route answers from the store or the orchestrator. */
+/** The local routes answered only once the app wires a search service (UA-473); every other local route answers from the store or the orchestrator. */
 const STILL_BUILDING = ['search.unified'];
 
 /** The local runs' side, over a store: the queue the loop would take from and the orchestrator that feeds it. */
@@ -72,6 +72,14 @@ describe('wireBuildHandlers', () => {
     const missing = [...named].filter((name) => !registry.has(name)).sort();
     expect(missing).toEqual([...STILL_BUILDING].sort());
     for (const name of STILL_BUILDING) expect(named.has(name)).toBe(true);
+  });
+
+  it('with a search service, the Build search route is answered here too and no local route is left', () => {
+    const withSearch = new HandlerRegistry();
+    const names = wireBuildHandlers(withSearch, t.store, { ...localRuns(t.store), search: { search: async () => ({ hits: [], mode: 'keyword' }) } });
+    expect(names).toContain('search.unified');
+    const named = new Set(routes.filter((r) => r.class === 'local' && r.handlerName).map((r) => r.handlerName!));
+    expect([...named].filter((name) => !withSearch.has(name))).toEqual([]);
   });
 
   it('without an orchestrator, the job record routes still answer from the store and the generate and run routes wait for one', () => {

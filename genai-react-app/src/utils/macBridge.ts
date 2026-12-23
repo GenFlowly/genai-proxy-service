@@ -105,9 +105,14 @@ export interface MacConversation {
     importedAt: string
 }
 
+/** How a conversation query was answered: by meaning once the index has vectors for the filtered set, else by words. */
+export type MacSearchMode = 'semantic' | 'keyword'
+
 export interface MacConversationPage {
     items: MacConversation[]
     total: number
+    /** Only with a query, and only from a Mac app with the local search index. */
+    mode?: MacSearchMode
 }
 
 export interface MacConversationQuery {
