@@ -17,10 +17,10 @@ const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Ma
 
 const IDLE: MacSyncStatus = {
     account: 'cus_1', phase: 'idle', online: true, lastSyncAt: '2026-12-22T10:00:00.000Z', pendingCount: 0, lastError: null, nextRetryAt: null,
-    local: { conversations: 0, agents: 0, jobs: 0 }, offer: null, detached: false,
+    local: { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0 }, offer: null, detached: false,
 }
-const PARTITION: MacPartition = { id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 4, messages: 9, agents: 1, localAgents: 0, jobs: 2 } }
-const OTHER: MacPartition = { id: 'cus_2', displayName: 'Someone Else', attachedAt: null, current: false, counts: { conversations: 1, messages: 1, agents: 0, localAgents: 0, jobs: 0 } }
+const PARTITION: MacPartition = { id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 4, messages: 9, agents: 1, localAgents: 0, jobs: 2, instructions: 3, parts: 1 } }
+const OTHER: MacPartition = { id: 'cus_2', displayName: 'Someone Else', attachedAt: null, current: false, counts: { conversations: 1, messages: 1, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0 } }
 
 type SyncCalls = Pick<MacSyncBridge, 'syncStatus' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions' | 'onSyncStatus' | 'onAttachOffer'>
 
@@ -56,7 +56,7 @@ describe('MacAccountSettings', () => {
     afterEach(() => removeMacBridge())
 
     test('as This Mac: the identity, Sign in, what is not attached with Attach disabled, and no sync card', async () => {
-        install(LOCAL, { ...IDLE, account: null, phase: 'signedOut', online: false, lastSyncAt: null, local: { conversations: 3, agents: 1, jobs: 2 } }, [])
+        install(LOCAL, { ...IDLE, account: null, phase: 'signedOut', online: false, lastSyncAt: null, local: { conversations: 3, agents: 1, jobs: 2, instructions: 0, parts: 0 } }, [])
         renderSettingsPage(<MacAccountSettings />)
 
         expect(await screen.findByTestId('mac-account-name')).toHaveTextContent('This Mac')
@@ -133,14 +133,14 @@ describe('MacAccountSettings', () => {
     })
 
     test('Attach moves what is on this Mac to the account and says so', async () => {
-        const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0 } })
-        sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: { conversations: 2, agents: 1, jobs: 0 } }).mockResolvedValue(IDLE)
+        const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
+        sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } }).mockResolvedValue(IDLE)
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.syncStatus = sync.syncStatus
         renderSettingsPage(<MacAccountSettings />)
 
         const row = await screen.findByTestId('mac-account-local-row')
         expect(row).toHaveTextContent('2 conversations on this Mac not attached to an account')
-        expect(row).toHaveTextContent('1 agents and 0 runs with it')
+        expect(row).toHaveTextContent('1 agents, 0 instructions, 0 parts and 0 runs with it')
         await userEvent.click(screen.getByTestId('mac-account-attach'))
 
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
@@ -155,10 +155,11 @@ describe('MacAccountSettings', () => {
         renderSettingsPage(<MacAccountSettings />)
 
         expect(await screen.findByTestId('mac-account-partition-cus_1')).toHaveTextContent('Current')
-        expect(screen.getByTestId('mac-account-partition-cus_2')).toHaveTextContent('1 conversations, 0 agents, 0 runs')
+        expect(screen.getByTestId('mac-account-partition-cus_1')).toHaveTextContent('4 conversations, 1 agents, 3 instructions, 1 parts, 2 runs')
+        expect(screen.getByTestId('mac-account-partition-cus_2')).toHaveTextContent('1 conversations, 0 agents, 0 instructions, 0 parts, 0 runs')
         await userEvent.click(screen.getByTestId('mac-account-remove-cus_2'))
         const dialog = screen.getByTestId('mac-account-remove-dialog')
-        expect(dialog).toHaveTextContent('Deletes the 1 conversations, 0 agents and 0 runs this account has on this Mac.')
+        expect(dialog).toHaveTextContent('Deletes the 1 conversations, 0 agents, 0 instructions, 0 parts and 0 runs this account has on this Mac.')
         expect(dialog).not.toHaveTextContent('You will be signed out.')
         expect(sync.removeAccountData).not.toHaveBeenCalled()
 

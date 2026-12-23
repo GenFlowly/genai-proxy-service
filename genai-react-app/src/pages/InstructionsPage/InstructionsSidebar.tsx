@@ -8,6 +8,7 @@ import { SERVER_SEARCH_MIN_CHARS, useInstructionSearch } from '../../hooks/queri
 import MobileMenuBody from '../../components/widgets/MobileMenuBody/MobileMenuBody'
 import InstructionCards, { PartsView } from './InstructionCards'
 import { sortedForSidebar } from './instructionLabels'
+import { useAccountHint } from './hostAccess'
 import styles from './InstructionsPage.module.scss'
 
 const WIDTH_STORAGE_KEY = 'instructions_sidebar_width_rem'
@@ -31,8 +32,10 @@ export interface InstructionsNavProps {
  */
 function useRows(query: string, instructions: InstructionResponse[]) {
     const trimmed = query.trim()
-    const search = useInstructionSearch(trimmed)
-    const serverSearch = trimmed.length >= SERVER_SEARCH_MIN_CHARS
+    // Without the account (This Mac, or offline) the list on the device is all there is to search.
+    const { hint } = useAccountHint()
+    const search = useInstructionSearch(trimmed, !hint)
+    const serverSearch = !hint && trimmed.length >= SERVER_SEARCH_MIN_CHARS
     const rows = useMemo(() => {
         if (!trimmed) return sortedForSidebar(instructions)
         if (!serverSearch) {

@@ -10,7 +10,7 @@ const SEARCH_DEBOUNCE_MS = 250
 export const SERVER_SEARCH_MIN_CHARS = 2
 
 /** The server's search over the instructions the caller can see, sent once typing pauses. */
-export function useInstructionSearch(query: string) {
+export function useInstructionSearch(query: string, enabled = true) {
     const { getAccessTokenSilently, isSignedOut } = useAuth()
     const trimmed = query.trim()
     const [debounced, setDebounced] = useState(trimmed)
@@ -23,7 +23,7 @@ export function useInstructionSearch(query: string) {
     return useQuery({
         queryKey: [INSTRUCTION_SEARCH_QUERY_KEY, debounced],
         queryFn: async () => searchInstructions(await getAccessTokenSilently(), debounced),
-        enabled: debounced.length >= SERVER_SEARCH_MIN_CHARS && !isSignedOut,
+        enabled: enabled && debounced.length >= SERVER_SEARCH_MIN_CHARS && !isSignedOut,
         retry: false,
     })
 }

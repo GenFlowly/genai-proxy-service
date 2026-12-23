@@ -31,6 +31,8 @@ export interface InstructionDockModel {
     createdBy: string
     sharing: string
     canShare: boolean
+    /** In place of Manage sharing without the account: sign in, or offline. */
+    accountHint?: string | null
     /** The draft row's changes since the published version; null: no draft row. */
     draftChanges: number | null
     usage?: InstructionUsageResponse
@@ -57,6 +59,7 @@ function DetailsCard({ model }: { model: InstructionDockModel }) {
                 />
                 <KeyValue label={t('instructionsPage.dock.createdBy')} value={model.createdBy} testId="instruction-details-creator" />
                 <KeyValue label={t('instructionsPage.dock.sharing')} value={model.sharing} testId="instruction-details-sharing" />
+                {model.accountHint && <p className={styles.cardNote} data-testid="instruction-sharing-hint">{model.accountHint}</p>}
                 {model.canShare && model.version > 0 && (
                     <PillButton
                         variant="secondary"

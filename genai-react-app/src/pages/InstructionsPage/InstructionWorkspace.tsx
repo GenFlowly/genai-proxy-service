@@ -43,6 +43,9 @@ import { ServerMessageError } from '../../utils/serverMessage'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
 import InstructionSheet, { AddPartRequest } from './InstructionSheet'
 import { useVersionPartNames } from './useVersionPartNames'
+import { useAccountHint } from './hostAccess'
+import { lacksAccount } from '../../utils/macBridge'
+import { spacePath } from '../../hooks/useSpace'
 import { InstructionSnapshot, countChanges, emptyNewParts, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
 import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
 import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
@@ -89,7 +92,8 @@ export default function InstructionWorkspace({
 }: InstructionWorkspaceProps): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const { getAccessTokenSilently, user, customerId, entitlements, refreshInstructions } = useAuth()
+    const { getAccessTokenSilently, user, customerId, entitlements, refreshInstructions, hostIdentity } = useAuth()
+    const { hint: accountHint } = useAccountHint()
     const { showToast } = useToast()
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
     const { resetConversation } = useConversation()
@@ -122,7 +126,7 @@ export default function InstructionWorkspace({
     const [shareOpen, setShareOpen] = useState(false)
 
     const usageQuery = useInstructionUsage(instructionId ?? undefined, committed)
-    const sharesQuery = useInstructionSharedUsers(instructionId ?? undefined, committed && canEdit)
+    const sharesQuery = useInstructionSharedUsers(instructionId ?? undefined, committed && canEdit && !accountHint)
     const historyQuery = useQuery({
         queryKey: [VERSION_HISTORY_QUERY_KEY, 'instructions', instructionId, publishedVersion],
         queryFn: async () => getVersionHistory(await getAccessTokenSilently(), 'instructions', instructionId!, null, DOCK_VERSIONS),
@@ -152,9 +156,9 @@ export default function InstructionWorkspace({
         if (failure && !(failure instanceof ServerMessageError && failure.code === 'PART_NOT_FOUND')) showToast(failure.message)
     }, [draft.commitFailure, showToast])
 
-    const createdBy = role === 'OWNER' ? user?.name || t('instructionsPage.dock.you') : moderation.ownerLabel
+    const createdBy = role === 'OWNER' ? (!accountHint && user?.name) || t('instructionsPage.dock.you') : moderation.ownerLabel
     const sharing = sharingSummary(t, role, sharesQuery.data)
-    const canShare = canEdit && entitlements.canShare
+    const canShare = canEdit && entitlements.canShare && !accountHint
     const sheetPath = instructionId ? instructionPath(instructionId) : INSTRUCTIONS_PATH
     const [historyLoaded, setHistoryLoaded] = useState<VersionSummary[] | undefined>(undefined)
     const partName = useVersionPartNames(instructionId, historyLoaded ?? historyQuery.data?.versions, instruction?.parts)
@@ -175,11 +179,13 @@ export default function InstructionWorkspace({
         if (shownVersion != null) navigate(sheetPath, { replace: true })
     }
 
+    // Without the account, Build is the home: its turn runs with the instruction picked.
     const useInNewChat = () => {
         if (!instructionId || !instruction) return
         setSelectedInstructionId(instructionId)
         setSystemPrompt(instruction.instruction)
-        resetConversation()
+        if (lacksAccount(hostIdentity)) navigate(spacePath('build'))
+        else resetConversation()
     }
 
     const remove = async () => {
@@ -257,6 +263,7 @@ export default function InstructionWorkspace({
         createdBy,
         sharing,
         canShare,
+        accountHint: canEdit && committed ? accountHint : null,
         draftChanges: canEdit && instructionId && (changed || !committed) ? countChanges(published, snapshot) : null,
         usage: usageQuery.data,
         usageFailed: usageQuery.isError,

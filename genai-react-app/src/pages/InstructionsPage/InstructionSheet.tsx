@@ -32,6 +32,7 @@ import { InstructionSnapshot, emptyNewParts, isBlankSnapshot, nameFromText, part
 import { LIBRARY_PATH, partPath } from './instructionPaths'
 import { boxPart, pickerItem } from './partInfo'
 import { KnownParts, savedTextOf, useSheetParts } from './useSheetParts'
+import { useAccountHint } from './hostAccess'
 import styles from './InstructionSheet.module.scss'
 
 // How long a box just placed keeps its ring.
@@ -237,13 +238,15 @@ export default function InstructionSheet({
 
     // ── Picking a part ──────────────────────────────────────────────────────
 
+    // Without the account only your own parts are here; Shared with me and the Library say why.
+    const { hint: accountHint } = useAccountHint()
     const mine = usePartsList('mine', !!picker)
-    const shared = usePartsList('shared', !!picker)
-    const library = usePartsList('library', !!picker)
+    const shared = usePartsList('shared', !!picker && !accountHint)
+    const library = usePartsList('library', !!picker && !accountHint)
     const query = pickerQuery.trim() !== '' ? pickerQuery : ''
-    const search = usePartSearch(query, !!picker && query !== '')
+    const search = usePartSearch(query, !!picker && query !== '' && !accountHint)
     // Searched on the server, unless the account's search isn't set up (null): then filtered here.
-    const searching = query !== '' && search.data !== null
+    const searching = query !== '' && !accountHint && search.data !== null
     const listed = useMemo(() => {
         const byGroup: Record<PartPickerGroupKey, PartResponse[] | undefined> = searching
             ? { mine: search.data?.mine, shared: search.data?.shared, library: search.data?.library }
@@ -257,6 +260,7 @@ export default function InstructionSheet({
         : (key === 'mine' ? mine : key === 'shared' ? shared : library).isPending
     const groups: PartPickerProps['groups'] = useMemo(() => {
         const group = (key: PartPickerGroupKey) => {
+            if (accountHint && key !== 'mine') return { items: [], hint: accountHint }
             const items = (listed[key] ?? []).filter(part => part.version > 0).map(pickerItem)
             const failed = searching ? search.isError : (key === 'mine' ? mine : key === 'shared' ? shared : library).isError
             return {
@@ -268,7 +272,7 @@ export default function InstructionSheet({
         }
         return { mine: group('mine'), shared: group('shared'), library: group('library') }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- pickerLoading reads the same queries
-    }, [listed, searching, search.isError, search.isFetching, mine.isPending, shared.isPending, library.isPending, mine.isError, shared.isError, library.isError, t])
+    }, [listed, searching, search.isError, search.isFetching, mine.isPending, shared.isPending, library.isPending, mine.isError, shared.isError, library.isError, accountHint, t])
 
     const closePicker = useCallback(() => {
         if (picker?.kind === 'slash') editor.current?.cancelSlash()
@@ -572,7 +576,7 @@ export default function InstructionSheet({
                         query={picker.kind === 'slash' ? slashQuery : undefined}
                         onSearch={setPickerQuery}
                         onPick={pick}
-                        onBrowse={() => navigate(`${LIBRARY_PATH}?addTo=${encodeURIComponent(instructionId ?? 'new')}`)}
+                        onBrowse={accountHint ? undefined : () => navigate(`${LIBRARY_PATH}?addTo=${encodeURIComponent(instructionId ?? 'new')}`)}
                         onNew={newPart}
                         onClose={closePicker}
                         data-testid="part-picker"

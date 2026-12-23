@@ -108,6 +108,7 @@ export function renderAt(path: string) {
                     <EdgeSwipeProvider>
                         <Routes>
                             <Route path="/chat" element={<div data-testid="chat-page" />} />
+                            <Route path="/build" element={<div data-testid="build-page" />} />
                             <Route path="/instructions" element={<InstructionsPage view="root" />} />
                             <Route path="/instructions/new" element={<InstructionsPage view="new" />} />
                             <Route path="/instructions/parts" element={<InstructionsPage view="parts" />} />

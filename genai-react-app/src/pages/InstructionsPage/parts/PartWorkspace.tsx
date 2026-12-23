@@ -44,6 +44,7 @@ import { KeyValue, VersionsCard } from '../dockCards'
 import { committedWhen } from '../instructionLabels'
 import { PARTS_PATH, instructionPath, partPath } from '../instructionPaths'
 import DeletePartDialog from './DeletePartDialog'
+import { hostRefusalText, useAccountHint } from '../hostAccess'
 import pageStyles from '../InstructionsPage.module.scss'
 import sheetStyles from '../InstructionSheet.module.scss'
 import styles from './PartPages.module.scss'
@@ -183,6 +184,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { getAccessTokenSilently, user, customerId, entitlements, cacheVersions } = useAuth()
+    const { hint: accountHint } = useAccountHint()
     const { showToast } = useToast()
     const { isInstructionsDockExpanded, setInstructionsDockExpanded, toggleInstructionsDock } = useLayout()
 
@@ -224,7 +226,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const [usedInOpen, setUsedInOpen] = useState(false)
 
     const followersQuery = usePartFollowers(partId, committed)
-    const sharesQuery = usePartShares(partId, committed && canEdit)
+    const sharesQuery = usePartShares(partId, committed && canEdit && !accountHint)
     const historyQuery = useQuery({
         queryKey: [VERSION_HISTORY_QUERY_KEY, 'parts', partId, publishedVersion],
         queryFn: async () => getVersionHistory(await getAccessTokenSilently(), 'parts', partId!, null, DOCK_VERSIONS),
@@ -326,7 +328,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         'data-testid': 'part',
     }
 
-    const creatorName = role === 'OWNER' ? user?.name || t('instructionsPage.dock.you') : part?.creatorName || moderation.ownerLabel
+    const creatorName = role === 'OWNER' ? (!accountHint && user?.name) || t('instructionsPage.dock.you') : part?.creatorName || moderation.ownerLabel
     const people = (sharesQuery.data ?? []).filter(shared => shared.customerId !== PUBLIC)
     const visibility = !part || part.visibility === 'private'
         ? t('instructionsPage.part.onlyYou')
@@ -335,7 +337,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             : role === 'OWNER' || role === 'EDIT'
                 ? people.length > 0 ? t('instructionsPage.part.sharedWith', { count: people.length }) : t('instructionsPage.part.shared')
                 : t('instructionsPage.part.sharedWithYou')
-    const canShare = canEdit && entitlements.canShare && committed
+    const canShare = canEdit && entitlements.canShare && committed && !accountHint
     const name = snapshot.name.trim()
     const crumb = t('instructionsPage.part.crumb', { name: name || (partId ? t('instructionsPage.part.untitled') : t('instructionsPage.part.newPart')) })
     const meta = committed
@@ -357,6 +359,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                 />
                 <KeyValue label={t('instructionsPage.dock.createdBy')} value={creatorName} testId="part-details-creator" />
                 <KeyValue label={t('instructionsPage.part.visibility')} value={visibility} testId="part-details-visibility" />
+                {accountHint && canEdit && committed && <p className={styles.cardNote} data-testid="part-sharing-hint">{accountHint}</p>}
                 {canShare && (
                     <div className={styles.cardActions}>
                         <PillButton variant="secondary" size="sm" label={t('instructionsPage.dock.manageSharing')} onClick={() => setShareOpen(true)} data-testid="part-manage-sharing" />
@@ -400,7 +403,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     let content: React.ReactNode
     if (routeId && partQuery.isError) {
-        content = <p className={pageStyles.state} data-testid="part-not-found">{t('instructionsPage.part.notFound')}</p>
+        content = <p className={pageStyles.state} data-testid="part-not-found">{hostRefusalText(partQuery.error) ?? t('instructionsPage.part.notFound')}</p>
     } else if (routeId && !part) {
         content = <p className={pageStyles.state}>{t('instructionsPage.loading')}</p>
     } else if (view === 'history' && partId) {

@@ -118,8 +118,8 @@ export function MacAccountSettings(): React.ReactElement {
     const accountName = hasAccount ? identity.user.name : t('settingsPage.macAccount.thisMac')
     const cached = identity?.mode === 'cached'
     const offline = !!status && (!status.online || status.phase === 'offline')
-    const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0 }
-    const localTotal = local.conversations + local.agents + local.jobs
+    const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0 }
+    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0)
     const size = narrow ? 'lg' : 'md'
     const ready = !loading && !failed
     const knowledge = [
@@ -192,7 +192,7 @@ export function MacAccountSettings(): React.ReactElement {
                             <SettingsRow
                                 label={t('settingsPage.macAccount.localCount', { count: local.conversations })}
                                 description={hasAccount
-                                    ? t('settingsPage.macAccount.localDetail', { agents: local.agents, jobs: local.jobs })
+                                    ? t('settingsPage.macAccount.localDetail', { agents: local.agents, instructions: local.instructions ?? 0, parts: local.parts ?? 0, jobs: local.jobs })
                                     : t('settingsPage.macAccount.attachNeedsAccount')}
                                 action={(
                                     <PillButton
@@ -252,7 +252,7 @@ export function MacAccountSettings(): React.ReactElement {
                             <SettingsRow
                                 key={partition.id}
                                 label={partition.displayName ?? partition.id}
-                                description={t('settingsPage.macAccount.accountCounts', { conversations: partition.counts.conversations, agents: partition.counts.agents, jobs: partition.counts.jobs })}
+                                description={t('settingsPage.macAccount.accountCounts', { conversations: partition.counts.conversations, agents: partition.counts.agents, instructions: partition.counts.instructions ?? 0, parts: partition.counts.parts ?? 0, jobs: partition.counts.jobs })}
                                 action={(
                                     <PillButton
                                         label={t('settingsPage.macAccount.remove')}
@@ -284,7 +284,7 @@ export function MacAccountSettings(): React.ReactElement {
                         {removing && (
                             <div data-testid="mac-account-remove-dialog">
                                 <p className={styles.dialogText}>
-                                    {t('settingsPage.macAccount.removeText', { conversations: removing.counts.conversations, agents: removing.counts.agents, jobs: removing.counts.jobs })}
+                                    {t('settingsPage.macAccount.removeText', { conversations: removing.counts.conversations, agents: removing.counts.agents, instructions: removing.counts.instructions ?? 0, parts: removing.counts.parts ?? 0, jobs: removing.counts.jobs })}
                                 </p>
                                 {removing.current && <p className={styles.dialogText}>{t('settingsPage.macAccount.removeCurrent')}</p>}
                                 <div className={styles.dialogActions}>

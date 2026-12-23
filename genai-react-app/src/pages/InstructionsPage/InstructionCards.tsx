@@ -8,6 +8,7 @@ import { useCustomerAgents } from '../../hooks/queries/useCustomerAgents'
 import { usePartsList, PARTS_PAGE } from '../../hooks/queries/useParts'
 import { useAuth } from '../../context/AuthContext'
 import { agentCountsByInstruction, rowDetail } from './instructionLabels'
+import { useAccountHint } from './hostAccess'
 import styles from './InstructionsPage.module.scss'
 
 /** Which Parts row is open, when a parts page is on screen. */
@@ -46,8 +47,10 @@ export default function InstructionCards({
     const { isAuthenticated } = useAuth()
     const agents = useCustomerAgents()
     const counts = useMemo(() => agentCountsByInstruction(agents.data?.agents), [agents.data])
+    const { hint, local } = useAccountHint()
     const mine = usePartsList('mine', isAuthenticated)
-    const shared = usePartsList('shared', isAuthenticated)
+    const shared = usePartsList('shared', isAuthenticated && !hint)
+    const accountOnly = hint ? t(local ? 'instructionsPage.host.signIn' : 'instructionsPage.host.offline') : null
 
     const row = (label: React.ReactNode, detail: string | null, muted = false) => (
         <span className={styles.row}>
@@ -70,8 +73,8 @@ export default function InstructionCards({
 
     const partRows: SidebarListGroup['items'] = [
         { id: 'mine', label: row(t('instructionsPage.cards.mine'), partCount(mine.data)), view: 'mine' as const },
-        { id: 'shared', label: row(t('instructionsPage.cards.shared'), partCount(shared.data)), view: 'shared' as const },
-        { id: 'library', label: row(t('instructionsPage.cards.library'), t('instructionsPage.cards.libraryDetail')), view: 'library' as const },
+        { id: 'shared', label: row(t('instructionsPage.cards.shared'), accountOnly ?? partCount(shared.data)), view: 'shared' as const },
+        { id: 'library', label: row(t('instructionsPage.cards.library'), accountOnly ?? t('instructionsPage.cards.libraryDetail')), view: 'library' as const },
     ].map(({ view, ...item }) => ({
         ...item,
         isActive: partsView === view,

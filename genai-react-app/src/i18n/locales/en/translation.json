@@ -1076,6 +1076,10 @@
         "untitled": "Untitled",
         "notFound": "This instruction doesn't exist, or it isn't shared with you.",
         "backToList": "Back to your instructions",
+        "host": {
+            "signIn": "sign in",
+            "offline": "offline"
+        },
         "cards": {
             "instructions": "Instructions",
             "instructionsCount": "Instructions · {{count}}",
@@ -2613,7 +2617,7 @@
             "localCard": "On this Mac",
             "localCount_one": "{{count}} conversation on this Mac not attached to an account",
             "localCount_other": "{{count}} conversations on this Mac not attached to an account",
-            "localDetail": "{{agents}} agents and {{jobs}} runs with it",
+            "localDetail": "{{agents}} agents, {{instructions}} instructions, {{parts}} parts and {{jobs}} runs with it",
             "localEmpty": "Everything on this Mac belongs to an account.",
             "attach": "Attach",
             "attachNeedsAccount": "Sign in to attach it to an account.",
@@ -2637,12 +2641,12 @@
             },
             "accountsCard": "Accounts with data on this Mac",
             "noAccounts": "No account has data on this Mac yet.",
-            "accountCounts": "{{conversations}} conversations, {{agents}} agents, {{jobs}} runs",
+            "accountCounts": "{{conversations}} conversations, {{agents}} agents, {{instructions}} instructions, {{parts}} parts, {{jobs}} runs",
             "current": "Current",
             "gone": "Gone from the server",
             "remove": "Remove…",
             "removeTitle": "Remove {{account}}'s data from this Mac?",
-            "removeText": "Deletes the {{conversations}} conversations, {{agents}} agents and {{jobs}} runs this account has on this Mac. Imports and notes in the agent data folder stay, and nothing on the server changes.",
+            "removeText": "Deletes the {{conversations}} conversations, {{agents}} agents, {{instructions}} instructions, {{parts}} parts and {{jobs}} runs this account has on this Mac. Imports and notes in the agent data folder stay, and nothing on the server changes.",
             "removeCurrent": "You will be signed out.",
             "removeConfirm": "Remove",
             "removing": "Removing…",
@@ -2657,11 +2661,16 @@
             },
             "attachDialog": {
                 "title": "Attach what's on this Mac?",
-                "text": "Attach the {{conversations}} and {{agents}} on this Mac to {{account}}?",
+                "text": "Attach the {{items}} on this Mac to {{account}}?",
+                "list": "{{items}} and {{last}}",
                 "conversations_one": "{{count}} conversation",
                 "conversations_other": "{{count}} conversations",
                 "agents_one": "{{count}} agent",
                 "agents_other": "{{count}} agents",
+                "instructions_one": "{{count}} instruction",
+                "instructions_other": "{{count}} instructions",
+                "parts_one": "{{count}} part",
+                "parts_other": "{{count}} parts",
                 "detail": "Attached, they sync to the account and show on every device signed in to it. Kept apart, they stay This Mac's; you can attach them later from Settings › Mac app › Account.",
                 "attach": "Attach",
                 "attaching": "Attaching…",
@@ -3888,7 +3897,8 @@
             "attachments": "attachments",
             "account": "account settings",
             "search": "search",
-            "sync": "sync"
+            "sync": "sync",
+            "instructions": "sharing, search and the Library"
         }
     },
     "versionDraft": {
