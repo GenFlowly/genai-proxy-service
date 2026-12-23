@@ -36,7 +36,6 @@ class RetrievalServerClientAttachmentErrorTest {
         customerId = "cust-1",
         client = "web",
         query = "what is this?",
-        llmCredentials = mapOf("anthropic_api_key" to "sk-test"),
         llmProvider = "anthropic",
         llmModel = "claude-test"
     )

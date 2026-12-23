@@ -383,6 +383,7 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
             updatedBy = str(UPDATED_BY),
             encryptedEndpoint = str(ENCRYPTED_ENDPOINT),
             endpointHint = str(ENDPOINT_HINT),
+            stagedEncryptedKey = str(STAGED_ENCRYPTED_KEY),
             assignedCustomers = num(ASSIGNED_CUSTOMERS) ?: 0,
             collectionCount = num(COLLECTION_COUNT),
             rowCount = num(ROW_COUNT),
@@ -413,6 +414,7 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         row.updatedBy?.let { put(UPDATED_BY, s(it)) }
         row.encryptedEndpoint?.let { put(ENCRYPTED_ENDPOINT, s(it)) }
         row.endpointHint?.let { put(ENDPOINT_HINT, s(it)) }
+        row.stagedEncryptedKey?.let { put(STAGED_ENCRYPTED_KEY, s(it)) }
         row.collectionCount?.let { put(COLLECTION_COUNT, AttributeValue.builder().n(it.toString()).build()) }
     }
 
@@ -445,6 +447,7 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         const val UPDATED_BY = "updatedBy"
         const val ENCRYPTED_ENDPOINT = "encryptedEndpoint"
         const val ENDPOINT_HINT = "endpointHint"
+        const val STAGED_ENCRYPTED_KEY = "stagedEncryptedKey"
         const val ASSIGNED_CUSTOMERS = "assignedCustomers"
         const val COLLECTION_COUNT = "collectionCount"
         const val ROW_COUNT = "rowCount"
@@ -453,8 +456,8 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         private val ROW_ATTRIBUTES = listOf(
             KEY_ID, KIND, AI_VENDOR, LABEL, KEY_LAST4, ENCRYPTED_KEY, TIER, STATUS, RETIRE_AT, LOCKED_MODEL,
             VALIDATED_AT, LAST_USED_AT, INVALID_AT, INVALID_REASON, MIGRATED_FROM, CREATED_AT, CREATED_BY,
-            UPDATED_AT, UPDATED_BY, ENCRYPTED_ENDPOINT, ENDPOINT_HINT, ASSIGNED_CUSTOMERS, COLLECTION_COUNT,
-            ROW_COUNT, CAPACITY_CHECKED_AT,
+            UPDATED_AT, UPDATED_BY, ENCRYPTED_ENDPOINT, ENDPOINT_HINT, STAGED_ENCRYPTED_KEY, ASSIGNED_CUSTOMERS,
+            COLLECTION_COUNT, ROW_COUNT, CAPACITY_CHECKED_AT,
         )
     }
 }

@@ -46,7 +46,7 @@ class RetrievalServerClientAgentGraphErrorTest {
         val result = client(
             """{"generated_response":null,"error":"The provider returned an error (openai): model not found",""" +
                 """"error_type":"provider_error","code":"TURN_PROVIDER_ERROR","params":{"provider":"openai"},"usage":{}}"""
-        ).executeAgentGraph("GRP1", "CU1", emptyMap(), mapOf("openai_api_key" to "k"), "openai", "gpt-4", durable = true)
+        ).executeAgentGraph("GRP1", "CU1", emptyMap(), "openai", "gpt-4", durable = true)
 
         assertNull(result.text)
         assertEquals("The provider returned an error (openai): model not found", result.failure)
@@ -55,7 +55,7 @@ class RetrievalServerClientAgentGraphErrorTest {
     @Test
     fun `the platform key the run runs on travels by id`() = runTest {
         client("""{"generated_response":"ok","error":null,"usage":{}}""")
-            .executeAgentGraph("GRP1", "CU1", emptyMap(), mapOf("openai_api_key" to "k"), "openai", "m", platformKeyId = "SAK-1")
+            .executeAgentGraph("GRP1", "CU1", emptyMap(), "openai", "m", platformKeyId = "SAK-1")
 
         assertEquals("SAK-1", sentBody()["platform_key_id"]?.jsonPrimitive?.content)
     }
@@ -63,7 +63,7 @@ class RetrievalServerClientAgentGraphErrorTest {
     @Test
     fun `a run without a platform key sends none`() = runTest {
         client("""{"generated_response":"ok","error":null,"usage":{}}""")
-            .executeAgentGraph("GRP1", "CU1", emptyMap(), mapOf("openai_api_key" to "k"), "openai", "m")
+            .executeAgentGraph("GRP1", "CU1", emptyMap(), "openai", "m")
 
         assertEquals(null, sentBody()["platform_key_id"]?.takeIf { it !is kotlinx.serialization.json.JsonNull })
     }

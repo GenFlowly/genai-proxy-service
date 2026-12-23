@@ -82,6 +82,8 @@ data class SystemApiKey(
     val encryptedEndpoint: String? = null,
     /** VECTOR_DB: the endpoint's host with its middle elided, the only visible part of it. */
     val endpointHint: String? = null,
+    /** VECTOR_DB: a rotation's new token, KMS ciphertext, while the retrieval server checks it (UA-508). */
+    val stagedEncryptedKey: String? = null,
     /** VECTOR_DB: customers assigned to the cluster, kept with ADD by whoever assigns or releases one. */
     val assignedCustomers: Long = 0,
     /** VECTOR_DB: collections and rows the daily heartbeat (or a validation) last counted, and when. */

@@ -63,11 +63,10 @@ class SystemApiKeysRoutesTest {
     private val table = FakeSystemKeyTable()
     private val kms = mockk<KMSProvider> {
         coEvery { encrypt(any()) } answers { "cipher:" + firstArg<String>() }
-        coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
-    private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions)
+    private val pool = PlatformKeyPool(table.repository, AppScope(), versions)
     private val service = SystemApiKeyService(kms, table.repository, pool, retrieval, versions)
     private val goodKey = "sk-good-ROUTE-0123456789"
 

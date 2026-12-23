@@ -20,7 +20,6 @@ import com.genflowly.models.AIConfig
 import com.genflowly.models.Message
 import com.genflowly.models.TokenBuckets
 import com.genflowly.models.retrieval.usageExtras
-import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
 import com.genflowly.utils.redactedForLog
 import org.slf4j.LoggerFactory
@@ -94,16 +93,16 @@ class VoiceSessionService(
 
     /**
      * Attaches genflowly's server-side control channel to a live WebRTC call
-     * using the customer's stored OPENAI key. The browser keeps the audio
-     * leg; this channel carries session.update, steering injections, tool
-     * relay and usage metering.
+     * using the customer's stored OPENAI key, which the retrieval server
+     * reads (UA-508). The browser keeps the audio leg; this channel carries
+     * session.update, steering injections, tool relay and usage metering.
      */
     suspend fun attachCallControl(
         customerId: String,
         request: com.genflowly.models.api.AttachVoiceCallRequest
     ): kotlinx.serialization.json.JsonObject {
-        val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(AIVendor.OPENAI, customerId)
-            ?: return kotlinx.serialization.json.buildJsonObject {
+        if (!customerCredentialsService.hasCustomerApiKey(AIVendor.OPENAI, customerId)) {
+            return kotlinx.serialization.json.buildJsonObject {
                 put("attached", kotlinx.serialization.json.JsonPrimitive(false))
                 put(
                     "error",
@@ -112,8 +111,8 @@ class VoiceSessionService(
                     )
                 )
             }
+        }
         return retrievalServerClient.attachVoiceCall(
-            apiKey = apiKey,
             callId = request.callId,
             customerId = customerId,
             sessionUpdate = request.sessionUpdate,
@@ -145,13 +144,13 @@ class VoiceSessionService(
         customerId: String,
         request: com.genflowly.models.api.CreateVoiceClientSecretRequest
     ): com.genflowly.providers.RealtimeClientSecretResult {
-        val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(AIVendor.OPENAI, customerId)
-            ?: return com.genflowly.providers.RealtimeClientSecretResult(
+        if (!customerCredentialsService.hasCustomerApiKey(AIVendor.OPENAI, customerId)) {
+            return com.genflowly.providers.RealtimeClientSecretResult(
                 error = VoiceMessage.VOICE_NO_OPENAI_KEY.english,
                 missingKey = true,
             )
+        }
         return retrievalServerClient.createRealtimeClientSecret(
-            apiKey = apiKey,
             customerId = customerId,
             model = request.model,
             instructions = request.instructions,
@@ -211,8 +210,9 @@ class VoiceSessionService(
             if (!accessible) return SessionInitResult.Rejected(VoiceMessage.VOICE_AGENT_NOT_FOUND, params("agentId" to agentId))
         }
 
-        val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(vendor, customerId)
-            ?: return SessionInitResult.Rejected(VoiceMessage.VOICE_NO_API_KEY, params("vendor" to vendorName))
+        if (!customerCredentialsService.hasCustomerApiKey(vendor, customerId)) {
+            return SessionInitResult.Rejected(VoiceMessage.VOICE_NO_API_KEY, params("vendor" to vendorName))
+        }
 
         // --- Resolve instruction (persona) into the system prompt ---
         val promptJson = init["prompt"]?.jsonObject
@@ -264,7 +264,7 @@ class VoiceSessionService(
             put("customer_id", customerId)
             put("client", client)
             maxTokens?.let { put("llm_max_tokens", it) }
-            put("llm_credentials", buildJsonObject { put(vendor.toCredentialKey(), apiKey) })
+            // No key: the retrieval server reads the customer's key by customer_id (UA-508).
             put("conversation_history", buildJsonArray {
                 thread.forEach { msg ->
                     add(buildJsonObject {

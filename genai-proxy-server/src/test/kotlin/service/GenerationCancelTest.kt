@@ -41,7 +41,9 @@ class GenerationCancelTest {
     private val activityEvent = """{"v":2,"at":120,"type":"step.start","id":"n1:1","kind":"llm","node":"n1","name":"Response Generator"}"""
 
     private val conversationService = mockk<ConversationService>(relaxed = true)
-    private val credentialsService = mockk<CustomerCredentialsService>(relaxed = true)
+    private val credentialsService = mockk<CustomerCredentialsService>(relaxed = true) {
+        coEvery { hasCustomerApiKey(any(), any()) } returns true
+    }
     private val runsClient = mockk<RunsClient>()
     private val memoryService = mockk<MemoryService>(relaxed = true)
     private val stepRelayed = CompletableDeferred<Unit>()

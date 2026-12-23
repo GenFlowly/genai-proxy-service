@@ -50,7 +50,7 @@ data class AppConfig(
     val paygoEnabled: Boolean = false,
     /**
      * PLATFORM_VECTOR_DB_HOST_SUFFIXES: host suffixes a platform vector DB
-     * cluster's endpoint may have; null keeps Zilliz Cloud's (ZillizRestClient).
+     * cluster's endpoint may have; null keeps Zilliz Cloud's (VectorDbEndpoints).
      */
     val vectorDbHostSuffixes: List<String>? = null,
     /**

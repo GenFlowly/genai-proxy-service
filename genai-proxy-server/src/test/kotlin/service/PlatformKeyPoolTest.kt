@@ -36,12 +36,11 @@ class PlatformKeyPoolTest {
     private val now = Instant.parse("2026-12-16T10:00:00Z")
     private var tableRows = listOf<SystemApiKey>()
     private var nanos = 1_000_000_000L
-    private val pool = PlatformKeyPool(repository, kms, AppScope(), versions, Clock.fixed(now, ZoneOffset.UTC), nanoTime = { nanos })
+    private val pool = PlatformKeyPool(repository, AppScope(), versions, Clock.fixed(now, ZoneOffset.UTC), nanoTime = { nanos })
 
     init {
         coEvery { repository.touchLastUsed(any(), any()) } returns Unit
         coEvery { repository.queryKind(any()) } answers { tableRows.filter { it.kind == firstArg<SystemKeyKind>() } }
-        coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
     }
 
     private fun key(
@@ -67,15 +66,12 @@ class PlatformKeyPoolTest {
         pool.select(SystemKeyKind.LLM, "openai", tier, model, exclude)
 
     @Test
-    fun `one load is one query per kind, and a key is decrypted once per ciphertext`() = runTest {
+    fun `one load is one query per kind, and no key is decrypted`() = runTest {
         load(key("K1"), key("K2", status = SystemKeyStatus.STANDBY), key("K3", kind = SystemKeyKind.EMBEDDING, vendor = "voyage"))
         pool.refresh()
 
         coVerify(exactly = 2) { repository.queryKind(SystemKeyKind.LLM) }
         coVerify(exactly = 2) { repository.queryKind(SystemKeyKind.VECTOR_DB) }
-        coVerify(exactly = 1) { kms.decrypt("cipher-K1") }
-        coVerify(exactly = 1) { kms.decrypt("cipher-K3") }
-        coVerify(exactly = 0) { kms.decrypt("cipher-K2") }
         assertEquals(listOf("K1", "K2", "K3"), pool.keys().map { it.keyId })
         assertTrue(pool.awaitLoaded())
     }
@@ -94,12 +90,13 @@ class PlatformKeyPoolTest {
     }
 
     @Test
-    fun `a rotated ciphertext is decrypted again`() = runTest {
+    fun `a pick names the key by id and carries no key`() = runTest {
         load(key("K1"))
         load(key("K1").copy(encryptedKey = "cipher-K1v2"))
 
-        assertEquals("plain-K1v2", pick()?.apiKey)
-        coVerify(exactly = 1) { kms.decrypt("cipher-K1v2") }
+        val picked = pick()
+        assertEquals("K1", picked?.keyId)
+        assertFalse("cipher" in picked.toString() || "plain" in picked.toString(), picked.toString())
     }
 
     @Test
@@ -145,13 +142,6 @@ class PlatformKeyPoolTest {
         )
         assertNull(pick())
         assertEquals(emptyList(), pool.vendors(SystemKeyKind.LLM, SystemKeyTier.ANY))
-    }
-
-    @Test
-    fun `a key that can't be decrypted is skipped, not fatal`() = runTest {
-        coEvery { kms.decrypt("cipher-K1") } throws IllegalStateException("kms down")
-        load(key("K1"), key("K2"))
-        assertEquals(listOf("K2", "K2"), (1..2).map { pick()?.keyId })
     }
 
     @Test

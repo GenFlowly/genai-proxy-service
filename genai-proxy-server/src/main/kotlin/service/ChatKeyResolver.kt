@@ -34,11 +34,11 @@ class NoPlatformKeyException(val vendor: AIVendor) :
 
 /**
  * The key one chat turn runs on: the customer's own key for the vendor, or a
- * platform key. [apiKey] is the plaintext: never log, store or return it.
+ * platform key. Names the key, never holds it: the retrieval server reads the
+ * customer's key by customer id, a platform key by [platformKeyId] (UA-508).
  */
 class ChatKey internal constructor(
     val aiVendor: AIVendor,
-    val apiKey: String,
     /** The model the turn runs: the requested one, or the platform key's locked model. */
     val model: String,
     /** The SystemApiKeys row of a platform key; null for the customer's own key. */
@@ -60,9 +60,9 @@ class ChatKey internal constructor(
  * locked to a model runs that model. BYOK and unclassified customers never
  * touch the pool and get GENERATION_API_KEY_NOT_FOUND, as before.
  *
- * Costs no DynamoDB or KMS call beyond the own-key lookup the turn always
- * made: the class and tier come from [accounts], which the auth path fills,
- * and the pool is in memory.
+ * Costs one DynamoDB read (whether the customer stored a key for the vendor)
+ * and no KMS call: the class and tier come from [accounts], which the auth
+ * path fills, and the pool is in memory.
  *
  * After a vendor failure on a platform key, [next] reacts like the internal
  * generations do (401: the key is marked INVALID; 429: it sits out a
@@ -82,7 +82,7 @@ class ChatKeyResolver(
      * token, so the account is the admin panel's own.
      */
     suspend fun resolve(customerId: String, vendor: AIVendor, model: String, adminPanel: Boolean = false): ChatKey {
-        credentials.getCustomerApiKeyForVendor(vendor, customerId)?.let { return ChatKey(vendor, it, model) }
+        if (credentials.hasCustomerApiKey(vendor, customerId)) return ChatKey(vendor, model)
         val tier = platformTier(customerId, adminPanel)
             ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to vendor)
         val key = pick(vendor, tier, model, emptySet())
@@ -147,7 +147,6 @@ class ChatKeyResolver(
             ?: return null
         return ChatKey(
             aiVendor = vendor,
-            apiKey = selection.apiKey,
             model = selection.model ?: model,
             platformKeyId = selection.keyId,
             requestedModel = model,

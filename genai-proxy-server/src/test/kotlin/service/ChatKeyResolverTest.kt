@@ -43,8 +43,7 @@ class ChatKeyResolverTest {
     private val kms = mockk<KMSProvider>()
     private var nanos = 1_000_000_000L
     private val pool = spyk(
-        PlatformKeyPool(
-            repository, kms, AppScope(), null,
+        PlatformKeyPool(repository, AppScope(), null,
             Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC), nanoTime = { nanos },
         )
     )
@@ -57,9 +56,8 @@ class ChatKeyResolverTest {
         coEvery { repository.touchLastUsed(any(), any()) } returns Unit
         coEvery { repository.queryKind(any()) } answers { rows.filter { it.kind == firstArg<SystemKeyKind>() } }
         coEvery { repository.transition(any(), any(), any()) } returns null
-        coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
-        coEvery { credentials.getCustomerApiKeyForVendor(any(), any()) } returns null
-        coEvery { credentials.getCustomerApiKeyForVendor(AIVendor.OPENAI, OWN_KEY) } returns "sk-own"
+        coEvery { credentials.hasCustomerApiKey(any(), any()) } returns false
+        coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, OWN_KEY) } returns true
         coEvery { profiles.getAccount(any()) } returns CustomerAccount.UNCLASSIFIED
         coEvery { profiles.getAccount(FREE) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
         coEvery { profiles.getAccount(PAID) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID)
@@ -87,7 +85,7 @@ class ChatKeyResolverTest {
 
         val chosen = resolve(OWN_KEY)
 
-        assertEquals("sk-own", chosen.apiKey)
+        assertEquals(AIVendor.OPENAI, chosen.aiVendor)
         assertNull(chosen.platformKeyId)
         assertEquals("gpt-5", chosen.model)
         verify(exactly = 0) { pool.select(any(), any(), any(), any(), any()) }
@@ -113,7 +111,7 @@ class ChatKeyResolverTest {
             val refused = assertFailsWith<InvalidInputException> { off.resolve(customerId, AIVendor.OPENAI, "gpt-5") }
             assertEquals(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, refused.serverMessage)
         }
-        assertEquals("sk-own", off.resolve(OWN_KEY, AIVendor.OPENAI, "gpt-5").apiKey)
+        assertNull(off.resolve(OWN_KEY, AIVendor.OPENAI, "gpt-5").platformKeyId)
         assertEquals("KA", off.resolve(BYOK, AIVendor.OPENAI, "gpt-5", adminPanel = true).platformKeyId)
         verify(exactly = 1) { pool.select(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { profiles.getAccount(any()) }
@@ -126,7 +124,6 @@ class ChatKeyResolverTest {
         val picked = (1..6).map { resolve(FREE) }
 
         assertEquals(setOf("KF", "KA"), picked.map { it.platformKeyId }.toSet())
-        picked.forEach { assertEquals("plain-${it.platformKeyId}", it.apiKey) }
     }
 
     @Test

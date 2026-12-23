@@ -104,7 +104,7 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                 // The snapshots run on the customer's own key, so the model
                 // must come from a vendor they hold one for.
                 prefs?.contextSnapshotModel?.takeIf { it.model.isNotBlank() && it.aiVendor.name.isNotBlank() }?.let { model ->
-                    if (customerCredentialsService.getCustomerApiKeyForVendor(model.aiVendor, customerId) == null) {
+                    if (!customerCredentialsService.hasCustomerApiKey(model.aiVendor, customerId)) {
                         call.respondMessage(
                             HttpStatusCode.BadRequest,
                             GenerationMessage.GENERATION_CONTEXT_SNAPSHOT_MODEL_NO_KEY,

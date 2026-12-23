@@ -30,7 +30,8 @@ import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
-import com.genflowly.providers.ZillizRestClient
+import com.genflowly.providers.ClusterCheck
+import com.genflowly.providers.VectorDbEndpoints
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.SystemApiKeyUsageRepository
 import com.genflowly.repository.SystemApiKeysRepository
@@ -42,6 +43,7 @@ import com.genflowly.repository.SystemApiKeysRepository.Companion.KEY_LAST4
 import com.genflowly.repository.SystemApiKeysRepository.Companion.LABEL
 import com.genflowly.repository.SystemApiKeysRepository.Companion.LOCKED_MODEL
 import com.genflowly.repository.SystemApiKeysRepository.Companion.RETIRE_AT
+import com.genflowly.repository.SystemApiKeysRepository.Companion.STAGED_ENCRYPTED_KEY
 import com.genflowly.repository.SystemApiKeysRepository.Companion.TIER
 import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_AT
 import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_BY
@@ -74,10 +76,8 @@ class SystemKeyRejectedException(val vendor: String, val detail: String?) : Runt
 /** The vendor check couldn't run, so nothing is known about the key and nothing changed. */
 class KeyValidationUnavailableException : RuntimeException("key validation unavailable")
 
-/** A platform key the model-catalog refresh may use for [vendor]. [apiKey] is plaintext. */
-class CatalogKey(val vendor: AIVendor, val keyId: String, val apiKey: String) {
-    override fun toString(): String = "CatalogKey(vendor=$vendor, keyId=$keyId)"
-}
+/** A platform key the model-catalog refresh may use for [vendor], by id: the retrieval server reads it (UA-508). */
+data class CatalogKey(val vendor: AIVendor, val keyId: String)
 
 /**
  * The platform key store: the lifecycle of the SystemApiKeys rows the admin
@@ -102,8 +102,8 @@ class SystemApiKeyService(
     /** Per-key usage for the list and the usage endpoint; without it keys list with no usage. */
     private val usageRepository: SystemApiKeyUsageRepository? = null,
     private val newKeyId: () -> String = { KEY_ID_PREFIX + UUID.randomUUID().toString().replace("-", "").take(24) },
-    /** Checks VECTOR_DB clusters; without it they are refused with UNSUPPORTED_KIND. */
-    private val zilliz: ZillizRestClient? = null,
+    /** Which VECTOR_DB endpoints an admin may add; without it clusters are refused with UNSUPPORTED_KIND. */
+    private val vectorDbEndpoints: VectorDbEndpoints? = null,
 ) {
     private class CachedUsage<T>(val window: Long, val value: T)
 
@@ -264,7 +264,7 @@ class SystemApiKeyService(
         checkStoredKeyWithVendor(vendor, staged.keyId)
         val row = repository.transition(staged.keyId, vendor, activation(now, adminId))
             ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
-        pool.upsert(row, apiKey)
+        pool.upsert(row)
         bump()
         logger.info { "Admin $adminId stored platform key ${row.keyId} (${row.kind} ${row.aiVendor}, ${row.tier})" }
         return row.toView()
@@ -413,7 +413,7 @@ class SystemApiKeyService(
             updatedAt = now.toString(),
             updatedBy = adminId,
         )
-        pool.upsert(newRow, apiKey)
+        pool.upsert(newRow)
         pool.upsert(previous)
         bump()
         logger.info { "Admin $adminId rotated platform key ${old.keyId} to ${newRow.keyId} (${previous.status})" }
@@ -508,17 +508,17 @@ class SystemApiKeyService(
     suspend fun catalogKeys(): List<CatalogKey> {
         if (!pool.awaitLoaded(CATALOG_LOAD_WAIT)) logger.warn { "Platform key pool not loaded yet; the catalog refresh sees no keys" }
         return pool.vendors(SystemKeyKind.LLM, SystemKeyTier.ANY).mapNotNull { provider ->
-            pool.peek(SystemKeyKind.LLM, provider)?.let { CatalogKey(AIVendor.of(provider), it.keyId, it.apiKey) }
+            pool.peek(SystemKeyKind.LLM, provider)?.let { CatalogKey(AIVendor.of(provider), it.keyId) }
         }
     }
 
     /** The vendor refused [keyId] during the catalog refresh: it becomes INVALID. */
     suspend fun markRejected(keyId: String, reason: String): Boolean = pool.markInvalid(keyId, reason)
 
-    /** Any ACTIVE LLM key of [vendor], plaintext, for the panel's model lists (the agent editor, a key's lock). */
-    suspend fun getSystemApiKeyForVendor(vendor: AIVendor): String? {
+    /** Whether an ACTIVE LLM key of [vendor] exists, for the panel's model lists (the agent editor, a key's lock). */
+    suspend fun hasSystemApiKeyForVendor(vendor: AIVendor): Boolean {
         pool.awaitLoaded(LIST_LOAD_WAIT)
-        return pool.peek(SystemKeyKind.LLM, vendor.toProviderString())?.apiKey
+        return pool.peek(SystemKeyKind.LLM, vendor.toProviderString()) != null
     }
 
     // ─── Vector DB clusters ──────────────────────────────────────────────────
@@ -529,21 +529,25 @@ class SystemApiKeyService(
     // they were assigned to, so a cluster's token rotates in place and a
     // cluster with customers or rows is never retired.
 
-    /** Checks [request]'s endpoint and token against the cluster, then stores it ACTIVE. */
+    /**
+     * Stores [request]'s cluster STANDBY with its endpoint and token
+     * encrypted, has the retrieval server check it by id (the token against
+     * the cluster, the endpoint against the other live clusters), then
+     * activates it; a cluster that refuses, can't be reached or is already
+     * stored is deleted again (UA-508).
+     */
     private suspend fun createCluster(request: CreateSystemApiKeyRequest, adminId: String): SystemApiKeyView {
-        val client = zilliz ?: invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
+        val endpoints = vectorDbEndpoints ?: invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
         val vendor = normalizeVendor(SystemKeyKind.VECTOR_DB, request.aiVendor)
         val tier = parseTier(request.tier)
         val token = cleanApiKey(request.apiKey)
         val label = request.label?.let(::cleanLabel)
         request.lockedModel?.trim()?.takeIf { it.isNotEmpty() }?.let { requireListedModel(SystemKeyKind.VECTOR_DB, vendor, it) }
-        val endpoint = request.endpoint?.let(client::normalizeEndpoint)
+        val endpoint = request.endpoint?.let(endpoints::normalize)
             ?: invalidInput(AdminMessage.ADMIN_VECTOR_DB_ENDPOINT_INVALID)
-        requireNewEndpoint(endpoint)
-        val collections = checkCluster(vendor, endpoint, token)
 
         val now = clock.instant().toString()
-        val row = SystemApiKey(
+        val staged = SystemApiKey(
             keyId = newKeyId(),
             kind = SystemKeyKind.VECTOR_DB,
             aiVendor = vendor,
@@ -551,42 +555,54 @@ class SystemApiKeyService(
             keyLast4 = token.takeLast(4),
             encryptedKey = kmsProvider.encrypt(token),
             tier = tier,
-            status = SystemKeyStatus.ACTIVE,
-            validatedAt = now,
+            status = SystemKeyStatus.STANDBY,
             createdAt = now,
             createdBy = adminId,
             updatedAt = now,
             updatedBy = adminId,
             encryptedEndpoint = kmsProvider.encrypt(endpoint),
             endpointHint = endpointHint(endpoint),
-            collectionCount = collections.size.toLong(),
         )
-        check(repository.putIfAbsent(row)) { "SystemApiKeys already holds ${row.keyId}" }
-        pool.upsert(row, token)
+        check(repository.putIfAbsent(staged)) { "SystemApiKeys already holds ${staged.keyId}" }
+        val collections = try {
+            acceptedCollections(vendor, retrievalServerClient.checkVectorDbCluster(staged.keyId, uniqueEndpoint = true))
+        } catch (e: Exception) {
+            repository.delete(staged.keyId)
+            throw e
+        }
+        val row = repository.transition(
+            staged.keyId, vendor,
+            SystemKeyTransition(
+                from = setOf(SystemKeyStatus.STANDBY),
+                to = SystemKeyStatus.ACTIVE,
+                set = mapOf(VALIDATED_AT to now, UPDATED_AT to now, UPDATED_BY to adminId),
+                setNumbers = mapOf(COLLECTION_COUNT to collections.size.toLong()),
+            ),
+        ) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        pool.upsert(row)
         bump()
         logger.info { "Admin $adminId stored platform vector DB cluster ${row.keyId} (${row.tier})" }
         return row.toView()
     }
 
     /**
-     * Lists the cluster's collections with its stored endpoint and token. A
-     * refusal makes it INVALID (it keeps serving the customers on it; new
-     * ones skip it); an INVALID cluster that answers again becomes ACTIVE.
+     * Has the retrieval server list the cluster's collections with its stored
+     * endpoint and token. A refusal makes it INVALID (it keeps serving the
+     * customers on it; new ones skip it); an INVALID cluster that answers
+     * again becomes ACTIVE.
      */
     private suspend fun validateCluster(row: SystemApiKey, adminId: String): ValidateSystemApiKeyResponse {
-        val client = zilliz ?: invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
-        val token = pool.secretOf(row)
-        val endpoint = clusterEndpoint(row)
-        val result = client.listCollections(endpoint, token)
-        if (result.outcome == ZillizRestClient.Outcome.UNAVAILABLE) throw KeyValidationUnavailableException()
-        val valid = result.outcome == ZillizRestClient.Outcome.OK
+        if (vectorDbEndpoints == null) invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
+        val result = retrievalServerClient.checkVectorDbCluster(row.keyId)
+        if (result.outcome == ClusterCheck.Outcome.UNAVAILABLE) throw KeyValidationUnavailableException()
+        val valid = result.outcome == ClusterCheck.Outcome.OK
         val now = clock.instant().toString()
         val change = if (valid) {
             SystemKeyTransition(
                 from = setOf(row.status),
                 to = if (row.status == SystemKeyStatus.INVALID) SystemKeyStatus.ACTIVE else row.status,
                 set = mapOf(VALIDATED_AT to now, UPDATED_AT to now, UPDATED_BY to adminId),
-                setNumbers = mapOf(COLLECTION_COUNT to result.value.orEmpty().size.toLong()),
+                setNumbers = mapOf(COLLECTION_COUNT to result.collections.size.toLong()),
                 remove = if (row.status == SystemKeyStatus.INVALID) setOf(INVALID_AT, INVALID_REASON) else emptySet(),
             )
         } else {
@@ -602,19 +618,31 @@ class SystemApiKeyService(
             )
         }
         val updated = repository.transition(row.keyId, row.aiVendor, change) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
-        pool.upsert(updated, token.takeIf { valid })
+        pool.upsert(updated)
         bump()
         return ValidateSystemApiKeyResponse(updated.toView(), valid, if (valid) null else result.reason)
     }
 
     /**
      * Replaces the cluster's token on the same row, once the cluster accepts
-     * it: the customers assigned to it stay, and every process picks the new
-     * token up with its next pool load. An INVALID cluster becomes ACTIVE.
+     * it: the new token is staged encrypted on the row, the retrieval server
+     * checks it by id, and only then does it replace the token in use. The
+     * customers assigned to the cluster stay, and every process picks the
+     * new token up with its next pool load. An INVALID cluster becomes ACTIVE.
      */
     private suspend fun rotateClusterToken(old: SystemApiKey, token: String, adminId: String): RotateSystemApiKeyResponse {
-        if (zilliz == null) invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
-        val collections = checkCluster(old.aiVendor, clusterEndpoint(old), token)
+        if (vectorDbEndpoints == null) invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
+        val encrypted = kmsProvider.encrypt(token)
+        repository.transition(
+            old.keyId, old.aiVendor,
+            SystemKeyTransition(from = setOf(old.status), to = old.status, set = mapOf(STAGED_ENCRYPTED_KEY to encrypted)),
+        ) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        val collections = try {
+            acceptedCollections(old.aiVendor, retrievalServerClient.checkVectorDbCluster(old.keyId, staged = true))
+        } catch (e: Exception) {
+            dropStagedToken(old)
+            throw e
+        }
         val now = clock.instant().toString()
         val updated = repository.transition(
             old.keyId, old.aiVendor,
@@ -622,20 +650,35 @@ class SystemApiKeyService(
                 from = setOf(old.status),
                 to = if (old.status == SystemKeyStatus.INVALID) SystemKeyStatus.ACTIVE else old.status,
                 set = mapOf(
-                    ENCRYPTED_KEY to kmsProvider.encrypt(token),
+                    ENCRYPTED_KEY to encrypted,
                     KEY_LAST4 to token.takeLast(4),
                     VALIDATED_AT to now,
                     UPDATED_AT to now,
                     UPDATED_BY to adminId,
                 ),
                 setNumbers = mapOf(COLLECTION_COUNT to collections.size.toLong()),
-                remove = if (old.status == SystemKeyStatus.INVALID) setOf(INVALID_AT, INVALID_REASON) else emptySet(),
+                remove = setOf(STAGED_ENCRYPTED_KEY) +
+                    if (old.status == SystemKeyStatus.INVALID) setOf(INVALID_AT, INVALID_REASON) else emptySet(),
             ),
         ) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
-        pool.upsert(updated, token)
+        pool.upsert(updated)
         bump()
         logger.info { "Admin $adminId rotated the token of platform vector DB cluster ${old.keyId}" }
         return RotateSystemApiKeyResponse(updated.toView(), old.toView())
+    }
+
+    /** A rotation's candidate token the cluster didn't take leaves the row; a failure to remove it only logs. */
+    private suspend fun dropStagedToken(row: SystemApiKey) {
+        try {
+            repository.transition(
+                row.keyId, row.aiVendor,
+                SystemKeyTransition(from = setOf(row.status), to = row.status, remove = setOf(STAGED_ENCRYPTED_KEY)),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn { "Staged token of cluster ${row.keyId} not removed (${e.javaClass.simpleName}); the next rotation replaces it" }
+        }
     }
 
     /**
@@ -652,46 +695,24 @@ class SystemApiKeyService(
         if (rows > 0) conflict(AdminMessage.ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY, "rows" to rows)
     }
 
-    /** The cluster's rows across its collections, or null when it can't be counted. */
+    /** The cluster's rows across its collections, counted by the retrieval server, or null when it can't be counted. */
     private suspend fun liveRowCount(row: SystemApiKey): Long? {
-        val client = zilliz ?: return null
-        val token = pool.secretOf(row)
-        val endpoint = clusterEndpoint(row)
-        val collections = client.listCollections(endpoint, token)
-            .takeIf { it.outcome == ZillizRestClient.Outcome.OK }?.value ?: return null
-        var total = 0L
-        for (collection in collections) {
-            total += client.rowCount(endpoint, token, collection)
-                .takeIf { it.outcome == ZillizRestClient.Outcome.OK }?.value ?: return null
-        }
-        return total
+        if (vectorDbEndpoints == null) return null
+        val result = retrievalServerClient.checkVectorDbCluster(row.keyId, countRows = true)
+        return result.rows.takeIf { result.outcome == ClusterCheck.Outcome.OK }
     }
 
     /**
-     * One call to the cluster with [token]; its collection names when it
-     * accepts it. Throws [SystemKeyRejectedException] when it refuses and
-     * [KeyValidationUnavailableException] when it can't be reached.
+     * The collections of a cluster that accepted its token. Throws
+     * [SystemKeyRejectedException] when it refused, [KeyValidationUnavailableException]
+     * when it couldn't be reached, and ADMIN_VECTOR_DB_ENDPOINT_EXISTS when
+     * another live row already has its endpoint.
      */
-    private suspend fun checkCluster(vendor: String, endpoint: String, token: String): List<String> {
-        val client = zilliz ?: invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
-        val result = client.listCollections(endpoint, token)
-        return when (result.outcome) {
-            ZillizRestClient.Outcome.OK -> result.value.orEmpty()
-            ZillizRestClient.Outcome.REJECTED -> throw SystemKeyRejectedException(vendor, result.reason)
-            ZillizRestClient.Outcome.UNAVAILABLE -> throw KeyValidationUnavailableException()
-        }
-    }
-
-    private suspend fun clusterEndpoint(row: SystemApiKey): String =
-        kmsProvider.decrypt(checkNotNull(row.encryptedEndpoint) { "Cluster ${row.keyId} has no endpoint" })
-
-    /** One cluster per endpoint: an endpoint a live cluster row already has is refused. */
-    private suspend fun requireNewEndpoint(endpoint: String) {
-        pool.awaitLoaded(LIST_LOAD_WAIT)
-        pool.keys(SystemKeyKind.VECTOR_DB)
-            .filter { it.status != SystemKeyStatus.RETIRED && it.encryptedEndpoint != null }
-            .firstOrNull { runCatching { clusterEndpoint(it) }.getOrNull() == endpoint }
-            ?.let { conflict(AdminMessage.ADMIN_VECTOR_DB_ENDPOINT_EXISTS, "keyId" to it.keyId) }
+    private fun acceptedCollections(vendor: String, result: ClusterCheck): List<String> = when (result.outcome) {
+        ClusterCheck.Outcome.OK -> result.collections
+        ClusterCheck.Outcome.REJECTED -> throw SystemKeyRejectedException(vendor, result.reason)
+        ClusterCheck.Outcome.UNAVAILABLE -> throw KeyValidationUnavailableException()
+        ClusterCheck.Outcome.DUPLICATE -> conflict(AdminMessage.ADMIN_VECTOR_DB_ENDPOINT_EXISTS, "keyId" to result.duplicateOf.orEmpty())
     }
 
     // ─── Shared steps ────────────────────────────────────────────────────────

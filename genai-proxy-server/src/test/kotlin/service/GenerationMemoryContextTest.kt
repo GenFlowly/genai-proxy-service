@@ -59,7 +59,7 @@ class GenerationMemoryContextTest {
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
         coEvery { conversationService.getOwnedConversationProjectId("conv-1", cust) } returns "PRJ1"
-        coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery {
             retrievalService.retrieveAndGenerate(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(),

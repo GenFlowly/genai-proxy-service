@@ -32,7 +32,7 @@ class ModelCatalogServiceTest {
         ProviderModelInfo(name, supportsTools = true, maxInputTokens = context, inputCostPerMTok = input, outputCostPerMTok = output)
 
     private fun givenSystemKeys(vararg keys: Pair<AIVendor, String>) {
-        coEvery { systemKeys.catalogKeys() } returns keys.map { (vendor, key) -> CatalogKey(vendor, "SAK-$key", key) }
+        coEvery { systemKeys.catalogKeys() } returns keys.map { (vendor, key) -> CatalogKey(vendor, "SAK-$key") }
         coEvery { systemKeys.markRejected(any(), any()) } returns true
         coEvery { retrieval.getProviderCatalog() } returns ProviderCatalogResponse(emptyList())
         coEvery { retrieval.getEmbeddingProviderCatalog() } returns EmbeddingProviderCatalogResponse(emptyList())
@@ -47,7 +47,7 @@ class ModelCatalogServiceTest {
 
         coVerify {
             retrieval.fetchModelMetadata(match { keys ->
-                keys.map { it.vendor to it.apiKey } == listOf(AIVendor.CLAUDE to "sk-ant", AIVendor.OPENAI to "sk-oai")
+                keys.map { it.vendor to it.keyId } == listOf(AIVendor.CLAUDE to "SAK-sk-ant", AIVendor.OPENAI to "SAK-sk-oai")
             })
         }
     }
@@ -92,7 +92,7 @@ class ModelCatalogServiceTest {
 
         assertEquals(listOf(VendorCatalogRefresh(AIVendor.OPENAI, 1, now)), refreshed)
         coVerify(exactly = 1) {
-            retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.apiKey } == listOf(AIVendor.OPENAI to "sk-oai") })
+            retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.keyId } == listOf(AIVendor.OPENAI to "SAK-sk-oai") })
         }
         coVerify(exactly = 1) { catalogRepo.saveModelCatalogEntries("OPENAI", listOf(entry), now) }
         coVerify(exactly = 0) { catalogRepo.saveModelCatalogEntries("groq", any(), any()) }
