@@ -74,10 +74,27 @@ final class DebugBackend: URLProtocol {
         let path = String(url.path[range.upperBound...])
         let method = request.httpMethod ?? "GET"
         if method == "POST", path == "onboard" { return ok(account) }
+        if let answered = PartFixtures.answer(method: method, path: path, query: url.query(), body: body(of: request)) { return answered }
         guard method == "GET" else { return (200, Data("{}".utf8)) }
         if let body = read(path) { return (200, body) }
         NSLog("DebugBackend: no fixture for GET %@", path)
         return notFound
+    }
+
+    /// A request's body: URLSession hands a protocol the stream, not `httpBody`.
+    private static func body(of request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
     }
 
     private static func ok(_ value: some Encodable) -> (Int, Data) {
@@ -98,7 +115,7 @@ final class DebugBackend: URLProtocol {
         case "conversations", "projects/conversations": return encode(GetCustomerConversationsResponse(conversations: conversations))
         case "conversations/pinned": return encode(GetPinnedConversationsResponse(conversations: conversations.filter(\.isPinned)))
         case "projects": return encode(GetProjectsResponse(projects: [startup]))
-        case "instructions", "instructions/recent": return encode(GetCustomerInstructionListResponse(instructions: instructions))
+        case "instructions", "instructions/recent": return encode(GetCustomerInstructionListResponse(instructions: instructions + [PartFixtures.vc]))
         case "memories": return encode(GetMemoriesResponse(memories: memories))
         case "profile": return encode(CustomerProfileResponse(customerId: "mock-customer", name: "Ada Lovelace", email: "ada@example.com",
                                                              username: "ada", picture: nil, isDiscoverable: true))

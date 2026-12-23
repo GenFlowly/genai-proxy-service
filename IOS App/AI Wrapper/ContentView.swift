@@ -193,7 +193,7 @@ struct ContentView: View {
         case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts:
             MobileMenu(
                 action: MobileMenuAction(label: L("instructionsPage.newInstruction"), icon: "compose") {
-                    router.navigate(.instructionEdit(nil))
+                    router.startNewInstruction()
                 },
                 onClose: close
             ) {
@@ -242,8 +242,8 @@ struct ContentView: View {
             InstructionDetailView(instructionId: id, version: version)
                 .id("\(id)#\(version ?? 0)")
         case .instructionEdit(let id, let version):
-            InstructionEditView(instructionId: id, version: version)
-                .id("\(id ?? "new")#\(version ?? 0)")
+            InstructionDetailView(instructionId: id, restoreFrom: version)
+                .id(id.map { "\($0)#restore\(version ?? 0)" } ?? "new#\(router.newInstructionSession)")
         case .instructionHistory(let id):
             InstructionHistoryView(instructionId: id)
         case .instructionUsage(let id):

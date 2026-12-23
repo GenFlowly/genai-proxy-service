@@ -2,13 +2,6 @@ import SwiftUI
 
 // MARK: - Shared
 
-private extension AuthStore {
-    /// The instruction as the list has it now: its latest version.
-    func versions(of instructionId: String) -> [InstructionResponse] {
-        customerInstructions.filter { $0.id == instructionId }
-    }
-}
-
 private struct InstructionStateView: View {
     let text: String
     var onBack: (() -> Void)?
@@ -137,18 +130,24 @@ struct InstructionSheetContent: View {
 
 // MARK: - The page (InstructionWorkspace.tsx on a phone)
 
-/// One instruction on a phone, as the web's phone layout: the sheet full width, then the rows
-/// Details, Usage and Versions, each opening its own page or dialog. `version` shows a past
-/// version, read-only.
+/// One instruction on a phone, as the web's phone layout: the sheet full width, written in place
+/// by whoever may edit it (every edit saves the draft a moment later; Commit makes it the next
+/// version), then the rows Details, Usage and Versions. `instructionId` nil is a new one, made on
+/// its first save; `version` shows a past version, read-only; `restoreFrom` puts one into the draft.
 struct InstructionDetailView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var toasts: ToastCenter
     @EnvironmentObject var ai: AIStore
     @EnvironmentObject var conversation: ConversationStore
-    let instructionId: String
+    let instructionId: String?
     var version: Int?
+    var restoreFrom: Int?
+    /// Set where the page opens over another screen (the agent editor): its left button closes it.
+    var onBack: (() -> Void)?
 
+    @StateObject private var model: InstructionEditorModel
+    @State private var opened = false
     @State private var usage: InstructionUsageResponse?
     @State private var people: [SearchUserResponse]?
     @State private var past: InstructionResponse?
@@ -157,71 +156,68 @@ struct InstructionDetailView: View {
     @State private var confirmDelete = false
     @StateObject private var moderation = SharedItemModeration()
 
-    private var latest: InstructionResponse? { auth.customerInstructions.first { $0.id == instructionId } }
-    private var role: String { latest?.role ?? "VIEW" }
+    init(instructionId: String?, version: Int? = nil, restoreFrom: Int? = nil, onBack: (() -> Void)? = nil) {
+        self.instructionId = instructionId
+        self.version = version
+        self.restoreFrom = restoreFrom
+        self.onBack = onBack
+        _model = StateObject(wrappedValue: InstructionEditorModel(draft: VersionedDraft(type: "instructions", id: instructionId ?? "")))
+    }
+
+    private static let empty = InstructionSnapshot(name: "", blocks: [])
+
+    private var currentId: String? { model.instructionId ?? instructionId }
+    private var isNew: Bool { instructionId == nil }
+    private var latest: InstructionResponse? { currentId.flatMap { id in auth.customerInstructions.first { $0.id == id } } }
+    private var role: String { isNew ? "OWNER" : latest?.role ?? "VIEW" }
     private var canEdit: Bool { role != "VIEW" }
-    private var committed: Bool { (latest?.version ?? 0) > 0 }
+    private var publishedVersion: Int { latest?.version ?? 0 }
+    private var committed: Bool { publishedVersion > 0 }
     private var canShare: Bool { canEdit && auth.canShare && committed }
     private var older: Int? { version.flatMap { $0 != latest?.version ? $0 : nil } }
-    private var sharedItem: SharedItem? { latest != nil && role != "OWNER" ? .instruction(instructionId) : nil }
+    private var sharedItem: SharedItem? { latest != nil && role != "OWNER" ? currentId.map(SharedItem.instruction) : nil }
+    private var sharing: String { InstructionLabels.sharingSummary(role: role, shares: people) }
+
+    private static func published(_ instruction: InstructionResponse?) -> InstructionSnapshot {
+        guard let instruction, instruction.version > 0 else { return empty }
+        return InstructionSnapshot(name: instruction.name, blocks: instruction.content)
+    }
 
     private var createdBy: String {
         role == "OWNER" ? (auth.customerName.flatMap { $0.isEmpty ? nil : $0 } ?? L("instructionsPage.dock.you")) : moderation.owner?.label ?? ""
     }
 
-    private var sharing: String { InstructionLabels.sharingSummary(role: role, shares: people) }
-
     private var displayName: String {
-        guard let latest else { return L("instructionsPage.title") }
-        let name = latest.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? L("instructionsPage.untitled") : name
+        let name = (canEdit && opened ? model.name : latest?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        return latest == nil && isNew ? L("instructionsPage.newInstruction") : L("instructionsPage.untitled")
     }
 
     var body: some View {
         DetailScaffold(
             title: displayName,
             menuItems: menuItems,
-            onLeading: router.openPageMenu,
-            actions: latest.map { actions($0) }
+            backLabel: onBack == nil ? nil : L("versionDraft.back"),
+            onLeading: onBack ?? router.openPageMenu,
+            actions: pinnedActions,
+            headerFade: true
         ) {
-            if let latest {
-                if let older {
-                    DetailBanner(
-                        text: L("instructionsPage.sheet.olderBanner", ["version": older, "latest": latest.version]),
-                        linkLabel: L("instructionsPage.sheet.backToLatest"),
-                        onLink: { router.navigate(.instructionDetail(instructionId)) }
-                    )
-                    if let past {
-                        InstructionSheetContent(
-                            snapshot: InstructionSnapshot(name: past.name, blocks: past.content),
-                            parts: past.parts ?? [],
-                            meta: L("instructionsPage.sheet.metaVersion", ["version": past.version, "date": MemoryLabels.dateOnly(past.createdAt)]),
-                            record: true,
-                            testId: "instruction-sheet"
-                        )
-                    } else {
-                        Text(L(pastFailed ? "instructionsPage.sheet.versionFailed" : "instructionsPage.sheet.loadingVersion", ["version": older]))
-                            .webText(14).foregroundStyle(AppTheme.textMuted).frame(maxWidth: .infinity).padding(.top, 40)
-                    }
-                } else {
-                    if !canEdit {
-                        DetailBanner(text: L("instructionsPage.sheet.readOnly"))
-                    }
-                    InstructionSheetContent(
-                        snapshot: InstructionSnapshot(name: latest.name, blocks: latest.content),
-                        parts: latest.parts ?? [],
-                        meta: meta(latest),
-                        testId: "instruction-sheet"
-                    )
-                    InstructionDockRows(
-                        instruction: latest,
-                        sharing: sharing,
-                        usage: usage,
-                        draftChanges: nil,
-                        onManageSharing: canShare ? { showShare = true } : nil
-                    )
-                }
-            } else if auth.isInstructionsLoaded {
+            if let older, let latest {
+                pastVersion(older, latest: latest)
+            } else if canEdit && opened {
+                editor
+            } else if let latest, !canEdit || latest.version > 0 {
+                // Read-only, and what an editor sees until their draft opens.
+                if !canEdit { DetailBanner(text: L("instructionsPage.sheet.readOnly")) }
+                InstructionSheetContent(
+                    snapshot: InstructionSnapshot(name: latest.name, blocks: latest.content),
+                    parts: latest.parts ?? [],
+                    meta: meta,
+                    onOpenPart: openPart,
+                    testId: "instruction-sheet"
+                )
+                InstructionDockRows(instruction: latest, sharing: sharing, usage: usage, draftChanges: nil, onManageSharing: nil)
+            } else if !isNew && latest == nil && auth.isInstructionsLoaded {
                 InstructionStateView(text: L("instructionsPage.notFound")) { router.navigate(.instructions) }
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 64)
@@ -231,13 +227,40 @@ struct InstructionDetailView: View {
             await auth.refreshInstructions()
             await load()
         }
+        .task(id: "\(latest != nil || isNew)#\(auth.isAuthenticated)") { await open() }
         .task(id: older) { await loadPast() }
-        .onAppear { InstructionsPageView.remember(instructionId, customerId: auth.customerId) }
+        .onAppear { if let currentId { InstructionsPageView.remember(currentId, customerId: auth.customerId) } }
+        .onChange(of: latest) { _, latest in
+            guard let latest else { return }
+            model.draft.setPublished(Self.published(latest), version: latest.version)
+            model.learn(latest.parts ?? [])
+        }
+        .onChange(of: model.draft.snapshot) { _, snapshot in model.sync(snapshot) }
+        .onChange(of: model.draft.commitRefusal) { _, refusal in model.answer(refusal) }
+        .onDisappear { model.draft.leave() }
+        .sheet(isPresented: Binding(get: { model.picker != nil }, set: { if !$0 { model.picker = nil } })) {
+            PartPickerSheet(
+                onPick: { part, library in model.pick(part, library: library) },
+                onNew: { model.newPart(named: $0) },
+                onBrowse: {
+                    model.picker = nil
+                    model.draft.leave()
+                    router.navigate(.parts(.library))
+                },
+                onClose: { model.picker = nil }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("part-picker")
+        }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
-            ShareModal(target: .instruction(instructionId), onClose: {
-                showShare = false
-                Task { await loadPeople() }
-            })
+            if let currentId {
+                ShareModal(target: .instruction(currentId), onClose: {
+                    showShare = false
+                    Task { await loadPeople() }
+                })
+            }
         }
         .webConfirm(L("instructionsPage.sheet.deleteConfirm"), isPresented: $confirmDelete) {
             Task { await delete() }
@@ -246,42 +269,163 @@ struct InstructionDetailView: View {
         .sharedItemModerationDialogs(moderation) { router.navigate(.instructions) }
     }
 
-    private func meta(_ instruction: InstructionResponse) -> String {
-        guard instruction.version > 0 else { return L("instructionsPage.sheet.metaNew") }
+    // MARK: Editing
+
+    private var editor: some View {
+        Group {
+            VersionDraftFields(
+                draft: model.draft,
+                testId: "instruction-draft",
+                hint: committed ? nil : L("instructionsPage.sheet.commitHintFirst", ["version": 1]),
+                onDiscarded: discarded
+            ) {
+                InstructionSheetEditor(model: model, meta: meta, onOpenPart: openPart, testId: "instruction-sheet")
+            }
+            if let latest {
+                InstructionDockRows(
+                    instruction: latest,
+                    sharing: sharing,
+                    usage: usage,
+                    draftChanges: model.draft.changed && committed ? InstructionText.countChanges(published: Self.published(latest), draft: model.snapshot) : nil,
+                    onManageSharing: canShare ? { showShare = true } : nil
+                )
+            }
+        }
+    }
+
+    private var meta: String {
+        guard let latest, latest.version > 0 else { return L("instructionsPage.sheet.metaNew") }
         return L("instructionsPage.sheet.metaCommitted", [
-            "version": instruction.version, "date": InstructionLabels.committedWhen(instruction.createdAt), "name": createdBy,
+            "version": latest.version, "date": InstructionLabels.committedWhen(latest.createdAt), "name": createdBy,
         ])
     }
 
-    /// Use in a new chat once committed, and Edit for someone who may change it.
-    private func actions(_ instruction: InstructionResponse) -> AnyView {
-        AnyView(
-            HStack(spacing: 12) {
-                if instruction.version > 0 {
-                    PillButton(label: L("instructionsPage.sheet.useInNewChat"), icon: "chat-bubble", style: .secondary, fullWidth: true) {
-                        useInNewChat(instruction)
-                    }
-                    .accessibilityIdentifier("instruction-use-in-chat")
-                }
-                if canEdit {
-                    PillButton(label: L("instructionDetail.page.edit"), fullWidth: true) {
-                        router.navigate(.instructionEdit(instructionId))
-                    }
-                    .accessibilityIdentifier("instruction-edit")
-                }
+    /// Use in a new chat (once committed) beside Commit; Back where the page opens over another.
+    private var pinnedActions: AnyView? {
+        if canEdit && opened {
+            let snapshot = model.snapshot
+            let invalid = InstructionText.isBlank(snapshot) || InstructionText.emptyNewParts(snapshot.blocks) > 0
+            let leading: (() -> Void)? = onBack ?? (committed ? { latest.map(useInNewChat) } : nil)
+            return AnyView(
+                VersionDraftActions(
+                    draft: model.draft,
+                    testId: "instruction-draft",
+                    invalid: invalid,
+                    backLabel: onBack == nil ? L("instructionsPage.sheet.useInNewChat") : L("versionDraft.back"),
+                    backIcon: onBack == nil ? "chat-bubble" : nil,
+                    onBack: leading,
+                    onCommitted: committed(_:)
+                )
+            )
+        }
+        guard let latest, latest.version > 0, older == nil else { return nil }
+        return AnyView(
+            PillButton(label: L("instructionsPage.sheet.useInNewChat"), icon: "chat-bubble", style: .secondary, fullWidth: true) {
+                useInNewChat(latest)
             }
+            .accessibilityIdentifier("instruction-use-in-chat")
         )
     }
 
     private var menuItems: [MobileHeaderMenuItem] {
-        guard latest != nil else { return [] }
+        guard let currentId, latest != nil else { return [] }
         var items: [MobileHeaderMenuItem] = []
-        if committed { items.append(MobileHeaderMenuItem(label: L("versionHistory.title")) { router.navigate(.instructionHistory(instructionId)) }) }
+        if committed { items.append(MobileHeaderMenuItem(label: L("versionHistory.title")) { router.navigate(.instructionHistory(currentId)) }) }
         if role == "OWNER", committed { items.append(MobileHeaderMenuItem(label: L("instructionsPage.sheet.deleteInstruction"), destructive: true) { confirmDelete = true }) }
         return items + moderation.menuItems
     }
 
+    private func open() async {
+        guard !opened else { return }
+        let auth = auth
+        model.getToken = { try await auth.getAccessTokenSilently() }
+        model.toast = { [toasts] in toasts.showToast($0) }
+        model.onPartCreated = { auth.updatePart($0) }
+        if isNew {
+            guard auth.isAuthenticated else { return }
+            model.draft.create = { snapshot in
+                let token = try await auth.getAccessTokenSilently()
+                return try await InstructionService.createInstructionDraft(token: token, request: CreateInstructionDraftRequest(name: snapshot.name, blocks: snapshot.blocks)).id
+            }
+            model.draft.onCreated = { [model] id in
+                let snapshot = model.snapshot
+                auth.updateInstruction(InstructionResponse(
+                    id: id, version: 0, name: snapshot.name, instruction: "", role: "OWNER", blocks: snapshot.blocks,
+                    draft: DraftInfo(baseVersion: 0, updatedAt: ISO8601DateFormatter().string(from: Date())), usageCount: 0
+                ))
+                InstructionsPageView.remember(id, customerId: auth.customerId)
+            }
+            model.draft.start(published: Self.empty) { try await auth.getAccessTokenSilently() }
+            model.sync(model.draft.snapshot)
+            opened = true
+            return
+        }
+        guard let latest, latest.role != "VIEW", auth.isAuthenticated else { return }
+        model.learn(latest.parts ?? [])
+        model.draft.onStale = { Task { await auth.refreshInstructions(force: true) } }
+        await model.draft.load(published: Self.published(latest), version: latest.version, restoreFrom: restoreFrom) {
+            try await auth.getAccessTokenSilently()
+        }
+        model.sync(model.draft.snapshot)
+        opened = true
+    }
+
+    private func committed(_ version: Int) {
+        toasts.showToast(L("versionDraft.committed", ["version": version]))
+        guard let id = model.instructionId else { return }
+        let first = !committed
+        Task {
+            if let token = try? await auth.getAccessTokenSilently(),
+               var fresh = try? await InstructionService.getInstructionVersion(token: token, instructionId: id, version: version) {
+                fresh.draft = nil
+                auth.updateInstruction(fresh)
+            } else {
+                await auth.refreshInstructions(force: true)
+            }
+            await load()
+            if first { router.replace(.instructionDetail(id)) }
+        }
+    }
+
+    private func discarded() {
+        guard !committed, let id = model.instructionId else { return }
+        auth.removeInstruction(id)
+        router.navigate(.instructions)
+    }
+
+    /// The part's page, where its text changes; none until the parts pages exist.
+    private var openPart: ((String) -> Void)? { nil }
+
+    // MARK: A past version
+
+    @ViewBuilder
+    private func pastVersion(_ older: Int, latest: InstructionResponse) -> some View {
+        DetailBanner(
+            text: L("instructionsPage.sheet.olderBanner", ["version": older, "latest": latest.version]),
+            linkLabel: canEdit ? L("instructionsPage.sheet.restore", ["version": older]) : L("instructionsPage.sheet.backToLatest"),
+            onLink: {
+                if canEdit, let currentId { router.navigate(.instructionEdit(currentId, version: older)) } else { router.navigate(.instructionDetail(latest.id)) }
+            }
+        )
+        if let past {
+            InstructionSheetContent(
+                snapshot: InstructionSnapshot(name: past.name, blocks: past.content),
+                parts: past.parts ?? [],
+                meta: L("instructionsPage.sheet.metaVersion", ["version": past.version, "date": MemoryLabels.dateOnly(past.createdAt)]),
+                record: true,
+                onOpenPart: openPart,
+                testId: "instruction-sheet"
+            )
+        } else {
+            Text(L(pastFailed ? "instructionsPage.sheet.versionFailed" : "instructionsPage.sheet.loadingVersion", ["version": older]))
+                .webText(14).foregroundStyle(AppTheme.textMuted).frame(maxWidth: .infinity).padding(.top, 40)
+        }
+    }
+
+    // MARK: Loading and actions
+
     private func useInNewChat(_ instruction: InstructionResponse) {
+        model.draft.leave()
         ai.selectedInstructionId = instruction.id
         ai.systemPrompt = instruction.instruction
         conversation.resetConversation()
@@ -289,32 +433,33 @@ struct InstructionDetailView: View {
     }
 
     private func load() async {
-        guard committed, let token = try? await auth.getAccessTokenSilently() else { return }
-        usage = try? await InstructionService.usage(token: token, instructionId: instructionId)
+        guard committed, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
+        usage = try? await InstructionService.usage(token: token, instructionId: currentId)
         await loadPeople()
     }
 
     private func loadPast() async {
         past = nil
         pastFailed = false
-        guard let older, let token = try? await auth.getAccessTokenSilently() else { return }
+        guard let older, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
         do {
-            past = try await InstructionService.getInstructionVersion(token: token, instructionId: instructionId, version: older)
+            past = try await InstructionService.getInstructionVersion(token: token, instructionId: currentId, version: older)
         } catch {
             pastFailed = true
         }
     }
 
     private func loadPeople() async {
-        guard canEdit, committed, let token = try? await auth.getAccessTokenSilently() else { return }
-        people = try? await InstructionService.getInstructionSharedUsers(token: token, instructionId: instructionId)
+        guard canEdit, committed, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
+        people = try? await InstructionService.getInstructionSharedUsers(token: token, instructionId: currentId)
     }
 
     private func delete() async {
+        guard let currentId else { return }
         do {
             let token = try await auth.getAccessTokenSilently()
-            try await InstructionService.deleteInstruction(token: token, instructionId: instructionId)
-            auth.removeInstruction(instructionId)
+            try await InstructionService.deleteInstruction(token: token, instructionId: currentId)
+            auth.removeInstruction(currentId)
             router.navigate(.instructions)
         } catch {
             toasts.showToast(L("instructionsPage.sheet.deleteFailed"))
@@ -369,219 +514,6 @@ struct InstructionDockRows: View {
             action: { router.navigate(.instructionHistory(id)) }
         ))
         return rows
-    }
-}
-
-// MARK: - Edit (InstructionEditPage.tsx, InstructionDraftEditor.tsx)
-
-/// Writing an instruction: a new one (`instructionId` nil), or your draft of one (`version`
-/// restores an older one into it).
-struct InstructionEditView: View {
-    let instructionId: String?
-    var version: Int?
-
-    var body: some View {
-        if let instructionId {
-            InstructionDraftEditView(instructionId: instructionId, version: version)
-        } else {
-            InstructionCreateView()
-        }
-    }
-}
-
-private struct InstructionCreateView: View {
-    @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var router: AppRouter
-    @EnvironmentObject var toasts: ToastCenter
-
-    @State private var name = ""
-    @State private var text = ""
-    @State private var focused = false
-    @State private var saving = false
-
-    var body: some View {
-        DetailScaffold(
-            title: L("instructionDetail.page.newTitle"),
-            backLabel: L("instructionDetail.page.backToList"),
-            onLeading: { router.navigate(.instructions) },
-            actions: AnyView(
-                HStack(spacing: 12) {
-                    PillButton(label: L("instructionDetail.page.cancel"), style: .secondary, disabled: saving, fullWidth: true) { router.navigate(.instructions) }
-                    PillButton(
-                        label: saving ? L("instructionDetail.instructionDetailPage.savingLabel") : L("instructionDetail.page.create"),
-                        disabled: saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        fullWidth: true
-                    ) { Task { await create() } }
-                    .accessibilityIdentifier("instruction-save")
-                }
-            )
-        ) {
-            InputTextWithHint(
-                hint: L("instructionDetail.instructionDetailPage.nameHint"),
-                placeholder: L("instructionDetail.instructionDetailPage.namePlaceholder"),
-                text: $name
-            )
-            InstructionTextEditor(text: $text, focused: $focused)
-                .accessibilityIdentifier("instruction-edit-text")
-        }
-    }
-
-    private func create() async {
-        saving = true
-        defer { saving = false }
-        do {
-            let token = try await auth.getAccessTokenSilently()
-            let response = try await InstructionService.createInstruction(
-                token: token,
-                request: CreateInstructionRequest(instruction: text, instructionName: name.isEmpty ? nil : name)
-            )
-            auth.updateInstruction(response)
-            toasts.showToast(L("instructionDetail.page.saved", ["version": response.version]))
-            await auth.refreshInstructions()
-            router.navigate(.instructionDetail(response.id))
-        } catch {
-            toasts.showToast(ModerationRefusal(error: error) == .contentBlocked
-                ? L("moderation.saveRefusedByFilter")
-                : L("instructionDetail.instructionDetailPage.saveFailedAlert"))
-        }
-    }
-}
-
-/// The instruction's text in the composer's editor.
-private struct InstructionTextEditor: View {
-    @Binding var text: String
-    @Binding var focused: Bool
-
-    var body: some View {
-        ComposerTextView(
-            text: $text,
-            isFocused: $focused,
-            focusRequest: 0,
-            focusEndRequest: 0,
-            editorInsets: UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2),
-            onChange: { _ in },
-            onPasteImages: { _ in }
-        )
-        .frame(height: 360)
-        .background(AppTheme.composerEditorBackground)
-        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1.5))
-    }
-}
-
-/// Editing an instruction you may change: every edit saves your draft a moment later, and
-/// Commit (with an optional message) makes it the next version, the one chats and agents use.
-private struct InstructionDraftEditView: View {
-    @EnvironmentObject var auth: AuthStore
-    @EnvironmentObject var router: AppRouter
-    @EnvironmentObject var toasts: ToastCenter
-    let instructionId: String
-    var version: Int?
-
-    @StateObject private var draft: VersionedDraft<InstructionSnapshot>
-    @State private var focused = false
-
-    init(instructionId: String, version: Int?) {
-        self.instructionId = instructionId
-        self.version = version
-        _draft = StateObject(wrappedValue: VersionedDraft(type: "instructions", id: instructionId))
-    }
-
-    private var latest: InstructionResponse? { auth.versions(of: instructionId).first }
-
-    private static func snapshot(_ instruction: InstructionResponse) -> InstructionSnapshot {
-        InstructionSnapshot(name: instruction.name, blocks: instruction.content)
-    }
-
-    /// The text this editor can change: an instruction that is one text block.
-    private static func plainText(_ snapshot: InstructionSnapshot?) -> String? {
-        guard let snapshot else { return nil }
-        if snapshot.blocks.isEmpty { return "" }
-        guard snapshot.blocks.count == 1, case .text(let text) = snapshot.blocks[0] else { return nil }
-        return text
-    }
-
-    var body: some View {
-        DetailScaffold(
-            title: L("instructionDetail.page.editTitle"),
-            subtitle: latest?.name,
-            backLabel: L("instructionDetail.page.back"),
-            onLeading: back,
-            actions: draft.snapshot.map { snapshot in AnyView(
-                VersionDraftActions(
-                    draft: draft,
-                    testId: "instruction-draft",
-                    invalid: InstructionRenderer.render(snapshot.blocks).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    onBack: back,
-                    onCommitted: committed
-                )
-            ) }
-        ) {
-            if latest != nil, draft.snapshot != nil {
-                // The fields read the draft as it is now: a value from the last render would undo keystrokes typed since.
-                VersionDraftFields(draft: draft, testId: "instruction-draft") {
-                    InputTextWithHint(
-                        hint: L("instructionDetail.instructionDetailPage.nameHint"),
-                        placeholder: L("instructionDetail.instructionDetailPage.namePlaceholder"),
-                        text: Binding(
-                            get: { draft.snapshot?.name ?? "" },
-                            set: { name in
-                                guard let current = draft.snapshot else { return }
-                                draft.update(InstructionSnapshot(name: name, blocks: current.blocks))
-                            }
-                        )
-                    )
-                    InstructionTextEditor(
-                        text: Binding(
-                            get: { Self.plainText(draft.snapshot) ?? InstructionRenderer.render(draft.snapshot?.blocks ?? [], parts: latest?.parts ?? []) },
-                            set: { text in
-                                guard let current = draft.snapshot, Self.plainText(current) != nil else { return }
-                                draft.update(InstructionSnapshot(name: current.name, instruction: text))
-                            }
-                        ),
-                        focused: $focused
-                    )
-                    .disabled(Self.plainText(draft.snapshot) == nil)
-                    .accessibilityIdentifier("instruction-draft-text")
-                }
-            } else if latest == nil && auth.isInstructionsLoaded {
-                InstructionStateView(text: L("instructionDetail.page.notFound")) { router.navigate(.instructions) }
-            } else {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 64)
-            }
-        }
-        .onAppear {
-            if latest?.role == "VIEW" { router.navigate(.instructionDetail(instructionId)) }
-        }
-        .task(id: auth.customerId) {
-            if latest == nil { await auth.refreshInstructions() }
-        }
-        // Opens once the instruction is known: a cold start signs in and lists them first.
-        .task(id: latest != nil) {
-            guard let latest, draft.snapshot == nil else { return }
-            let auth = auth
-            draft.onStale = { Task { await auth.refreshInstructions() } }
-            await draft.load(published: Self.snapshot(latest), version: latest.version, restoreFrom: version) {
-                try await auth.getAccessTokenSilently()
-            }
-        }
-        .onChange(of: latest) { _, latest in
-            if let latest { draft.setPublished(Self.snapshot(latest), version: latest.version) }
-        }
-        .onDisappear { draft.leave() }
-    }
-
-    private func committed(_ version: Int) {
-        toasts.showToast(L("versionDraft.committed", ["version": version]))
-        Task {
-            await auth.refreshInstructions()
-            router.navigate(.instructionDetail(instructionId))
-        }
-    }
-
-    private func back() {
-        draft.leave()
-        router.navigate(.instructionDetail(instructionId))
     }
 }
 

@@ -38,12 +38,20 @@ enum SheetTextStyle {
     }
 }
 
-/// One text block of the sheet, as a text view that sizes itself to its text.
+/// One text block of the sheet, as a text view that sizes itself to its text. Editable, it
+/// reports its caret, a `/` typed at the start of a word, and Make this a part from the
+/// selection's menu.
 struct SheetTextView: UIViewRepresentable {
     @Binding var text: String
     var editable = false
     var placeholder: String?
     var accessibilityLabel: String = ""
+    /// Make this a part in the text selection menu, with the selection's range and text.
+    var onMakePart: ((NSRange, String) -> Void)?
+    /// A `/` was typed at the start of a word, at this offset (UTF-16).
+    var onSlash: ((Int) -> Void)?
+    var onCaret: ((Int) -> Void)?
+    var onFocus: ((Bool) -> Void)?
     let testId: String
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -57,6 +65,7 @@ struct SheetTextView: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = false
         view.autocorrectionType = .default
+        view.tintColor = AppTheme.UI.primary
         view.typingAttributes = SheetTextStyle.attributes(heading: false)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = testId
@@ -87,18 +96,55 @@ struct SheetTextView: UIViewRepresentable {
         let length = (text as NSString).length
         view.selectedRange = NSRange(location: min(selected.location, length), length: 0)
         view.refreshPlaceholder()
+        view.invalidateIntrinsicContentSize()
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: SheetTextView
+        /// Where a `/` that opens the picker went in, until the change lands.
+        private var slashAt: Int?
 
         init(_ parent: SheetTextView) { self.parent = parent }
 
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            slashAt = nil
+            guard text == "/", range.length == 0, parent.onSlash != nil else { return true }
+            let content = textView.text as NSString
+            let before = range.location == 0 ? nil : content.substring(with: NSRange(location: range.location - 1, length: 1))
+            if before == nil || before!.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { slashAt = range.location }
+            return true
+        }
+
         func textViewDidChange(_ textView: UITextView) {
+            let selected = textView.selectedRange
             SheetTextStyle.restyle(textView.textStorage)
+            textView.selectedRange = selected
             textView.typingAttributes = SheetTextStyle.attributes(heading: false)
             (textView as? SheetUITextView)?.refreshPlaceholder()
+            textView.invalidateIntrinsicContentSize()
             if parent.text != textView.text { parent.text = textView.text }
+            if let slashAt {
+                self.slashAt = nil
+                parent.onSlash?(slashAt)
+            }
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            parent.onCaret?(textView.selectedRange.location)
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) { parent.onFocus?(true) }
+        func textViewDidEndEditing(_ textView: UITextView) { parent.onFocus?(false) }
+
+        func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let onMakePart = parent.onMakePart, range.length > 0,
+                  !(textView.text as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let selected = (textView.text as NSString).substring(with: range)
+            let make = UIAction(title: L("instructionsPage.sheet.makePart"), image: UIImage(named: "link")?.withRenderingMode(.alwaysTemplate)) { _ in
+                onMakePart(range, selected)
+            }
+            make.accessibilityIdentifier = "make-part"
+            return UIMenu(children: [make] + suggestedActions)
         }
     }
 }

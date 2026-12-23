@@ -42,7 +42,8 @@ enum VersionLabels {
 
     /// The version you're on, or that your draft changes it, counted from the version it started from.
     static func draftStatus(changed: Bool, draftBase: Int?, published: Int) -> String {
-        changed
+        if published == 0 { return L("versionDraft.draftNew") }
+        return changed
             ? L("versionDraft.changesSince", ["version": draftBase ?? published])
             : L("versionDraft.current", ["version": published])
     }

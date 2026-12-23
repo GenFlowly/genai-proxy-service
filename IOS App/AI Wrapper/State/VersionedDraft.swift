@@ -14,7 +14,12 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
 
     /// The kind of item as the server's path says it ("instructions", "memories").
     let type: String
-    let id: String
+    /// Empty for a new item until `create` makes it on the first save.
+    @Published private(set) var id: String
+    /// Makes a new item from its first snapshot (POST /instruction/draft); its id comes back.
+    var create: ((Snapshot) async throws -> String)?
+    /// The new item exists now: its id.
+    var onCreated: (String) -> Void = { _ in }
     let autosave: DraftAutosave<Snapshot>
 
     @Published private(set) var snapshot: Snapshot?
@@ -24,6 +29,8 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
     @Published private(set) var replacing: Replacing?
     @Published private(set) var committing = false
     @Published private(set) var failure: String?
+    /// The server's message for the last refused commit, for a refusal the editor answers itself.
+    @Published private(set) var commitRefusal: ServerMessage?
     @Published var message = ""
     @Published private(set) var published: Snapshot?
     @Published private(set) var publishedVersion = 0
@@ -43,6 +50,13 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
         forwarding = autosave.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         autosave.save = { [weak self] snapshot, baseVersion, rev in
             guard let self else { return rev }
+            if self.id.isEmpty, let create = self.create {
+                let token = try await self.getToken()
+                let created = try await create(snapshot)
+                self.id = created
+                self.onCreated(created)
+                return try await VersioningService.draft(token: token, type: self.type, id: created, as: Snapshot.self).draft?.rev
+            }
             let saved = try await VersioningService.saveDraft(
                 token: try await self.getToken(), type: self.type, id: self.id,
                 request: SaveDraftRequest(baseVersion: baseVersion, rev: rev, snapshot: snapshot)
@@ -51,7 +65,7 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
             return saved.draft?.rev
         }
         autosave.discard = { [weak self] rev in
-            guard let self else { return }
+            guard let self, !self.id.isEmpty else { return }
             try await VersioningService.discardDraft(token: try await self.getToken(), type: self.type, id: self.id, rev: rev)
         }
         autosave.matchesPublished = { [weak self] snapshot in
@@ -68,6 +82,13 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
 
     /// Opens your draft (or the published item); `restoreFrom` puts an older version into it,
     /// asking first when you already have a draft.
+    /// A new item: nothing to open, the first edit creates it.
+    func start(published: Snapshot, getToken: @escaping () async throws -> String) {
+        self.getToken = getToken
+        setPublished(published, version: 0)
+        open(DraftState(publishedVersion: 0))
+    }
+
     func load(published: Snapshot, version: Int, restoreFrom: Int?, getToken: @escaping () async throws -> String) async {
         self.getToken = getToken
         setPublished(published, version: version)
@@ -111,6 +132,7 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
         guard let snapshot else { return nil }
         committing = true
         failure = nil
+        commitRefusal = nil
         defer { committing = false }
         do {
             autosave.schedule(snapshot)
@@ -129,9 +151,16 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
             return committed.version
         } catch {
             failure = error.localizedDescription
+            commitRefusal = (error as? APIError)?.body.flatMap(ServerMessage.init(body:))
             if (error as? APIError)?.status == 409 { onStale() }
             return nil
         }
+    }
+
+    /// The commit was answered here (a box naming a deleted part became its text): the message goes.
+    func clearFailure() {
+        failure = nil
+        commitRefusal = nil
     }
 
     /// Drops your draft; true when it's gone.
@@ -139,6 +168,10 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
         failure = nil
         do {
             let rev = try await autosave.flush()
+            guard !id.isEmpty else {
+                open(DraftState(publishedVersion: publishedVersion))
+                return true
+            }
             try await VersioningService.discardDraft(token: try await getToken(), type: type, id: id, rev: rev)
             open(DraftState(publishedVersion: publishedVersion))
             return true

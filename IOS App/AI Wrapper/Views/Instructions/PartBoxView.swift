@@ -9,7 +9,11 @@ struct PartBoxView: View {
     struct NewPart {
         var name: Binding<String>
         var text: Binding<String>
+        /// Focus left the box's fields.
+        var onLeave: () -> Void = {}
     }
+
+    private enum Field { case name, text }
 
     let name: String
     /// "yours", "by maria · public", "by maria · not shared with you".
@@ -36,7 +40,7 @@ struct PartBoxView: View {
     var onUpdateToLatest: (() -> Void)?
     let testId: String
 
-    @FocusState private var nameFocused: Bool
+    @FocusState private var focus: Field?
 
     private var canEdit: Bool { editable && !readOnly }
 
@@ -61,10 +65,17 @@ struct PartBoxView: View {
         }
         .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
-        .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(highlight || (newPart != nil && nameFocused) ? AppTheme.primary : AppTheme.border, lineWidth: highlight ? 2 : 1))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(highlight || (newPart != nil && focus != nil) ? AppTheme.primary : AppTheme.border, lineWidth: highlight ? 2 : 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(testId)
-        .onAppear { if naming != nil || (newPart != nil && highlight) { nameFocused = true } }
+        .onAppear {
+            if naming != nil || (newPart != nil && highlight) {
+                focus = newPart.map { $0.name.wrappedValue.isEmpty ? .name : .text } ?? .name
+            }
+        }
+        .onChange(of: focus) { previous, now in
+            if previous != nil, now == nil { newPart?.onLeave() }
+        }
     }
 
     // MARK: Header
@@ -112,7 +123,7 @@ struct PartBoxView: View {
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, minHeight: stackedFieldHeight, alignment: .leading)
         }
-        .stackedFieldContainer(focused: nameFocused)
+        .stackedFieldContainer(focused: focus == .name)
         .frame(maxWidth: .infinity)
     }
 
@@ -122,17 +133,19 @@ struct PartBoxView: View {
             TextField(L("instructionsPage.partBox.namePlaceholder"), text: naming)
                 .webText(16)
                 .foregroundStyle(AppTheme.textPrimary)
-                .focused($nameFocused)
+                .focused($focus, equals: .name)
                 .submitLabel(.done)
                 .onSubmit(onNamingDone)
-                .onChange(of: nameFocused) { _, focused in if !focused { onNamingDone() } }
+                .onChange(of: focus) { previous, now in if previous == .name, now != .name { onNamingDone() } }
                 .accessibilityLabel(L("instructionsPage.partBox.name"))
                 .accessibilityIdentifier("\(testId)-name-input")
         } else if let newPart {
             TextField(L("instructionsPage.partBox.namePlaceholder"), text: newPart.name)
                 .webText(16)
                 .foregroundStyle(AppTheme.textPrimary)
-                .focused($nameFocused)
+                .focused($focus, equals: .name)
+                .submitLabel(.next)
+                .onSubmit { focus = .text }
                 .accessibilityLabel(L("instructionsPage.partBox.name"))
                 .accessibilityIdentifier("\(testId)-name-input")
         } else {
@@ -225,6 +238,7 @@ struct PartBoxView: View {
     private func newPartText(_ newPart: NewPart) -> some View {
         TextField(L("instructionsPage.partBox.textPlaceholder"), text: newPart.text, axis: .vertical)
             .lineLimit(3...)
+            .focused($focus, equals: .text)
             .webText(serif: 16, lineHeight: 26.4)
             .foregroundStyle(AppTheme.textPrimary)
             .padding(.horizontal, 14)

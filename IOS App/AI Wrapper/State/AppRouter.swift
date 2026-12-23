@@ -119,6 +119,14 @@ final class AppRouter: ObservableObject {
         }
     }
 
+    /// Each New instruction is a sheet of its own, even from the one not saved yet.
+    @Published private(set) var newInstructionSession = 0
+
+    func startNewInstruction() {
+        newInstructionSession += 1
+        navigate(.instructionEdit(nil))
+    }
+
     /// The page's own redirect (`/instructions` opens an instruction): the route changes, the menus
     /// stay as they are.
     func replace(_ route: Route) {
