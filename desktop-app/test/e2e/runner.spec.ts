@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { ElectronApplication, expect, test } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { version as VERSION } from '../../package.json';
@@ -15,6 +15,15 @@ const HEARTBEAT_MS = 15_000;
 const CLOCK_ROUNDING_MS = 100;
 /** Room for the reply and the next call on a busy Mac. A 30 s heartbeat would still fail. */
 const HEARTBEAT_LATE_MS = 5_000;
+
+interface TrayProbe {
+  __unbiaseRunner?: { identity(): { mode: string }; clickTray(id: string): void };
+}
+
+/** Who the app is, read in the app's main process. */
+function identityMode(app: ElectronApplication): Promise<string> {
+  return app.evaluate(() => (globalThis as unknown as TrayProbe).__unbiaseRunner!.identity().mode);
+}
 
 /** When the runner's log first shows this state. */
 function stateLoggedAt(logs: string, state: string): number {
@@ -102,13 +111,20 @@ test.describe('The runner, CI mode', () => {
     expect(server.runnerCalls().heartbeats.length).toBe(beats);
   });
 
-  test('signing out through Auth0 signs the runner out too', async () => {
+  test("the page's Log out, through the bridge, signs the runner out too", async () => {
     launched = await launchApp({ startUrl: `${server.url}/` });
     await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('connected');
-    await launched.window.evaluate(() => {
-      window.location.href = '/v2/logout?returnTo=%2F';
-    });
+    await launched.window.evaluate(() => (window as unknown as { unbiaseCode: { signOut(): Promise<void> } }).unbiaseCode.signOut());
     await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('signed-out');
+    expect(await identityMode(launched.app)).toBe('local');
+  });
+
+  test("the menu bar's Sign Out signs the runner out too", async () => {
+    launched = await launchApp({ startUrl: `${server.url}/` });
+    await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('connected');
+    await launched.app.evaluate(() => (globalThis as unknown as TrayProbe).__unbiaseRunner!.clickTray('sign-out'));
+    await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('signed-out');
+    expect(await identityMode(launched.app)).toBe('local');
   });
 
   test('the token never reaches disk, the log included', async () => {

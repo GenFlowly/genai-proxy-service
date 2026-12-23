@@ -91,7 +91,9 @@ export class Runner {
     void this.connect();
   }
 
+  /** Signs out, unless already signed out: the app's launch as This Mac isn't a sign-out. */
   signOut(): void {
+    if (this.current.kind === 'signed-out') return;
     this.cancel();
     this.generation++;
     this.set({ kind: 'signed-out' });
