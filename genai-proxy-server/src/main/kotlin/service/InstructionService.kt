@@ -540,7 +540,6 @@ class InstructionService(
         }
     }
 
-    /** Every version the customer can access; with [withDrafts], their new instructions that are only a draft, as version 0, first. */
     /** Every version the customer can access, the latest of each with its part boxes: the list before it went latest-only. */
     suspend fun getCustomerInstructions(customerId: String): GetCustomerInstructionListResponse =
         GetCustomerInstructionListResponse(instructions = accessibleInstructions(customerId, withParts = true).map { it.second })

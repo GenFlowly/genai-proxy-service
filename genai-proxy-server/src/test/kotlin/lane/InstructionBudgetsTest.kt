@@ -1,0 +1,191 @@
+package com.genflowly.lane
+
+import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.models.PartBlock
+import com.genflowly.models.PartScope
+import com.genflowly.models.ShareRole
+import com.genflowly.models.TextBlock
+import com.genflowly.models.VersionedType
+import com.genflowly.models.api.CommitRequest
+import com.genflowly.models.api.SaveDraftRequest
+import com.genflowly.service.PartSnapshot
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.core.interceptor.Context
+import software.amazon.awssdk.core.interceptor.ExecutionAttributes
+import software.amazon.awssdk.core.interceptor.ExecutionInterceptor
+import software.amazon.awssdk.core.interceptor.SdkExecutionAttribute
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.ceil
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The Instructions Page budgets, timed through the service layer on DynamoDB
+ * Local (Docker, in memory, on this machine): a part with [FOLLOWERS]
+ * followers committed (the commit answers after re-rendering every one), and
+ * part search over a realistic scope. These are DynamoDB Local numbers, not
+ * dev's: no network to DynamoDB, no HTTP, and the retrieval server's vector
+ * search is a stub that answers at once, so search's number is the proxy's
+ * own share of it. The dev budgets (3 s, 400 ms p95) are measured by
+ * scripts/instructions-walkthrough.py --budgets. Each line also counts the
+ * DynamoDB calls one operation makes, which is what carries over to dev:
+ * there each call costs the proxy's round trip to DynamoDB.
+ *
+ * Tagged "budget": `./gradlew budgetTest` runs it, `./gradlew test` doesn't.
+ * It asserts what was computed, never the times; the times are printed.
+ */
+@Tag("budget")
+class InstructionBudgetsTest {
+
+    private val owner = "CU-budget-owner"
+    private val other = "CU-budget-other"
+    private val calls = CallCounter()
+
+    @BeforeEach
+    fun setUp() = InstructionsStack.recreateTables()
+
+    @Test
+    fun `a part with 20 followers commits with every follower re-rendered`() = runBlocking {
+        val stack = InstructionsStack(calls.client)
+        val partId = stack.parts.createPart(owner, "Citations", text(1)).id
+        val followers = (1..FOLLOWERS).map { n ->
+            stack.instructions.createInstructionWithGeneratedPersona(
+                owner, "Follower $n", "", null, blocks = listOf(TextBlock("Follower $n."), PartBlock(partId, null)),
+            ).id
+        }
+        stack.backgroundWorkDone()
+
+        val times = (2 until 2 + WARMUP_COMMITS + COMMITS).map { version ->
+            val draft = stack.versioning.saveDraft(
+                owner, VersionedType.PART, partId, SaveDraftRequest(version - 1, snapshot = PartSnapshot("Citations", text(version)).toJson()),
+            )
+            calls.reset()
+            val started = System.nanoTime()
+            val committed = stack.versioning.commit(owner, VersionedType.PART, partId, CommitRequest(draft.draft!!.rev))
+            val ms = (System.nanoTime() - started) / 1e6
+            calls.sample()
+            assertEquals(version, committed.version)
+            stack.backgroundWorkDone()
+            ms
+        }.drop(WARMUP_COMMITS)
+        val counted = calls.describe(COMMITS)
+
+        val last = 1 + WARMUP_COMMITS + COMMITS
+        followers.forEachIndexed { i, id ->
+            val (latest, _) = stack.instructions.latestFor(owner, id)!!
+            assertEquals(last, latest.version, "follower ${i + 1}")
+            assertEquals("Follower ${i + 1}.\n\n${text(last)}", latest.instructions)
+        }
+        record("commit of a part with $FOLLOWERS followers, the cascade included", times, counted, budget = "dev budget 3000 ms")
+    }
+
+    @Test
+    fun `part search answers over own, shared and Library parts`() = runBlocking {
+        val stack = InstructionsStack(calls.client)
+        val own = (1..OWN_PARTS).map { n ->
+            val text = if (n <= MATCHING_OWN) "Cite every source, citations $n." else "Plain part $n."
+            stack.parts.createPart(owner, "Own $n", text).id.also { id ->
+                val draft = stack.versioning.saveDraft(owner, VersionedType.PART, id, SaveDraftRequest(1, snapshot = PartSnapshot("Own $n", "$text Revised.").toJson()))
+                stack.versioning.commit(owner, VersionedType.PART, id, CommitRequest(draft.draft!!.rev))
+            }
+        }
+        val shared = (1..SHARED_PARTS).map { n ->
+            stack.parts.createPart(other, "Shared $n", if (n % 3 == 0) "Shared citations $n." else "Shared $n.").id
+                .also { stack.parts.sharePart(it, owner, other, ShareRole.VIEW) }
+        }
+        val library = (1..LIBRARY_PARTS).map { n ->
+            stack.parts.createPart(other, "Library $n", if (n % 5 == 0) "Library citations $n." else "Library $n.").id
+                .also { stack.parts.sharePart(it, "PUBLIC", other, ShareRole.VIEW) }
+        }
+        stack.backgroundWorkDone()
+        val inScope = own.size + shared.size + library.size
+
+        val keyword = MATCHING_OWN + SHARED_PARTS / 3 + LIBRARY_PARTS / 5
+        val all = timed { stack.parts.searchParts(owner, PartScope.ALL, "citations", PAGE).parts.size }
+        assertTrue(all.answered in keyword..PAGE, "${all.answered} hits")
+        val libraryOnly = timed { stack.parts.searchParts(owner, PartScope.LIBRARY, "citations", PAGE).parts.size }
+        assertTrue(libraryOnly.answered in LIBRARY_PARTS / 5..LIBRARY_PARTS, "${libraryOnly.answered} hits")
+        record("part search, scope all ($inScope parts in scope, $keyword keyword matches, ${all.answered} answered)", all.times, all.counted, budget = "dev budget p95 400 ms")
+        record("part search, scope library ($LIBRARY_PARTS in scope, ${libraryOnly.answered} answered)", libraryOnly.times, libraryOnly.counted, budget = "dev budget p95 400 ms")
+    }
+
+    private class Timed(val times: List<Double>, val answered: Int, val counted: String)
+
+    /** [SEARCHES] timed calls of [call] after [WARMUP_SEARCHES] untimed ones: their times, what the last answered, their DynamoDB calls. */
+    private suspend fun timed(call: suspend () -> Int): Timed {
+        repeat(WARMUP_SEARCHES) { call() }
+        var answered = 0
+        val times = (1..SEARCHES).map {
+            calls.reset()
+            val started = System.nanoTime()
+            answered = call()
+            ((System.nanoTime() - started) / 1e6).also { calls.sample() }
+        }
+        return Timed(times, answered, calls.describe(SEARCHES))
+    }
+
+    private fun record(what: String, times: List<Double>, counted: String, budget: String) {
+        val sorted = times.sorted()
+        fun percentile(fraction: Double) = sorted[maxOf(0, ceil(fraction * sorted.size).toInt() - 1)]
+        println(
+            "[budget on DynamoDB Local, not dev] %s: p50 %.0f ms, p95 %.0f ms, max %.0f ms over %d runs (%s); %s"
+                .format(what, percentile(0.5), percentile(0.95), sorted.last(), sorted.size, budget, counted)
+        )
+    }
+
+    private fun text(version: Int) = "Cite every source you use, revision $version."
+
+    companion object {
+        const val FOLLOWERS = 20
+        const val WARMUP_COMMITS = 10
+        const val COMMITS = 30
+        const val OWN_PARTS = 60
+        const val MATCHING_OWN = 20
+        const val SHARED_PARTS = 15
+        const val LIBRARY_PARTS = 25
+        const val PAGE = 50
+        const val WARMUP_SEARCHES = 20
+        const val SEARCHES = 50
+    }
+}
+
+/**
+ * A client to DynamoDB Local that counts its calls by operation; [sample]
+ * keeps the count since [reset] as one timed operation's.
+ */
+private class CallCounter {
+    private val current = ConcurrentHashMap<String, AtomicInteger>()
+    private val samples = mutableListOf<Map<String, Int>>()
+
+    val client: DynamoDbClient = DynamoDbClient.builder()
+        .endpointOverride(DynamoDbLocal.client.serviceClientConfiguration().endpointOverride().get())
+        .region(DynamoDbLocal.client.serviceClientConfiguration().region())
+        .credentialsProvider(DynamoDbLocal.client.serviceClientConfiguration().credentialsProvider())
+        .overrideConfiguration { config ->
+            config.addExecutionInterceptor(object : ExecutionInterceptor {
+                override fun afterExecution(context: Context.AfterExecution, attributes: ExecutionAttributes) {
+                    current.computeIfAbsent(attributes.getAttribute(SdkExecutionAttribute.OPERATION_NAME)) { AtomicInteger() }.incrementAndGet()
+                }
+            })
+        }
+        .build()
+
+    fun reset() = current.clear()
+
+    fun sample() {
+        samples += current.mapValues { it.value.get() }
+    }
+
+    /** The median operation's calls, by operation, of the last [count] samples. */
+    fun describe(count: Int): String {
+        val kept = samples.takeLast(count).sortedBy { it.values.sum() }
+        if (kept.isEmpty()) return "no DynamoDB calls counted"
+        val median = kept[kept.size / 2]
+        return "${median.values.sum()} DynamoDB calls (" + median.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${it.value}" } + ")"
+    }
+}

@@ -166,6 +166,8 @@ in this README and `retrieval-server/voice/session.py`.
 | Task                                    | Description                                                          |
 |-----------------------------------------|----------------------------------------------------------------------|
 | `./gradlew test`                        | Run the tests                                                        |
+| `./gradlew budgetTest`                  | Time the Instructions Page budgets on DynamoDB Local (not in `test`) |
+| `./gradlew walkthroughTest`             | Run `scripts/instructions-walkthrough.py` against local routes       |
 | `./gradlew build`                       | Build everything                                                     |
 | `./gradlew buildFatJar`                 | Build an executable JAR of the server with all dependencies included |
 | `./gradlew buildImage`                  | Build the docker image to use with the fat JAR                       |

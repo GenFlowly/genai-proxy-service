@@ -436,6 +436,15 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 
 To cover a repository: call `DynamoDbLocal.recreate(<tables it touches>)` in `@BeforeTest` and pass `DynamoDbLocal.client` to the repository. The container starts once per test JVM.
 
+### Tests that run on request
+
+Two tags are left out of `./gradlew test` and run by their own tasks, both over `src/test/kotlin/lane/InstructionsStack.kt` (parts and instructions on DynamoDB Local, wired as `di/Modules.kt` wires them, only the encoding server, retrieval search and persona model stubbed):
+
+- `./gradlew budgetTest` (tag `budget`): the Instructions Page budgets through the service layer, a part with 20 followers committed and part search over own, shared and Library parts, printed as p50/p95 with the DynamoDB calls each makes. These are DynamoDB Local numbers, not dev's; the call counts are what carries over.
+- `./gradlew walkthroughTest` (tag `walkthrough`, needs `python3`): `scripts/instructions-walkthrough.py --budgets` against the part, instruction and versioning routes served on a local port, with two made-up credentials only that server accepts.
+
+`scripts/instructions-walkthrough.py` is the same walkthrough against a real proxy (`API_BASE`, `TOKEN_FILE`, optional `SECOND_TOKEN_FILE`; its docstring has the usage, `--dry-run` prints the plan). It deletes what it made and only that: every name carries the run's tag.
+
 ## Decrypting secrets (KMS)
 
 Every stored secret (customer vendor and embedding keys, vector DB endpoint and token, tool credentials, system keys) is a KMS ciphertext, and every decrypt reads through a process-local cache, so a secret costs one KMS `Decrypt` per process every 15 minutes at most instead of one per request:
