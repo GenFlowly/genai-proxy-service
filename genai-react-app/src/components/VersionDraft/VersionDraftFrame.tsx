@@ -1,7 +1,8 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { VersionCommitBar, VersionCommitPanel, useVersionCommit } from '@genflowly/component-library'
 import type { VersionCommitAction } from '@genflowly/component-library'
+import ConfirmDialog from '../common/ConfirmDialog/ConfirmDialog'
 import { detailStyles } from '../DetailPage/DetailParts'
 import { VersionedDraft } from '../../hooks/useVersionedDraft'
 import styles from './VersionDraftFrame.module.scss'
@@ -31,6 +32,7 @@ export default function VersionDraftFrame<T>({
 }: VersionDraftFrameProps<T>): React.ReactElement {
     const { t } = useTranslation()
     const commit = useVersionCommit({ resetKey: draft.publishedVersion, committing: draft.committing })
+    const [discarding, setDiscarding] = useState(false)
 
     if (!draft.snapshot) return <div className={detailStyles.state}>{t('versionDraft.loading')}</div>
 
@@ -38,12 +40,14 @@ export default function VersionDraftFrame<T>({
         const version = await draft.commit(message)
         if (version != null) onCommitted(version)
     }
+    // A refused discard says why under the bar.
     const discard = async () => {
-        if (!draft.committing && window.confirm(t('versionDraft.discardConfirm'))) await draft.discard()
+        await draft.discard()
+        setDiscarding(false)
     }
     const menuActions: VersionCommitAction[] = [
         { label: t('versionDraft.close'), onClick: () => { if (!draft.committing) onClose() }, testId: `${testId}-close` },
-        ...(draft.hasDraft ? [{ label: t('versionDraft.discard'), onClick: discard, danger: true, testId: `${testId}-discard` }] : []),
+        ...(draft.hasDraft ? [{ label: t('versionDraft.discard'), onClick: () => { if (!draft.committing) setDiscarding(true) }, danger: true, testId: `${testId}-discard` }] : []),
     ]
     const barProps = {
         commit,
@@ -76,6 +80,17 @@ export default function VersionDraftFrame<T>({
             )}
             {draft.error && <p className={styles.error} role="alert">{draft.error}</p>}
             {children}
+            {discarding && (
+                <ConfirmDialog
+                    title={t('versionDraft.discard')}
+                    message={t('versionDraft.discardConfirm')}
+                    confirmLabel={t('versionDraft.discardButton')}
+                    busyLabel={t('versionDraft.discarding')}
+                    onConfirm={discard}
+                    onClose={() => setDiscarding(false)}
+                    data-testid={`${testId}-discard-confirm`}
+                />
+            )}
         </div>
     )
 }

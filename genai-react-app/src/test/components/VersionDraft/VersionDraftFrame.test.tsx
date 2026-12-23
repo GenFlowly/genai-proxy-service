@@ -72,7 +72,6 @@ describe('VersionDraftFrame', () => {
     test('Discard draft is a danger item in the ⋯ menu and asks first', async () => {
         const draft = stubDraft()
         renderFrame(draft)
-        const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
 
         await userEvent.click(screen.getByTestId('frame-more'))
         const menu = screen.getByTestId('frame-more-menu')
@@ -80,12 +79,17 @@ describe('VersionDraftFrame', () => {
         expect(screen.getByTestId('frame-discard').className).toMatch(/itemDanger/)
         expect(screen.getByTestId('frame-close').className).not.toMatch(/itemDanger/)
         await userEvent.click(screen.getByTestId('frame-discard'))
-        expect(confirm).toHaveBeenCalledWith('Discard your draft? Its changes are lost.')
+        expect(screen.getByTestId('frame-discard-confirm')).toHaveTextContent('Discard your draft? Its changes are lost.')
+        expect(screen.getByRole('heading', { name: 'Discard draft' })).toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('frame-discard-confirm-cancel'))
+        expect(screen.queryByTestId('frame-discard-confirm')).not.toBeInTheDocument()
         expect(draft.discard).not.toHaveBeenCalled()
 
         await userEvent.click(screen.getByTestId('frame-more'))
         await userEvent.click(screen.getByTestId('frame-discard'))
+        await userEvent.click(screen.getByTestId('frame-discard-confirm-confirm'))
         await waitFor(() => expect(draft.discard).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(screen.queryByTestId('frame-discard-confirm')).not.toBeInTheDocument())
     })
 
     test('without a draft the menu holds only Close editor, which keeps the draft and leaves', async () => {
@@ -102,7 +106,6 @@ describe('VersionDraftFrame', () => {
     test('while a commit runs, Close editor and Discard draft wait for it', async () => {
         const draft = stubDraft({ committing: true })
         const { onClose } = renderFrame(draft)
-        const confirm = jest.spyOn(window, 'confirm')
 
         await userEvent.click(screen.getByTestId('frame-more'))
         await userEvent.click(screen.getByTestId('frame-close'))
@@ -110,7 +113,7 @@ describe('VersionDraftFrame', () => {
         await userEvent.click(screen.getByTestId('frame-discard'))
 
         expect(onClose).not.toHaveBeenCalled()
-        expect(confirm).not.toHaveBeenCalled()
+        expect(screen.queryByTestId('frame-discard-confirm')).not.toBeInTheDocument()
         expect(draft.discard).not.toHaveBeenCalled()
     })
 
