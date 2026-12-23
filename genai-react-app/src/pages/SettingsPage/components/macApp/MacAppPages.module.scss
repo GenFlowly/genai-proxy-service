@@ -375,3 +375,41 @@
     font-weight: 600;
     color: $color-text-muted;
 }
+
+// The Account page: who you are on this Mac
+.identity {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: none;
+}
+
+.avatarFallback {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    flex: none;
+    display: grid;
+    place-items: center;
+    background: $color-surface-inset;
+    color: $color-text-muted;
+    font-weight: 600;
+}
+
+.identityText {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.identityName {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
