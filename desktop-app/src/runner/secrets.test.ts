@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { after, EncryptedSecrets, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault } from './secrets';
+import { after, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault } from './secrets';
 import { plant, scan } from '../../test/helpers/secretScan';
 
 /**
@@ -207,21 +207,6 @@ describe('SecretVault (UA-463)', () => {
       expect(fs.existsSync(legacy.mcp)).toBe(true);
       expect(fs.existsSync(legacy.app)).toBe(true);
       expect(fs.existsSync(file)).toBe(false);
-    });
-
-    it('is moved by the two-argument stores main.ts built before the one store, which share the file', async () => {
-      const legacy = legacyPaths();
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(legacy.mcp, JSON.stringify({ 'lms_1/TOKEN': locked('k1', 'v') }));
-      const { encryptor } = fakeEncryptor();
-      const store = new EncryptedSecrets(legacy.mcp, encryptor);
-      expect(fs.existsSync(legacy.mcp)).toBe(false);
-      expect(await store.get('lms_1', 'TOKEN')).toBe('v');
-      expect(await store.has('lms_1', 'TOKEN')).toBe(true);
-      await store.set('lms_1', 'OTHER', 'w');
-      await store.delete('lms_1', 'TOKEN');
-      expect(await store.has('lms_1', 'TOKEN')).toBe(false);
-      expect(new SecretVault(file, encryptor).names('mcp')).toEqual(['lms_1/OTHER']);
     });
   });
 

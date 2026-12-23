@@ -36,7 +36,7 @@ import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { hybridSearcher } from '../runner/mcp-bridge/hybridSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { after, EncryptedSecrets, keychainOnly, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from '../runner/secrets';
+import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -198,21 +198,34 @@ function testSecrets(): SecretStore | null {
 }
 
 /**
- * Local MCP servers' secrets, locked with the app's own key in its profile (UA-232). The Keychain
- * items earlier versions kept are moved in first; a profile made for tests leaves them where they
- * are, unless GENFLOWLY_TEST_MOVE_SECRETS asks (a live check).
+ * Every secret the app keeps (UA-463): one vault, `secrets.json` in the profile, each value locked
+ * with the app's own safeStorage key. The files earlier versions kept are moved in as it opens;
+ * a Keychain key that isn't the Mac's (--use-mock-keychain) locks nothing.
  */
-function localSecrets(log: RunnerLog): SecretStore {
-  const test = testSecrets();
-  if (test) return test;
+function openVault(log: RunnerLog): SecretVault {
   const mockKeychain = app.isPackaged && app.commandLine.hasSwitch('use-mock-keychain');
-  const store = new EncryptedSecrets(path.join(app.getPath('userData'), 'mcp-secrets.json'), keychainOnly(safeStorage, mockKeychain));
+  const vault = new SecretVault(path.join(app.getPath('userData'), SECRETS_FILE), keychainOnly(safeStorage, mockKeychain));
+  if (vault.migrated.mcp || vault.migrated.app) log.write('secrets moved into the vault', { ...vault.migrated });
+  return vault;
+}
+
+/**
+ * Local MCP servers' secrets: the vault's `mcp` namespace, read by the MCP host and the local server
+ * test, and names only for the Settings bridge (UA-232, UA-463). The Keychain items earlier versions
+ * kept are moved in first; a profile made for tests leaves them where they are, unless
+ * GENFLOWLY_TEST_MOVE_SECRETS asks (a live check). Under GENFLOWLY_TEST_SECRETS both are in memory.
+ */
+function localSecrets(log: RunnerLog, vault: Secrets): { secrets: SecretStore; names: SecretNames } {
+  const test = testSecrets();
+  if (test) return { secrets: test, names: test };
+  const store = mcpSecrets(vault);
+  const names = mcpSecretNames(vault);
   const testProfile = !app.isPackaged && !!process.env.GENFLOWLY_USER_DATA_DIR && process.env.GENFLOWLY_TEST_MOVE_SECRETS !== '1';
-  if (testProfile) return store;
+  if (testProfile) return { secrets: store, names };
   const moving = moveLegacySecrets(new LegacyKeychainSecrets(), store).then(({ moved, remaining }) => {
     if (moved || remaining) log.write('mcp secrets moved out of the shared Keychain items', { moved, remaining });
   });
-  return after(moving, store);
+  return { secrets: after(moving, store), names };
 }
 
 /**
@@ -326,15 +339,12 @@ const mainFetch = (url: string, init: { method: string; headers: Record<string, 
 
 /**
  * The identity service (UA-446): our Auth0 application with PKCE, the refresh token locked in the
- * app's secrets, the display fields in identity.json, and the sign-in collected through the
- * window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
+ * vault's `app` namespace, the display fields in identity.json, and the sign-in collected through
+ * the window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
  */
-function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string): IdentityService {
+function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, vault: Secrets): IdentityService {
   const auth0 = new Auth0Client(config.auth0, { fetch: mainFetch, ...(config.testMode && { origin: config.signInOrigin }) });
-  const mockKeychain = app.isPackaged && app.commandLine.hasSwitch('use-mock-keychain');
-  const secrets = config.testMode
-    ? new MemoryAppSecrets()
-    : new AppSecrets(path.join(app.getPath('userData'), 'app-secrets.json'), keychainOnly(safeStorage, mockKeychain));
+  const secrets = config.testMode ? new MemoryAppSecrets() : new AppSecrets(vault);
   const record = new JsonFile<IdentityRecord>(path.join(app.getPath('userData'), 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   const userAgent = desktopMarker(app.getVersion(), runnerId);
   return new IdentityService({
@@ -419,7 +429,9 @@ interface Started {
  */
 function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Started | null {
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
-  const identityService = startIdentity(config, log, runnerId);
+  // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
+  const vault = openVault(log);
+  const identityService = startIdentity(config, log, runnerId, vault);
   identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
   const store = openBuildStore((event, fields) => log.write(event, fields));
@@ -440,7 +452,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
-  const secrets = localSecrets(log);
+  const { secrets, names: secretNames } = localSecrets(log, vault);
   const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath), store);
   // The embedding models the feed offers, downloaded into the user data folder (UA-475); the one in use can't be removed.
   const downloader = new ModelDownloader({
@@ -588,7 +600,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
-    secrets,
+    secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) }),
     workspaces,

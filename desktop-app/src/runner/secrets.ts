@@ -205,34 +205,6 @@ export function mcpSecretNames(vault: Secrets): SecretNames {
 }
 
 /**
- * The mcp view over the vault in `filePath`'s folder, the shape main.ts built before the one store
- * (UA-463): it goes once main.ts constructs the SecretVault itself and hands out its views.
- */
-export class EncryptedSecrets implements SecretStore {
-  private readonly view: SecretStore;
-
-  constructor(filePath: string, encryptor: Encryptor) {
-    this.view = mcpSecrets(new SecretVault(path.join(path.dirname(filePath), SECRETS_FILE), encryptor));
-  }
-
-  get(serverId: string, name: string): Promise<string | null> {
-    return this.view.get(serverId, name);
-  }
-
-  has(serverId: string, name: string): Promise<boolean> {
-    return this.view.has(serverId, name);
-  }
-
-  set(serverId: string, name: string, value: string): Promise<void> {
-    return this.view.set(serverId, name, value);
-  }
-
-  delete(serverId: string, name: string): Promise<void> {
-    return this.view.delete(serverId, name);
-  }
-}
-
-/**
  * The Keychain items earlier versions kept MCP secrets in, with Apple's `security` tool: their
  * access list names that tool, so any process run as the person could read one back through it, with
  * no prompt (UA-232). They are moved into the vault once, then deleted.

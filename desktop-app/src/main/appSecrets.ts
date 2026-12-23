@@ -1,5 +1,4 @@
-import path from 'path';
-import { Encryptor, Secrets, SECRETS_FILE, SecretVault } from '../runner/secrets';
+import type { Secrets } from '../runner/secrets';
 
 /** The app's own secrets: a name each. Values never reach a page, a CLI or a log. */
 export interface AppSecretStore {
@@ -17,17 +16,10 @@ export const APP_SECRET_NAMES = {
 /**
  * The `app` namespace of the secret vault (runner/secrets.ts SecretVault, UA-463): the identity
  * service's view, locked with Electron's safeStorage in `secrets.json` the way local MCP servers'
- * secrets are. Built over the vault main.ts holds; the two-argument form builds the vault over the
- * file's folder itself, the shape main.ts used before the one store, and goes with that wiring.
+ * secrets are. Built over the one vault main.ts holds.
  */
 export class AppSecrets implements AppSecretStore {
-  private readonly vault: Secrets;
-
-  constructor(vault: Secrets);
-  constructor(filePath: string, encryptor: Encryptor);
-  constructor(source: Secrets | string, encryptor?: Encryptor) {
-    this.vault = typeof source === 'string' ? new SecretVault(path.join(path.dirname(source), SECRETS_FILE), encryptor!) : source;
-  }
+  constructor(private readonly vault: Secrets) {}
 
   get(name: string): Promise<string | null> {
     return this.vault.get('app', name);

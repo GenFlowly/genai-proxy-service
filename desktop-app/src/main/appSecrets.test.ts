@@ -84,16 +84,6 @@ describe('AppSecrets', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
   });
 
-  it("moves app-secrets.json, the file earlier versions kept, into the vault on first open, and only then deletes it", async () => {
-    const legacy = path.join(dir, 'app-secrets.json');
-    fs.writeFileSync(legacy, JSON.stringify({ [APP_SECRET_NAMES.refreshToken]: lockedHex(token) }), { mode: 0o600 });
-    const secrets = new AppSecrets(legacy, fakeEncryptor());
-    expect(fs.existsSync(legacy)).toBe(false);
-    expect(await secrets.get(APP_SECRET_NAMES.refreshToken)).toBe(token);
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, namespaces: { app: { [APP_SECRET_NAMES.refreshToken]: lockedHex(token) } } });
-    expect(await new AppSecrets(new SecretVault(file, fakeEncryptor())).get(APP_SECRET_NAMES.refreshToken)).toBe(token);
-  });
-
   it('has an in-memory twin for tests', async () => {
     const secrets = new MemoryAppSecrets();
     await secrets.set('a', '1');

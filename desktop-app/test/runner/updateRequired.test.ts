@@ -39,6 +39,8 @@ describe('a 426 from the server (UA-464)', () => {
     const updates = new Updater({
       feedUrl: 'https://api.example.invalid/api/v1/desktop/releases', currentVersion: '0.3.0', autoUpdater: new FakeSquirrel(), log: () => undefined,
       host: { jobRunning: () => false, holdJobs: () => undefined, resumeJobs: () => undefined, endJob: async () => undefined, importRunning: () => false, cancelImport: async () => undefined },
+      // Nothing downloads here: a 426 only puts the updater in update-required.
+      files: { download: async () => '/nowhere/update.zip', offer: async () => 'http://127.0.0.1:1/feed', discard: async () => undefined },
     });
     const updateStates: UpdateState[] = [];
     updates.onState((state) => updateStates.push(state));
