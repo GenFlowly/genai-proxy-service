@@ -477,7 +477,7 @@ export class LocalOrchestrator {
         // The stream had already ended.
       }
     }
-    this.persist(turn, input, answer);
+    this.persist(turn, input, answer, error);
     turn.stream.end(status, error);
     this.forget(turn);
   }
@@ -562,8 +562,11 @@ export class LocalOrchestrator {
     return `agent:${agent.graphId}`;
   }
 
-  /** The assistant message, with the activity log as the proxy keeps it, once the turn ended however it did. A test run saves nothing. */
-  private persist(turn: Turn, input: { vendor: string; model: string | null; previousMessageId: string | null }, answer: string): void {
+  /**
+   * The assistant message, with the activity log as the proxy keeps it and, for a failed turn, the
+   * error the stream's error frame carried, once the turn ended however it did. A test run saves nothing.
+   */
+  private persist(turn: Turn, input: { vendor: string; model: string | null; previousMessageId: string | null }, answer: string, error: TurnError | null): void {
     if (!turn.conversationId) return;
     try {
       this.options.store.appendMessage(turn.partition, {
@@ -573,6 +576,7 @@ export class LocalOrchestrator {
         content: answer,
         previousMessageId: input.previousMessageId,
         activityJson: persistedActivity(turn.events),
+        errorJson: error ? JSON.stringify(error) : null,
         aiVendor: input.vendor,
         model: input.model,
       });

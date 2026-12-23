@@ -63,6 +63,8 @@ export interface Message {
   aiVendor: string | null;
   model: string | null;
   forkedFromMessageId: string | null;
+  /** How the turn failed, when it did: the proxy's `error` on a message ({error, code, params}), as JSON. */
+  errorJson: string | null;
   createdAt: string;
 }
 
@@ -73,6 +75,7 @@ export interface NewMessage {
   content: string;
   previousMessageId?: string | null;
   activityJson?: string | null;
+  errorJson?: string | null;
   aiVendor?: string | null;
   model?: string | null;
   forkedFromMessageId?: string | null;
@@ -422,6 +425,7 @@ function messageFrom(row: Row): Message {
     aiVendor: str(row.ai_vendor),
     model: str(row.model),
     forkedFromMessageId: str(row.forked_from_message_id),
+    errorJson: str(row.error_json),
     createdAt: String(row.created_at),
   };
 }
@@ -886,9 +890,9 @@ export class BuildStore {
       const createdAt = input.createdAt ?? now;
       const id = input.id ?? this.newId();
       const next = Number(this.db.prepare('select coalesce(max(sequence), 0) + 1 as n from build_messages where conversation_id = ?').get(input.conversationId)!.n);
-      this.db.prepare(`insert into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, forked_from_message_id, created_at)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, partition, input.conversationId, input.role, input.content, input.previousMessageId ?? null, next, input.activityJson ?? null, input.aiVendor ?? null, input.model ?? null, input.forkedFromMessageId ?? null, createdAt);
+      this.db.prepare(`insert into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, forked_from_message_id, error_json, created_at)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, partition, input.conversationId, input.role, input.content, input.previousMessageId ?? null, next, input.activityJson ?? null, input.aiVendor ?? null, input.model ?? null, input.forkedFromMessageId ?? null, input.errorJson ?? null, createdAt);
       const patch: ConversationPatch = input.role === 'assistant' ? { lastReplyAt: createdAt } : { lastReadAt: createdAt };
       if (input.role === 'assistant' && input.aiVendor) {
         const vendors = new Set(conversation.vendors ?? []);
@@ -943,6 +947,7 @@ export class BuildStore {
           content: message.content,
           previousMessageId: message.previousMessageId ? (newIds.get(message.previousMessageId) ?? null) : null,
           activityJson: message.activityJson,
+          errorJson: message.errorJson,
           aiVendor: message.aiVendor,
           model: message.model,
           forkedFromMessageId: message.id,

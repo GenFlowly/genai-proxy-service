@@ -44,13 +44,19 @@ function day(at: string | null): string {
   return at && /^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : 'undated';
 }
 
+/** What a searcher reads of a hit: the turn's or note's source line and the ref, and a window of its text for read_memory. */
+export interface RecallReaders {
+  /** The hit for a chunk within the records the run may see; null when the chunk is out of scope or its source is gone. */
+  hitFor(chunk: Chunk, query: string, workspaceIds: readonly string[]): RecallHit | null;
+  read(ref: string, offset: number, filters: Pick<RecallFilters, 'workspaceIds'>): Promise<RecallText | null>;
+}
+
 /**
- * The recall tools' default searcher: the chunk index's keyword search (bm25 over words, trigrams
- * over identifiers), run per workspace record the job may see and merged by score. It reads the
- * conversations' titles from the history index and a note's name from its file, both inside the
- * agent data folder, and never a file outside it.
+ * The readers both searchers share: a conversation's title from the history index, a note's name
+ * from its file, both inside the agent data folder and never a file outside it; and read_memory's
+ * window of a turn or a note by its ref.
  */
-export function keywordSearcher(store: AgentDataStore, index: ChunkIndex): Searcher {
+export function recallReaders(store: AgentDataStore): RecallReaders {
   const noteFile = (sourceId: string, workspaceIds: readonly string[]): string | null => {
     if (!noteInScope(sourceId, workspaceIds)) return null;
     const file = path.resolve(store.paths.root, ...sourceId.split('/'));
@@ -77,40 +83,18 @@ export function keywordSearcher(store: AgentDataStore, index: ChunkIndex): Searc
     return `${conversation.title} (${vendorName(conversation.vendor)}, ${day(at ?? conversation.startedAt)})`;
   };
 
-  const hitOf = (hit: KeywordHit, chunk: Chunk, query: string, workspaceIds: readonly string[]): RecallHit | null => {
-    const snippet = snippetAround(chunk.text, query, RECALL_SNIPPET_CHARS - 2).slice(0, RECALL_SNIPPET_CHARS);
-    if (chunk.kind === 'turn') {
-      const source = turnSource(chunk.sourceId, workspaceIds, chunk.createdAt);
-      return source ? { ref: turnRef(chunk.sourceId, chunk.sourceRef), kind: 'conversation', source, snippet, at: chunk.createdAt } : null;
-    }
-    if (chunk.kind === 'note') {
-      const note = noteSource(chunk.sourceId, workspaceIds);
-      return note ? { ref: noteRef(chunk.sourceId), kind: 'note', source: note.source, snippet, at: chunk.createdAt } : null;
-    }
-    return null;
-  };
-
   return {
-    async search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> {
-      const kind = filters.kind ? CHUNK_KINDS[filters.kind] : undefined;
-      const found: KeywordHit[] = [];
-      for (const workspaceId of filters.workspaceIds) {
-        found.push(...index.keywordSearch(query, { accountId: null, workspaceId, ...(kind && { kind }) }, limit * 2));
+    hitFor(chunk: Chunk, query: string, workspaceIds: readonly string[]): RecallHit | null {
+      const snippet = snippetAround(chunk.text, query, RECALL_SNIPPET_CHARS - 2).slice(0, RECALL_SNIPPET_CHARS);
+      if (chunk.kind === 'turn') {
+        const source = turnSource(chunk.sourceId, workspaceIds, chunk.createdAt);
+        return source ? { ref: turnRef(chunk.sourceId, chunk.sourceRef), kind: 'conversation', source, snippet, at: chunk.createdAt } : null;
       }
-      found.sort((a, b) => b.score - a.score || a.chunkId - b.chunkId);
-      const chunks = new Map(index.chunks(found.map((h) => h.chunkId)).map((c) => [c.id, c]));
-      const hits: RecallHit[] = [];
-      const seen = new Set<string>();
-      for (const hit of found) {
-        const chunk = chunks.get(hit.chunkId);
-        if (!chunk || !filters.workspaceIds.includes(chunk.workspaceId) || (kind && chunk.kind !== kind)) continue;
-        const made = hitOf(hit, chunk, query, filters.workspaceIds);
-        if (!made || seen.has(made.ref)) continue;
-        seen.add(made.ref);
-        hits.push(made);
-        if (hits.length >= limit) break;
+      if (chunk.kind === 'note') {
+        const note = noteSource(chunk.sourceId, workspaceIds);
+        return note ? { ref: noteRef(chunk.sourceId), kind: 'note', source: note.source, snippet, at: chunk.createdAt } : null;
       }
-      return hits;
+      return null;
     },
 
     async read(ref: string, offset: number, filters: Pick<RecallFilters, 'workspaceIds'>): Promise<RecallText | null> {
@@ -133,5 +117,43 @@ export function keywordSearcher(store: AgentDataStore, index: ChunkIndex): Searc
       }
       return null;
     },
+  };
+}
+
+/** The chunk kind a recall kind filter asks for. */
+export function chunkKindOf(kind: RecallKind | undefined): ChunkKind | undefined {
+  return kind ? CHUNK_KINDS[kind] : undefined;
+}
+
+/**
+ * The recall tools' default searcher: the chunk index's keyword search (bm25 over words, trigrams
+ * over identifiers), run per workspace record the job may see and merged by score. It reads the
+ * conversations' titles from the history index and a note's name from its file, both inside the
+ * agent data folder, and never a file outside it.
+ */
+export function keywordSearcher(store: AgentDataStore, index: ChunkIndex, readers: RecallReaders = recallReaders(store)): Searcher {
+  return {
+    async search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> {
+      const kind = chunkKindOf(filters.kind);
+      const found: KeywordHit[] = [];
+      for (const workspaceId of filters.workspaceIds) {
+        found.push(...index.keywordSearch(query, { accountId: null, workspaceId, ...(kind && { kind }) }, limit * 2));
+      }
+      found.sort((a, b) => b.score - a.score || a.chunkId - b.chunkId);
+      const chunks = new Map(index.chunks(found.map((h) => h.chunkId)).map((c) => [c.id, c]));
+      const hits: RecallHit[] = [];
+      const seen = new Set<string>();
+      for (const hit of found) {
+        const chunk = chunks.get(hit.chunkId);
+        if (!chunk || !filters.workspaceIds.includes(chunk.workspaceId) || (kind && chunk.kind !== kind)) continue;
+        const made = readers.hitFor(chunk, query, filters.workspaceIds);
+        if (!made || seen.has(made.ref)) continue;
+        seen.add(made.ref);
+        hits.push(made);
+        if (hits.length >= limit) break;
+      }
+      return hits;
+    },
+    read: (ref, offset, filters) => readers.read(ref, offset, filters),
   };
 }
