@@ -15,9 +15,10 @@ interface Release {
 
 interface Manifest {
   [key: string]: unknown;
-  currentRelease: string;
+  currentRelease?: string;
   minimumVersion?: string;
   releases: Release[];
+  models?: Record<string, unknown>[];
 }
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -25,6 +26,7 @@ const manifest = require('../scripts/manifest.js') as {
   compareVersions(a: string, b: string): number;
   isVersion(value: unknown): boolean;
   addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string }): Manifest;
+  addModel(current: unknown, entry: unknown, options?: { packageKey?: string; pubDate?: string }): Manifest;
   isReleased(current: unknown, version: string): boolean;
   nextVersion(current: unknown, floor: string): string;
   lastCommit(current: unknown): string;
@@ -345,6 +347,63 @@ describe('notesFromCommits', () => {
   });
 });
 
+describe('addModel (UA-476)', () => {
+  const entry = (overrides: Record<string, unknown> = {}) => ({
+    id: 'qwen3-embedding-0.6b', version: '1', name: 'Qwen3 Embedding 0.6B', dims: 1024, maxTokens: 32768, pooling: 'last', license: 'Apache-2.0',
+    queryPrefix: 'Instruct: find\nQuery:', variants: { int8: 'onnx/model_quantized.onnx' },
+    files: [{ path: 'onnx/model_quantized.onnx', size: 613527631, sha256: 'a'.repeat(64) }, { path: 'tokenizer.json', size: 11423705, sha256: 'b'.repeat(64) }],
+    bytes: 625000000, sha256: 'c'.repeat(64), ...overrides,
+  });
+  const options = { packageKey: 'models/qwen3-embedding-0.6b/1/package.zip', pubDate: '2026-12-22T10:00:00Z' };
+
+  it('lists the package under its key and date, next to the releases, which it leaves alone', () => {
+    const next = manifest.addModel(published, entry(), options);
+    expect(next.releases).toEqual(published.releases);
+    expect(next.currentRelease).toBe('0.2.1');
+    expect(next.models).toEqual([{ ...entry(), package: options.packageKey, pubDate: options.pubDate }]);
+    expect(published).not.toHaveProperty('models');
+  });
+
+  it('replaces the model\'s earlier entry and keeps the others in id order', () => {
+    const first = manifest.addModel(published, entry({ id: 'zz-model' }), options);
+    const second = manifest.addModel(first, entry(), { ...options, packageKey: 'models/qwen3-embedding-0.6b/1/package.zip' });
+    const third = manifest.addModel(second, entry({ version: '2', bytes: 1 }), { ...options, packageKey: 'models/qwen3-embedding-0.6b/2/package.zip' });
+    expect(third.models!.map((m) => [m.id, m.version, m.package])).toEqual([
+      ['qwen3-embedding-0.6b', '2', 'models/qwen3-embedding-0.6b/2/package.zip'],
+      ['zz-model', '1', options.packageKey],
+    ]);
+  });
+
+  it('needs a stage that has released the app: the proxy reads no manifest without a current release', () => {
+    expect(() => manifest.addModel(null, entry(), options)).toThrow('release the app to this stage first');
+    expect(() => manifest.addModel(undefined, entry(), options)).toThrow('release the app to this stage first');
+  });
+
+  it('refuses an entry missing what the Mac app checks a package with', () => {
+    expect(() => manifest.addModel(published, entry({ id: '../x' }), options)).toThrow('has no id');
+    expect(() => manifest.addModel(published, entry({ version: '' }), options)).toThrow('has no version');
+    expect(() => manifest.addModel(published, entry({ pooling: 'max' }), options)).toThrow('pools with "max"');
+    expect(() => manifest.addModel(published, entry({ files: [] }), options)).toThrow('lists no files');
+    expect(() => manifest.addModel(published, entry({ files: [{ path: 'x', size: 1, sha256: 'short' }] }), options)).toThrow('needs a path, a size and a sha256');
+    expect(() => manifest.addModel(published, entry({ bytes: 0 }), options)).toThrow('has no package size');
+    expect(() => manifest.addModel(published, entry({ sha256: 'nope' }), options)).toThrow('has no package sha256');
+    expect(() => manifest.addModel(published, entry({ dims: 0 }), options)).toThrow('has no dims');
+    expect(() => manifest.addModel(published, entry({ variants: {} }), options)).toThrow('has no variants');
+    expect(() => manifest.addModel(published, entry(), { ...options, packageKey: ' ' })).toThrow('has no package key');
+    expect(() => manifest.addModel(published, entry(), { ...options, pubDate: 'soon' })).toThrow('has no date');
+    expect(() => manifest.addModel(published, 'junk', options)).toThrow('has no id');
+  });
+
+  it('refuses a manifest whose models are malformed, and addRelease checks them too', () => {
+    const broken = { ...published, models: [{ id: 'x' }] };
+    expect(() => manifest.addModel(broken, entry(), options)).toThrow("releases.json's model 1 (x) has no version");
+    expect(() => manifest.addRelease(broken, release('0.3.0'))).toThrow('has no version');
+    expect(() => manifest.addRelease({ ...published, models: 'nope' }, release('0.3.0'))).toThrow('"models" is not a list');
+    const kept = manifest.addRelease(manifest.addModel(published, entry(), options), release('0.3.0'));
+    expect(kept.models).toHaveLength(1);
+  });
+});
+
 describe('releaseDate', () => {
   it('is UTC to the second', () => {
     expect(manifest.releaseDate(new Date('2026-12-22T10:00:00.123Z'))).toBe('2026-12-22T10:00:00Z');
@@ -493,6 +552,31 @@ describe('the command line', () => {
       add('--out', out, ...fields('0.2.1', ''), '--notes-file', notesFile);
       expect(read(out).releases[0]).not.toHaveProperty('notes');
     });
+  });
+
+  it('add-model: puts the entry file\'s model into the manifest under its key, checks on --dry-run, and refuses without --entry', () => {
+    const file = path.join(dir, 'releases.json');
+    const entryFile = path.join(dir, 'model.json');
+    fs.writeFileSync(entryFile, JSON.stringify({
+      id: 'qwen3-embedding-0.6b', version: '1', name: 'Qwen3', dims: 1024, maxTokens: 32768, pooling: 'last', license: 'Apache-2.0', variants: { int8: 'onnx/model_quantized.onnx' },
+      files: [{ path: 'onnx/model_quantized.onnx', size: 5, sha256: 'a'.repeat(64) }], bytes: 7, sha256: 'b'.repeat(64),
+    }));
+    const key = 'models/qwen3-embedding-0.6b/1/package.zip';
+    expect(() => manifest.cli(['add-model', '--in', file, '--dry-run', '--entry', entryFile, '--package', key], { log })).toThrow('release the app to this stage first');
+    add('--in', file, '--out', file, ...fields('0.2.0'));
+    manifest.cli(['add-model', '--in', file, '--dry-run', '--entry', entryFile, '--package', key], { log });
+    expect(read(file)).not.toHaveProperty('models');
+    expect(lines.pop()).toBe(`qwen3-embedding-0.6b 1 (7 bytes at ${key}) can be published.`);
+    manifest.cli(['add-model', '--in', file, '--out', file, '--entry', entryFile, '--package', key, '--pub-date', '2026-12-22T10:00:00Z'], { log });
+    expect(read(file)).toMatchObject({ currentRelease: '0.2.0', models: [expect.objectContaining({ id: 'qwen3-embedding-0.6b', package: key, pubDate: '2026-12-22T10:00:00Z', bytes: 7 })] });
+    add('--in', file, '--out', file, ...fields('0.2.1'));
+    expect(read(file)).toMatchObject({ currentRelease: '0.2.1', models: [{ id: 'qwen3-embedding-0.6b' }] });
+    manifest.cli(['add-model', '--in', file, '--out', file, '--entry', entryFile, '--package', key], { log: () => undefined, now: new Date('2026-12-23T00:00:00Z') });
+    expect(read(file).models![0].pubDate).toBe('2026-12-23T00:00:00Z');
+    expect(read(file).models).toHaveLength(1);
+    expect(() => manifest.cli(['add-model', '--in', file, '--out', file, '--package', key], { log })).toThrow('Give --entry model.json');
+    expect(() => manifest.cli(['add-model', '--in', file, '--entry', entryFile, '--package', key], { log })).toThrow('Give --out new.json, or --dry-run.');
+    expect(() => manifest.cli(['add-model', '--in', file, '--dry-run', '--entry', entryFile, '--package', key, '--version', '1'], { log })).toThrow('Unknown option --version');
   });
 
   it('says whether a version is released', () => {

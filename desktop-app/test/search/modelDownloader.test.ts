@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
@@ -133,6 +134,27 @@ describe('the zip reader', () => {
     expect(['onnx/model.onnx', 'manifest.json', 'a.b/c-d_e'].map(safeEntryPath)).toEqual([true, true, true]);
     fs.writeFileSync(path.join(dir, 'not.zip'), 'hello');
     expect(() => listZip(path.join(dir, 'not.zip'))).toThrow(/not a zip/);
+  });
+
+  it("reads a zip the system's own tool made, as the release workflow's zip step does", async () => {
+    const source = path.join(dir, 'pkg');
+    fs.mkdirSync(path.join(source, 'onnx'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'manifest.json'), '{"id":"x"}');
+    fs.writeFileSync(path.join(source, 'onnx', 'model.onnx'), crypto.randomBytes(30_000));
+    const file = path.join(dir, 'system.zip');
+    const made = process.platform === 'darwin'
+      ? spawnSync('ditto', ['-c', '-k', source, file])
+      : spawnSync('zip', ['-r', file, '.'], { cwd: source });
+    if (made.status !== 0) return;
+    // ditto adds AppleDouble files (._name); the downloader unpacks only the files the feed lists, so they never matter.
+    const entries = listZip(file).filter((e) => !e.path.endsWith('/') && !e.path.startsWith('__MACOSX') && !path.basename(e.path).startsWith('._'));
+    expect(entries.map((e) => e.path).sort()).toEqual(['manifest.json', 'onnx/model.onnx']);
+    for (const entry of entries) {
+      const target = path.join(dir, 'out', entry.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      await extractEntry(file, entry, target);
+      expect(fs.readFileSync(target)).toEqual(fs.readFileSync(path.join(source, entry.path)));
+    }
   });
 });
 
