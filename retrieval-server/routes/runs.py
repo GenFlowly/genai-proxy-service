@@ -25,6 +25,7 @@ import coding_jobs
 import durable_runtime
 import run_events
 import runs as runs_module
+from encoding_library.observability import redact
 from models import RunRequest
 
 logger = logging.getLogger(__name__)
@@ -269,5 +270,16 @@ async def get_run(run_id: str):
         except Exception:
             logger.exception("run %s SUCCESS but result fetch failed", run_id)
     elif st.status in _TERMINAL_STATES:
-        out["error"] = st.error
+        out["error"] = _error_text(st.error)
     return out
+
+
+def _error_text(error) -> str | None:
+    """The persisted error as redacted text. DBOS hands back the unpickled
+    exception, and an SDK's exception carries the request it sent, headers
+    included, which FastAPI's encoder would otherwise walk into the response."""
+    if error is None:
+        return None
+    if isinstance(error, BaseException):
+        error = f"{type(error).__name__}: {error}"
+    return redact(str(error)) or type(error).__name__
