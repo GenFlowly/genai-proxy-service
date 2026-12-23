@@ -10,6 +10,9 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from encoding_library.observability import count, redact
+from graph.credentials import platform_key_plaintext, stored_customer_key
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -17,7 +20,16 @@ router = APIRouter()
 
 class ValidateKeyRequest(BaseModel):
     provider: str  # "openai" | "anthropic" | "gemini" | "voyage"
-    api_key: str
+    # The key is read here by id (UA-507): the customer's item under
+    # `stored_vendor` (the staging item `stored_vendor#PENDING` while the proxy
+    # validates a key before promoting it), or the platform row
+    # `platform_key_id` whatever its status. `api_key` is the older contract,
+    # the last resort until the proxy stops sending it (UA-509).
+    customer_id: str | None = None
+    stored_vendor: str | None = None
+    staged: bool = False
+    platform_key_id: str | None = None
+    api_key: str = ""
 
 
 class ValidateKeyResponse(BaseModel):
@@ -154,17 +166,38 @@ _CHECKERS = {
 }
 
 
+def _key_to_check(req: ValidateKeyRequest) -> str | None:
+    """The key the request names: the platform row by id, else the customer's
+    stored or staged item, else (counted) the key the body carried."""
+    if req.api_key:
+        count("body_key_received_total", source="validate_key", vendor=req.provider)
+    if req.platform_key_id:
+        key = platform_key_plaintext(req.platform_key_id, req.provider)
+        if key:
+            return key
+    if req.customer_id and req.stored_vendor:
+        key = stored_customer_key(req.customer_id, req.stored_vendor, staged=req.staged)
+        if key:
+            return key
+    if req.api_key:
+        count("body_key_used_total", source="validate_key", vendor=req.provider)
+    return req.api_key or None
+
+
 @router.post("/validate-key")
 async def validate_key(req: ValidateKeyRequest) -> ValidateKeyResponse:
     checker = _CHECKERS.get(req.provider)
     if checker is None:
         async def checker(api_key: str) -> None:
             await _check_via_litellm(req.provider, api_key)
+    api_key = _key_to_check(req)
+    if not api_key:
+        return ValidateKeyResponse(provider=req.provider, valid=False, error="no key to check")
     try:
-        await checker(req.api_key)
+        await checker(api_key)
         return ValidateKeyResponse(provider=req.provider, valid=True)
     except Exception as e:
-        # The vendor's message can quote the key; the proxy redacts it before
-        # anything shows or stores it, so the log keeps only the error type.
+        # The vendor's message can quote the key: it is redacted here, with the
+        # key in hand, and the log keeps only the error type.
         logger.info("Key validation failed for provider=%s (%s)", req.provider, type(e).__name__)
-        return ValidateKeyResponse(provider=req.provider, valid=False, error=str(e))
+        return ValidateKeyResponse(provider=req.provider, valid=False, error=redact(str(e), api_key, strict=True))

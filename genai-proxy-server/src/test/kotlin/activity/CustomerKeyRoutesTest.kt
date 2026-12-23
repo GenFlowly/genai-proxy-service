@@ -85,7 +85,7 @@ class CustomerKeyRoutesTest {
 
     @Test
     fun `an LLM key the vendor rejects comes back as KEY_REJECTED with no vendor text and is not stored`() {
-        coEvery { retrieval.validateProviderKeyDetailed("openai", key) } returns KeyValidationResult(valid = false, error = vendorRejection)
+        coEvery { retrieval.validateStoredKey("openai", any(), "OPENAI", true, null) } returns KeyValidationResult(valid = false, error = vendorRejection)
 
         val (code, body) = post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","apiKey":"$key"}""")
 
@@ -94,12 +94,14 @@ class CustomerKeyRoutesTest {
         assertEquals("KEY_REJECTED", apiKeyStatus["code"]?.jsonPrimitive?.content)
         assertEquals("false", apiKeyStatus["updateSuccessful"]?.jsonPrimitive?.content)
         assertNoVendorText(body)
-        coVerify(exactly = 0) { credentials.saveCustomerApiKey(any(), any(), any()) }
+        // Staged for the check, never promoted to the vendor's row.
+        coVerify(exactly = 0) { credentials.promoteStagedApiKey(any(), any()) }
+        coVerify { credentials.deleteStagedApiKey(any(), "OPENAI") }
     }
 
     @Test
     fun `an LLM key that can't be checked comes back as KEY_VALIDATION_UNAVAILABLE`() {
-        coEvery { retrieval.validateProviderKeyDetailed("openai", key) } returns
+        coEvery { retrieval.validateStoredKey("openai", any(), "OPENAI", true, null) } returns
             KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
 
         val (_, body) = post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","apiKey":"$key"}""")
@@ -110,7 +112,7 @@ class CustomerKeyRoutesTest {
 
     @Test
     fun `an embedding key the vendor rejects comes back as KEY_REJECTED with no vendor text`() {
-        coEvery { retrieval.validateProviderKeyDetailed("voyage", key) } returns KeyValidationResult(valid = false, error = vendorRejection)
+        coEvery { retrieval.validateStoredKey("voyage", any(), "VOYAGE", true, null) } returns KeyValidationResult(valid = false, error = vendorRejection)
 
         val (code, body) = post("/api/v1/store-embedding-key", """{"vendor":"VOYAGE","apiKey":"$key"}""")
 
@@ -119,7 +121,8 @@ class CustomerKeyRoutesTest {
         assertEquals("KEY_REJECTED", keyStatus["code"]?.jsonPrimitive?.content)
         assertEquals("false", keyStatus["updateSuccessful"]?.jsonPrimitive?.content)
         assertNoVendorText(body)
-        coVerify(exactly = 0) { credentials.saveCustomerApiKey(any(), any(), any()) }
+        coVerify(exactly = 0) { credentials.promoteStagedApiKey(any(), any()) }
+        coVerify { credentials.deleteStagedApiKey(any(), "VOYAGE") }
     }
 
     private companion object {

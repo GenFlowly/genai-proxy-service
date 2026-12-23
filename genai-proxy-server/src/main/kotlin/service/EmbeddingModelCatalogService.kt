@@ -219,11 +219,12 @@ class EmbeddingModelCatalogService(
      * Fire-and-forget probe after a key is added/rotated, so the dropdown is
      * accurate by the time the customer opens the model picker.
      */
-    fun probeOnKeyChangeAsync(customerId: String, vendor: EmbeddingVendor, decryptedKey: String) {
+    fun probeOnKeyChangeAsync(customerId: String, vendor: EmbeddingVendor) {
         appScope.launch {
             runCatching {
                 val existing = embeddingModelCatalogRepository.getProbed(customerId, vendor.name)
-                probeAndStore(customerId, vendor, decryptedKey, existing)
+                // The retrieval server reads the customer's key by id (UA-506); no key travels.
+                probeAndStore(customerId, vendor, decryptedKey = "", existing = existing)
             }.onFailure { logger.warn(it) { "Post-key-add embedding probe failed for $customerId/$vendor" } }
         }
     }

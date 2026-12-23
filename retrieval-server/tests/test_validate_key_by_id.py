@@ -1,0 +1,119 @@
+"""/validate-key checks a key it reads itself (UA-507): the platform row by id
+whatever its status, or the customer's stored or staged item, and only as a
+last resort the key the body carried. The vendor's words come back redacted.
+No AWS or vendor is reached."""
+import unittest
+from unittest.mock import MagicMock, patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import graph.credentials as credentials
+import routes.validate_key as validate_key_module
+
+KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
+
+
+def _app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(validate_key_module.router)
+    return app
+
+
+class StoredKeyReadsTest(unittest.TestCase):
+    def setUp(self):
+        self.table = MagicMock()
+        ddb = MagicMock()
+        ddb.Table.return_value = self.table
+        for patcher in (
+            patch.object(credentials, "_shared_clients", return_value=(ddb, MagicMock())),
+            patch.object(credentials, "kms_decrypt", side_effect=lambda c, kms: f"plain-{c}"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_staged_item_is_read_under_the_pending_sort_key(self):
+        self.table.get_item.return_value = {"Item": {"apiKey": "cipher-1"}}
+        self.assertEqual(credentials.stored_customer_key("CU1", "VOYAGE", staged=True), "plain-cipher-1")
+        self.assertEqual(self.table.get_item.call_args.kwargs["Key"], {"customerId": "CU1", "aiVendor": "VOYAGE#PENDING"})
+
+    def test_the_promoted_item_is_read_under_the_vendor(self):
+        self.table.get_item.return_value = {"Item": {"apiKey": "cipher-2"}}
+        self.assertEqual(credentials.stored_customer_key("CU1", "CLAUDE"), "plain-cipher-2")
+        self.assertEqual(self.table.get_item.call_args.kwargs["Key"], {"customerId": "CU1", "aiVendor": "CLAUDE"})
+
+    def test_a_missing_item_is_none(self):
+        self.table.get_item.return_value = {}
+        self.assertIsNone(credentials.stored_customer_key("CU1", "OPENAI", staged=True))
+
+    def test_a_platform_row_is_read_whatever_its_status(self):
+        for status in ("STANDBY", "INVALID", "ACTIVE"):
+            with patch.object(credentials, "_platform_key_row",
+                              return_value={"kind": "LLM", "aiVendor": "openai", "status": status, "encryptedKey": "c9"}):
+                self.assertEqual(credentials.platform_key_plaintext("SAK-9", "openai"), "plain-c9", status)
+
+    def test_a_platform_row_of_another_vendor_or_kind_is_none(self):
+        with patch.object(credentials, "_platform_key_row",
+                          return_value={"kind": "LLM", "aiVendor": "anthropic", "status": "ACTIVE", "encryptedKey": "c"}):
+            self.assertIsNone(credentials.platform_key_plaintext("SAK-1", "openai"))
+        with patch.object(credentials, "_platform_key_row",
+                          return_value={"kind": "VECTOR_DB", "aiVendor": "openai", "status": "ACTIVE", "encryptedKey": "c"}):
+            self.assertIsNone(credentials.platform_key_plaintext("SAK-1", "openai"))
+
+
+class ValidateKeyRouteTest(unittest.TestCase):
+    def setUp(self):
+        self.checked = []
+
+        async def check(api_key):
+            self.checked.append(api_key)
+            if api_key.endswith("bad"):
+                raise RuntimeError(f"Error code: 401 - Incorrect API key provided: {api_key}")
+
+        for patcher in (
+            patch.dict(validate_key_module._CHECKERS, {"openai": check, "voyage": check}),
+            patch.object(validate_key_module, "count"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.client = TestClient(_app())
+
+    def test_a_staged_customer_key_is_checked_by_id(self):
+        with patch.object(validate_key_module, "stored_customer_key", return_value="pa-staged") as read:
+            response = self.client.post("/validate-key", json={
+                "provider": "voyage", "customer_id": "CU1", "stored_vendor": "VOYAGE", "staged": True,
+            })
+        self.assertEqual(response.json(), {"provider": "voyage", "valid": True, "error": None})
+        read.assert_called_once_with("CU1", "VOYAGE", staged=True)
+        self.assertEqual(self.checked, ["pa-staged"])
+
+    def test_a_platform_key_is_checked_by_id_and_a_refusal_comes_back_redacted(self):
+        with patch.object(validate_key_module, "platform_key_plaintext", return_value=f"{KEY}-bad") as read:
+            response = self.client.post("/validate-key", json={"provider": "openai", "platform_key_id": "SAK-1"})
+        read.assert_called_once_with("SAK-1", "openai")
+        body = response.json()
+        self.assertFalse(body["valid"])
+        self.assertNotIn(KEY, body["error"])
+        self.assertIn("Incorrect API key provided: [redacted]", body["error"])
+
+    def test_the_body_key_is_the_last_resort_and_is_counted(self):
+        with patch.object(validate_key_module, "stored_customer_key", return_value=None):
+            response = self.client.post("/validate-key", json={
+                "provider": "openai", "customer_id": "CU1", "stored_vendor": "OPENAI", "api_key": "sk-body",
+            })
+        self.assertTrue(response.json()["valid"])
+        self.assertEqual(self.checked, ["sk-body"])
+        counted = [c.args[0] for c in validate_key_module.count.call_args_list]
+        self.assertEqual(counted, ["body_key_received_total", "body_key_used_total"])
+
+    def test_nothing_to_check_is_a_refusal_not_a_vendor_call(self):
+        with patch.object(validate_key_module, "stored_customer_key", return_value=None):
+            response = self.client.post(
+                "/validate-key", json={"provider": "openai", "customer_id": "CU1", "stored_vendor": "OPENAI"}
+            )
+        self.assertEqual(response.json(), {"provider": "openai", "valid": False, "error": "no key to check"})
+        self.assertEqual(self.checked, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

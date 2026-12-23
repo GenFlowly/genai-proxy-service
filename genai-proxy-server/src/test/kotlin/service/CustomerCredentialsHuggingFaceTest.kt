@@ -13,6 +13,7 @@ import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
@@ -72,20 +73,24 @@ class CustomerCredentialsHuggingFaceTest {
         assertEquals(APIKeyStatus.VALID, status.status)
         assertTrue(status.updateSuccessful)
         coVerify { credsRepo.saveCustomerApiKey(cid, "HUGGINGFACE", "enc-hf") }
-        coVerify(exactly = 0) { retrieval.validateProviderKeyDetailed(any(), any()) }
-        verify(exactly = 0) { catalog.probeOnKeyChangeAsync(any(), any(), any()) }
+        coVerify(exactly = 0) { retrieval.validateStoredKey(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { catalog.probeOnKeyChangeAsync(any(), any()) }
     }
 
     @Test
     fun `storing a VOYAGE key still validates against the provider`() = runTest {
-        coEvery { retrieval.validateProviderKeyDetailed("voyage", "pa-key") } returns KeyValidationResult(valid = true)
+        coEvery { retrieval.validateStoredKey("voyage", cid, "VOYAGE", true, null) } returns KeyValidationResult(valid = true)
         coEvery { kms.encrypt("pa-key") } returns "enc-voyage"
 
         val status = service.validateAndStoreEmbeddingKey(cid, EmbeddingVendor.VOYAGE, "pa-key")
 
         assertEquals(APIKeyStatus.VALID, status.status)
-        coVerify { retrieval.validateProviderKeyDetailed("voyage", "pa-key") }
-        coVerify { credsRepo.saveCustomerApiKey(cid, "VOYAGE", "enc-voyage") }
+        // The key is staged encrypted, checked by id, then promoted: no plaintext leaves the proxy (UA-507).
+        coVerifyOrder {
+            credsRepo.saveStagedApiKey(cid, "VOYAGE", "enc-voyage")
+            retrieval.validateStoredKey("voyage", cid, "VOYAGE", true, null)
+            credsRepo.promoteStagedApiKey(cid, "VOYAGE")
+        }
     }
 
     @Test

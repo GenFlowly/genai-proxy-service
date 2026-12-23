@@ -59,8 +59,9 @@ class SystemApiKeyServiceTest {
     init {
         coEvery { kms.encrypt(any()) } answers { "cipher:" + firstArg<String>() }
         coEvery { kms.decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
-        coEvery { retrieval.validateProviderKeyDetailed(any(), any()) } answers {
-            val key = secondArg<String>()
+        // The retrieval server reads the row by id (UA-507); the fake decides from the stored ciphertext.
+        coEvery { retrieval.validateStoredKey(any(), any(), any(), any(), any()) } answers {
+            val key = table.rows.getValue(arg<String?>(4)!!).encryptedKey.removePrefix("cipher:")
             when {
                 key.startsWith("sk-good") -> KeyValidationResult(valid = true)
                 key.startsWith("sk-down") -> KeyValidationResult(valid = false, error = "down", unavailable = true)
@@ -122,8 +123,9 @@ class SystemApiKeyServiceTest {
         assertEquals("openai", e.vendor)
         assertEquals(REDACTED_REFUSAL, e.detail)
         assertNoSliceOf(REFUSED_KEY, e.detail)
+        // Stored encrypted as STANDBY for the check by id, then deleted (UA-507): nothing remains.
         assertTrue(table.rows.isEmpty())
-        coVerify(exactly = 0) { kms.encrypt(any()) }
+        coVerify(exactly = 1) { kms.encrypt(REFUSED_KEY) }
         coVerify(exactly = 0) { versions.bumpSystem(any()) }
     }
 
@@ -147,7 +149,7 @@ class SystemApiKeyServiceTest {
         assertEquals("ADMIN_KEY_API_KEY_INVALID", code { create(apiKey = "short") })
         assertEquals("ADMIN_KEY_API_KEY_INVALID", code { create(apiKey = "sk-good with space") })
         assertEquals("ADMIN_KEY_LABEL_INVALID", code { create(label = "x".repeat(65)) })
-        coVerify(exactly = 0) { retrieval.validateProviderKeyDetailed(any(), any()) }
+        coVerify(exactly = 0) { retrieval.validateStoredKey(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -155,8 +157,8 @@ class SystemApiKeyServiceTest {
         assertEquals("voyage", create(kind = "EMBEDDING", vendor = "Voyage", lockedModel = "voyage-4-large").aiVendor)
         assertEquals("groq", create(vendor = "groq", apiKey = "sk-good-groq").aiVendor)
         assertEquals("anthropic", create(vendor = "CLAUDE", apiKey = "sk-good-ant").aiVendor)
-        coVerify { retrieval.validateProviderKeyDetailed("voyage", "sk-good-0001") }
-        coVerify { retrieval.validateProviderKeyDetailed("anthropic", "sk-good-ant") }
+        coVerify { retrieval.validateStoredKey("voyage", null, null, false, any()) }
+        coVerify { retrieval.validateStoredKey("anthropic", null, null, false, any()) }
     }
 
     @Test

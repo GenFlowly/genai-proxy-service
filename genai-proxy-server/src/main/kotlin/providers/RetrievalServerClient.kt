@@ -247,7 +247,18 @@ data class VendorProbeResult(
 )
 
 @Serializable
-private data class ValidateKeyPayload(val provider: String, val api_key: String)
+/**
+ * The retrieval server reads the key it checks (UA-507): the customer's item
+ * under [stored_vendor] (its `#PENDING` staging item while [staged]) or the
+ * platform row [platform_key_id], whatever its status. No key travels.
+ */
+private data class ValidateKeyPayload(
+    val provider: String,
+    val customer_id: String? = null,
+    val stored_vendor: String? = null,
+    val staged: Boolean = false,
+    val platform_key_id: String? = null,
+)
 
 @Serializable
 private data class ValidateKeyResponse(
@@ -887,29 +898,32 @@ class RetrievalServerClient(
     }
 
     /**
-     * Checks a vendor API key with one cheap authenticated vendor call via
-     * /validate-key. Any transport error reads as invalid.
-     */
-    suspend fun validateApiKey(vendor: AIVendor, apiKey: String): Boolean =
-        validateProviderKey(vendor.toProviderString(), apiKey)
-
-    /**
      * [validateApiKey] for providers outside the [AIVendor] enum (e.g. the
      * embedding-only "voyage"). `provider` is the retrieval-server provider
      * string.
      */
-    suspend fun validateProviderKey(provider: String, apiKey: String): Boolean =
-        validateProviderKeyDetailed(provider, apiKey).valid
-
     /**
-     * Like [validateProviderKey] but keeps the provider's rejection message,
-     * redacted ([SecretRedaction]) since vendors quote part of the key they
-     * refused, for the admin key pages. Customer routes send only a code.
-     * The log keeps the provider and the outcome, never the message.
+     * One vendor call through the retrieval server's /validate-key against a
+     * key the retrieval server reads itself (UA-507): the customer's item
+     * under [storedVendor] (its `#PENDING` staging item while [staged]), or
+     * the platform row [platformKeyId] whatever its status. The provider's
+     * rejection message comes back redacted by the retrieval server, which
+     * has the key in hand; it is redacted again here for the admin key pages
+     * (customer routes send only a code). The log keeps the provider and the
+     * outcome, never the message.
      */
-    suspend fun validateProviderKeyDetailed(provider: String, apiKey: String): KeyValidationResult {
+    suspend fun validateStoredKey(
+        provider: String,
+        customerId: String? = null,
+        storedVendor: String? = null,
+        staged: Boolean = false,
+        platformKeyId: String? = null,
+    ): KeyValidationResult {
         val payload = json.encodeToString(
-            ValidateKeyPayload(provider = provider, api_key = apiKey)
+            ValidateKeyPayload(
+                provider = provider, customer_id = customerId, stored_vendor = storedVendor,
+                staged = staged, platform_key_id = platformKeyId,
+            )
         )
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/validate-key") {
@@ -921,7 +935,7 @@ class RetrievalServerClient(
                 return KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
             }
             val parsed = json.decodeFromString<ValidateKeyResponse>(response.bodyAsText())
-            val error = SecretRedaction.redact(parsed.error, apiKey)
+            val error = SecretRedaction.redact(parsed.error)
             if (!parsed.valid) {
                 logger.info { "API key invalid for provider $provider" }
             }

@@ -132,8 +132,59 @@ class CustomerCredentialsRepository(
                 .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .build()
-            dynamoDbClient.query(request).items()
+            // A key under validation sits in its staging item; it is no vendor row yet.
+            dynamoDbClient.query(request).items().filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
         }
+
+    /**
+     * A key the customer is saving, encrypted, under the vendor's staging
+     * item (`<vendor>#PENDING`) while the retrieval server checks it with the
+     * vendor by id (UA-507). Nothing reads a staging item as a key: the
+     * vendor row keeps serving until [promoteStagedApiKey].
+     */
+    suspend fun saveStagedApiKey(customerId: String, aiVendor: String, encryptedKey: String) =
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.putItem(
+                PutItemRequest.builder()
+                    .tableName(CUSTOMER_API_KEY_TABLE)
+                    .item(mapOf(
+                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                        AI_VENDOR_KEY to AttributeValue.builder().s(aiVendor + STAGED_SUFFIX).build(),
+                        "apiKey" to AttributeValue.builder().s(encryptedKey).build(),
+                        // A filter can't name the sort key, so "has a key" skips staging items by this flag.
+                        STAGED_FLAG to AttributeValue.builder().bool(true).build(),
+                        "stagedAt" to AttributeValue.builder().s(java.time.Instant.now().toString()).build(),
+                    ))
+                    .build()
+            )
+            logger.info("Staged API key for $customerId / $aiVendor")
+        }
+
+    /**
+     * The staged key becomes the vendor's key (same ciphertext, through
+     * [saveCustomerApiKey] so the customer's model config on the row is
+     * kept), and the staging item goes. False when there is nothing staged.
+     */
+    suspend fun promoteStagedApiKey(customerId: String, aiVendor: String): Boolean {
+        val encrypted = withContext(Dispatchers.IO) {
+            dynamoDbClient.getItem(
+                GetItemRequest.builder()
+                    .tableName(CUSTOMER_API_KEY_TABLE)
+                    .key(mapOf(
+                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                        AI_VENDOR_KEY to AttributeValue.builder().s(aiVendor + STAGED_SUFFIX).build()
+                    ))
+                    .consistentRead(true)
+                    .build()
+            ).item()?.get("apiKey")?.s()
+        } ?: return false
+        saveCustomerApiKey(customerId, aiVendor, encrypted)
+        deleteStagedApiKey(customerId, aiVendor)
+        return true
+    }
+
+    suspend fun deleteStagedApiKey(customerId: String, aiVendor: String) =
+        deleteCustomerApiKey(customerId, aiVendor + STAGED_SUFFIX)
 
     /**
      * Whether the customer stored a key for any vendor, LLM or embedding:
@@ -143,7 +194,7 @@ class CustomerCredentialsRepository(
      * Pages on until a match, since a filter applies after each page.
      */
     suspend fun hasStoredVendorKey(customerId: String): Boolean =
-        anyRowWithSecret(CUSTOMER_API_KEY_TABLE, customerId, "apiKey", AI_VENDOR_KEY)
+        anyRowWithSecret(CUSTOMER_API_KEY_TABLE, customerId, "apiKey", AI_VENDOR_KEY, excludeFlagged = STAGED_FLAG)
 
     /**
      * Whether the customer stored credentials for the tool [toolType]: Query
@@ -162,6 +213,7 @@ class CustomerCredentialsRepository(
         secretAttribute: String,
         sortKey: String,
         sortKeyEquals: String? = null,
+        excludeFlagged: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val values = mutableMapOf(
             ":cid" to AttributeValue.builder().s(customerId).build(),
@@ -172,14 +224,20 @@ class CustomerCredentialsRepository(
             keyCondition += " AND #sk = :sk"
             values[":sk"] = AttributeValue.builder().s(sortKeyEquals).build()
         }
+        val names = mutableMapOf("#cid" to CUSTOMER_ID_KEY, "#sk" to sortKey, "#secret" to secretAttribute)
+        var filter = "attribute_exists(#secret) AND size(#secret) > :zero"
+        if (excludeFlagged != null) {
+            filter += " AND attribute_not_exists(#flag)"
+            names["#flag"] = excludeFlagged
+        }
         var startKey: Map<String, AttributeValue>? = null
         do {
             val request = QueryRequest.builder()
                 .tableName(table)
                 .keyConditionExpression(keyCondition)
-                .filterExpression("attribute_exists(#secret) AND size(#secret) > :zero")
+                .filterExpression(filter)
                 .projectionExpression("#sk")
-                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#sk" to sortKey, "#secret" to secretAttribute))
+                .expressionAttributeNames(names)
                 .expressionAttributeValues(values)
             if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
             val response = dynamoDbClient.query(request.build())
@@ -596,6 +654,9 @@ class CustomerCredentialsRepository(
         }
 
     private companion object {
+        /** Sort-key suffix of a key's staging item while the vendor checks it (UA-507). */
+        const val STAGED_SUFFIX = "#PENDING"
+        const val STAGED_FLAG = "staged"
         const val VECTOR_DB_ENDPOINT = "endpoint"
         const val VECTOR_DB_TOKEN = "token"
         const val VECTOR_DB_CONFIG_VALID = "isConfigValid"
