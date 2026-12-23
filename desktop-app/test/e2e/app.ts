@@ -282,7 +282,7 @@ interface RunnerProbe {
     logs: string;
     hidden: boolean;
     windowVisible(): boolean | null;
-    screenshot(file: string): Promise<{ width: number; height: number; visible: boolean }>;
+    screenshot(file: string): Promise<{ width: number; height: number; visible: boolean; captured: boolean }>;
   };
 }
 
@@ -303,8 +303,18 @@ export async function windowPresence(app: ElectronApplication): Promise<{ hidden
 }
 
 /** A picture of the main window's page, taken in the main process, so it works while the window is hidden. */
-export async function screenshot(app: ElectronApplication, file: string): Promise<{ width: number; height: number; visible: boolean }> {
+export async function screenshot(app: ElectronApplication, file: string): Promise<{ width: number; height: number; visible: boolean; captured: boolean }> {
   return app.evaluate((_electron, target) => (globalThis as unknown as RunnerProbe).__unbiaseRunner!.screenshot(target), file);
+}
+
+/**
+ * Where a spec keeps the screenshots it takes on purpose: GENFLOWLY_SCREENSHOTS_DIR when set (a
+ * person's folder on this Mac; they stay local, never on Linear), else the test's own output folder.
+ */
+export function screenshotsDir(testInfo: TestInfo): string {
+  const dir = process.env.GENFLOWLY_SCREENSHOTS_DIR || testInfo.outputPath('screenshots');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 /**
