@@ -745,12 +745,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // Hidden mode (UA-466): whether the run is hidden, whether the window is on screen, and a picture of its page, hidden or not.
       hidden: presence.hidden,
       windowVisible: (): boolean | null => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isVisible() : null),
-      screenshot: async (file: string): Promise<{ width: number; height: number; visible: boolean }> => {
+      screenshot: async (file: string): Promise<{ width: number; height: number; visible: boolean; captured: boolean }> => {
         const window = mainWindow;
         if (!window || window.isDestroyed()) throw new Error('The app has no window to picture.');
-        const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
-        await fs.promises.writeFile(file, image.toPNG());
-        return { ...image.getSize(), visible: window.isVisible() };
+        try {
+          const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+          await fs.promises.writeFile(file, image.toPNG());
+          return { ...image.getSize(), visible: window.isVisible(), captured: true };
+        } catch (error) {
+          // A hidden window on a Mac with no GPU for it (CI's runners) has nothing to capture: UnknownVizError.
+          if (!/UnknownVizError/.test(String(error))) throw error;
+          return { width: 0, height: 0, visible: window.isVisible(), captured: false };
+        }
       },
     };
   }

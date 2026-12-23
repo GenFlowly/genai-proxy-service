@@ -6,7 +6,7 @@ import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FakeServer } from '../fake-server/fakeServer';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
-import { closeApp, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, windowPresence } from './app';
+import { closeApp, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
 
 /*
  * Security probes that need the real window (UA-465): the bundled page's policy in Chromium, a page
@@ -14,7 +14,6 @@ import { closeApp, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, screensho
  * plain HTTP. The app runs hidden, as every test does; the second window is never shown either.
  */
 
-const SCREENSHOTS = '/Users/nk/workplace/offline-screenshots';
 
 /** A web build of one probe page: its own script from the scheme, an inline script, a third-party script, and a fetch of the API origin. */
 function probeBuild(apiOrigin: string): string {
@@ -101,7 +100,7 @@ test.describe('security probes (UA-465), CI mode', () => {
     expect(guard.changed()).toEqual([]);
   });
 
-  test('the bundled page runs its own scripts alone, calls the API through the scheme alone, and nothing of it is on screen', async () => {
+  test('the bundled page runs its own scripts alone, calls the API through the scheme alone, and nothing of it is on screen', async ({}, testInfo) => {
     launched = await launchApp({ env: { GENFLOWLY_WEB_BUILD_DIR: build, GENFLOWLY_API_ORIGIN: server.url, GENFLOWLY_TEST_UPDATE_DELAY_MS: '500', ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV } });
     const { app, window } = launched;
     await expect(window).toHaveTitle('Probe');
@@ -126,8 +125,7 @@ test.describe('security probes (UA-465), CI mode', () => {
     expect(feed.headers.authorization).toBeUndefined();
     expect(feed.headers.host).toBe(new URL(server.url).host);
     expect(await windowPresence(app)).toEqual({ hidden: true, visible: false });
-    fs.mkdirSync(SCREENSHOTS, { recursive: true });
-    await screenshot(app, path.join(SCREENSHOTS, '30-security-probe-page.png'));
+    await screenshot(app, path.join(screenshotsDir(testInfo), '30-security-probe-page.png'));
   });
 
   test('a page on another origin gets nothing from the app scheme, by fetch, image or script, and its own requests reach its server untouched', async () => {
@@ -169,7 +167,7 @@ test.describe('security probes (UA-465), CI mode', () => {
    * The real Mac web build, when one is at hand (E2E_WEB_BUILD=<genai-react-app>/build-mac): the
    * guard refuses nothing of the real page's own, and its calls reach the facade.
    */
-  test('the real web build works under the guard: its page loads, its API calls are answered, nothing of its own is refused', async () => {
+  test('the real web build works under the guard: its page loads, its API calls are answered, nothing of its own is refused', async ({}, testInfo) => {
     const real = process.env.E2E_WEB_BUILD;
     test.skip(!real || !fs.existsSync(path.join(real, 'index.html')), 'E2E_WEB_BUILD names no web build');
     launched = await launchApp({ env: { GENFLOWLY_WEB_BUILD_DIR: real!, GENFLOWLY_API_ORIGIN: server.url, ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV } });
@@ -186,7 +184,6 @@ test.describe('security probes (UA-465), CI mode', () => {
     const log = fs.readFileSync(path.join(folder, 'runner.log'), 'utf8');
     expect(log).not.toContain('"event":"app scheme request refused"');
     expect(log.split('\n').filter((line) => line.includes('"event":"facade"')).length).toBeGreaterThan(1);
-    fs.mkdirSync(SCREENSHOTS, { recursive: true });
-    await screenshot(app, path.join(SCREENSHOTS, '30-security-real-build.png'));
+    await screenshot(app, path.join(screenshotsDir(testInfo), '30-security-real-build.png'));
   });
 });
