@@ -77,10 +77,10 @@ export function blocksOf(value: unknown): InstructionBlock[] | null {
   return blocks.every((b): b is InstructionBlock => b !== null) ? blocks : null;
 }
 
-/** A map of frozen parts from JSON, the well-formed entries only. */
+/** A map of frozen parts from JSON, the well-formed entries only; any id is a plain key, as in the proxy's map (no prototype to reach). */
 export function frozenOf(value: unknown): Record<string, FrozenPart> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const out: Record<string, FrozenPart> = {};
+  const out = Object.create(null) as Record<string, FrozenPart>;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
   for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
     if (!entry || typeof entry !== 'object') continue;
     const e = entry as Record<string, unknown>;

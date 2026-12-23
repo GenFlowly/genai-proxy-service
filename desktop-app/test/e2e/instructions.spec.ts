@@ -7,7 +7,7 @@ import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { BuildStore } from '../../src/store/buildStore';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshotOnFailure } from './app';
-import { approveRun, bundledAgent, facadeCalls, FakeAgent, fakeCliEnv, hasWebBuild, launchLog, pageReady, rows, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { approveRun, bundledAgent, facadeCalls, fakeCliEnv, givenInstructions, hasWebBuild, jobRunInput, launchLog, pageReady, rows, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * A Build turn with an instruction picked (UA-547), CI mode: the real Mac web build on the app
@@ -44,21 +44,6 @@ function seedInstruction(profile: string): void {
   } finally {
     store.close();
   }
-}
-
-/** What the fake CLI recorded for its job run: the start that was given the prompt, not a version or sign-in check. */
-function jobRunInput(file: string, prompt: string): { argv: string[]; appendSystemPrompt: string | null } {
-  const starts = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { argv: string[]; appendSystemPrompt: string | null });
-  const found = starts.filter((start) => start.argv.includes(prompt));
-  expect(found).toHaveLength(1);
-  return found[0];
-}
-
-/** The instruction text the CLI was given: Codex's developer_instructions, Claude Code's appended system prompt. */
-function givenInstructions(agent: FakeAgent, input: { argv: string[]; appendSystemPrompt: string | null }): string {
-  if (agent === 'claude-code') return input.appendSystemPrompt ?? '';
-  const setting = input.argv.find((arg) => arg.startsWith('developer_instructions='));
-  return setting ? (JSON.parse(setting.slice('developer_instructions='.length)) as string) : '';
 }
 
 test.describe('A Build turn with an instruction picked (UA-547), CI mode', () => {

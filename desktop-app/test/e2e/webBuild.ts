@@ -206,3 +206,25 @@ export async function conversationIdOf(window: Page, timeout = 30_000): Promise<
   await expect(window).toHaveURL(/\/build\/[^/?#]+$/, { timeout });
   return decodeURIComponent(new URL(window.url()).pathname.split('/')[2]);
 }
+
+/** What the fake CLI recorded (FAKE_CLI_RECORD_INPUT) for its job run: the one start given the prompt, not a version or sign-in check. */
+export function jobRunInput(file: string, prompt: string): { argv: string[]; appendSystemPrompt: string | null } {
+  const starts = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { argv: string[]; appendSystemPrompt: string | null });
+  const found = starts.filter((start) => start.argv.includes(prompt));
+  expect(found).toHaveLength(1);
+  return found[0];
+}
+
+/** The instruction text the CLI was given: Codex's developer_instructions, Claude Code's appended system prompt. */
+export function givenInstructions(agent: FakeAgent, input: { argv: string[]; appendSystemPrompt: string | null }): string {
+  if (agent === 'claude-code') return input.appendSystemPrompt ?? '';
+  const setting = input.argv.find((arg) => arg.startsWith('developer_instructions='));
+  return setting ? (JSON.parse(setting.slice('developer_instructions='.length)) as string) : '';
+}
+
+/** Waits for the boot splash (public/index.html) to be gone, as it is once the page's session check settles; answers how long that took. */
+export async function splashGone(window: Page, timeout = 15_000): Promise<number> {
+  const started = Date.now();
+  await expect(window.locator('#splash')).toHaveCount(0, { timeout });
+  return Date.now() - started;
+}
