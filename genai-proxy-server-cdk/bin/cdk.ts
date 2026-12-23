@@ -26,6 +26,7 @@ new FlyioIamStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-FlyioIamStack`, {
     stage,
     dynamoDbTableList: dynamoDBStack.dynamoDbTableList,
     kmsKey: kmsStack.kmsKey,
+    sealingKey: kmsStack.sealingKey,
     attachmentsBucket: s3Stack.attachmentsBucket,
     desktopReleasesBucket: s3Stack.desktopReleasesBucket,
 });
