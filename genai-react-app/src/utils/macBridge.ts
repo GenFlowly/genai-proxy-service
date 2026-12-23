@@ -6,6 +6,12 @@ export interface MacSecretStatus {
     set: boolean
 }
 
+/** A Mac, as connectors name the Macs that hold their keys: the Mac app's runner id and the Mac's name. */
+export interface MacDevice {
+    id: string
+    name: string
+}
+
 /** What Test found: the server's tools (and whether our app took the list), or why it didn't start. */
 export type MacTestOutcome = { tools: string[]; reported: boolean } | { error: string }
 
@@ -247,6 +253,8 @@ export interface MacBridge {
     forgetLocalSecret(serverId: string, name: string): Promise<void>
     /** Starts the server with its secrets, lists and reports its tools, and stops it. */
     testLocalServer(serverId: string): Promise<MacTestOutcome>
+    /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
+    device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>
     /** Opens the Mac's folder picker for that workspace; true when a folder was chosen. */
     changeFolder(name: string): Promise<boolean>
@@ -555,6 +563,8 @@ export interface MacAttachOffer {
     jobs: number
     instructions: number
     parts: number
+    /** Absent from a Mac app older than connectors that sync (P-UA-41). */
+    connectors?: number
 }
 
 export interface MacSyncStatus {
@@ -591,7 +601,7 @@ export interface MacSyncBridge extends HostIdentityBridge {
     syncNow(): Promise<MacSyncStatus>
     /** Attaches this Mac's own Build data to the account; how many rows moved. */
     attachLocalData(): Promise<{ rows: number }>
-    /** Keep apart: the offer goes away until the next sign-in. */
+    /** Not now: the offer goes away until the next sign-in. */
     dismissAttachOffer(): Promise<void>
     /** Deletes an account's data from this Mac, that account's alone. */
     removeAccountData(accountId: string): Promise<void>

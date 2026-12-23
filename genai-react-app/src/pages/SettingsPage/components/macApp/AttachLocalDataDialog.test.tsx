@@ -53,33 +53,40 @@ describe('AttachLocalDataDialog', () => {
 
         offer(OFFER)
 
-        expect(await screen.findByTestId('attach-local-data-dialog')).toHaveTextContent('Attach the 3 conversations and 1 agent on this Mac to Neel K?')
+        const dialog = await screen.findByTestId('attach-local-data-dialog')
+        expect(screen.getByText('Sync this Mac?')).toBeInTheDocument()
+        expect(dialog).toHaveTextContent('Your 3 conversations and 1 agent will sync to Neel K and show on every device you sign in to.')
+        expect(dialog).toHaveTextContent("Keys are encrypted before they leave this Mac and can't be viewed on any device.")
+        expect(dialog).toHaveTextContent('Not now keeps everything on this Mac only. You can sync later in Settings.')
+        expect(screen.getByTestId('attach-local-data-keep')).toHaveTextContent('Not now')
+        expect(screen.getByTestId('attach-local-data-attach')).toHaveTextContent('Sync')
     })
 
-    test('instructions and parts count too, and a kind it has none of is left out', async () => {
+    test('instructions, parts and connectors count too, and a kind it has none of is left out', async () => {
         const { offer } = install()
         render(<AttachLocalDataDialog />)
-        offer({ ...OFFER, instructions: 2, parts: 1 })
-        expect(await screen.findByTestId('attach-local-data-dialog')).toHaveTextContent('Attach the 3 conversations, 1 agent, 2 instructions and 1 part on this Mac to Neel K?')
+        offer({ ...OFFER, instructions: 2, parts: 1, connectors: 2 })
+        expect(await screen.findByTestId('attach-local-data-dialog')).toHaveTextContent('Your 3 conversations, 1 agent, 2 instructions, 1 part and 2 connectors will sync to Neel K')
     })
 
     test('an offer of instructions alone names only them', () => {
         expect(attachItems(i18n.t.bind(i18n), { conversations: 0, agents: 0, instructions: 4, parts: 0 })).toBe('4 instructions')
         expect(attachItems(i18n.t.bind(i18n), { conversations: 0, agents: 0, instructions: 0, parts: 0 })).toBe('0 conversations')
+        expect(attachItems(i18n.t.bind(i18n), { conversations: 0, agents: 0, instructions: 0, parts: 0, connectors: 1 })).toBe('1 connector')
     })
 
-    test('Attach moves the data through the Mac app, says so, and closes', async () => {
+    test('Sync moves the data through the Mac app, says so, and closes', async () => {
         const { sync, offer } = install()
         render(<AttachLocalDataDialog />)
         offer(OFFER)
         await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
 
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Attached to Neel K.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.'))
         await waitFor(() => expect(screen.queryByTestId('attach-local-data-dialog')).not.toBeInTheDocument())
     })
 
-    test('Keep apart closes and tells the Mac app, moving nothing', async () => {
+    test('Not now closes and tells the Mac app, moving nothing', async () => {
         const { sync, offer } = install()
         render(<AttachLocalDataDialog />)
         offer(OFFER)
@@ -96,7 +103,7 @@ describe('AttachLocalDataDialog', () => {
         expect(await screen.findByTestId('attach-local-data-dialog')).toHaveTextContent('Neel K')
     })
 
-    test('a failed attach keeps the question up and shows the toast', async () => {
+    test('a failed sync keeps the question up and shows the toast', async () => {
         const { sync, offer } = install()
         sync.attachLocalData.mockRejectedValue(new Error('refused'))
         render(<AttachLocalDataDialog />)
