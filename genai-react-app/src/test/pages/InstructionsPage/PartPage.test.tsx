@@ -186,6 +186,8 @@ describe('the part page', () => {
         await userEvent.click(within(dialog).getByTestId('delete-part-confirm'))
         await waitFor(() => expect(partService.deletePart).toHaveBeenCalledWith('tok', 'PRT-CIT', true))
         expect(mockShowToast).toHaveBeenCalledWith('Citations is deleted.')
+        // The instructions whose boxes became text have new versions: the list fetches them.
+        expect(mockRefresh).toHaveBeenCalled()
         await waitFor(() => expect(location()).toBe('/instructions/parts'))
         expect(screen.getByTestId('parts-row-mine')).toHaveTextContent(/^Mine$/)
         expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)

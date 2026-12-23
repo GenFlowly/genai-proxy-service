@@ -58,4 +58,20 @@ describe('useSheetParts', () => {
         expect(result.current.known['PRT-A'].summary.latestVersion).toBe(3)
         expect(result.current.known['PRT-A'].latestText).toBeUndefined()
     })
+
+    test('a part of yours that can no longer be read was deleted; someone else\'s is no longer shared', async () => {
+        const gone = new Error('PART_NOT_FOUND')
+        jest.spyOn(partService, 'getPart').mockRejectedValue(gone)
+        const listed: InstructionPartResponse[] = []
+
+        const mine = renderHook(({ seed }) => useSheetParts(seed, BLOCKS), { initialProps: { seed: rendered(2, 'Two rules.') } })
+        mine.rerender({ seed: listed })
+        await waitFor(() => expect(mine.result.current.known['PRT-A'].summary.unavailable).toBe('deleted'))
+
+        const theirs = renderHook(({ seed }) => useSheetParts(seed, BLOCKS), {
+            initialProps: { seed: [{ ...rendered(2, 'Two rules.')[0], creatorName: 'Bo', role: 'VIEW', visibility: 'shared' as const }] },
+        })
+        theirs.rerender({ seed: listed })
+        await waitFor(() => expect(theirs.result.current.known['PRT-A'].summary.unavailable).toBe(true))
+    })
 })

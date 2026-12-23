@@ -49,6 +49,8 @@ export function useVersionedDraft<T>({
     const { getAccessTokenSilently } = useAuth()
     const publishedRef = useRef(published)
     publishedRef.current = published
+    const publishedVersionRef = useRef(publishedVersion)
+    publishedVersionRef.current = publishedVersion
 
     // The id `create` gave the item; the page's address catches up after.
     const [createdId, setCreatedId] = useState<string | null>(null)
@@ -67,6 +69,9 @@ export function useVersionedDraft<T>({
     const [commitFailure, setCommitFailure] = useState<Error | null>(null)
     const [createStatus, setCreateStatus] = useState<DraftStatus>(null)
 
+    // The published version the snapshot is, untouched; null once it's a draft or typed in.
+    const following = useRef<number | null>(null)
+
     const autosave = useDraftAutosave<T>({
         type,
         id: enabled ? id : null,
@@ -79,6 +84,7 @@ export function useVersionedDraft<T>({
     const open = useCallback((state: DraftState<T>) => {
         const saved = state.draft && state.snapshot ? state.snapshot : null
         setSnapshot(saved ?? publishedRef.current)
+        following.current = saved ? null : publishedVersionRef.current
         setDraftBase(saved && state.draft ? state.draft.baseVersion : null)
         setRebaseable(state.rebaseable === true)
         reset({ baseVersion: state.draft?.baseVersion ?? state.publishedVersion, rev: state.draft?.rev ?? null, snapshot: saved ?? undefined })
@@ -117,6 +123,15 @@ export function useVersionedDraft<T>({
         return () => { cancelled = true }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- once per item and starting point
     }, [type, id, restoring, enabled])
+
+    // A newer version came while nothing was drafted here (the server's own, when a part it holds was committed or deleted).
+    useEffect(() => {
+        if (following.current == null || publishedVersion <= following.current) return
+        following.current = publishedVersion
+        setSnapshot(published)
+        snapshotRef.current = published
+        reset({ baseVersion: publishedVersion, rev: null })
+    }, [published, publishedVersion, reset])
 
     const createTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const creating = useRef(false)
@@ -159,6 +174,7 @@ export function useVersionedDraft<T>({
 
     const update = (next: T) => {
         if (!enabled) return
+        following.current = null
         setSnapshot(next)
         snapshotRef.current = next
         if (id) {
@@ -183,6 +199,7 @@ export function useVersionedDraft<T>({
             const trimmed = message.trim()
             const { version } = await commitDraft(await getAccessTokenSilently(), type, id, { rev, ...(trimmed ? { message: trimmed } : {}) })
             reset({ baseVersion: version, rev: null })
+            following.current = version
             setDraftBase(null)
             setRebaseable(false)
             return version

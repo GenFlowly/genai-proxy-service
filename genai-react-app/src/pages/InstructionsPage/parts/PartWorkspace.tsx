@@ -570,6 +570,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                         setDeleting(false)
                         showToast(t('instructionsPage.part.deleted', { name: part.name }))
                         dropPartFromLists(queryClient, partId)
+                        // The instructions that placed the part have new versions holding its text.
+                        void refreshInstructions()
                         navigate(PARTS_PATH)
                     }}
                 />

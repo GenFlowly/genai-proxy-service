@@ -154,3 +154,61 @@ describe('a new item, made on its first save', () => {
         expect(create).toHaveBeenLastCalledWith({ name: 'AB', blocks: [] })
     })
 })
+
+describe('a newer version the server made while nothing is drafted here', () => {
+    const V5: InstructionSnapshot = { name: 'VC', blocks: [{ type: 'text', text: 'You are a VC.' }, { type: 'text', text: 'The part, as text.' }] }
+
+    test('the untouched sheet moves to it, with nothing to commit, and a later edit saves against it', async () => {
+        const { result, rerender } = draftHook()
+        await waitFor(() => expect(result.current.snapshot).toBe(PUBLISHED))
+
+        rerender({ type: 'instructions', id: 'INS-1', published: V5, publishedVersion: 5, same: sameSnapshot, delayMs: 10 })
+        await waitFor(() => expect(result.current.snapshot).toBe(V5))
+        expect(result.current.changed).toBe(false)
+        expect(result.current.hasDraft).toBe(false)
+        expect(versioningService.saveDraft).not.toHaveBeenCalled()
+
+        const edited = { ...V5, name: 'VC two' }
+        act(() => result.current.update(edited))
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', {
+            baseVersion: 5, rev: null, snapshot: edited,
+        }))
+    })
+
+    test('what was typed stays: the newer version does not replace it', async () => {
+        const { result, rerender } = draftHook()
+        await waitFor(() => expect(result.current.snapshot).toBe(PUBLISHED))
+        const typed = { ...PUBLISHED, name: 'VC typed' }
+        act(() => result.current.update(typed))
+
+        rerender({ type: 'instructions', id: 'INS-1', published: V5, publishedVersion: 5, same: sameSnapshot, delayMs: 10 })
+        expect(result.current.snapshot).toBe(typed)
+    })
+
+    test('a saved draft stays: the newer version does not replace it', async () => {
+        const saved = { ...PUBLISHED, name: 'VC saved' }
+        mocked(versioningService.getDraft).mockResolvedValue({
+            publishedVersion: 4, draft: { baseVersion: 4, rev: 2, updatedAt: 'now' }, snapshot: saved,
+        })
+        const { result, rerender } = draftHook()
+        await waitFor(() => expect(result.current.snapshot).toEqual(saved))
+
+        rerender({ type: 'instructions', id: 'INS-1', published: V5, publishedVersion: 5, same: sameSnapshot, delayMs: 10 })
+        expect(result.current.snapshot).toEqual(saved)
+    })
+
+    test('after a commit, the list still on the old version does not take the sheet back', async () => {
+        const { result, rerender } = draftHook()
+        await waitFor(() => expect(result.current.snapshot).toBe(PUBLISHED))
+        const next = { ...PUBLISHED, name: 'VC next' }
+        act(() => result.current.update(next))
+        await act(async () => { await result.current.commit('') })
+
+        // A caller that builds its published value inline hands a new object on every render.
+        rerender({ type: 'instructions', id: 'INS-1', published: { ...PUBLISHED }, publishedVersion: 4, same: sameSnapshot, delayMs: 10 })
+        expect(result.current.snapshot).toBe(next)
+        rerender({ type: 'instructions', id: 'INS-1', published: next, publishedVersion: 5, same: sameSnapshot, delayMs: 10 })
+        expect(result.current.snapshot).toBe(next)
+        expect(result.current.changed).toBe(false)
+    })
+})

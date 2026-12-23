@@ -197,13 +197,14 @@ export function useSheetParts(seed: InstructionPartResponse[] | null | undefined
                     try {
                         learn(await getPart(await getAccessTokenSilently(), block.partId))
                     } catch {
-                        // Known to be someone's, it's no longer shared; known only by this box, it was deleted.
+                        // Known to be someone else's, it's no longer shared; yours, or known only by this box, it was deleted.
                         setKnown(current => ({
                             ...current,
                             [block.partId]: {
                                 summary: {
                                     ...(current[block.partId]?.summary ?? boxPart(block.partId, undefined)),
-                                    unavailable: current[block.partId]?.summary.creatorName ? true : 'deleted',
+                                    unavailable: current[block.partId]?.summary.creatorName
+                                        && current[block.partId]?.summary.visibility !== 'yours' ? true : 'deleted',
                                 },
                                 texts: current[block.partId]?.texts ?? {},
                                 frozen: current[block.partId]?.frozen,
