@@ -187,11 +187,14 @@ export type UpdateState =
     | { kind: 'idle'; currentVersion: string }
     | { kind: 'up-to-date'; currentVersion: string }
     | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
+    /** The release is for another kind of Mac (`arch`: an Apple silicon release on an Intel Mac); this Mac stays on its version. From Mac app 0.2.5. */
+    | { kind: 'unsupported'; currentVersion: string; version: string; arch: string }
     | { kind: 'downloading'; currentVersion: string; version: string }
     /** `afterImport` comes from Mac app versions after 0.2.0; earlier ones wait for coding jobs only. */
     | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport?: boolean; onQuit: boolean }
     | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
-    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean }
+    /** `unsupported` (from Mac app 0.2.5): the release to update to is for another kind of Mac, so there is nothing to download. */
+    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean; unsupported?: true }
 
 /** What the person chose on an update toast. */
 export type UpdateAction = 'update' | 'update-and-restart' | 'later' | 'restart' | 'install-on-quit' | 'retry' | 'check'

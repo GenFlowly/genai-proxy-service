@@ -4004,7 +4004,8 @@
             "tryAgain": "Try again",
             "upToDate": "Unbiase Code is up to date.",
             "required": "Unbiase Code {{version}} or later is needed to run coding agents.",
-            "updateAndRestart": "Update and Restart"
+            "updateAndRestart": "Update and Restart",
+            "unsupported": "This update needs a Mac with Apple silicon. This Mac stays on {{version}}."
         }
     }
 }

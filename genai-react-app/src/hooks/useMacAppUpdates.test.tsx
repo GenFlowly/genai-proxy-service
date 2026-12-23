@@ -44,6 +44,8 @@ const downloading: UpdateState = { kind: 'downloading', ...current, version: '0.
 const ready: UpdateState = { kind: 'ready', ...current, version: '0.2.0', afterJob: false, onQuit: false }
 const failed: UpdateState = { kind: 'failed', ...current, version: '0.2.0', dismissed: false }
 const required: UpdateState = { kind: 'update-required', ...current, minimumVersion: '0.3.0', downloading: false, failed: false }
+const unsupported: UpdateState = { kind: 'unsupported', ...current, version: '0.2.0', arch: 'arm64' }
+const UNSUPPORTED_TEXT = 'This update needs a Mac with Apple silicon. This Mac stays on 0.1.0.'
 
 describe('useMacAppUpdates', () => {
     afterEach(() => {
@@ -63,6 +65,8 @@ describe('useMacAppUpdates', () => {
             ['update required, downloading a newer one', { ...required, version: '0.3.1', downloading: true }, 'Downloading Unbiase Code 0.3.1…', ['Close']],
             ['update required, failed', { ...required, failed: true }, "Couldn't download Unbiase Code 0.3.0.", ['Close', 'Try again']],
             ['update required, a newer one failed', { ...required, version: '0.3.1', failed: true }, "Couldn't download Unbiase Code 0.3.1.", ['Close', 'Try again']],
+            ['unsupported: an Apple silicon release on an Intel Mac', unsupported, UNSUPPORTED_TEXT, ['Close']],
+            ['update required by an Apple silicon release, on an Intel Mac', { ...required, version: '0.3.1', unsupported: true }, UNSUPPORTED_TEXT, ['Close']],
         ])('%s', async (_, state, message, buttons) => {
             installUpdater(state)
             await renderHook()
@@ -102,6 +106,23 @@ describe('useMacAppUpdates', () => {
             await renderHook()
 
             expect(toasts()).toEqual([])
+        })
+
+        test.each<[string, UpdateState]>([
+            ['unsupported', unsupported],
+            ['update required by an unsupported release', { ...required, unsupported: true }],
+        ])('%s stays, with no Update button, until the person closes it', async (_, state) => {
+            jest.useFakeTimers()
+            installUpdater(state)
+            await renderHook()
+
+            act(() => {
+                jest.advanceTimersByTime(60 * 60 * 1000)
+            })
+
+            expect(screen.getByRole('status')).toHaveTextContent(UNSUPPORTED_TEXT)
+            expect(screen.getByRole('status')).not.toHaveTextContent('Update')
+            expect(buttonNames()).toEqual(['Close'])
         })
 
         test('a toast with buttons stays until the person acts', async () => {
