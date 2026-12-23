@@ -222,3 +222,57 @@ describe('the window pages', () => {
     expect(html).toContain(`href="${APP}">Back`);
   });
 });
+
+describe('BrowserSignIn.collect', () => {
+  const request = (port: number, state = 'st4te'): SignInRequest => ({ authorizeUrl: authorize({ state, redirect_uri: `http://127.0.0.1:${port}/callback` }), port, state });
+
+  function views() {
+    return { waiting: jest.fn(), finish: jest.fn(), failed: jest.fn() };
+  }
+
+  it('opens the sign-in, hands the code and state back, and returns the window to the app', async () => {
+    const port = await freePort();
+    const view = views();
+    const opener = { openExternal: jest.fn() };
+    const signIn = new BrowserSignIn({ appOrigin: APP, opener, view });
+    const collected = signIn.collect(request(port));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(opener.openExternal).toHaveBeenCalledTimes(1);
+    expect(view.waiting).toHaveBeenCalledTimes(1);
+    const answered = await get(port, '/callback?code=c0de&state=st4te&scope=openid&extra=dropped');
+    expect(answered.status).toBe(200);
+    expect(await collected).toEqual({ code: 'c0de', state: 'st4te' });
+    expect(view.finish).toHaveBeenCalledWith(`${APP}/`);
+    expect(signIn.isWaiting()).toBe(false);
+  });
+
+  it('passes on Auth0’s error, and rejects when cancelled or replaced', async () => {
+    const port = await freePort();
+    const view = views();
+    const signIn = new BrowserSignIn({ appOrigin: APP, opener: { openExternal: jest.fn() }, view });
+    const first = signIn.collect(request(port, 'one'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = signIn.collect(request(port, 'two'));
+    await expect(first).rejects.toThrow('A newer sign-in replaced this one.');
+    await get(port, '/callback?error=access_denied&error_description=No&state=two');
+    expect(await second).toEqual({ error: 'access_denied', error_description: 'No', state: 'two' });
+    const third = signIn.collect(request(port, 'three'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await signIn.cancel();
+    await expect(third).rejects.toThrow('The sign-in was cancelled.');
+  });
+
+  it('rejects when the return page cannot start', async () => {
+    const port = await freePort();
+    const blocker = http.createServer().listen(port, '127.0.0.1');
+    await new Promise((resolve) => blocker.once('listening', resolve));
+    const view = views();
+    const signIn = new BrowserSignIn({ appOrigin: APP, opener: { openExternal: jest.fn() }, view });
+    try {
+      await expect(signIn.collect(request(port))).rejects.toThrow("The sign-in couldn't start.");
+      expect(view.failed).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
+});

@@ -46,7 +46,7 @@ Don't rename a target that has been released. An update to a bundle of another n
 
 The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
 
-- **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
+- **Sign-in:** the app's (see Who the app is): it connects with the account's token and leaves at sign-out. Our API's 401 asks the identity service for a fresh token.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
 - **Menu bar:** the logo shows whether it's signed out, connected, offline, running a job, or needs an update to run jobs (see Updates). Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` (or the Dev or Local build's own folder) records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
@@ -143,16 +143,30 @@ The proxy reads `releases.json`, and apps below the new version show a toast wit
 - **CI:** the "Desktop app release" workflow above. It signs and notarizes from organization secrets, and writes to the bucket with the target environment's AWS keys.
 - **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
 
+## Who the app is
+
+The Mac app decides who the page is and tells it through the bridge (`src/main/identity.ts`, UA-446). Three states:
+
+- **This Mac** (`local`): the first launch, and after a sign-out. Build works on the Mac alone; the web app shows a sign-in for what needs the account.
+- **Signed in** (`signedIn`): an account with a working token. The runner connects with it, and the facade forwards the account's calls with it.
+- **Offline** (`cached`): the account is remembered but its token couldn't be refreshed because Auth0 or the network is away. Build keeps working; the account's calls answer `OFFLINE`. The next good refresh signs it in again. A refresh Auth0 refuses (`invalid_grant`) signs out instead.
+
+The app keeps the access token in memory with its expiry, the refresh token locked with safeStorage in `app-secrets.json` (`src/main/appSecrets.ts`, mode 0600), and only the display fields (id, name, email, picture) in `identity.json`, never a token. An account the server no longer knows (404 or 410 with a good token) is marked `detached`; its data on this Mac stays until removed. The menu bar's menu and the app menu show the state (This Mac, the account, the account offline) with Sign In… or Sign Out.
+
+**The bridge, version 3:** `identity()`, `onIdentityChange(handler)` (returns the unsubscribe), `signIn()` and `signOut()`, next to the Settings and update calls. The page holds no token: its token getter yields the marker `host-identity`, which the facade replaces with the real token.
+
+**The runner** takes its token from the identity service and connects while there is one; a 401 from our API makes the identity service refresh once. In an unpackaged app under test (CI mode, no Auth0) the stub page's bearer token signs the app in instead, as before.
+
 ## Signing in
 
-Sign-in goes through the default browser, because macOS gives passkeys, Touch ID and Face ID only to real browsers; inside the window a passkey prompt would hang.
+Sign-in goes through the default browser, because macOS gives passkeys, Touch ID and Face ID only to real browsers; inside the window a passkey prompt would hang. The Mac app owns the flow (`src/main/auth0.ts`): the bundled page has no Auth0 client, and a page on the app scheme has no origin Auth0 would answer.
 
-1. In the Mac app, the web app asks Auth0 to return to `http://127.0.0.1:47103/callback` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`). That address must be in the Auth0 application's Allowed Callback URLs.
-2. The Mac app sees the sign-in start (`src/main/browserSignIn.ts`), opens it in the default browser, and shows "Finish signing in in your browser".
+1. The Mac app makes a PKCE verifier and a state, kept in the main process, and opens Auth0's `/authorize` in the default browser, asking it to return to `http://127.0.0.1:47103/callback` (`SIGN_IN_REDIRECT_URI` in `config.ts`). That address must be in the Auth0 application's Allowed Callback URLs. Each build target signs in with its web app's Auth0 application (`AUTH0_TARGETS`; the local target takes `GENFLOWLY_AUTH0_DOMAIN`, `_CLIENT_ID` and `_AUDIENCE`, else development's), so the account is the same as on the website.
+2. The window shows "Finish signing in in your browser" (`src/main/browserSignIn.ts`).
 3. After the sign-in, Auth0 sends the browser to the return page, which the Mac app serves on 127.0.0.1 while a sign-in is waiting. It takes only the `state` it opened.
-4. The window loads the web app with the code, and the web app finishes the sign-in. It holds the PKCE secret, so the code is useless to anyone else.
+4. The main process exchanges the code at `/oauth/token` with the verifier, tells our API who signed in (`POST /api/v1/onboard`, as the web app does), keeps the tokens and is signed in. Refreshes are `/oauth/token` with the refresh token, which rotates; sign-out revokes it at `/oauth/revoke`.
 
-With the variable unset, the web app signs in inside the window, as before.
+On the live site (`npm start`, a build without a web build) the web app still starts the sign-in itself with the return page as `redirect_uri` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`); the Mac app opens it in the browser and the window finishes it with the code, as before.
 
 ## Tests
 

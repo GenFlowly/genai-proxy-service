@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -32,19 +32,22 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
+import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendUpdate, settingsBridge } from './bridge';
+import { Auth0Client } from './auth0';
+import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendIdentity, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
-import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
-import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, WEB_BUILD_RESOURCE } from './config';
+import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
+import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
+import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
-import { buildMenuTemplate } from './menu';
+import { buildMenuTemplate, IdentityMenu } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
-import { ExternalOpener, guardNavigation, permissionHandler } from './security';
+import { ExternalOpener, guardNavigation, originOf, permissionHandler } from './security';
 import { AutoUpdaterLike, Updater, UpdateState } from './updater';
 import { buildUserAgent, desktopMarker } from './userAgent';
 
@@ -87,6 +90,10 @@ let tray: Tray | null = null;
 let mainWindow: BrowserWindow | null = null;
 // Read by the main window, whose page mustn't keep it open while a restart installs an update.
 let updater: Updater | null = null;
+// Who the app is; the window's sign-in goes through it (UA-446).
+let identity: IdentityService | null = null;
+// The window's browser sign-in, when a window is open: the identity service collects the code through it.
+let browserSignIn: BrowserSignIn | null = null;
 
 function showWindow(): void {
   const window = mainWindow;
@@ -110,13 +117,27 @@ function openPage(config: AppConfig, pagePath: string): void {
   void navigateTo(window.webContents, pagePath, config);
 }
 
+/** The identity's menu lines and actions; a sign-in asked from a menu shows the window, where the waiting page is. */
+function identityMenu(): IdentityMenu | undefined {
+  const service = identity;
+  if (!service) return undefined;
+  return {
+    identity: service.state,
+    signIn: () => {
+      showWindow();
+      void service.signIn().catch(() => undefined);
+    },
+    signOut: () => void service.signOut(),
+  };
+}
+
 function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayActions): void {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   tray.setToolTip(trayToolTip(app.getName(), state, update));
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update)));
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update, identityMenu())));
 }
 
 function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: () => void): void {
@@ -124,7 +145,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  })));
+  }, identityMenu())));
 }
 
 /**
@@ -231,20 +252,67 @@ async function existingServersFrom(api: RunnerApi): Promise<ExistingServer[]> {
   return [...fromConnectors, ...localServers(locals).map((s): ExistingServer => ({ kind: 'local', id: s.id, name: s.name, command: s.command, args: s.args }))];
 }
 
+function parseJson(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The page's own fetch, for Auth0 and our API from the main process. */
+const mainFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => net.fetch(url, init);
+
 /**
- * The runner, signed in with the window's session: the token capture watches the page's calls to
- * our API, and the runner connects while it holds one. Its state and the updater's show in the
- * menu bar. Our site's Settings page reaches what lives on this Mac through the bridge.
+ * The identity service (UA-446): our Auth0 application with PKCE, the refresh token locked in the
+ * app's secrets, the display fields in identity.json, and the sign-in collected through the
+ * window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void } {
-  const capture = new TokenCapture([config.apiOrigin], {
-    signedIn: () => runner.signIn(),
-    signedOut: () => runner.signOut(),
+function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string): IdentityService {
+  const auth0 = new Auth0Client(config.auth0, { fetch: mainFetch, ...(config.testMode && { origin: config.signInOrigin }) });
+  const mockKeychain = app.isPackaged && app.commandLine.hasSwitch('use-mock-keychain');
+  const secrets = config.testMode
+    ? new MemoryAppSecrets()
+    : new AppSecrets(path.join(app.getPath('userData'), 'app-secrets.json'), keychainOnly(safeStorage, mockKeychain));
+  const record = new JsonFile<IdentityRecord>(path.join(app.getPath('userData'), 'identity.json'), () => EMPTY_IDENTITY_RECORD);
+  const userAgent = desktopMarker(app.getVersion(), runnerId);
+  return new IdentityService({
+    auth0,
+    secrets,
+    record,
+    redirectUri: SIGN_IN_REDIRECT_URI,
+    browser: async (authorizeUrl, state) => {
+      const signIn = browserSignIn;
+      if (!signIn) throw new Error('Open the app window to sign in.');
+      const request: SignInRequest = { authorizeUrl, port: SIGN_IN_CALLBACK_PORT, state };
+      return signIn.collect(request);
+    },
+    onboard: async (accessToken, claims) => {
+      const response = await net.fetch(`${config.apiOrigin}/api/v1/onboard`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', 'user-agent': userAgent },
+        body: JSON.stringify({ ...(claims ?? {}), client: 'REACT_APP' }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await response.text().catch(() => '');
+      return { status: response.status, body: parseJson(text) };
+    },
+    log: (event, fields) => log.write(event, fields),
   });
-  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
+}
+
+/**
+ * The runner, signed in as the app is: it takes its token from the identity service and connects
+ * while there is one. Its state and the updater's show in the menu bar. Our site's Settings page
+ * reaches what lives on this Mac through the bridge.
+ */
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void; identity: IdentityService } {
+  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
+  const identityService = startIdentity(config, log, runnerId);
+  identity = identityService;
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
-  const api = new RunnerApi(config.apiOrigin, () => capture.current(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
+  const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
@@ -364,6 +432,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     folderExists,
     agentData,
     updates,
+    identity: { current: () => identityService.state, signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
@@ -373,23 +442,38 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     update: (action) => void updates.action(action),
     showUpdateRequired,
   };
-  const apiUrls = [`${config.apiOrigin}/api/*`];
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
-    capture.observeRequest(details.url, details.requestHeaders);
-    callback({ requestHeaders: details.requestHeaders });
+  // The runner follows the identity: it connects with the account's token and leaves with it.
+  identityService.onChange((who) => {
+    showRunnerState(runner.state, updates.state, trayActions);
+    showAppMenu(config, updates, showUpdateRequired);
+    sendIdentity(mainWindow?.webContents ?? null, who, config.appOrigins);
+    if (who.mode === 'signedIn') runner.signIn();
+    else if (who.mode === 'local') runner.signOut();
   });
-  session.defaultSession.webRequest.onCompleted({ urls: apiUrls }, (details) => capture.observeResponse(details.url, details.statusCode));
-  // The web app signs out through Auth0's logout page.
-  session.defaultSession.webRequest.onBeforeRequest({ urls: [`${config.signInOrigin}/v2/logout*`] }, (_details, callback) => {
-    capture.signOut();
-    callback({});
+  identityService.onToken(() => {
+    if (identityService.state.mode === 'signedIn') runner.signIn();
   });
+  if (config.testMode) {
+    // End-to-end tests in CI mode have no Auth0: the stub page's bearer token signs the app in, as before.
+    const capture = new TokenCapture([config.apiOrigin], {
+      signedIn: () => identityService.testSignIn(capture.current()!),
+      signedOut: () => void identityService.signOut(),
+    });
+    const apiUrls = [`${config.apiOrigin}/api/*`];
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
+      capture.observeRequest(details.url, details.requestHeaders);
+      callback({ requestHeaders: details.requestHeaders });
+    });
+    session.defaultSession.webRequest.onCompleted({ urls: apiUrls }, (details) => capture.observeResponse(details.url, details.statusCode));
+  }
   runner.onState((state) => {
     showRunnerState(state, updates.state, trayActions);
     log.write('state', { state: state.kind });
     takeJobs();
     if (state.kind === 'signed-out' || state.kind === 'update-required') jobs.pause();
     if (state.kind === 'connected' || state.kind === 'running') updates.notRequired();
+    // Our API refused the token: the identity service asks Auth0 for a new one, and the runner connects again with it.
+    if (state.kind === 'signed-out' && identityService.state.mode === 'signedIn') void identityService.tokenRejected(identityService.token());
   });
   updates.onState((state) => {
     showRunnerState(runner.state, updates.state, trayActions);
@@ -409,12 +493,14 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     quitting = true;
     if (!jobs.running) {
       runner.stop();
+      identityService.stop();
       return;
     }
     // The coding agent is ended and its job reported as stopped before the app goes.
     event.preventDefault();
     void jobs.quit().finally(() => {
       runner.stop();
+      identityService.stop();
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       sweepRunFolders(runnerId);
       app.quit();
@@ -425,6 +511,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     (globalThis as { __unbiaseRunner?: unknown }).__unbiaseRunner = {
       state: () => runner.state,
       label: () => stateLabel(runner.state),
+      identity: () => identityService.state,
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
@@ -436,12 +523,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
       tray: () => ({
         toolTip: trayToolTip(app.getName(), runner.state, updates.state),
-        items: trayMenuTemplate(runner.state, trayActions, updates.state).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
+        items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
       }),
-      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
+      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu()).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
-  return { updates, showUpdateRequired };
+  return { updates, showUpdateRequired, identity: identityService };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -454,7 +541,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     show: false,
     webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
   });
-  const appOrigin = new URL(config.startUrl).origin;
+  const appOrigin = originOf(new URL(config.startUrl));
   const signIn = new BrowserSignIn({
     appOrigin,
     opener,
@@ -469,7 +556,11 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
       failed: (request, reason) => void window.loadURL(signInFailedPage(request, reason, appOrigin)),
     },
   });
-  window.on('closed', () => void signIn.cancel());
+  browserSignIn = signIn;
+  window.on('closed', () => {
+    if (browserSignIn === signIn) browserSignIn = null;
+    void signIn.cancel();
+  });
   guardNavigation(window.webContents, config.allowedOrigins, opener, (url) => {
     const request = parseSignInRequest(url, config.signInOrigin);
     if (!request) return false;
@@ -532,10 +623,12 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  const { updates, showUpdateRequired } = startRunner(config, runnerId, adapters);
+  const { updates, showUpdateRequired, identity: who } = startRunner(config, runnerId, adapters);
   showAppMenu(config, updates, showUpdateRequired);
   updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);
+  // The remembered account signs in again with its refresh token; the page hears who the app is as soon as it asks.
+  void who.start();
   app.on('activate', () => {
     if (updates.installing) return;
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);

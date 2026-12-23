@@ -50,17 +50,23 @@ export interface SignInView {
   failed(request: SignInRequest, reason: string): void;
 }
 
+/** What the return page passes on: the code and state, or Auth0's error. */
+export type SignInReturnParams = Record<string, string>;
+
 interface Pending {
   request: SignInRequest;
   server: http.Server;
   timer: NodeJS.Timeout;
+  /** The caller waiting for the return itself (collect), instead of the window finishing the sign-in. */
+  waiter?: { resolve(params: SignInReturnParams): void; reject(reason: Error): void };
 }
 
 /**
  * Signs in through the default browser, where passkeys, Touch ID and saved passwords work. The
  * browser comes back to a one-time page on 127.0.0.1, which takes only the state it was opened
- * with; the window then finishes the sign-in with the code. The window holds the PKCE secret, so
- * the code is useless to anyone else.
+ * with. On the live site the window then finishes the sign-in with the code, holding the PKCE
+ * secret; with the bundled page the main process does (collect), holding it itself. Either way the
+ * code is useless to anyone else.
  */
 export class BrowserSignIn {
   private pending?: Pending;
@@ -78,6 +84,7 @@ export class BrowserSignIn {
     const pending = this.pending;
     if (pending?.request.port === request.port) {
       clearTimeout(pending.timer);
+      pending.waiter?.reject(new Error('A newer sign-in replaced this one.'));
       this.pending = { request, server: pending.server, timer: this.timeLimit() };
     } else {
       await this.cancel();
@@ -98,6 +105,20 @@ export class BrowserSignIn {
     openOutside(request.authorizeUrl, this.options.opener);
   }
 
+  /**
+   * Opens the sign-in and waits for the browser to come back with the code and state (UA-446): the
+   * Mac app owns the exchange. The window still shows the waiting page meanwhile and comes back to
+   * the app after. Rejects when the return page couldn't start, the sign-in timed out, or was cancelled.
+   */
+  async collect(request: SignInRequest): Promise<SignInReturnParams> {
+    await this.start(request);
+    const pending = this.pending;
+    if (!pending || pending.request !== request) throw new Error("The sign-in couldn't start.");
+    return new Promise<SignInReturnParams>((resolve, reject) => {
+      pending.waiter = { resolve, reject };
+    });
+  }
+
   isWaiting(): boolean {
     return this.pending !== undefined;
   }
@@ -107,6 +128,7 @@ export class BrowserSignIn {
     this.pending = undefined;
     if (!pending) return;
     clearTimeout(pending.timer);
+    pending.waiter?.reject(new Error('The sign-in was cancelled.'));
     pending.server.closeAllConnections();
     await new Promise<void>((resolve) => pending.server.close(() => resolve()));
   }
@@ -138,8 +160,15 @@ export class BrowserSignIn {
       const value = url.searchParams.get(key);
       if (value !== null) forwarded.set(key, value);
     }
+    const waiter = this.pending?.waiter;
+    if (this.pending) this.pending.waiter = undefined;
     void this.cancel();
-    this.options.view.finish(`${this.options.appOrigin}/?${forwarded}`);
+    if (waiter) {
+      waiter.resolve(Object.fromEntries(forwarded));
+      this.options.view.finish(`${this.options.appOrigin}/`);
+    } else {
+      this.options.view.finish(`${this.options.appOrigin}/?${forwarded}`);
+    }
   }
 }
 
