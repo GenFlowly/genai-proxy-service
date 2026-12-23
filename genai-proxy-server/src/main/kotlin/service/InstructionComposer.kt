@@ -7,6 +7,7 @@ import com.genflowly.messages.requireInput
 import com.genflowly.models.FrozenPart
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.NewPartBlock
+import com.genflowly.models.Part
 import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
 import com.genflowly.models.api.InstructionPartResponse
@@ -18,12 +19,16 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
  */
 class InstructionComposer(private val parts: PartService?) {
 
-    /** Published blocks, the part text each rendered with, their rendered text, and the writes that make their new parts. */
+    /**
+     * Published blocks, the part text each rendered with, their rendered
+     * text, and the writes that make their new parts, which are [created].
+     */
     data class Composed(
         val blocks: List<InstructionBlock>,
         val frozen: Map<String, FrozenPart>,
         val text: String,
         val writes: List<TransactWriteItem> = emptyList(),
+        val created: List<Part> = emptyList(),
     )
 
     /**
@@ -50,6 +55,7 @@ class InstructionComposer(private val parts: PartService?) {
         val published = mutableListOf<InstructionBlock>()
         val frozen = linkedMapOf<String, FrozenPart>()
         val writes = mutableListOf<TransactWriteItem>()
+        val created = mutableListOf<Part>()
         for (block in blocks) {
             when (block) {
                 is TextBlock -> published += block
@@ -59,6 +65,7 @@ class InstructionComposer(private val parts: PartService?) {
                     val (part, partWrites) = maker.newPart(authorId, block.name, block.text, fromInstructionId = instructionId)
                     placed += part.id
                     writes += partWrites
+                    created += part
                     published += PartBlock(part.id, null)
                     frozen[part.id] = FrozenPart(part.name, part.version, part.text)
                 }
@@ -74,7 +81,7 @@ class InstructionComposer(private val parts: PartService?) {
                 }
             }
         }
-        return Composed(published, frozen, InstructionRenderer.render(published, frozen), writes)
+        return Composed(published, frozen, InstructionRenderer.render(published, frozen), writes, created)
     }
 
     private suspend fun rendered(authorId: String, block: PartBlock, unchanged: Boolean, previous: FrozenPart?): FrozenPart {

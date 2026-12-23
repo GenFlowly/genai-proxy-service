@@ -214,6 +214,7 @@ class InstructionService(
         if (bearerToken != null && creator == customerId) {
             encodeInstructionAsync(customerId, newInstruction, bearerToken)
         }
+        composed?.let { indexNewParts(customerId, it, bearerToken) }
 
         return responseOf(newInstruction.copy(createdAt = java.time.Instant.now().toString()), role, customerId)
     }
@@ -466,6 +467,11 @@ class InstructionService(
     /** Indexes [instruction] for search when [authorId] created it (see [createInstruction] for why). */
     fun indexVersion(authorId: String, instruction: com.genflowly.models.Instruction, bearerToken: String?) {
         if (bearerToken != null && instruction.creator == authorId) encodeInstructionAsync(authorId, instruction, bearerToken)
+    }
+
+    /** Indexes the parts [composed]'s new part boxes made, once the save that made them is done (see [PartService.indexVersion]). */
+    fun indexNewParts(authorId: String, composed: InstructionComposer.Composed, bearerToken: String?) {
+        composed.created.forEach { parts?.indexVersion(authorId, it, bearerToken) }
     }
 
     /** [customerId]'s role on [instruction]; null when it isn't shared with them, or a block stands between them. */

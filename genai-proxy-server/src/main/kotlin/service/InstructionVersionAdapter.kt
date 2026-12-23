@@ -150,6 +150,7 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
             afterCommit = {
                 if (!rerender) {
                     instructions.indexVersion(authorId, next, bearerToken)
+                    instructions.indexNewParts(authorId, composed, bearerToken)
                     instructions.refreshPersonaAsync(authorId, id, version, next.instructions)
                 }
                 instructions.changed(id)
