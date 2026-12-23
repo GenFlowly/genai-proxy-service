@@ -1,5 +1,8 @@
 import { PermissionLevel } from '../adapters/types';
 
+/** Where a job came from: our server's queue, or the Mac's own (the local orchestrator, design rule 14). */
+export type JobOrigin = 'server' | 'local';
+
 /** A coding job as the server hands it out (job.response.json in the runner API's contract). */
 export interface Job {
   jobId: string;
@@ -18,6 +21,11 @@ export interface Job {
     agentName?: string | null;
   };
   prompt: string;
+  /**
+   * The source the job loop took the job from, set by the composite source (runner/jobSource.ts) so
+   * every later call for the job goes back there. The adapters never see it.
+   */
+  source?: JobOrigin;
   /** The level our app resolved and where it came from, with where to save an answer. */
   preferences?: {
     level: PermissionLevel | null;
