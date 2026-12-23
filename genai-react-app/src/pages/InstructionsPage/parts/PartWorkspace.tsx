@@ -183,7 +183,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const { t } = useTranslation()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
-    const { getAccessTokenSilently, user, customerId, entitlements, cacheVersions } = useAuth()
+    const { getAccessTokenSilently, user, customerId, entitlements, cacheVersions, refreshInstructions } = useAuth()
     const { hint: accountHint } = useAccountHint()
     const { showToast } = useToast()
     const { isInstructionsDockExpanded, setInstructionsDockExpanded, toggleInstructionsDock } = useLayout()
@@ -259,6 +259,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         const version = await draft.commit(message)
         if (version == null) return
         refresh()
+        // The commit re-rendered the instructions that follow the part into new versions of theirs.
+        void refreshInstructions()
         showToast(t('versionDraft.committed', { version }))
     }
 

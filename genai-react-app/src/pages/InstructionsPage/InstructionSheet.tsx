@@ -191,7 +191,7 @@ export default function InstructionSheet({
 }: InstructionSheetProps): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const { getAccessTokenSilently, isAuthenticated } = useAuth()
+    const { getAccessTokenSilently, isAuthenticated, refreshInstructions } = useAuth()
     const { showToast } = useToast()
     const editor = useRef<BlockEditorHandle>(null)
     const scopeRef = useRef<HTMLElement>(null)
@@ -334,11 +334,13 @@ export default function InstructionSheet({
             const saved = await saveDraft(token, 'parts', partId, { baseVersion: current, rev: null, snapshot: { name, text } })
             const { version } = await commitDraft(token, 'parts', partId, { rev: saved.draft?.rev ?? 0 })
             rename(partId, name, version)
+            // A committed instruction that follows the part has a new version of its own now.
+            if (instructionId) void refreshInstructions()
         } catch (error) {
             console.error('Failed to rename the part', error)
             showToast(t('instructionsPage.sheet.renameFailed'))
         }
-    }, [getAccessTokenSilently, rename, showToast, t])
+    }, [getAccessTokenSilently, rename, instructionId, refreshInstructions, showToast, t])
 
     const makePart = useCallback(async (selected: string) => {
         const handle = editor.current

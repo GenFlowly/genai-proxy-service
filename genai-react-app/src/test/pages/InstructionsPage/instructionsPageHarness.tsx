@@ -58,6 +58,36 @@ export const SHARED: InstructionResponse = {
 
 export const ALL = [VC, GPA, QRE, DRAFT0, SHARED]
 
+/** An instruction committed as v1 with its Citations part at v2; the part's v3 re-rendered it as v2. */
+export const PITCH_OLD_RULES = 'Citations -\n1. Cite the slide a claim comes from.\n2. Say when the deck gives no source.'
+export const PITCH_NEW_RULES = `${PITCH_OLD_RULES}\n3. Quote numbers exactly as the deck shows them.`
+const pitchPart = (renderedVersion: number, text: string): NonNullable<InstructionResponse['parts']>[number] => ({
+    partId: 'PRT-PITCH', name: '[ui-test] Citations', creatorName: 'nkrt', visibility: 'private', role: 'OWNER',
+    version: null, renderedVersion, latestVersion: renderedVersion, unavailable: false, text,
+})
+export const PITCH_V1: InstructionResponse = {
+    id: 'INS-PITCH',
+    version: 1,
+    name: '[ui-test] Seed Pitch Reviewer',
+    instruction: `You review seed pitch decks.\n\n${PITCH_OLD_RULES}`,
+    role: 'OWNER',
+    createdAt: '2026-12-23T10:00:00Z',
+    blocks: [
+        { type: 'text', text: 'You review seed pitch decks.' },
+        { type: 'part', partId: 'PRT-PITCH', version: null },
+    ],
+    parts: [pitchPart(2, PITCH_OLD_RULES)],
+    usageCount: 0,
+    draft: null,
+}
+export const PITCH_V2: InstructionResponse = {
+    ...PITCH_V1,
+    version: 2,
+    instruction: `You review seed pitch decks.\n\n${PITCH_NEW_RULES}`,
+    createdAt: '2026-12-23T10:05:00Z',
+    parts: [pitchPart(3, PITCH_NEW_RULES)],
+}
+
 export const part = (id: string, name: string, extra: Partial<PartResponse> = {}): PartResponse => ({
     id, version: 1, name, text: `${name} text.`, role: 'OWNER', creatorId: 'C1', creatorName: 'nkrt', visibility: 'private',
     ...extra,

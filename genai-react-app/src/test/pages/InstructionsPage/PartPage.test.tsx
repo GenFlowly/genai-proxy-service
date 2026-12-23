@@ -11,7 +11,10 @@ import { ServerMessageError, serverMessageText } from '../../../utils/serverMess
 import { ModerationError } from '../../../services/moderationService'
 import { PartFollowersResponse } from '../../../models/part.models'
 import { editorView, typeInEditor } from '../../utils/codeMirror'
-import { CITATIONS_TEXT, desktop, mockAuth, part, phone, renderAt, seedStore } from './instructionsPageHarness'
+import { replaceInstructions } from '../../../stores/instructionsStore'
+import {
+    ALL, CITATIONS_TEXT, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, desktop, mockAuth, mockRefresh, part, phone, renderAt, seedStore,
+} from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
 jest.mock('../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
@@ -174,7 +177,7 @@ describe('the part page', () => {
         await userEvent.click(within(dialog).getByTestId('delete-part-confirm'))
         await waitFor(() => expect(partService.deletePart).toHaveBeenCalledWith('tok', 'PRT-CIT', true))
         expect(mockShowToast).toHaveBeenCalledWith('Citations is deleted.')
-        expect(location()).toBe('/instructions/parts')
+        await waitFor(() => expect(location()).toBe('/instructions/parts'))
     })
 
     test('PART_IN_USE from others\' instructions stops the delete and names them', async () => {
@@ -266,4 +269,49 @@ test('phone: rows for Details, Used in and Versions under the sheet', async () =
     await userEvent.click(screen.getByTestId('detail-row-used-in'))
     expect(screen.getByTestId('part-follower-INS-VC')).toBeInTheDocument()
     expect(screen.getByTestId('detail-row-versions')).toHaveAttribute('href', '/instructions/parts/PRT-CIT/history')
+})
+
+test('a part commit moves the instruction that follows it to the version it made, with the new text, no reload', async () => {
+    seedStore([...ALL, PITCH_V1])
+    current = part('PRT-PITCH', '[ui-test] Citations', { version: 2, text: PITCH_OLD_RULES })
+    ;(versioningService.getDraft as jest.Mock).mockImplementation(async (_t, kind) => ({ publishedVersion: kind === 'parts' ? 2 : 1, draft: null }))
+    ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 3 })
+    ;(partService.getPartFollowers as jest.Mock).mockResolvedValue({
+        followers: [{ instructionId: 'INS-PITCH', name: '[ui-test] Seed Pitch Reviewer', mode: 'latest' }], hidden: 0, failed: [],
+    })
+    ;(versioningService.getVersionHistory as jest.Mock).mockImplementation(async (_t, kind) => (kind === 'parts'
+        ? { type: 'parts', entityId: 'PRT-PITCH', publishedVersion: current.version, draft: null, versions: [{ version: current.version, reason: 'COMMITTED', createdAt: '2026-12-23T10:04:00Z', authorId: 'C1' }] }
+        : {
+            type: 'instructions', entityId: 'INS-PITCH', publishedVersion: 2, draft: null,
+            versions: [
+                { version: 2, reason: 'PART_UPDATED', createdAt: '2026-12-23T10:05:00Z', authorId: 'C1', details: { partId: 'PRT-PITCH', from: '2', to: '3' } },
+                { version: 1, reason: 'CREATED', createdAt: '2026-12-23T10:00:00Z', authorId: 'C1' },
+            ],
+        }))
+    jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
+    // The list route after the commit: the follower at the version the commit made.
+    mockRefresh.mockImplementation(async () => replaceInstructions('C1', [...ALL, PITCH_V2]))
+    renderAt('/instructions/parts/PRT-PITCH')
+
+    const editor = await screen.findByTestId('part-sheet-editor')
+    await waitFor(() => expect(editorView(editor).state.doc.toString()).toBe(PITCH_OLD_RULES))
+    typeInEditor(editorView(editor), '\n3. Quote numbers exactly as the deck shows them.')
+    await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledWith('tok', 'parts', 'PRT-PITCH', expect.objectContaining({
+        snapshot: { name: '[ui-test] Citations', text: PITCH_NEW_RULES },
+    })), { timeout: 3000 })
+    await userEvent.click(screen.getByTestId('part-commit'))
+    current = part('PRT-PITCH', '[ui-test] Citations', { version: 3, text: PITCH_NEW_RULES })
+    await userEvent.click(screen.getByTestId('part-commit-confirm'))
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1))
+
+    await userEvent.click(await screen.findByTestId('part-follower-INS-PITCH'))
+    expect(location()).toBe('/instructions/INS-PITCH')
+    expect(await screen.findByTestId('instruction-sheet-meta')).toHaveTextContent(/^v2 · committed/)
+    const box = await screen.findByTestId(/^part-box-\d+-text$/)
+    await waitFor(() => expect(box.textContent?.replace(/\s+/g, ' ')).toBe(PITCH_NEW_RULES.replace(/\s+/g, ' ')))
+    const versions = screen.getByTestId('instruction-versions')
+    expect(await within(versions).findByTestId('instruction-version-2')).toHaveTextContent('[ui-test] Citations v3 · automatic')
+    expect(within(versions).getByTestId('instruction-version-2')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('instruction-commit')).toBeDisabled()
+    mockRefresh.mockReset()
 })

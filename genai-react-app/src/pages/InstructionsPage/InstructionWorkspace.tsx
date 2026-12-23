@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
@@ -149,6 +149,16 @@ export default function InstructionWorkspace({
     useEffect(() => {
         onLiveName(canEdit && draft.snapshot ? draft.snapshot.name : undefined)
     }, [canEdit, draft.snapshot, onLiveName])
+
+    // The versions say a newer one was made (a part it follows was committed): the list catches up.
+    const caughtUp = useRef<string | null>(null)
+    const serverVersion = historyQuery.data?.publishedVersion ?? 0
+    useEffect(() => {
+        const behind = `${instructionId}@${publishedVersion}`
+        if (!instructionId || serverVersion <= publishedVersion || caughtUp.current === behind) return
+        caughtUp.current = behind
+        void refreshInstructions()
+    }, [instructionId, publishedVersion, serverVersion, refreshInstructions])
 
     // A box naming a deleted part is the sheet's to fix; it says so itself.
     useEffect(() => {

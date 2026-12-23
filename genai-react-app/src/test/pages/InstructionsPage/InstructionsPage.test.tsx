@@ -11,8 +11,10 @@ import { InstructionUsageResponse } from '../../../models/instruction.models'
 import { VersionSummary } from '../../../services/versioningService'
 import { rememberInstruction } from '../../../pages/InstructionsPage/instructionPaths'
 import { editorView, typeInEditor } from '../../utils/codeMirror'
+import { upsertInstruction } from '../../../stores/instructionsStore'
 import {
-    ALL, CITATIONS_TEXT, GPA, QRE, VC, desktop, mockAuth, mockLogin, part, phone, renderAt, seedStore,
+    ALL, CITATIONS_TEXT, GPA, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, QRE, VC,
+    desktop, mockAuth, mockLogin, mockRefresh, part, phone, renderAt, seedStore,
 } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -462,4 +464,69 @@ test('signed out, the list is fetched without a session and nothing asks the acc
     await screen.findByTestId('instruction-sheet')
     expect(partService.listParts).not.toHaveBeenCalled()
     expect(screen.queryByTestId('parts-card')).not.toBeInTheDocument()
+})
+
+describe('an instruction a part commit re-rendered', () => {
+    const PART_V3 = part('PRT-PITCH', '[ui-test] Citations', { version: 3, text: PITCH_NEW_RULES })
+    const pitchHistory = (publishedVersion: number) => ({
+        type: 'instructions', entityId: 'INS-PITCH', publishedVersion, draft: null,
+        versions: [
+            ...(publishedVersion > 1 ? [summary(2, 'PART_UPDATED', { details: { partId: 'PRT-PITCH', from: '2', to: '3' } })] : []),
+            summary(1, 'CREATED'),
+        ],
+    })
+    const boxText = async () => (await screen.findByTestId(/^part-box-\d+-text$/)).textContent?.replace(/\s+/g, ' ')
+    const flat = (text: string) => text.replace(/\s+/g, ' ')
+
+    beforeEach(() => {
+        jest.spyOn(partService, 'getPart').mockResolvedValue(PART_V3)
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({ publishedVersion: 1, draft: null })
+        // The list's entry names no parts: the automatic version's name comes from its frozen map.
+        jest.spyOn(versioningService, 'getVersion').mockImplementation(async (_t, _k, _id, version) => ({
+            summary: summary(version, 'PART_UPDATED'), text: '',
+            snapshot: { frozen: { 'PRT-PITCH': { name: '[ui-test] Citations', version: 3, text: PITCH_NEW_RULES } } },
+        }))
+    })
+
+    test('the list without its parts at v2: the box reads the part and shows v3', async () => {
+        seedStore([...ALL, { ...PITCH_V2, parts: [] }])
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue(pitchHistory(2))
+        renderAt('/instructions/INS-PITCH')
+
+        await waitFor(async () => expect(await boxText()).toBe(flat(PITCH_NEW_RULES)))
+        expect(partService.getPart).toHaveBeenCalledWith('tok', 'PRT-PITCH')
+        expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent(/^v2 · committed/)
+    })
+
+    test('painted from v1, then the list at v2 without its parts: the box moves to v3 with the meta', async () => {
+        seedStore([...ALL, PITCH_V1])
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue(pitchHistory(1))
+        renderAt('/instructions/INS-PITCH')
+        await waitFor(async () => expect(await boxText()).toBe(flat(PITCH_OLD_RULES)))
+        expect(partService.getPart).not.toHaveBeenCalled()
+
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue(pitchHistory(2))
+        act(() => upsertInstruction({ ...PITCH_V2, parts: [] }))
+
+        await waitFor(async () => expect(await boxText()).toBe(flat(PITCH_NEW_RULES)))
+        expect(partService.getPart).toHaveBeenCalledTimes(1)
+        expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent(/^v2 · committed/)
+        const versions = screen.getByTestId('instruction-versions')
+        expect(await within(versions).findByTestId('instruction-version-2')).toHaveAttribute('aria-current', 'page')
+        expect(within(versions).getByTestId('instruction-version-2')).toHaveTextContent('[ui-test] Citations v3 · automatic')
+    })
+
+    test('the list still at v1 while the versions say v2: the list catches up once, and the sheet with it', async () => {
+        seedStore([...ALL, PITCH_V1])
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue(pitchHistory(2))
+        mockRefresh.mockImplementation(async () => upsertInstruction(PITCH_V2))
+        renderAt('/instructions/INS-PITCH')
+
+        await waitFor(() => expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent(/^v2 · committed/))
+        await waitFor(async () => expect(await boxText()).toBe(flat(PITCH_NEW_RULES)))
+        expect(mockRefresh).toHaveBeenCalledTimes(1)
+        expect(partService.getPart).not.toHaveBeenCalled()
+        expect(within(screen.getByTestId('instruction-versions')).getByTestId('instruction-version-2')).toHaveAttribute('aria-current', 'page')
+        mockRefresh.mockReset()
+    })
 })

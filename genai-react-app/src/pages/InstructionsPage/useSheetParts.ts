@@ -16,6 +16,8 @@ export interface KnownPart {
     latestText?: string
     /** The text the instruction last rendered with, kept for when the part can't be read. */
     frozen?: string
+    /** The latest is read again: it came from a version of the instruction that's no longer on screen. */
+    reread?: boolean
 }
 
 export type KnownParts = Record<string, KnownPart>
@@ -36,13 +38,36 @@ function fromInstruction(parts: InstructionPartResponse[] | null | undefined): K
     return known
 }
 
+const latestOf = (part: KnownPart) => part.summary.latestVersion ?? 0
+
+/**
+ * What [incoming] says of its parts over what was known: a version's text
+ * never changes, but the latest only holds for the version it was read at,
+ * so the newer reading of it wins.
+ */
 function merge(current: KnownParts, incoming: KnownParts): KnownParts {
     const next = { ...current }
     for (const [id, part] of Object.entries(incoming)) {
         const had = current[id]
-        next[id] = had
-            ? { summary: part.summary, texts: { ...had.texts, ...part.texts }, latestText: part.latestText ?? had.latestText, frozen: part.frozen ?? had.frozen }
-            : part
+        if (!had) {
+            next[id] = part
+            continue
+        }
+        const texts = { ...had.texts, ...part.texts }
+        const frozen = part.frozen ?? had.frozen
+        if (latestOf(had) > latestOf(part)) {
+            next[id] = { ...had, texts, frozen }
+            continue
+        }
+        const latest = part.summary.latestVersion
+        next[id] = {
+            summary: part.summary,
+            texts,
+            latestText: part.latestText
+                ?? (latestOf(had) === latestOf(part) && !had.reread ? had.latestText : undefined)
+                ?? (latest != null ? texts[latest] : undefined),
+            frozen,
+        }
     }
     return next
 }
@@ -63,7 +88,8 @@ export function savedTextOf(known: KnownParts, block: PartBlock): string {
     return savedVersionText({ text: part.latestText, versionTexts: part.texts }, part.summary.latestVersion, block.version) ?? ''
 }
 
-const needsLatest = (part: KnownPart | undefined) => !part || (!part.summary.unavailable && part.latestText === undefined)
+const needsLatest = (part: KnownPart | undefined) =>
+    !part || (!part.summary.unavailable && (part.latestText === undefined || !!part.reread))
 
 /**
  * The parts a sheet's boxes name: seeded from the instruction's response,
@@ -74,9 +100,25 @@ export function useSheetParts(seed: InstructionPartResponse[] | null | undefined
     const { getAccessTokenSilently, isAuthenticated } = useAuth()
     const [known, setKnown] = useState<KnownParts>(() => fromInstruction(seed))
     const asked = useRef(new Set<string>())
+    const seeded = useRef(seed)
 
+    // Another version of the instruction (or the list without its parts): the
+    // latest of a part it doesn't describe may have moved since it was read.
     useEffect(() => {
-        setKnown(current => merge(current, fromInstruction(seed)))
+        if (seeded.current === seed) return
+        seeded.current = seed
+        const incoming = fromInstruction(seed)
+        for (const key of Array.from(asked.current)) {
+            const [id, which] = key.split('@')
+            if (which === 'latest' && !incoming[id]) asked.current.delete(key)
+        }
+        setKnown(current => {
+            const next = merge(current, incoming)
+            for (const id of Object.keys(current)) {
+                if (!incoming[id] && !next[id].summary.unavailable) next[id] = { ...next[id], reread: true }
+            }
+            return next
+        })
     }, [seed])
 
     const learn = useCallback((part: PartResponse) => {
