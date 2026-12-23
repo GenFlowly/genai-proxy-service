@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import {
-  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, MAX_NOTES, parseFeed, parseVersion, runsOn,
+  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, MAX_NOTES, parseFeed, parseVersion, releaseFor, runsOn,
   UNIVERSAL, UPDATE_ACTIONS, Updater, UpdateState,
 } from './updater';
 
@@ -26,6 +26,18 @@ function feed(currentRelease: string, extra: { minimumVersion?: string; notes?: 
         ...(extra.arch && { arch: extra.arch }),
       },
     }],
+  };
+}
+
+const zipUrl = (version: string) => ZIP_URL.replace('0.2.0', version);
+
+/** A feed listing more than one release, as the proxy does: [version, arch] pairs, the current (newest) first. */
+function feedOf(...listed: [string, string][]) {
+  return {
+    currentRelease: listed[0][0],
+    releases: listed.map(([version, arch]) => ({
+      version, arch, updateTo: { version, name: `Unbiase Code ${version}`, notes: `Notes of ${version}.`, pub_date: '2026-12-22T10:00:00Z', url: zipUrl(version), arch },
+    })),
   };
 }
 
@@ -105,11 +117,21 @@ describe('versions', () => {
 });
 
 describe('the feed', () => {
-  it("reads the current release, its notes and the minimum version from Squirrel's JSON format", () => {
-    expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({
-      currentRelease: { version: '0.2.1', notes: 'Fixes.', arch: 'universal' }, minimumVersion: '0.2.0', url: ZIP_URL,
-    });
-    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: { version: '0.2.1', notes: 'Faster runs.', arch: 'universal' }, minimumVersion: null, url: ZIP_URL });
+  it("reads the current release, its notes, its link and the minimum version from Squirrel's JSON format", () => {
+    const fixes = { version: '0.2.1', notes: 'Fixes.', arch: 'universal', url: ZIP_URL };
+    expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({ currentRelease: fixes, releases: [fixes], minimumVersion: '0.2.0' });
+    const faster = { version: '0.2.1', notes: 'Faster runs.', arch: 'universal', url: ZIP_URL };
+    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: faster, releases: [faster], minimumVersion: null });
+  });
+
+  it('reads every release it lists, each with its own link, and leaves out an entry whose version is not one', () => {
+    const listed = feedOf(['0.4.1', 'arm64'], ['0.2.11', 'universal']);
+    const parsed = parseFeed({ ...listed, releases: [...listed.releases, { version: 'soon', updateTo: { url: ZIP_URL } }, null, 'x'] });
+    expect(parsed!.releases).toEqual([
+      { version: '0.4.1', notes: 'Notes of 0.4.1.', arch: 'arm64', url: zipUrl('0.4.1') },
+      { version: '0.2.11', notes: 'Notes of 0.2.11.', arch: 'universal', url: zipUrl('0.2.11') },
+    ]);
+    expect(parsed!.currentRelease).toEqual(parsed!.releases[0]);
   });
 
   it("reads the release's arch from its entry, else its updateTo; a release without one is universal", () => {
@@ -130,8 +152,8 @@ describe('the feed', () => {
 
   it('reads the download link only as an http(s) URL', () => {
     const withUrl = (url: unknown) => ({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', updateTo: { url } }] });
-    expect(parseFeed(withUrl('http://127.0.0.1:8080/Unbiase%20Code.zip'))!.url).toBe('http://127.0.0.1:8080/Unbiase%20Code.zip');
-    for (const bad of [undefined, 42, 'file:///tmp/x.zip', 'ftp://x/y.zip', '/relative.zip']) expect(parseFeed(withUrl(bad))!.url).toBeNull();
+    expect(parseFeed(withUrl('http://127.0.0.1:8080/Unbiase%20Code.zip'))!.currentRelease.url).toBe('http://127.0.0.1:8080/Unbiase%20Code.zip');
+    for (const bad of [undefined, 42, 'file:///tmp/x.zip', 'ftp://x/y.zip', '/relative.zip']) expect(parseFeed(withUrl(bad))!.currentRelease.url).toBeNull();
   });
 
   it('keeps at most MAX_NOTES of the notes, and reads missing notes as none', () => {
@@ -149,6 +171,30 @@ describe('the feed', () => {
     ['no list', { currentRelease: '0.2.1' }],
   ])('is malformed with %s', (_label, body) => {
     expect(parseFeed(body)).toBeNull();
+  });
+});
+
+describe('the release to update to', () => {
+  const listed = parseFeed(feedOf(['0.4.1', 'arm64'], ['0.2.11', 'universal']))!;
+
+  it('is the newest the feed lists that runs on this Mac and is later than this version', () => {
+    expect(releaseFor(listed, '0.2.5', 'arm64')).toMatchObject({ version: '0.4.1', url: zipUrl('0.4.1') });
+    expect(releaseFor(listed, '0.2.5', 'x64')).toMatchObject({ version: '0.2.11', url: zipUrl('0.2.11') });
+  });
+
+  it("is the newest release, which this Mac can't run, when none that runs here is later", () => {
+    expect(releaseFor(listed, '0.2.11', 'x64')).toMatchObject({ version: '0.4.1', arch: 'arm64' });
+  });
+
+  it('is none when nothing is later', () => {
+    expect(releaseFor(listed, '0.4.1', 'arm64')).toBeNull();
+    expect(releaseFor(listed, '0.5.0', 'x64')).toBeNull();
+  });
+
+  it('is never one listed above the current release', () => {
+    const rolledBack = parseFeed({ currentRelease: '0.4.0', releases: [...feedOf(['0.4.0', 'arm64']).releases, ...feedOf(['0.5.0', 'universal']).releases] })!;
+    expect(releaseFor(rolledBack, '0.2.0', 'arm64')).toMatchObject({ version: '0.4.0' });
+    expect(releaseFor(rolledBack, '0.2.0', 'x64')).toMatchObject({ version: '0.4.0', arch: 'arm64' });
   });
 });
 
@@ -554,7 +600,11 @@ describe('Updater', () => {
     t.squirrel.emit('update-downloaded');
     await t.updater.action('restart');
     const events = t.log.mock.calls.map(([event, fields]) => (event === 'update' ? `update:${fields.state}` : event));
-    expect(events).toEqual(['update feed', 'update:available', 'update download started', 'update:downloading', 'update feed', 'update downloaded', 'update:ready', 'update installing']);
+    expect(events).toEqual([
+      'update feed', 'update:available', 'update download started', 'update:downloading', 'update feed', 'update downloaded', 'update:ready',
+      // Restart reads the feed first, for a later release.
+      'update feed', 'update installing',
+    ]);
     expect(t.logged()).not.toContain('progress');
     expect(t.logged()).not.toMatch(/https?:/);
     expect(t.logged()).not.toContain('Secret-ish notes');
@@ -581,6 +631,124 @@ describe('Updater', () => {
     t.updater.start();
     await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
     expect(t.updater.state.kind).toBe('idle');
+  });
+
+  describe('a later release out while one is downloaded and waiting', () => {
+    /** 0.2.0 downloaded and handed to Squirrel, waiting; the feed then offers `next`. */
+    async function waiting(options: Parameters<typeof setup>[0] = {}, next = '0.2.2') {
+      const t = setup(options);
+      await t.updater.action('check');
+      await t.updater.action('update');
+      t.squirrel.emit('update-downloaded');
+      t.answer({ status: 200, body: feed(next) });
+      return t;
+    }
+
+    it('is downloaded in its place by the next check, and the restart installs it', async () => {
+      const t = await waiting();
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+      expect(t.log).toHaveBeenCalledWith('update overtaken', { version: '0.2.0', by: '0.2.2' });
+      expect(t.files.download).toHaveBeenLastCalledWith(ZIP_URL, '0.2.2', expect.any(Function));
+      expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
+      expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(2);
+      t.squirrel.emit('update-downloaded');
+      expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.2', afterJob: false, afterImport: false, onQuit: false });
+      expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+      await t.updater.action('restart');
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.log).toHaveBeenCalledWith('update installing', { version: '0.2.2' });
+    });
+
+    it('Restart reads the feed first: the later release downloads, and the restart follows it', async () => {
+      const t = await waiting();
+      await t.updater.action('restart');
+      expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+      expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
+      t.squirrel.emit('update-downloaded');
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.log).toHaveBeenCalledWith('update installing', { version: '0.2.2' });
+      expect(t.log).not.toHaveBeenCalledWith('update installing', { version: '0.2.0' });
+    });
+
+    it('Update and Restart on the one waiting reads the feed first too', async () => {
+      const t = await waiting();
+      await t.updater.action('update-and-restart');
+      expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
+      t.squirrel.emit('update-downloaded');
+      expect(t.log).toHaveBeenCalledWith('update installing', { version: '0.2.2' });
+    });
+
+    it('Restart installs the one waiting when nothing later is out, or when the feed cannot be read', async () => {
+      const same = await waiting({}, '0.2.0');
+      await same.updater.action('restart');
+      expect(same.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(same.files.download).toHaveBeenCalledTimes(1);
+      const offline = await waiting();
+      offline.answer(new TypeError('fetch failed'));
+      await offline.updater.action('restart');
+      expect(offline.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(offline.log).toHaveBeenCalledWith('update installing', { version: '0.2.0' });
+    });
+
+    it('When I quit stands through the download in its place', async () => {
+      const t = await waiting();
+      await t.updater.action('install-on-quit');
+      await t.updater.action('check');
+      expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
+      t.squirrel.emit('update-downloaded');
+      expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.2', onQuit: true });
+      expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+    });
+
+    it('a restart waiting for the coding job: jobs come again while the later one downloads, and the restart waits for the job once it is in', async () => {
+      const t = await waiting({ jobRunning: true }, '0.2.0');
+      await t.updater.action('restart');
+      expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.0', afterJob: true });
+      t.answer({ status: 200, body: feed('0.2.2') });
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+      expect(t.host.resumeJobs).toHaveBeenCalledTimes(1);
+      expect(t.updater.holdsJobs).toBe(false);
+      t.squirrel.emit('update-downloaded');
+      expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.2', afterJob: true });
+      expect(t.host.holdJobs).toHaveBeenCalledTimes(2);
+      expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+      t.setJob(false);
+      t.updater.workEnded();
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.log).toHaveBeenCalledWith('update installing', { version: '0.2.2' });
+    });
+
+    it('a download in its place that fails leaves the one waiting ready, and a Restart whose download fails installs that one', async () => {
+      const t = await waiting();
+      t.files.download.mockRejectedValueOnce(new Error('The download stopped at 10 of 1000 bytes'));
+      await t.updater.action('check');
+      expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.0', afterJob: false, afterImport: false, onQuit: false });
+      expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.2', message: 'The download stopped at 10 of 1000 bytes' });
+      expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+      await t.updater.action('restart');
+      expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
+      t.squirrel.emit('error', new Error('offline'));
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.log).toHaveBeenCalledWith('update installing', { version: '0.2.0' });
+    });
+
+    it('a feed back below the one waiting, or a later release for another kind of Mac, downloads nothing in its place', async () => {
+      const back = await waiting({}, '0.1.5');
+      await back.updater.action('check');
+      await back.updater.action('restart');
+      expect(back.files.download).toHaveBeenCalledTimes(1);
+      expect(back.log).toHaveBeenCalledWith('update installing', { version: '0.2.0' });
+
+      const intel = await waiting({ arch: 'x64' });
+      intel.answer({ status: 200, body: feed('0.2.2', { arch: 'arm64' }) });
+      await intel.updater.action('check');
+      expect(intel.updater.state).toMatchObject({ kind: 'ready', version: '0.2.0' });
+      await intel.updater.action('restart');
+      expect(intel.files.download).toHaveBeenCalledTimes(1);
+      expect(intel.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('an update required', () => {
@@ -733,6 +901,30 @@ describe('Updater', () => {
       await t.updater.action('check');
       expect(t.kinds()).toEqual(['unsupported', 'unsupported']);
       expect(t.states.at(-1)).toEqual(t.updater.state);
+    });
+
+    it('the newest universal release the feed lists is available while the newest one is for Apple silicon only', async () => {
+      const listed = { status: 200, body: feedOf(['0.3.0', 'arm64'], ['0.2.5', 'universal']) };
+      const t = setup({ arch: INTEL, reply: listed });
+      await t.updater.action('check');
+      expect(t.updater.state).toEqual({ kind: 'available', currentVersion: '0.1.0', version: '0.2.5', notes: 'Notes of 0.2.5.', dismissed: false });
+      await t.updater.action('update');
+      expect(t.files.download).toHaveBeenCalledWith(zipUrl('0.2.5'), '0.2.5', expect.any(Function));
+      expect(t.files.offer).toHaveBeenCalledWith({ version: '0.2.5', notes: 'Notes of 0.2.5.', file: ZIP_FILE.replace('0.2.0', '0.2.5') });
+      t.squirrel.emit('update-downloaded');
+      expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.5' });
+
+      const silicon = setup({ arch: 'arm64', reply: listed });
+      await silicon.updater.action('check');
+      expect(silicon.updater.state).toMatchObject({ kind: 'available', version: '0.3.0' });
+      await silicon.updater.action('update');
+      expect(silicon.files.download).toHaveBeenCalledWith(zipUrl('0.3.0'), '0.3.0', expect.any(Function));
+    });
+
+    it('on the newest universal release already, the Apple silicon one is unsupported', async () => {
+      const t = setup({ arch: INTEL, version: '0.2.5', reply: { status: 200, body: feedOf(['0.3.0', 'arm64'], ['0.2.5', 'universal']) } });
+      await t.updater.action('check');
+      expect(t.updater.state).toEqual({ kind: 'unsupported', currentVersion: '0.2.5', version: '0.3.0', arch: 'arm64' });
     });
 
     it('is available on Apple silicon, as a universal release is on either', async () => {

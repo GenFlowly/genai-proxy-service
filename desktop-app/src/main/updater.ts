@@ -90,36 +90,63 @@ export function runsOn(arch: string, hostArch: string): boolean {
   return arch === UNIVERSAL || arch === hostArch;
 }
 
-/**
- * Our feed, `GET /api/v1/desktop/releases`: the release to offer, the oldest version that may
- * still run jobs, and the link to the release's zip (signed, so it never reaches the state or the log).
- */
-export interface Feed {
-  currentRelease: Release;
-  minimumVersion: string | null;
+/** A release the feed lists, with the link to its zip (signed, so it never reaches the state or the log). */
+export interface ListedRelease extends Release {
   url: string | null;
 }
 
 /**
+ * Our feed, `GET /api/v1/desktop/releases`: the newest release, every release it lists to update
+ * to (the newest, then for each kind of Mac that one doesn't run on the newest that does), and the
+ * oldest version that may still run jobs.
+ */
+export interface Feed {
+  currentRelease: ListedRelease;
+  releases: ListedRelease[];
+  minimumVersion: string | null;
+}
+
+/** A `releases` entry of the feed; null when its version isn't one. */
+function listedRelease(entry: unknown): ListedRelease | null {
+  const { version, arch, updateTo } = (entry && typeof entry === 'object' ? entry : {}) as { version?: unknown; arch?: unknown; updateTo?: { notes?: unknown; url?: unknown; arch?: unknown } | null };
+  if (typeof version !== 'string' || !parseVersion(version)) return null;
+  const notes = typeof updateTo?.notes === 'string' ? updateTo.notes.slice(0, MAX_NOTES) : '';
+  const url = typeof updateTo?.url === 'string' && /^https?:\/\//.test(updateTo.url) ? updateTo.url : null;
+  const given = [arch, updateTo?.arch].find((value) => typeof value === 'string' && value.trim() !== '') as string | undefined;
+  return { version, notes, arch: given ? given.trim().toLowerCase() : UNIVERSAL, url };
+}
+
+/**
  * The feed's body, in Squirrel.Mac's JSON format: `currentRelease`, an optional `minimumVersion`,
- * and `releases`, which must list the current release (Squirrel downloads its `updateTo.url`).
- * The listed release's `arch` (ours, on the entry or in `updateTo`) says which Macs it runs on; a
- * release without one is universal. Null when the body isn't a feed.
+ * and `releases`, which must list the current release (Squirrel downloads its `updateTo.url`) and
+ * may list earlier ones. A listed release's `arch` (ours, on the entry or in `updateTo`) says which
+ * Macs it runs on; a release without one is universal. Null when the body isn't a feed.
  */
 export function parseFeed(body: unknown): Feed | null {
   if (!body || typeof body !== 'object') return null;
   const { currentRelease, minimumVersion, releases } = body as Record<string, unknown>;
   if (typeof currentRelease !== 'string' || !parseVersion(currentRelease)) return null;
   if (minimumVersion !== undefined && minimumVersion !== null && !parseVersion(minimumVersion)) return null;
-  const listed = Array.isArray(releases)
-    ? (releases as unknown[]).find((release) => (release as { version?: unknown } | null)?.version === currentRelease) as { arch?: unknown; updateTo?: { notes?: unknown; url?: unknown; arch?: unknown } } | undefined
-    : undefined;
-  if (!listed) return null;
-  const notes = typeof listed.updateTo?.notes === 'string' ? listed.updateTo.notes.slice(0, MAX_NOTES) : '';
-  const url = typeof listed.updateTo?.url === 'string' && /^https?:\/\//.test(listed.updateTo.url) ? listed.updateTo.url : null;
-  const given = [listed.arch, listed.updateTo?.arch].find((value) => typeof value === 'string' && value.trim() !== '') as string | undefined;
-  const arch = given ? given.trim().toLowerCase() : UNIVERSAL;
-  return { currentRelease: { version: currentRelease, notes, arch }, minimumVersion: (minimumVersion as string | undefined) ?? null, url };
+  const listed = Array.isArray(releases) ? releases.map(listedRelease).filter((release): release is ListedRelease => release !== null) : [];
+  const current = listed.find((release) => release.version === currentRelease);
+  if (!current) return null;
+  return { currentRelease: current, releases: listed, minimumVersion: (minimumVersion as string | undefined) ?? null };
+}
+
+/**
+ * The release a Mac on `currentVersion`, whose CPU Node calls `hostArch`, updates to: the newest the
+ * feed lists, up to its current release, that runs on this Mac and is later than this version.
+ * When none does but the current release is later, that one, which this Mac can't run. Null when
+ * nothing is later.
+ */
+export function releaseFor(feed: Feed, currentVersion: string, hostArch: string): ListedRelease | null {
+  const newest = feed.currentRelease;
+  let best: ListedRelease | null = null;
+  for (const release of feed.releases) {
+    if (!runsOn(release.arch, hostArch) || !isNewer(release.version, currentVersion) || isNewer(release.version, newest.version)) continue;
+    if (!best || isNewer(release.version, best.version)) best = release;
+  }
+  return best ?? (isNewer(newest.version, currentVersion) ? newest : null);
 }
 
 /** An error's message for the log, with any URL taken out: a download's address is signed. */
@@ -189,15 +216,18 @@ function parseJson(text: string): unknown {
 
 /**
  * Finds a new version of the app on its own and installs it only with the person's consent. It
- * reads our feed itself, 30 s after launch, every 6 hours and on Check for Updates…; a newer
- * release is `available`. Only Update downloads it, with progress, and then hands it to Squirrel
- * from this Mac (`downloading`, then `ready`, or `failed`). Restart installs it now, or once the running coding job and agent
- * data import have ended; a quit installs it anyway. A feed or a server that needs a later version
- * makes it `update-required`, whose restart ends a running job and cancels an import rather than
- * wait: the server refuses the job's events anyway. A release built for another kind of Mac (an
- * arm64 release read on an Intel Mac) is `unsupported`: the page is told once, and nothing is
- * downloaded whatever is chosen, so this Mac stays on the version it has. Every change is a line
- * in the runner's log.
+ * reads our feed itself, 30 s after launch, every 6 hours and on Check for Updates…; the newest
+ * release this Mac can run, when later than this version, is `available`. Only Update downloads it,
+ * with progress, and then hands it to Squirrel from this Mac (`downloading`, then `ready`, or
+ * `failed`). Restart installs it now, or once the running coding job and agent data import have
+ * ended; a quit installs it anyway. A later release found while one waits (by a check, or by the
+ * feed read that Restart starts with) is downloaded in its place, the person's choice of when to
+ * install standing, so no one installs a release that was already out of date. A feed or a server
+ * that needs a later version makes it `update-required`, whose restart ends a running job and
+ * cancels an import rather than wait: the server refuses the job's events anyway. When no later
+ * release runs here, the newest, built for another kind of Mac (an arm64 release read on an Intel
+ * Mac), is `unsupported`: the page is told once, and nothing is downloaded whatever is chosen, so
+ * this Mac stays on the version it has. Every change is a line in the runner's log.
  */
 export class Updater {
   /** The feed's release, when it is later than this version. */
@@ -208,6 +238,8 @@ export class Updater {
   private phase: Phase = 'none';
   /** The version being downloaded, downloaded, or that failed to. */
   private target: string | null = null;
+  /** The version Squirrel has downloaded: the next quit installs it, whatever else happens. */
+  private staged: string | null = null;
   /** The version the person said Not now to, for this launch. */
   private dismissed: string | null = null;
   /** A restart is waiting for the running coding job or import to end. */
@@ -273,9 +305,9 @@ export class Updater {
         if (this.canDownload()) await this.download();
         return;
       case 'update-and-restart':
+        if (this.phase === 'ready') return this.restartLatest();
         this.restartWhenReady = true;
-        if (this.phase === 'ready') this.restart();
-        else if (this.canDownload()) await this.download();
+        if (this.canDownload()) await this.download();
         return;
       case 'retry':
         if (this.phase === 'failed') await this.download();
@@ -289,11 +321,11 @@ export class Updater {
         return;
       }
       case 'restart':
-        this.restart();
-        return;
+        return this.restartLatest();
       case 'install-on-quit':
         if (this.phase !== 'ready') return;
         this.onQuit = true;
+        this.restartWhenReady = false;
         if (this.waiting) {
           this.waiting = false;
           this.options.host.resumeJobs();
@@ -347,10 +379,11 @@ export class Updater {
     if (feed === undefined) return;
     this.feedRead = true;
     const { currentVersion } = this.options;
-    this.release = feed && isNewer(feed.currentRelease.version, currentVersion) ? feed.currentRelease : null;
+    this.release = feed ? releaseFor(feed, currentVersion, this.arch) : null;
     this.requiredByFeed = feed?.minimumVersion && isNewer(feed.minimumVersion, currentVersion) ? feed.minimumVersion : null;
     if (manual && this.release) this.dismissed = null;
     const changed = this.emit();
+    if (this.overtaken()) return this.replace();
     if (!manual) return;
     // Check for Updates… always gets an answer: nothing new, or what there is, again if need be.
     if (this.current.kind === 'idle') this.upToDate();
@@ -390,6 +423,40 @@ export class Updater {
     return feed ?? server;
   }
 
+  /** A release this Mac can run is out that is later than the one downloaded and waiting. */
+  private overtaken(): boolean {
+    const { release, target } = this;
+    return this.phase === 'ready' && !this.restarting && !!release && !!target && runsOn(release.arch, this.arch) && isNewer(release.version, target);
+  }
+
+  /**
+   * Downloads the later release in place of the one waiting: Squirrel installs the one it was handed
+   * last. A restart that waited for work happens once the new one is in, and When I quit stands.
+   * Should the download fail, the one waiting is still there (see failed).
+   */
+  private async replace(): Promise<void> {
+    this.options.log('update overtaken', { version: this.target, by: this.release?.version ?? null });
+    if (this.waiting) {
+      this.waiting = false;
+      this.restartWhenReady = true;
+      this.options.host.resumeJobs();
+    }
+    this.phase = 'none';
+    await this.download();
+  }
+
+  /**
+   * Restart, and Update and Restart once the download is in: the feed is read first, so a later
+   * release this Mac can run is downloaded in place of the one waiting and the restart follows it;
+   * else the one waiting installs now, as it does when the feed can't be read.
+   */
+  private async restartLatest(): Promise<void> {
+    if (this.phase !== 'ready' || this.restarting) return;
+    this.restartWhenReady = true;
+    await this.check(false);
+    if (this.phase === 'ready') this.restart();
+  }
+
   /** The feed's release is for another kind of Mac: Squirrel must never be handed the feed. */
   private unsupported(): boolean {
     return this.release !== null && !runsOn(this.release.arch, this.arch);
@@ -418,16 +485,17 @@ export class Updater {
       const feed = await this.readFeed();
       if (feed === undefined) throw new Error('The feed could not be read');
       if (feed === null) throw new Error('The feed offers no release');
-      if (!feed.url) throw new Error('The feed has no download link');
-      const release = feed.currentRelease;
-      if (!isNewer(release.version, this.options.currentVersion)) throw new Error(`The feed offers ${release.version}, which is not later than this version`);
+      const release = releaseFor(feed, this.options.currentVersion, this.arch);
+      if (!release) throw new Error(`The feed offers ${feed.currentRelease.version}, which is not later than this version`);
       if (!runsOn(release.arch, this.arch)) throw new Error(`The feed offers a release for ${release.arch}, which this Mac (${this.arch}) can't run`);
+      if (this.staged && !isNewer(release.version, this.staged)) throw new Error(`The feed offers ${release.version}, which is not later than the one downloaded`);
+      if (!release.url) throw new Error('The feed has no download link');
       if (attempt !== this.attempt) return;
       if (release.version !== this.target) {
         this.target = release.version;
         this.emit();
       }
-      const file = await this.options.files.download(feed.url, release.version, (received, total) => {
+      const file = await this.options.files.download(release.url, release.version, (received, total) => {
         if (attempt === this.attempt) this.progressed(received, total);
       });
       if (attempt !== this.attempt) return;
@@ -471,8 +539,8 @@ export class Updater {
     updater.on('update-downloaded', () => {
       if (this.phase !== 'downloading') return;
       this.phase = 'ready';
+      this.staged = this.target;
       this.waiting = false;
-      this.onQuit = false;
       void this.options.files.discard();
       this.emit();
       if (this.restartWhenReady) this.restart();
@@ -484,11 +552,19 @@ export class Updater {
     });
   }
 
+  /** A download failed; when it was to replace one Squirrel has, that one is still ready to install. */
   private failed(error: unknown): void {
-    this.phase = 'failed';
     this.attempt++;
     void this.options.files.discard();
     this.options.log('update failed', { version: this.target, message: logMessage(error) });
+    if (this.staged) {
+      this.phase = 'ready';
+      this.target = this.staged;
+      this.emit();
+      if (this.restartWhenReady) this.restart();
+      return;
+    }
+    this.phase = 'failed';
     this.emit();
   }
 

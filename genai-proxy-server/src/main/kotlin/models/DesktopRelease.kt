@@ -97,6 +97,13 @@ data class DesktopReleaseManifest(
     val current: DesktopRelease,
     val minimumVersion: DesktopVersion?,
     val models: List<DesktopModelPackage> = emptyList(),
+    /**
+     * The releases the update feed offers, newest first: [current], then for each kind of Mac it
+     * doesn't run on the newest earlier release that does (the last universal release while the
+     * current one is arm64), so an Intel Mac still updates as far as it can. A listed release above
+     * the current one, as after a rollback, is never offered.
+     */
+    val offered: List<DesktopRelease> = listOf(current),
 ) {
 
     @Serializable
@@ -128,7 +135,8 @@ data class DesktopReleaseManifest(
          * (IllegalArgumentException, saying why) when it isn't JSON of this shape, a version isn't
          * major.minor.patch, the current release isn't listed with its zip and DMG, or the minimum
          * is above the current release. A release's `arch` is passed on as written (trimmed);
-         * absent or blank, the release is universal. The release workflow checks the value. A
+         * absent or blank, the release is universal. The release workflow checks the value. An
+         * earlier release without its zip or DMG is never offered (see [offered]). A
          * `models` entry the app couldn't download (see [DesktopModelPackage.parse]) is left out
          * with a warning; `models` itself being malformed leaves them all out.
          */
@@ -144,16 +152,28 @@ data class DesktopReleaseManifest(
                 requireNotNull(DesktopVersion.parse(it)) { "minimumVersion isn't major.minor.patch" }
             }
             require(minimum == null || minimum <= currentVersion) { "minimumVersion is above currentRelease" }
-            val current = requireNotNull(file.releases.firstOrNull { it.version == file.currentRelease }) { "currentRelease isn't listed" }
-            val zip = current.zip?.takeIf { it.isNotBlank() }
-            val dmg = current.dmg?.takeIf { it.isNotBlank() }
-            require(zip != null && dmg != null) { "the current release has no zip or no DMG" }
-            val arch = current.arch?.trim()?.takeIf { it.isNotEmpty() } ?: DesktopRelease.ARCH_UNIVERSAL
-            return DesktopReleaseManifest(
-                DesktopRelease(currentVersion, current.pubDate, current.notes.orEmpty(), zip, dmg, arch),
-                minimum,
-                models(file.models),
-            )
+            val entry = requireNotNull(file.releases.firstOrNull { it.version == file.currentRelease }) { "currentRelease isn't listed" }
+            val current = requireNotNull(release(entry)) { "the current release has no zip or no DMG" }
+            val earlier = file.releases.mapNotNull { release(it) }.filter { it.version < currentVersion }
+            return DesktopReleaseManifest(current, minimum, models(file.models), offered(current, earlier))
+        }
+
+        /** The release [entry] lists; null when it has no zip or no DMG. */
+        private fun release(entry: Entry): DesktopRelease? {
+            val version = DesktopVersion.parse(entry.version) ?: return null
+            val zip = entry.zip?.takeIf { it.isNotBlank() } ?: return null
+            val dmg = entry.dmg?.takeIf { it.isNotBlank() } ?: return null
+            val arch = entry.arch?.trim()?.takeIf { it.isNotEmpty() } ?: DesktopRelease.ARCH_UNIVERSAL
+            return DesktopRelease(version, entry.pubDate, entry.notes.orEmpty(), zip, dmg, arch)
+        }
+
+        /** [current], then each [earlier] release, newest first, that runs on a kind of Mac none offered yet does. */
+        private fun offered(current: DesktopRelease, earlier: List<DesktopRelease>): List<DesktopRelease> {
+            val offered = mutableListOf(current)
+            for (release in earlier.sortedByDescending { it.version }) {
+                if (offered.none { it.arch == DesktopRelease.ARCH_UNIVERSAL || it.arch == release.arch }) offered += release
+            }
+            return offered
         }
 
         private fun models(element: JsonElement?): List<DesktopModelPackage> {

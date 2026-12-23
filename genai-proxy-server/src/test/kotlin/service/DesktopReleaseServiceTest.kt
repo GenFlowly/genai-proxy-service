@@ -85,16 +85,21 @@ class DesktopReleaseServiceTest {
     }
 
     @Test
-    fun `the feed is Electron's format with the current release only, its arch on the entry and in updateTo`() = runBlocking {
+    fun `the feed is Electron's format with the current release, then the newest earlier one for the Macs it doesn't run on, each arch on the entry and in updateTo`() = runBlocking {
         val feed = Json.parseToJsonElement(service.feed().toString())
         val expected = Json.parseToJsonElement(
             """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[{"version":"0.2.1","arch":"arm64","updateTo":{
                 "version":"0.2.1","name":"Unbiase Code 0.2.1","notes":"Updates now arrive inside the app.",
                 "pub_date":"2026-12-22T10:00:00Z",
-                "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600","arch":"arm64"}}],"models":[]}""",
+                "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600","arch":"arm64"}},
+                {"version":"0.1.0","arch":"universal","updateTo":{
+                "version":"0.1.0","name":"Unbiase Code 0.1.0","notes":"First.","pub_date":"2026-12-01T10:00:00Z",
+                "url":"https://releases.s3.example/0.1.0/a.zip?X-Amz-Expires=3600","arch":"universal"}}],"models":[]}""",
         )
         assertEquals(expected, feed)
         coVerify(exactly = 1) { store.presignGet("0.2.1/Unbiase Code-0.2.1.zip", Duration.ofHours(1)) }
+        coVerify(exactly = 1) { store.presignGet("0.1.0/a.zip", Duration.ofHours(1)) }
+        coVerify(exactly = 2) { store.presignGet(any(), any()) }
     }
 
     @Test
@@ -152,18 +157,17 @@ class DesktopReleaseServiceTest {
         val feed = service.feed()!!
         assertEquals(setOf("currentRelease", "releases", "models"), feed.keys)
         assertEquals(0, feed["models"]!!.jsonArray.size)
-        assertEquals(1, feed["releases"]!!.jsonArray.size)
-        assertEquals(
-            setOf("version", "name", "notes", "pub_date", "url", "arch"),
-            feed["releases"]!!.jsonArray[0].jsonObject["updateTo"]!!.jsonObject.keys,
-        )
+        assertEquals(2, feed["releases"]!!.jsonArray.size)
+        feed["releases"]!!.jsonArray.forEach {
+            assertEquals(setOf("version", "name", "notes", "pub_date", "url", "arch"), it.jsonObject["updateTo"]!!.jsonObject.keys)
+        }
     }
 
     @Test
     fun `each feed and download makes its own link`() = runBlocking {
         service.feed()
         service.feed()
-        coVerify(exactly = 2) { store.presignGet(any(), any()) }
+        coVerify(exactly = 4) { store.presignGet(any(), any()) }
         assertEquals(1, reads.get())
     }
 
