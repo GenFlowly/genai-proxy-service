@@ -665,15 +665,19 @@ struct SectionHeader<Action: View>: View {
                         .webText(arial: 12, bold: true)
                         .kerning(0.6)
                         .foregroundStyle(AppTheme.textMuted)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .webTextAccessibilityFrame()
+                        .webLineLimit(1)
+                    Spacer(minLength: 0)
                 }
                 .padding(.leading, 10)
                 .padding(.trailing, 48)
                 .frame(minHeight: 42)
                 .contentShape(Rectangle())
+                .contentShape(.accessibility, Rectangle())
             }
             .buttonStyle(RowPressStyle())
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
             action()
         }
         .background(AppTheme.background)

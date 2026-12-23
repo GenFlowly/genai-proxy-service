@@ -121,8 +121,8 @@ struct InstructionsMenuContent: View {
     private var partsCard: some View {
         SidebarWidget(variant: .directory, title: L("instructionsPage.cards.parts"), collapsible: true, isExpanded: partsOpen, onToggle: { partsOpen.toggle() }) {
             VStack(spacing: 0) {
-                partsRow(.mine, label: L("instructionsPage.cards.mine"), detail: count(auth.myParts, more: auth.partsHaveMore.contains(.mine)))
-                partsRow(.shared, label: L("instructionsPage.cards.shared"), detail: count(auth.sharedParts, more: auth.partsHaveMore.contains(.shared)))
+                partsRow(.mine, label: L("instructionsPage.cards.mine"), count: count(auth.myParts, more: auth.partsHaveMore.contains(.mine)))
+                partsRow(.shared, label: L("instructionsPage.cards.shared"), count: count(auth.sharedParts, more: auth.partsHaveMore.contains(.shared)))
                 partsRow(.library, label: L("instructionsPage.cards.library"), detail: L("instructionsPage.cards.libraryDetail"))
             }
             .padding(.horizontal, 4)
@@ -139,32 +139,45 @@ struct InstructionsMenuContent: View {
         return "\(committed.count)\(more ? "+" : "")"
     }
 
-    private func partsRow(_ scope: PartScope, label: String, detail: String?) -> some View {
+    /// A count is the menus' badge, as Memory's and Agents' counts are.
+    private func partsRow(_ scope: PartScope, label: String, detail: String? = nil, count: String? = nil) -> some View {
         let active = activeParts == scope
         return Button {
             onClose()
             router.addingPartTo = nil
             router.navigate(.parts(scope))
         } label: {
-            row(label: label, muted: false, detail: detail, active: active)
+            row(label: label, muted: false, detail: detail, count: count, active: active)
         }
         .buttonStyle(SidebarRowPressStyle(.directoryMemory))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("parts-row-\(scope.rawValue)")
     }
 
-    private func row(label: String, muted: Bool, detail: String?, active: Bool) -> some View {
+    private func row(label: String, muted: Bool, detail: String?, count: String? = nil, active: Bool) -> some View {
         HStack(spacing: 10) {
             WebTruncatedLine(label)
                 .sidebarRowText(.directoryMemory, active: active)
                 .foregroundStyle(muted ? AppTheme.textMuted : AppTheme.textPrimary)
+                .webTextAccessibilityFrame()
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let detail {
                 Text(detail)
                     .webText(arial: 13)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
                     .lineLimit(1)
                     .fixedSize()
+            }
+            if let count {
+                Text(count)
+                    .webText(arial: 12)
+                    .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 1.6)
+                    .background(AppTheme.surfaceInset)
+                    .clipShape(Capsule())
             }
         }
         .padding(.horizontal, 8)

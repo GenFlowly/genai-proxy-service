@@ -62,6 +62,8 @@ struct AI_WrapperApp: App {
                         case "agents": router.navigate(.agents)
                         case "instructions": router.navigate(.instructions)
                         case "instructionsmenu": router.openWithL2Menu(.instructions)
+                        case "memorymenu": router.openWithL2Menu(.memory)
+                        case "agentsmenu": router.openWithL2Menu(.agents)
                         case "parts": router.navigate(.parts(.mine))
                         case "sharedparts": router.navigate(.parts(.shared))
                         case "library": router.navigate(.parts(.library))

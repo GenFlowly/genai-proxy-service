@@ -109,6 +109,9 @@ final class AccessibilityAuditUITests: AuditedUITestCase {
             check("Agent editor") {
                 try launch(["--edit-first-agent"], ready: element("agent-desktop-url"))
             }
+            check("Agents menu") {
+                try launch(["-route", "agentsmenu"], ready: element("menu-create-agent-button"))
+            }
         }
     }
 
@@ -116,6 +119,12 @@ final class AccessibilityAuditUITests: AuditedUITestCase {
         walk {
             check("Instructions", toTheEnd: true) {
                 try launch(["-route", "instructions"], ready: element("instruction-sheet"))
+            }
+            check("Instructions menu") {
+                try launch(["-route", "instructionsmenu"], ready: element("instructions-card-menu"))
+            }
+            check("Memory menu") {
+                try launch(["-route", "memorymenu"], ready: element("memory-scope-core"))
             }
             check("Memory list", toTheEnd: true) {
                 try launch(["-route", "memory"], ready: element("memory-card-MEM#mock-short"))
