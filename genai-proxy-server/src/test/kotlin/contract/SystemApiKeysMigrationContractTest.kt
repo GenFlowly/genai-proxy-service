@@ -6,12 +6,9 @@ import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
-import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.SystemApiKeysRepository
 import com.genflowly.repository.SystemVendorApiKeysRepository
 import com.genflowly.service.SystemApiKeysMigration
-import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -39,9 +36,6 @@ class SystemApiKeysMigrationContractTest {
 
     private val ddb = DynamoDbLocal.client
     private val keys = SystemApiKeysRepository(ddb)
-    private val kms = mockk<KMSProvider> {
-        coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
-    }
     private val clock = Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC)
 
     private fun migration() = SystemApiKeysMigration(keys, SystemVendorApiKeysRepository(ddb), clock)
@@ -91,7 +85,6 @@ class SystemApiKeysMigrationContractTest {
         assertEquals("cipher:sk-openai-wxyz", openai.encryptedKey)
         // Copied as is and never decrypted (UA-508): a moved key shows no last four until it is rotated.
         assertEquals("", openai.keyLast4)
-        coVerify(exactly = 0) { kms.decrypt(any()) }
         assertEquals("openai-01", openai.label)
         assertEquals(SystemKeyTier.ANY, openai.tier)
         assertEquals(SystemKeyStatus.ACTIVE, openai.status)

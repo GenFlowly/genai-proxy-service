@@ -8,7 +8,8 @@ import com.genflowly.models.SystemApiKeyView
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
-import com.genflowly.providers.ZillizRestClient
+import com.genflowly.providers.ClusterCheck
+import com.genflowly.providers.VectorDbEndpoints
 import com.genflowly.repository.CacheVersionRepository.Resource
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.CacheVersionService
@@ -16,20 +17,15 @@ import com.genflowly.service.FakeSystemKeyTable
 import com.genflowly.service.ModelCatalogService
 import com.genflowly.service.PlatformKeyPool
 import com.genflowly.service.SystemApiKeyService
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
-import io.ktor.client.engine.mock.respondError
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.http.headersOf
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
@@ -51,29 +47,29 @@ class VectorDbClusterRoutesTest {
     private val table = FakeSystemKeyTable()
     private val kms = mockk<KMSProvider> {
         coEvery { encrypt(any()) } answers { "cipher:" + firstArg<String>() }
-        coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val pool = PlatformKeyPool(table.repository, AppScope(), versions)
     private val endpoint = "https://in03-secretcluster.serverless.gcp-us-west1.cloud.zilliz.com"
     private val token = "zt-good-ROUTE-0123456789"
     private var clusterUp = true
-    private val zilliz = ZillizRestClient(
-        HttpClient(MockEngine { request ->
-            when {
-                !clusterUp -> respondError(HttpStatusCode.ServiceUnavailable)
-                request.headers[HttpHeaders.Authorization] != "Bearer $token" -> respondError(HttpStatusCode.Unauthorized)
-                else -> respond("""{"code":0,"data":["notes_m"]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-            }
-        }) { followRedirects = false },
-    )
+    private val retrieval = mockk<RetrievalServerClient>()
     private val service = SystemApiKeyService(
-        kms, table.repository, pool, mockk<RetrievalServerClient>(), versions,
-        zilliz = zilliz,
+        kms, table.repository, pool, retrieval, versions,
+        vectorDbEndpoints = VectorDbEndpoints(),
     )
 
     init {
         coEvery { versions.systemVersion(Resource.SYSTEM_KEYS) } returns 3
+        // The retrieval server's check, on the fake table: it reads the row's token by id (UA-508).
+        coEvery { retrieval.checkVectorDbCluster(any(), any(), any(), any()) } answers {
+            val row = table.rows.getValue(firstArg())
+            when {
+                !clusterUp -> ClusterCheck(ClusterCheck.Outcome.UNAVAILABLE, reason = "HTTP 503")
+                row.encryptedKey != "cipher:$token" -> ClusterCheck(ClusterCheck.Outcome.REJECTED, reason = "HTTP 401")
+                else -> ClusterCheck(ClusterCheck.Outcome.OK, listOf("notes_m"))
+            }
+        }
         runBlocking { pool.refresh() }
     }
 

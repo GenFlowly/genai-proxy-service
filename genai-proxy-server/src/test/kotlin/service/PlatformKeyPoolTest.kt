@@ -41,7 +41,6 @@ class PlatformKeyPoolTest {
     init {
         coEvery { repository.touchLastUsed(any(), any()) } returns Unit
         coEvery { repository.queryKind(any()) } answers { tableRows.filter { it.kind == firstArg<SystemKeyKind>() } }
-        coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
     }
 
     private fun key(
@@ -73,8 +72,6 @@ class PlatformKeyPoolTest {
 
         coVerify(exactly = 2) { repository.queryKind(SystemKeyKind.LLM) }
         coVerify(exactly = 2) { repository.queryKind(SystemKeyKind.VECTOR_DB) }
-        // The pool holds rows, never a key: the retrieval server reads the key it runs on (UA-508).
-        coVerify(exactly = 0) { kms.decrypt(any()) }
         assertEquals(listOf("K1", "K2", "K3"), pool.keys().map { it.keyId })
         assertTrue(pool.awaitLoaded())
     }
@@ -100,7 +97,6 @@ class PlatformKeyPoolTest {
         val picked = pick()
         assertEquals("K1", picked?.keyId)
         assertFalse("cipher" in picked.toString() || "plain" in picked.toString(), picked.toString())
-        coVerify(exactly = 0) { kms.decrypt(any()) }
     }
 
     @Test

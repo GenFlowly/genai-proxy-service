@@ -282,7 +282,6 @@ class EmbeddingModelCatalogServiceTest {
         // A new key (a new ciphertext) probes inline and stores the new version.
         assertFalse(service.isModelUnusable(cid, "voyage-4-lite"))
         coVerify { catalogRepo.putProbed(cid, "VOYAGE", listOf("voyage-4-large", "voyage-4-lite"), service.keyVersion("enc-v2"), false) }
-        coVerify(exactly = 0) { kms.decrypt(any()) }
         assertTrue(service.keyVersion("enc-v2").startsWith("c:"))
     }
 

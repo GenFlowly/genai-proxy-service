@@ -94,7 +94,6 @@ class PaygoChatTurnTest {
         coEvery { keysTable.touchLastUsed(any(), any()) } returns Unit
         coEvery { keysTable.queryKind(any()) } answers { rows.filter { it.kind == firstArg<SystemKeyKind>() } }
         coEvery { keysTable.transition(any(), any(), any()) } returns null
-        coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
         coEvery { credentials.hasCustomerApiKey(any(), any()) } returns false
         coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, BYOK) } returns true
         coEvery { profiles.getAccount(FREE) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
@@ -196,7 +195,6 @@ class PaygoChatTurnTest {
         val (reply, _) = turn(FREE, false)
 
         assertEquals(listOf<String?>("KF"), streamKeys)
-        coVerify(exactly = 0) { kms.decrypt(any()) }
         assertEquals("KF", reply.platformKeyId)
         assertEquals("gpt-5", reply.aiConfig.single().model)
     }

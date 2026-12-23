@@ -114,7 +114,6 @@ class CustomerCredentialsHuggingFaceTest {
         coEvery { credsRepo.getCustomerApiKey("OPENAI", cid) } returns null
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns null
         coEvery { credsRepo.getCustomerApiKey("HUGGINGFACE", cid) } returns "enc-hf"
-        coEvery { kms.decrypt("enc-hf") } returns "hf_abc"
 
         assertTrue(service.getEmbeddingModels(cid).isEmpty())
         coVerify(exactly = 0) { catalog.getCatalog(any(), EmbeddingVendor.HUGGINGFACE, any()) }
@@ -128,7 +127,6 @@ class CustomerCredentialsHuggingFaceTest {
             keyItem("HUGGINGFACE", "enc-hf", model = "some-model", priority = 1),
             keyItem("OPENAI", "enc-openai", model = "gpt-5", priority = 2)
         )
-        coEvery { kms.decrypt("enc-openai") } returns "sk-key"
 
         assertEquals(AIVendor.OPENAI, service.getPrimaryProvider(cid)?.aiVendor)
     }

@@ -47,7 +47,6 @@ class GenerationAgentExecutorTest {
     private val credentials = mockk<CustomerCredentialsService>()
     private val keyTable = FakeSystemKeyTable()
     private val kms = mockk<com.genflowly.providers.KMSProvider> {
-        coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
     private val pool = PlatformKeyPool(keyTable.repository, com.genflowly.di.AppScope())
     private val keyUsage = mockk<PlatformKeyUsageRecorder>(relaxed = true)

@@ -56,7 +56,6 @@ class ChatKeyResolverTest {
         coEvery { repository.touchLastUsed(any(), any()) } returns Unit
         coEvery { repository.queryKind(any()) } answers { rows.filter { it.kind == firstArg<SystemKeyKind>() } }
         coEvery { repository.transition(any(), any(), any()) } returns null
-        coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
         coEvery { credentials.hasCustomerApiKey(any(), any()) } returns false
         coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, OWN_KEY) } returns true
         coEvery { profiles.getAccount(any()) } returns CustomerAccount.UNCLASSIFIED
@@ -125,8 +124,6 @@ class ChatKeyResolverTest {
         val picked = (1..6).map { resolve(FREE) }
 
         assertEquals(setOf("KF", "KA"), picked.map { it.platformKeyId }.toSet())
-        // Picked by id: the proxy never decrypts a platform key (UA-508).
-        coVerify(exactly = 0) { kms.decrypt(any()) }
     }
 
     @Test

@@ -12,15 +12,8 @@ import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
-import com.genflowly.providers.ZillizRestClient
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.mock.MockEngine
-import io.ktor.client.engine.mock.respond
-import io.ktor.client.engine.mock.respondError
-import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.content.TextContent
-import io.ktor.http.headersOf
+import com.genflowly.providers.ClusterCheck
+import com.genflowly.providers.VectorDbEndpoints
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -59,39 +52,43 @@ class PlatformVectorDbClusterTest {
     private val rows = mutableMapOf("notes_m" to 0L, "memory_m" to 0L)
     private val calls = mutableListOf<String>()
 
-    private val zilliz = ZillizRestClient(
-        HttpClient(MockEngine { request ->
-            val base = "${request.url.protocol.name}://${request.url.host}"
-            calls += "${request.url.encodedPath} $base"
-            val token = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")
-            when {
-                !reachable -> respondError(HttpStatusCode.ServiceUnavailable)
-                token !in acceptedTokens -> respondError(HttpStatusCode.Unauthorized)
-                request.url.encodedPath.endsWith("/list") ->
-                    respond(
-                        """{"code":0,"data":[${collections[base].orEmpty().joinToString(",") { "\"$it\"" }}]}""",
-                        HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                else -> {
-                    val name = Regex("\"collectionName\":\"([^\"]+)\"").find((request.body as TextContent).text)!!.groupValues[1]
-                    respond("""{"code":0,"data":{"rowCount":${rows[name] ?: 0}}}""", HttpStatusCode.OK,
-                        headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-            }
-        }) { followRedirects = false },
-    )
+    /**
+     * The retrieval server's cluster check, on the fake table: it reads the
+     * row by id, "decrypts" its token (the staged one for a rotation) and
+     * endpoint, and answers as the cluster would. The proxy only names the
+     * row (UA-508).
+     */
+    private fun fakeClusterCheck(keyId: String, staged: Boolean, countRows: Boolean, uniqueEndpoint: Boolean): ClusterCheck {
+        val row = table.rows.getValue(keyId)
+        calls += "check $keyId staged=$staged rows=$countRows unique=$uniqueEndpoint"
+        if (uniqueEndpoint) {
+            table.rows.values.firstOrNull {
+                it.keyId != keyId && it.kind == SystemKeyKind.VECTOR_DB && it.status != SystemKeyStatus.RETIRED &&
+                    it.encryptedEndpoint == row.encryptedEndpoint
+            }?.let { return ClusterCheck(ClusterCheck.Outcome.DUPLICATE, duplicateOf = it.keyId) }
+        }
+        val token = checkNotNull(if (staged) row.stagedEncryptedKey else row.encryptedKey).removePrefix("cipher:")
+        val names = collections[checkNotNull(row.encryptedEndpoint).removePrefix("cipher:")].orEmpty()
+        return when {
+            !reachable -> ClusterCheck(ClusterCheck.Outcome.UNAVAILABLE, reason = "HTTP 503")
+            token !in acceptedTokens -> ClusterCheck(ClusterCheck.Outcome.REJECTED, reason = "HTTP 401")
+            else -> ClusterCheck(ClusterCheck.Outcome.OK, names, rows = if (countRows) names.sumOf { rows[it] ?: 0L } else null)
+        }
+    }
 
     private val service = SystemApiKeyService(
         kms, table.repository, pool, retrieval, versions, clock,
         newKeyId = { "SAK%024x".format(++nextId) },
-        zilliz = zilliz,
+        vectorDbEndpoints = VectorDbEndpoints(),
     )
 
     private val endpoint = "https://in03-aaa.serverless.gcp-us-west1.cloud.zilliz.com"
 
     init {
         coEvery { kms.encrypt(any()) } answers { "cipher:" + firstArg<String>() }
-        coEvery { kms.decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
+        coEvery { retrieval.checkVectorDbCluster(any(), any(), any(), any()) } answers {
+            fakeClusterCheck(arg(0), arg(1), arg(2), arg(3))
+        }
         runBlocking { pool.refresh() }
     }
 
@@ -259,7 +256,7 @@ class PlatformVectorDbClusterTest {
     }
 
     @Test
-    fun `without a Zilliz client clusters are refused as before`() = runTest {
+    fun `without the endpoint rule clusters are refused as before`() = runTest {
         val bare = SystemApiKeyService(kms, table.repository, pool, retrieval, versions, clock)
         assertEquals("UNSUPPORTED_KIND", code {
             bare.create(CreateSystemApiKeyRequest("VECTOR_DB", "zilliz", "zt-good-0001", endpoint = endpoint), "CU-ADMIN")

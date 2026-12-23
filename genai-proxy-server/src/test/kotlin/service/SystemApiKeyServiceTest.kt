@@ -58,7 +58,6 @@ class SystemApiKeyServiceTest {
 
     init {
         coEvery { kms.encrypt(any()) } answers { "cipher:" + firstArg<String>() }
-        coEvery { kms.decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
         // The retrieval server reads the row by id (UA-507); the fake decides from the stored ciphertext.
         coEvery { retrieval.validateStoredKey(any(), any(), any(), any(), any()) } answers {
             val key = table.rows.getValue(arg<String?>(4)!!).encryptedKey.removePrefix("cipher:")

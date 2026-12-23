@@ -27,9 +27,7 @@ import kotlin.test.assertNull
 class CustomerCredentialsPrimaryProviderTest {
 
     private val cid = "CU1"
-    private val kms = mockk<KMSProvider> {
-        coEvery { decrypt(any()) } answers { "plain-" + firstArg<String>() }
-    }
+    private val kms = mockk<KMSProvider>()
     private val credsRepo = mockk<CustomerCredentialsRepository>()
     private val profileRepo = mockk<CustomerProfileRepository> {
         coEvery { getAIConfigPreferences(any()) } returns null
@@ -116,13 +114,11 @@ class CustomerCredentialsPrimaryProviderTest {
     }
 
     @Test
-    fun `no key is decrypted`() = runTest {
+    fun `the primary provider is named without its key`() = runTest {
         keys(keyItem("OPENAI", priority = 1), keyItem("CLAUDE", priority = 2), keyItem("GEMINI"))
 
         assertEquals(AIVendor.OPENAI, service.getPrimaryProvider(cid)?.aiVendor)
 
-        // The retrieval server reads the primary key by customer id (UA-508).
-        coVerify(exactly = 0) { kms.decrypt(any()) }
     }
 
     @Test

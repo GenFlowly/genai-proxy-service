@@ -15,6 +15,7 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -263,6 +264,41 @@ private data class ValidateKeyResponse(
     val valid: Boolean,
     val error: String? = null
 )
+
+// --- /vector-db/clusters/check wire types ---
+
+@Serializable
+private data class ClusterCheckPayload(
+    val platform_key_id: String,
+    val staged: Boolean = false,
+    val count_rows: Boolean = false,
+    val unique_endpoint: Boolean = false,
+)
+
+@Serializable
+private data class ClusterCheckServerResponse(
+    val outcome: String,
+    val collections: List<String> = emptyList(),
+    val rows: Long? = null,
+    val reason: String? = null,
+    val duplicate_of: String? = null,
+)
+
+/**
+ * What a platform vector DB cluster made of its stored token (UA-508):
+ * [outcome] with the cluster's [collections] (and [rows] when counted),
+ * a short [reason] ("HTTP 401", "code 1800") when it refused or couldn't be
+ * reached, or [duplicateOf], another live row for the same endpoint.
+ */
+data class ClusterCheck(
+    val outcome: Outcome,
+    val collections: List<String> = emptyList(),
+    val rows: Long? = null,
+    val reason: String? = null,
+    val duplicateOf: String? = null,
+) {
+    enum class Outcome { OK, REJECTED, UNAVAILABLE, DUPLICATE }
+}
 
 /** How much of a failed run's error text [RetrievalResult.failure] keeps. */
 private const val FAILURE_TEXT_LIMIT = 500
@@ -927,6 +963,42 @@ class RetrievalServerClient(
             logger.warn { "Failed to validate API key for provider $provider: ${e.javaClass.simpleName}" }
             KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
         }
+    }
+
+    /**
+     * Checks the platform vector DB cluster [keyId] through the retrieval
+     * server, which reads its endpoint and token by id: the token in use, or
+     * the one a rotation [staged]; with [countRows], every collection's rows
+     * too; with [uniqueEndpoint], another live row for the same endpoint
+     * first. The proxy never decrypts either secret (UA-508). Anything but an
+     * answer reads as UNAVAILABLE.
+     */
+    suspend fun checkVectorDbCluster(
+        keyId: String,
+        staged: Boolean = false,
+        countRows: Boolean = false,
+        uniqueEndpoint: Boolean = false,
+    ): ClusterCheck = try {
+        val response: HttpResponse = httpClient.post("$retrievalServerUrl/vector-db/clusters/check") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(ClusterCheckPayload(keyId, staged, countRows, uniqueEndpoint)))
+            timeout { requestTimeoutMillis = 120_000L }
+        }
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            logger.warn { "Retrieval server /vector-db/clusters/check returned ${response.status} for $keyId: ${loggable(body)}" }
+            ClusterCheck(ClusterCheck.Outcome.UNAVAILABLE, reason = "HTTP ${response.status.value}")
+        } else {
+            val parsed = json.decodeFromString<ClusterCheckServerResponse>(body)
+            val outcome = ClusterCheck.Outcome.entries.firstOrNull { it.name.equals(parsed.outcome, ignoreCase = true) }
+                ?: ClusterCheck.Outcome.UNAVAILABLE
+            ClusterCheck(outcome, parsed.collections, parsed.rows, SecretRedaction.redact(parsed.reason), parsed.duplicate_of)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.warn { "Vector DB cluster check of $keyId failed: ${e.javaClass.simpleName}" }
+        ClusterCheck(ClusterCheck.Outcome.UNAVAILABLE, reason = e.javaClass.simpleName)
     }
 
     /**

@@ -92,6 +92,7 @@ class FakeSystemKeyTable {
         SystemApiKeysRepository.UPDATED_BY -> copy(updatedBy = value)
         SystemApiKeysRepository.ENCRYPTED_KEY -> copy(encryptedKey = value ?: encryptedKey)
         SystemApiKeysRepository.KEY_LAST4 -> copy(keyLast4 = value ?: keyLast4)
+        SystemApiKeysRepository.STAGED_ENCRYPTED_KEY -> copy(stagedEncryptedKey = value)
         else -> error("the fake table doesn't know attribute $name")
     }
 }

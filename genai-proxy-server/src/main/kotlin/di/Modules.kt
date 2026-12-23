@@ -2,7 +2,6 @@ package com.genflowly.di
 
 import com.genflowly.config.AppConfig
 import com.genflowly.providers.KMSProvider
-import com.genflowly.providers.SecretsCache
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
@@ -154,13 +153,7 @@ fun appModule(): Module = module {
             .build()
     }
 
-    single {
-        SecretsCache(scope = get<AppScope>()).also { cache ->
-            cache.startSweeper()
-            Metrics.gauge(SecretsCache.METRIC_ENTRIES, cache) { it.size().toDouble() }
-        }
-    }
-    single { KMSProvider(get(), get(), get<AppConfig>().kmsKeyId, get()) }
+    single { KMSProvider(get(), get(), get<AppConfig>().kmsKeyId) }
     single { S3Provider(get(), get(), get(), get<AppConfig>().attachmentsBucket) }
     single {
         val releasesBucket = get<AppConfig>().releasesBucket.takeIf { it.isNotBlank() }
@@ -369,16 +362,12 @@ fun appModule(): Module = module {
     single { com.genflowly.service.SystemApiKeysMigration(get(), get()) }
     single { com.genflowly.service.PlatformKeyUsageRecorder(get(), get(), get()) }
     single { com.genflowly.repository.PlatformVectorDbAssignmentRepository(get()) }
+    single { com.genflowly.providers.VectorDbEndpoints(get<AppConfig>().vectorDbHostSuffixes) }
     single {
-        com.genflowly.providers.ZillizRestClient(
-            get<HttpClient>().config {
-                followRedirects = false
-                install(HttpRequestRetry) { noRetry() }
-            },
-            hostSuffixes = get<AppConfig>().vectorDbHostSuffixes,
+        com.genflowly.service.SystemApiKeyService(
+            get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get(), vectorDbEndpoints = get(),
         )
     }
-    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get(), zilliz = get()) }
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }

@@ -63,7 +63,6 @@ class SystemApiKeysRoutesTest {
     private val table = FakeSystemKeyTable()
     private val kms = mockk<KMSProvider> {
         coEvery { encrypt(any()) } answers { "cipher:" + firstArg<String>() }
-        coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
