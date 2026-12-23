@@ -178,6 +178,20 @@ jobs:
       - name: Install
         run: npm ci
 
+      # The app ships the web app's Mac build (UA-443, UA-444): the window loads it from the
+      # app's own scheme, so a production release refuses to build without one.
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: genai-react-app
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Build the web app for the Mac
+        working-directory: genai-react-app
+        run: |
+          npm install
+          npm run "build:mac:$TARGET"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -214,6 +228,7 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           BUILD_NUMBER: ${{ github.run_number }}
+          GENFLOWLY_WEB_BUILD_DIR: ${{ github.workspace }}/genai-react-app/build-mac
         # The computed version goes into package.json on the runner only, so the app's
         # CFBundleShortVersionString and user agent say what the release says.
         run: |
