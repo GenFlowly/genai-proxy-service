@@ -56,6 +56,8 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
                 button(t('macApp.update.notNow'), 'later'),
             ])
         }
+        case 'unsupported':
+            return sticky(t('macApp.update.unsupported', { version: state.currentVersion }))
         case 'downloading':
             return downloadingToast(state.version, state.progress, t)
         case 'ready':
@@ -76,6 +78,7 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
         case 'up-to-date':
             return { message: t('macApp.update.upToDate'), options: {} }
         case 'update-required': {
+            if (state.unsupported) return sticky(t('macApp.update.unsupported', { version: state.currentVersion }))
             const version = state.version ?? state.minimumVersion
             if (state.downloading) return downloadingToast(version, state.progress, t)
             if (state.failed) {

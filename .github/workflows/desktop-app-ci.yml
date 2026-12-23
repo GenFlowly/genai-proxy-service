@@ -58,10 +58,13 @@ jobs:
           npm install
           npm run build:mac:production
 
-      - name: Universal release build, unsigned, with its checks
+      # Apple silicon only (arm64) since 2026-12-23, as the release is; the Intel runner cross-builds it.
+      - name: Apple silicon release build, unsigned, with its checks
         env:
           GENFLOWLY_WEB_BUILD_DIR: ${{ github.workspace }}/genai-react-app/build-mac
-        run: npm run release:check
+        run: |
+          npm run release:check -- --arch arm64
+          echo "Apple silicon only: the release build is arm64; Intel Macs keep their 0.2.x release." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep test results on failure
         if: failure()

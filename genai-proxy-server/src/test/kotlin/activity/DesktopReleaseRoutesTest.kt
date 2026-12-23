@@ -38,7 +38,7 @@ class DesktopReleaseRoutesTest {
     private val scope = AppScope()
     private val sha = "c".repeat(64)
     private var manifest: String? = """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[
-        {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"Updates now arrive inside the app.",
+        {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","arch":"arm64","notes":"Updates now arrive inside the app.",
          "zip":"0.2.1/Unbiase Code-0.2.1.zip","dmg":"0.2.1/Unbiase Code-0.2.1.dmg"}],
         "models":[{"id":"bge-small-en-v1.5","version":"1","name":"BGE small (English)","dims":384,"maxTokens":512,"pooling":"cls",
          "license":"MIT","documentPrefix":"","queryPrefix":"query: ","variants":{"int8":"onnx/model_quantized.onnx"},
@@ -76,7 +76,10 @@ class DesktopReleaseRoutesTest {
         val feed = Json.parseToJsonElement(response.bodyAsText()).jsonObject
         assertEquals("0.2.1", feed["currentRelease"]!!.jsonPrimitive.content)
         assertEquals("0.2.0", feed["minimumVersion"]!!.jsonPrimitive.content)
-        val update = feed["releases"]!!.jsonArray.single().jsonObject["updateTo"]!!.jsonObject
+        val entry = feed["releases"]!!.jsonArray.single().jsonObject
+        assertEquals("arm64", entry["arch"]!!.jsonPrimitive.content)
+        val update = entry["updateTo"]!!.jsonObject
+        assertEquals("arm64", update["arch"]!!.jsonPrimitive.content)
         assertEquals(
             "https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600&X-Amz-Signature=abc",
             update["url"]!!.jsonPrimitive.content,

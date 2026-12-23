@@ -8,6 +8,7 @@ interface Release {
   build: string;
   pubDate: string;
   commit?: string;
+  arch?: string;
   notes?: string;
   zip: string;
   dmg: string;
@@ -23,6 +24,8 @@ interface Manifest {
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const manifest = require('../scripts/manifest.js') as {
+  ARCHES: string[];
+  ARCH_NOTE: string;
   compareVersions(a: string, b: string): number;
   isVersion(value: unknown): boolean;
   addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string }): Manifest;
@@ -31,16 +34,20 @@ const manifest = require('../scripts/manifest.js') as {
   nextVersion(current: unknown, floor: string): string;
   lastCommit(current: unknown): string;
   notesFor(notesFile: unknown, version: string): { notes?: unknown; minimumVersion?: unknown };
+  notesForArch(notes: unknown, arch: string): string;
   notesFromCommits(subjects: string[], max?: number): string;
   releaseDate(now?: Date): string;
   cli(argv: string[], options?: { now?: Date; log?: (line: string) => void; readInput?: () => string }): Manifest | boolean | string;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
+const NOTE = 'Requires a Mac with Apple silicon.';
+
 const release = (version: string, extra: Partial<Release> = {}): Release => ({
   version,
   build: '57',
   pubDate: '2026-12-22T10:00:00Z',
+  arch: 'arm64',
   notes: 'Updates now arrive inside the app.',
   zip: `${version}/Unbiase Code-${version}.zip`,
   dmg: `${version}/Unbiase Code-${version}.dmg`,
@@ -135,6 +142,26 @@ describe('addRelease', () => {
     expect(manifest.addRelease(null, release('0.3.0', { notes: '  Faster.\n' })).releases[0].notes).toBe('Faster.');
   });
 
+  describe('the arch', () => {
+    it('is arm64 unless given: every release since 2026-12-23 is for Apple silicon only', () => {
+      expect(manifest.ARCHES).toEqual(['arm64', 'universal']);
+      expect(manifest.addRelease(null, { ...release('0.3.0'), arch: undefined }).releases[0].arch).toBe('arm64');
+      expect(manifest.addRelease(null, release('0.3.0', { arch: 'universal' })).releases[0].arch).toBe('universal');
+    });
+
+    it('is written on the new entry only; older entries without one stay as they are, universal', () => {
+      const universal = { version: '0.2.1', build: '57', pubDate: '2026-12-22T10:00:00Z', zip: 'z', dmg: 'd' };
+      const next = manifest.addRelease({ currentRelease: '0.2.1', releases: [universal] }, release('0.3.0'));
+      expect(next.releases[0].arch).toBe('arm64');
+      expect(next.releases[1]).toEqual(universal);
+      expect(next.releases[1]).not.toHaveProperty('arch');
+    });
+
+    it.each(['x64', 'ARM64', 'intel', '', ' arm64'])('is refused when it is "%s"', (arch) => {
+      expect(() => manifest.addRelease(published, release('0.3.0', { arch }))).toThrow(`The arch "${arch}" isn't one of arm64, universal.`);
+    });
+  });
+
   it('needs a build number, a date and both keys', () => {
     expect(() => manifest.addRelease(null, release('0.3.0', { build: '' }))).toThrow('needs a build number');
     expect(() => manifest.addRelease(null, release('0.3.0', { build: 'abc' }))).toThrow("isn't a number");
@@ -189,6 +216,7 @@ describe('addRelease', () => {
       ['a bad current release', { currentRelease: 'x', releases: [] }, 'currentRelease in releases.json'],
       ['a bad minimum', { currentRelease: '0.2.0', minimumVersion: '1', releases: [] }, 'minimumVersion in releases.json'],
       ['a bad listed version', { currentRelease: '0.2.0', releases: [{ version: '0.2' }] }, "releases.json's release 1"],
+      ['a bad listed arch', { currentRelease: '0.2.0', releases: [{ version: '0.2.0', arch: 'x64' }] }, "arch of releases.json's release 1"],
     ])('%s', (_name, broken, message) => {
       expect(() => manifest.addRelease(broken, release('0.3.0'))).toThrow(message);
     });
@@ -233,6 +261,25 @@ describe('notesFor', () => {
   it('refuses a file or entry of the wrong shape', () => {
     expect(() => manifest.notesFor([], '0.2.0')).toThrow('not a JSON object');
     expect(() => manifest.notesFor({ '0.2.0': 'Fixes.' }, '0.2.0')).toThrow('not an object with "notes"');
+  });
+});
+
+describe('notesForArch', () => {
+  it('ends an arm64 release\'s notes with the Apple silicon line, once', () => {
+    expect(manifest.ARCH_NOTE).toBe(NOTE);
+    expect(manifest.notesForArch('Faster.', 'arm64')).toBe(`Faster. ${NOTE}`);
+    expect(manifest.notesForArch(`Faster. ${NOTE}`, 'arm64')).toBe(`Faster. ${NOTE}`);
+    expect(manifest.notesForArch(`${NOTE} And faster.`, 'arm64')).toBe(`${NOTE} And faster.`);
+  });
+
+  it('is the line alone when there are no notes', () => {
+    expect(manifest.notesForArch('', 'arm64')).toBe(NOTE);
+    expect(manifest.notesForArch(undefined, 'arm64')).toBe(NOTE);
+  });
+
+  it('leaves a universal release\'s notes alone', () => {
+    expect(manifest.notesForArch('  Faster.\n', 'universal')).toBe('Faster.');
+    expect(manifest.notesForArch('', 'universal')).toBe('');
   });
 });
 
@@ -421,6 +468,8 @@ describe('the command line', () => {
     '--zip', `${version}/Unbiase Code-${version}.zip`, '--dmg', `${version}/Unbiase Code-${version}.dmg`,
   ];
   const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
+  /** What `add` writes for `fields(version)`: the release, arm64, its notes ending with the Apple silicon line. */
+  const written = (version: string, extra: Partial<Release> = {}) => release(version, { notes: `Updates now arrive inside the app. ${NOTE}`, ...extra });
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manifest-test-'));
@@ -431,8 +480,8 @@ describe('the command line', () => {
   it('writes the first release when --in names no file', () => {
     const out = path.join(dir, 'new.json');
     add('--in', path.join(dir, 'missing.json'), '--out', out, ...fields('0.2.0'));
-    expect(read(out)).toEqual({ currentRelease: '0.2.0', releases: [release('0.2.0')] });
-    expect(lines).toEqual([`${out}: 0.2.0 (the first release).`]);
+    expect(read(out)).toEqual({ currentRelease: '0.2.0', releases: [written('0.2.0')] });
+    expect(lines).toEqual([`${out}: 0.2.0 (arm64, the first release).`]);
   });
 
   it('adds to the manifest it reads, with the minimum, and the release dated now', () => {
@@ -440,14 +489,14 @@ describe('the command line', () => {
     const out = path.join(dir, 'new.json');
     add('--in', old, '--out', old, ...fields('0.2.0'));
     add('--in', old, '--out', out, ...fields('0.2.1'), '--minimum', '0.2.0');
-    const written = read(out);
-    expect(written).toEqual({
+    const file = read(out);
+    expect(file).toEqual({
       currentRelease: '0.2.1',
       minimumVersion: '0.2.0',
-      releases: [release('0.2.1', { pubDate: '2026-12-22T10:00:00Z' }), release('0.2.0')],
+      releases: [written('0.2.1', { pubDate: '2026-12-22T10:00:00Z' }), written('0.2.0')],
     });
-    expect(fs.readFileSync(out, 'utf8')).toBe(`${JSON.stringify(written, null, 2)}\n`);
-    expect(lines[1]).toBe(`${out}: 0.2.1 (after 0.2.0, minimum 0.2.0).`);
+    expect(fs.readFileSync(out, 'utf8')).toBe(`${JSON.stringify(file, null, 2)}\n`);
+    expect(lines[1]).toBe(`${out}: 0.2.1 (arm64, after 0.2.0, minimum 0.2.0).`);
   });
 
   it('keeps the minimum when --minimum is empty, as the workflow passes it', () => {
@@ -469,7 +518,7 @@ describe('the command line', () => {
     const before = fs.readFileSync(file, 'utf8');
     add('--in', file, '--dry-run', ...fields('0.2.1'));
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
-    expect(lines[1]).toBe('0.2.1 can be released (after 0.2.0).');
+    expect(lines[1]).toBe('0.2.1 (arm64) can be released (after 0.2.0).');
     expect(() => add('--in', file, '--dry-run', ...fields('0.2.0'))).toThrow('0.2.0 is already released');
     expect(() => add('--in', file, '--dry-run', ...fields('0.2.1', ''))).not.toThrow();
   });
@@ -498,13 +547,48 @@ describe('the command line', () => {
     fs.writeFileSync(notesFile, JSON.stringify({ '0.2.2': { notes: 'From the file.' } }));
     const out = path.join(dir, 'out.json');
     add(...fields('0.2.2', ''), '--commit', '8cd7b7cb', '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out);
-    expect(read(out).releases[0]).toMatchObject({ version: '0.2.2', commit: '8cd7b7cb', notes: 'From the file.' });
+    expect(read(out).releases[0]).toMatchObject({ version: '0.2.2', commit: '8cd7b7cb', notes: `From the file. ${NOTE}` });
     add(...fields('0.2.3', ''), '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out);
-    expect(read(out).releases[0].notes).toBe('From the commits.');
+    expect(read(out).releases[0].notes).toBe(`From the commits. ${NOTE}`);
     add(...fields('0.2.4', ''), '--notes-file', notesFile, '--commit-notes', '', '--out', out);
-    expect(read(out).releases[0]).not.toHaveProperty('notes');
+    expect(read(out).releases[0].notes).toBe(NOTE);
     add(...fields('0.2.5', 'Given.'), '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out);
-    expect(read(out).releases[0].notes).toBe('Given.');
+    expect(read(out).releases[0].notes).toBe(`Given. ${NOTE}`);
+  });
+
+  describe('--arch', () => {
+    it('is arm64 unless given, and the notes then end with the Apple silicon line, once', () => {
+      const out = path.join(dir, 'new.json');
+      add('--out', out, ...fields('0.2.0'));
+      expect(read(out).releases[0]).toMatchObject({ arch: 'arm64', notes: `Updates now arrive inside the app. ${NOTE}` });
+      add('--out', out, ...fields('0.2.1', `Faster. ${NOTE}`), '--arch', 'arm64');
+      expect(read(out).releases[0]).toMatchObject({ arch: 'arm64', notes: `Faster. ${NOTE}` });
+      add('--out', out, ...fields('0.2.2', ''));
+      expect(read(out).releases[0]).toMatchObject({ arch: 'arm64', notes: NOTE });
+    });
+
+    it('universal writes the arch and leaves the notes alone', () => {
+      const out = path.join(dir, 'new.json');
+      add('--out', out, ...fields('0.2.0'), '--arch', 'universal');
+      expect(read(out).releases[0]).toMatchObject({ arch: 'universal', notes: 'Updates now arrive inside the app.' });
+      expect(lines).toEqual([`${out}: 0.2.0 (universal, the first release).`]);
+      add('--out', out, ...fields('0.2.1', ''), '--arch', 'universal');
+      expect(read(out).releases[0]).not.toHaveProperty('notes');
+    });
+
+    it('refuses an arch it does not know, writing nothing', () => {
+      const out = path.join(dir, 'new.json');
+      expect(() => add('--out', out, ...fields('0.2.0'), '--arch', 'x64')).toThrow('The arch "x64" isn\'t one of arm64, universal.');
+      expect(() => add('--dry-run', ...fields('0.2.0'), '--arch', 'Intel')).toThrow('The arch "Intel" isn\'t one of arm64, universal.');
+      expect(fs.existsSync(out)).toBe(false);
+    });
+
+    it('a bucket manifest with an arch it does not know stops the release', () => {
+      const file = path.join(dir, 'releases.json');
+      fs.writeFileSync(file, JSON.stringify({ currentRelease: '0.2.0', releases: [release('0.2.0', { arch: 'x86_64' })] }));
+      expect(() => add('--in', file, '--dry-run', ...fields('0.2.1'))).toThrow("The arch of releases.json's release 1 \"x86_64\" isn't one of arm64, universal.");
+      expect(() => manifest.cli(['next', '--in', file, '--floor', '0.2.0'], { log })).toThrow('arch of releases.json');
+    });
   });
 
   it('commit-notes: makes the notes from the subjects on standard input', () => {
@@ -538,19 +622,19 @@ describe('the command line', () => {
     it('fills empty notes and minimum from the version\'s entry', () => {
       const out = path.join(dir, 'new.json');
       add('--out', out, ...fields('0.2.0', ''), '--minimum', '', '--notes-file', notesFile);
-      expect(read(out)).toMatchObject({ minimumVersion: '0.2.0', releases: [{ notes: 'From the file.' }] });
+      expect(read(out)).toMatchObject({ minimumVersion: '0.2.0', releases: [{ notes: `From the file. ${NOTE}` }] });
     });
 
     it('lets notes and a minimum given by hand win', () => {
       const out = path.join(dir, 'new.json');
       add('--out', out, ...fields('0.2.0', 'By hand.'), '--minimum', '0.1.0', '--notes-file', notesFile);
-      expect(read(out)).toMatchObject({ minimumVersion: '0.1.0', releases: [{ notes: 'By hand.' }] });
+      expect(read(out)).toMatchObject({ minimumVersion: '0.1.0', releases: [{ notes: `By hand. ${NOTE}` }] });
     });
 
-    it('gives no notes for a version it doesn\'t list, with no commits\' notes', () => {
+    it('gives only the Apple silicon line for a version it doesn\'t list, with no commits\' notes', () => {
       const out = path.join(dir, 'new.json');
       add('--out', out, ...fields('0.2.1', ''), '--notes-file', notesFile);
-      expect(read(out).releases[0]).not.toHaveProperty('notes');
+      expect(read(out).releases[0].notes).toBe(NOTE);
     });
   });
 
@@ -584,7 +668,7 @@ describe('the command line', () => {
     expect(manifest.cli(['released', '--in', file, '--version', '0.2.0'], { log })).toBe(false);
     add('--in', file, '--out', file, ...fields('0.2.0'));
     expect(manifest.cli(['released', '--in', file, '--version', '0.2.0'], { log })).toBe(true);
-    expect(lines).toEqual(['false', `${file}: 0.2.0 (the first release).`, 'true']);
+    expect(lines).toEqual(['false', `${file}: 0.2.0 (arm64, the first release).`, 'true']);
     expect(() => manifest.cli(['released', '--in', file, '--version', '0.2.0', '--notes', 'x'], { log })).toThrow('Unknown option --notes');
   });
 
