@@ -28,6 +28,12 @@ object CredentialHeaders {
      */
     fun holdsPlainSecret(name: String, value: String): Boolean {
         if (name.trim().lowercase() in NAMES && !value.contains(PLACEHOLDER_PREFIX)) return true
-        return SecretRedaction.redactLog(PLACEHOLDER.replace(value, "")) != null
+        return holdsPlainSecret(value)
     }
+
+    /**
+     * Whether [text], placeholders aside, holds a key-shaped token: the rule a header of any
+     * name is held to, also used for a local MCP server's arguments (UA-571).
+     */
+    fun holdsPlainSecret(text: String): Boolean = SecretRedaction.redactLog(PLACEHOLDER.replace(text, "")) != null
 }

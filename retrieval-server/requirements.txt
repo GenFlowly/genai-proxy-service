@@ -41,6 +41,9 @@ langchain-nvidia-ai-endpoints
 langchain-litellm
 
 boto3
+# Opens connector keys sealed on the device (graph/tool_credentials.py):
+# AES-256-GCM after KMS unwraps the AES key.
+cryptography
 
 # Attachment image normalization (graph/image_normalize.py): uploads may be any
 # image type/size; we sniff and losslessly convert/downscale for the vendors.

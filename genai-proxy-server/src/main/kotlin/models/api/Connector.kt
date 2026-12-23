@@ -46,6 +46,17 @@ data class Connector(
     val connectedAt: String = "",
     /** For kind "local": the server on the Mac, as Settings → Connectors edits it. */
     val local: LocalMcpServer? = null,
+    /**
+     * Whether it works in the cloud: a remote connector whose key is stored here, or that needs
+     * none ([credentialRef] empty). Always false for kind "local".
+     */
+    val cloud: Boolean = false,
+    /**
+     * The Macs it works on, beyond the cloud: for kind "local", the Macs that hold all its
+     * secrets (macKeys in the Build sync). Empty for a remote connector: only the Mac app knows
+     * which of its keys haven't reached the cloud yet.
+     */
+    val macs: List<MacRef> = emptyList(),
 )
 
 @Serializable

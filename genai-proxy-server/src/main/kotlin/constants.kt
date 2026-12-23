@@ -241,6 +241,13 @@ object DynamoDBConstants {
     // Read by the retrieval-server's ToolCredentialResolver in the same
     // GetItem as the credentials.
     const val TOOL_SETTINGS_KEY = "settings"
+    // The web search key and its settings: onboarding and Settings > Tools save
+    // them under this toolType, and the retrieval-server's web_search tool reads it.
+    const val WEB_SEARCH_TOOL_TYPE = "WEB_SEARCH"
+    // The toolTypes the platform's own tools keep their key or settings under.
+    // A connector that names one shares it, and removing the connector never
+    // removes it.
+    val BUILT_IN_TOOL_TYPES = setOf(WEB_SEARCH_TOOL_TYPE)
 
     // Per-customer declarative HTTP tools. PK=customerId, SK=name (the
     // model-facing tool name), so per-customer name uniqueness is a schema

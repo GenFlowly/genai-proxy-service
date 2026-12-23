@@ -11,6 +11,8 @@ data class AppConfig(
     /** Null when ENCODING_SERVER_URL is unset — callers skip encoding-server work. */
     val encodingServerUrl: String?,
     val kmsKeyId: String,
+    /** The RSA key that seals connector keys on the device (SEALING_KMS_KEY_ID); null: sealed keys can't be stored. */
+    val sealingKmsKeyId: String? = null,
     /** Empty when ATTACHMENTS_BUCKET is unset — attachment presigning then fails at call time. */
     val attachmentsBucket: String,
     /** The Mac app's releases bucket (RELEASES_BUCKET); empty when unset, and there are no releases then. */
@@ -86,6 +88,7 @@ data class AppConfig(
             retrievalServerUrl = System.getenv("RETRIEVAL_SERVER_URL") ?: "http://retrieval-server:5001",
             encodingServerUrl = System.getenv("ENCODING_SERVER_URL")?.takeIf { it.isNotBlank() },
             kmsKeyId = System.getenv("KMS_KEY_ID") ?: error("KMS_KEY_ID is not set"),
+            sealingKmsKeyId = System.getenv("SEALING_KMS_KEY_ID")?.trim()?.takeIf { it.isNotEmpty() },
             attachmentsBucket = System.getenv("ATTACHMENTS_BUCKET") ?: "",
             releasesBucket = System.getenv("RELEASES_BUCKET")?.trim().orEmpty(),
             adminEmails = envList("ADMIN_EMAILS"),

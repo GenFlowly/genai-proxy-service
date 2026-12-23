@@ -218,7 +218,8 @@ fun appModule(): Module = module {
             get(), get(), get(), get<com.genflowly.di.AppScope>(), get()
         )
     }
-    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { com.genflowly.providers.SealingKeyProvider(get(), get<AppConfig>().sealingKmsKeyId) }
+    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get()) }
     single {
         com.genflowly.service.CustomerToolsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl
@@ -226,7 +227,7 @@ fun appModule(): Module = module {
     }
     single {
         com.genflowly.service.ConnectorsService(
-            get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get()
+            get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get(), credentials = get(),
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get(), cacheVersionService = get()) }
@@ -304,6 +305,7 @@ fun appModule(): Module = module {
         com.genflowly.service.BuildSyncService(
             get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get(),
             parts = get(), instructions = get(), versioning = get(), syncChanges = get(),
+            connectors = get(), localServers = get(), codingPreferences = get(),
         )
     }
     single { GenerationRequestValidator(get()) }

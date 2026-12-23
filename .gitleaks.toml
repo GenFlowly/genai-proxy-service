@@ -7,3 +7,10 @@ description = "Auth0 client IDs"
 targetRules = ["generic-api-key"]
 regexTarget = "line"
 regexes = ['''AUTH0_(?:SPA_)?CLIENT_ID\b''']
+
+# The sealed-key test vector's fixed AES key, the bytes 0 to 31 (P-UA-41): every app's tests
+# seal with it to check they match. A test value, never a key in use.
+[[allowlists]]
+description = "Sealed-key test vector AES key"
+targetRules = ["generic-api-key"]
+regexes = ['''AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=''']

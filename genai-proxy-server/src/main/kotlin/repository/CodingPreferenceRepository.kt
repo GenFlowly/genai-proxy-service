@@ -65,7 +65,7 @@ class CodingPreferenceRepository(
             "setBy" to s(preference.setBy),
             "setAt" to s(preference.setAt),
             "mcpServers" to s(Json.encodeToString(serversSerializer, preference.mcpServers)),
-        )
+        ) + listOfNotNull(preference.updatedAt.takeIf { it.isNotBlank() }?.let { "updatedAt" to s(it) })
         dynamoDbClient.putItem(PutItemRequest.builder().tableName(CODING_PREFERENCES_TABLE).item(item).build())
         logger.info("Saved coding preference ${scope.key(preference.id)} = ${preference.level} for $customerId")
     }
@@ -92,7 +92,7 @@ class CodingPreferenceRepository(
         var changed = 0
         for (preference in list(customerId)) {
             if (server !in preference.mcpServers) continue
-            put(customerId, preference.copy(mcpServers = preference.mcpServers - server))
+            put(customerId, preference.copy(mcpServers = preference.mcpServers - server, updatedAt = java.time.Instant.now().toString()))
             changed++
         }
         if (changed > 0) logger.info("Removed MCP server ${server.kind}:${server.id} from $changed coding preference(s) of $customerId")
@@ -115,6 +115,7 @@ class CodingPreferenceRepository(
             mcpServers = item["mcpServers"]?.s()
                 ?.let { runCatching { Json.decodeFromString(serversSerializer, it) }.getOrNull() }
                 .orEmpty(),
+            updatedAt = item["updatedAt"]?.s().orEmpty(),
         )
     }
 }

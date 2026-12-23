@@ -16,4 +16,5 @@ enum class SyncMessage(
     SYNC_AGENT_INVALID("Agent '{id}' can't be imported: {detail}"),
     SYNC_UNKNOWN_PART("Instruction '{id}' places a part the server doesn't have ('{partId}'). Pull, then push it again."),
     SYNC_FORBIDDEN("'{id}' in {table} isn't yours to change or delete."),
+    SYNC_TOOL_NAME_TAKEN("Connector '{id}' has a tool named '{name}', and another tool of yours already has that name."),
 }

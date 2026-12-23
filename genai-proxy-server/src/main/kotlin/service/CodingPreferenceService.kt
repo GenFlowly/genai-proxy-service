@@ -73,6 +73,28 @@ class CodingPreferenceService(
         return saved.copy(name = name)
     }
 
+    /**
+     * A preference the Mac app pushed in a Build sync: saved with the same checks as [save] when
+     * [updatedAt] is later than the saved one's (the last writer wins). Answers whether it was written.
+     */
+    suspend fun sync(
+        customerId: String, scopeCode: String, id: String, levelCode: String, mcpServers: List<McpServerRef>, updatedAt: String,
+    ): Boolean {
+        val scope = scopeOf(scopeCode)
+        val level = CodingLevel.fromCode(levelCode)
+            ?: invalidInput(CodingMessage.CODING_PREFERENCE_LEVEL_INVALID, "level" to levelCode)
+        requireTarget(customerId, scope, id)
+        val old = preferences.get(customerId, scope, id)
+        if (old != null && !Instant.parse(updatedAt).isAfter(runCatching { Instant.parse(old.changedAt) }.getOrDefault(Instant.EPOCH))) return false
+        val servers = requireServers(customerId, mcpServers.distinct())
+        preferences.put(customerId, CodingPreference(scope.code, id, level.code, setBy = customerId, setAt = updatedAt, mcpServers = servers, updatedAt = updatedAt))
+        return true
+    }
+
+    /** Every saved preference as the Build sync carries it, without names. */
+    suspend fun synced(customerId: String): List<CodingPreference> =
+        preferences.list(customerId).sortedWith(compareBy({ it.scope }, { it.id }))
+
     suspend fun clear(customerId: String, scopeCode: String, id: String) {
         val scope = scopeOf(scopeCode)
         if (!preferences.delete(customerId, scope, id)) {

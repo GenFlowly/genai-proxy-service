@@ -212,6 +212,7 @@ object Routes {
     const val GET_PROFILE = "$API_V1/profile"
 
     const val TOOL_CREDENTIALS = "$API_V1/tool-credentials"
+    const val TOOL_CREDENTIALS_SEALING_KEY = "$API_V1/tool-credentials/sealing-key"
     const val TOOL_CREDENTIAL = "$API_V1/tool-credentials/{toolType}"
 
     const val TOOLS = "$API_V1/tools"
