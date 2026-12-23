@@ -206,13 +206,48 @@ Sign-in goes through the default browser, because macOS gives passkeys, Touch ID
 
 On the live site (`npm start`, `npm run start:prod`, a build without a web build) the page keeps its own sign-in: the bridge answers `identity()` with `{ mode: 'none' }` and `onIdentityChange` never fires, so the page's AuthContext uses its own Auth0 rather than the host's marker token (which the real API would refuse on every `/onboard`), the app's PKCE sign-in and the remembered account stay out of it, and the menus show the runner's state alone. The web app starts the sign-in itself with the return page as `redirect_uri` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`); the Mac app opens it in the browser and the window finishes it with the code, as before. The runner connects with the bearer the page sends our API, read from its requests (`TokenCapture`), and lets go of it when the page's session ends; `AppConfig.liveSite` and `captureToken` (`config.ts`) say which mode a build is in.
 
+## Offline-first
+
+Build works on this Mac without an account (the Mac app v4 project, UA-443 to UA-477): the page, the store, the coding runs and the search all live here, and the account is for what the server does. Who the app is (see Who the app is) decides which is which.
+
+- **This Mac** (`local`): the first launch and after a sign-out. Build, its history, projects, the bundled Code agents and the ones made here, coding runs with their records, questions and diffs, local search and the recall tools all work with no network at all. The page's side calls answer empty, so a turn shows no refusal.
+- **Signed in** (`signedIn`): the same, plus the account: the Build store syncs to it (`src/sync/`), and Chat, Memory, Instructions, connectors, attachments and sharing go to the server.
+- **Offline, remembered** (`cached`): the account's token couldn't be refreshed. Build keeps working on the account's partition; what needs the server answers `503 OFFLINE`, naming the feature; the sync waits and probes every 30 s.
+
+**Where the data lives**, in the app's user data folder (`~/Library/Application Support/<name>`, or `--user-data-dir`):
+
+| Path | What |
+| --- | --- |
+| `agent-data/index.sqlite` | The Build store next to the agent data index: conversations and messages, projects, coding jobs with their events, diffs and questions, coding preferences, local MCP servers, Code agents with drafts and versions, and the sync cursors (`src/store/`). Every row is partitioned: `local` is This Mac's, an account's rows carry its id. Mode 0600. |
+| `secrets.json` | The vault (safeStorage): the account's refresh token and the local MCP servers' secrets. Mode 0600, never a plain value. |
+| `identity.json` | The remembered account's display fields (id, name, email, picture); never a token. |
+| `models/` | Downloaded embedding models, one folder per model id; the bundled one is in the app's resources. |
+| `workspaces.json`, `runner.json`, `current-job.json`, `mcp-reported.json` | The folders by name, the runner's id, the job a crash may have cut off, the local servers whose tools were reported. |
+| `logs/runner.log` (a `--user-data-dir` profile) or `~/Library/Logs/<name>/runner.log` | One line per facade call and runner event; never a token, a prompt or a body. |
+
+**What needs sign-in:** any step of an agent that isn't a Coding agent step (an LLM, memory, tools, human-check or flow step) runs on the server, so such an agent is refused here, from the editor and from the composer, with `LOGIN_REQUIRED` and the page's "Sign in to use agents with LLM steps."; a connector through our server (`connectors`); attachments; and every page that is the server's. The route table (`src/facade/routes.ts`) is the one list.
+
+**Attaching and resetting the local partition** (Settings › Mac app › Account): the first sign-in on a Mac with Build data of its own offers to attach it, with the counts; Keep apart leaves it This Mac's, and the Account page's On this Mac card offers Attach later. Attached rows move to the account's partition and sync; This Mac's own partition is then empty. An account's data on this Mac is removed from the Accounts card (Remove…), which signs that account out first when it is the current one; the agent data folder's imports and notes stay. There is no button for This Mac's own rows: to start over without an account, quit the app and delete `agent-data/index.sqlite` from the profile (the agent data index goes with it and is rebuilt by the next import), or use a fresh `--user-data-dir`.
+
+**Tests:** `test/e2e/offline.spec.ts` runs the real Mac web build with Chromium offline and the API origin a closed port (Build as This Mac, a fake-CLI turn within the stream contract, the thinking panel, a relaunch, a job a kill cut off, the LLM-step refusal, a question answered from the dock and one withdrawn by Stop, and back online only the update feed goes out); `test/e2e/signedInSync.spec.ts` signs in against the fake server with the fake sync server mounted (attach, push, pull, a title conflict, offline and back). Both need a Mac web build (`E2E_WEB_BUILD`, else `../genai-react-app/build-mac`; `CI=true npm run build:mac:development` makes one) and skip without it, saying so. They run hidden, like every test (see Running the tests hidden).
+
+### Live checks
+
+The release's live pass, hidden, on an unpackaged app with the real CLIs (Codex and Claude Code signed in on this Mac, their use approved) and our API unreachable. The Mac keeps its network, because the CLIs need their vendors; only our origin is away, which `GENFLOWLY_API_ORIGIN` does in an unpackaged app (a packaged app ignores it; for one, block the target's API host instead):
+
+```
+E2E_OFFLINE_LIVE=1 npx playwright test test/e2e/offlineLive.spec.ts
+```
+
+The spec (`test/e2e/offlineLive.spec.ts`) launches the app as `npm start` would, with `GENFLOWLY_HIDDEN=1 GENFLOWLY_WEB_BUILD_DIR=<build-mac> GENFLOWLY_API_ORIGIN=http://127.0.0.1:1 GENFLOWLY_USER_DATA_DIR=<fresh>`, and in a scratch git folder: a real Codex run from Build (one short prompt), the thinking panel live and the diff in the record; the same with Claude Code; a local Code agent made on the Agents page (Codex, Read only, a review prompt, the workspace from Choose folder, which `GENFLOWLY_TEST_FOLDER` answers) and run; Settings › Mac app › Search showing the model loaded and the chunks indexed after the runs; and a run at Read only told to use `search_memory`, with the call in the panel. It prints the timings against the budgets (the page interactive under 1.5 s, the facade's p95 under 20 ms from `runner.log`, the first stream frame under 500 ms) and keeps its pictures in `/Users/nk/workplace/offline-screenshots/40-*.png`. The signed-in half (sign in to the dev account, attach, see the rows on the dev API and the website, sign out) needs the system browser, so it is done by hand, visibly, and never on a Mac someone is working at.
+
 ## Tests
 
 **Unit tests** (`src/**/*.test.ts`, `test/**/*.test.ts`) never start Electron. Code takes the Electron pieces it needs as parameters, so tests pass fakes.
 
 **End-to-end tests** (`test/e2e/`) start the real app with Playwright, in one of two modes:
 
-- **CI mode** (default, and what CI runs). The window shows the fake server's stub page (`test/fake-server/`), and coding CLIs are replaced by the fake CLI (`test/fake-cli/`). No sign-in and no network.
+- **CI mode** (default, and what CI runs). The window shows the fake server's stub page (`test/fake-server/`), and coding CLIs are replaced by the fake CLI (`test/fake-cli/`). No sign-in and no network. The offline and sync suites (see Offline-first) show the real Mac web build from the app scheme instead, with the facade answering it.
 - **Live mode** (`npm run e2e:live`). The window shows http://localhost:3500 against the local stack, signed in. Run it before merging.
 
 To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev test account, and quit. The profile is kept in `~/Library/Application Support/Unbiase Code E2E`.
@@ -250,7 +285,7 @@ Switches that work only in an unpackaged app:
 ```
 src/main/      the main process: window, the app scheme, security, identity, user agent, runner id, menus
 src/facade/    the API facade: the route table, forwarding, local answers
-test/e2e/      Playwright tests and helpers
+test/e2e/      Playwright tests and helpers (webBuild.ts: the runs on the real Mac web build)
 test/fake-server/, test/fake-cli/   the test doubles
 scripts/       packaging
 assets/        the app icon (made from the web app's logo)

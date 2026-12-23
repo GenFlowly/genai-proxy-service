@@ -1,7 +1,7 @@
 {
   "name": "unbiase-code",
   "productName": "Unbiase Code",
-  "version": "0.2.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Unbiase Code, the Mac app: the Unbiase AI web app in a window, plus the runner that runs coding agent steps on this Mac.",
   "main": "dist/main/main.js",
