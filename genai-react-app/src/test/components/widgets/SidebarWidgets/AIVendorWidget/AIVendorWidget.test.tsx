@@ -19,6 +19,7 @@ jest.mock('../../../../../services/getTextGenerationModelsService');
 jest.mock('../../../../../services/saveAIConfigService');
 // Coding agents' one-model rule has its own tests (AIVendorWidgetCoding)
 jest.mock('../../../../../hooks/useCodingAgentSelected', () => ({ useCodingAgentSelected: () => false }));
+jest.mock('../../../../../hooks/useLocalCodeAgent', () => ({ useLocalCodeAgent: () => null }));
 
 // Real display names come from the provider catalog; the mock uses fixed
 // per-vendor labels so widget behavior can be asserted deterministically.

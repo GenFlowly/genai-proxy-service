@@ -11,6 +11,7 @@ import { ICONS } from '../../../../constants/icons'
 import { useSidebarWidget } from '../../../../hooks/useSidebarWidget'
 import { getThinkingLevelInfo } from '../../../../utils/thinkingLevels'
 import { useCodingAgentSelected } from '../../../../hooks/useCodingAgentSelected'
+import { useLocalCodeAgent } from '../../../../hooks/useLocalCodeAgent'
 
 /** The Models card: which vendors answer, with which model and reasoning effort. */
 export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid'?: string } = {}): React.ReactElement {
@@ -91,9 +92,14 @@ export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid
         aiVendorModels.find(v => v.aiVendor === vendor)?.modelsList ?? []
 
     const hasAnyValidApiKey = vendors.some(isVendorEnabled)
-    const noKeysMessage = isSignedOut
-        ? t('sidebar.aiVendorWidget.pleaseLogInFirst')
-        : t('sidebar.aiVendorWidget.noApiKeysSet')
+    // Build without the account runs its Code agent by the agent's CLI on the host: no key is
+    // missing then, the CLI is the model
+    const localCodeAgent = useLocalCodeAgent()
+    const noKeysMessage = localCodeAgent
+        ? t('sidebar.aiVendorWidget.runsOnHost', { cli: vendorName(localCodeAgent.cli) })
+        : isSignedOut
+            ? t('sidebar.aiVendorWidget.pleaseLogInFirst')
+            : t('sidebar.aiVendorWidget.noApiKeysSet')
 
     // A coding agent runs on one model (CodingAgentModelGuard keeps it so): switching one on switches the other off.
     const oneModelOnly = useCodingAgentSelected()
@@ -143,7 +149,12 @@ export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid
                 <span className={styles.hintText} data-testid="one-model-for-coding">{t('sidebar.aiVendorWidget.oneModelForCoding')}</span>
             )}
             {vendors.length === 0 && (
-                <span className={isSignedOut ? styles.hintText : styles.errorText}>{noKeysMessage}</span>
+                <span
+                    className={isSignedOut || localCodeAgent ? styles.hintText : styles.errorText}
+                    data-testid={localCodeAgent ? 'runs-on-host' : undefined}
+                >
+                    {noKeysMessage}
+                </span>
             )}
             {vendors.map(vendor => {
                 const isActive = isAIVendorModelsPopulated(vendor)

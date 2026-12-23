@@ -52,6 +52,11 @@ jest.mock('../../../../../context/ToastContext', () => ({ useToast: () => ({ sho
 jest.mock('../../../../../hooks/useVendorDisplayNames', () => ({ useVendorDisplayNames: () => (id: string) => id }))
 let mockCodeAgentNeeded = false
 jest.mock('../../../../../hooks/useSpaceAgents', () => ({ useCodeAgentNeeded: () => mockCodeAgentNeeded }))
+let mockLocalCodeAgent: any = null
+jest.mock('../../../../../hooks/useLocalCodeAgent', () => ({
+    ...jest.requireActual('../../../../../hooks/useLocalCodeAgent'),
+    useLocalCodeAgent: () => mockLocalCodeAgent,
+}))
 
 function Location(): React.ReactElement {
     const { pathname, state } = useLocation()
@@ -74,6 +79,7 @@ describe('ConversationListWidget', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         mockCodeAgentNeeded = false
+        mockLocalCodeAgent = null
         mockWidgetValue = null
         mockAuth = { isAuthenticated: true, aiVendorAPIKeyStatusList: [], getAccessTokenSilently: jest.fn(), loginWithRedirect: mockLoginWithRedirect, hostIdentity: null }
         mockConversation.mockReturnValue({ conversationBlockList: [], conversationRole: 'OWNER' })
@@ -121,6 +127,38 @@ describe('ConversationListWidget', () => {
             expect(screen.getByTestId('widget')).toBeInTheDocument()
             expect(mockWidgetValue.composer.canCompose).toBe(true)
             expect(screen.queryByTestId('conversation-chat-needs-account')).not.toBeInTheDocument()
+        })
+    })
+
+    describe("Build without the account, with a Code agent", () => {
+        const LOCAL = { mode: 'local', user: { id: 'local', name: 'This Mac' } }
+        const codex = { agent: { graphId: 'GRP_CODEX' }, cli: 'codex', model: null, aiConfig: { aiVendor: 'codex', model: 'codex' } }
+
+        test("the agent's CLI stands in as a vendor with a key, so the composer's Generate is on", () => {
+            mockAuth.hostIdentity = LOCAL
+            mockLocalCodeAgent = codex
+            renderWidget('/build')
+
+            expect(mockWidgetValue.composer.canCompose).toBe(true)
+            expect(mockWidgetValue.auth.aiVendorAPIKeyStatusList).toEqual([
+                expect.objectContaining({ aiVendor: 'codex', isAPIKeyValid: true }),
+            ])
+        })
+
+        test("the account's keys stay, with the CLI beside them", () => {
+            mockAuth.hostIdentity = { mode: 'cached', user: { id: 'c-9', name: 'Ada' } }
+            mockAuth.aiVendorAPIKeyStatusList = [{ aiVendor: 'OPENAI', isAPIKeyValid: false }]
+            mockLocalCodeAgent = codex
+            renderWidget('/build')
+
+            expect(mockWidgetValue.auth.aiVendorAPIKeyStatusList.map((s: any) => s.aiVendor)).toEqual(['OPENAI', 'codex'])
+        })
+
+        test('without a Code agent to run, the keys are the account\'s alone', () => {
+            mockAuth.hostIdentity = LOCAL
+            renderWidget('/build')
+
+            expect(mockWidgetValue.auth.aiVendorAPIKeyStatusList).toEqual([])
         })
     })
 
