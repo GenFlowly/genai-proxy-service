@@ -5,7 +5,7 @@ import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
-import type { SecretStore } from '../runner/secrets';
+import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
 import type { SearchService, SearchStatus } from '../search/searchService';
 import type { ModelDownloadState, ModelPackage } from '../search/download/modelDownloader';
@@ -109,7 +109,8 @@ export function mainWindowPreferences(preload: string, appOrigins: readonly stri
 export interface SettingsBridgeDeps {
   /** The account's local servers, from our app. */
   localServers(): Promise<LocalServer[]>;
-  secrets: SecretStore;
+  /** Which of a local server's secrets are kept, and the dialog's answers: the bridge never reads a value (UA-463). */
+  secrets: SecretNames;
   /** The Mac app's own window for typing a secret; null when the person cancels. */
   askSecret(request: { server: string; name: string }): Promise<string | null>;
   test(server: LocalServer): Promise<TestOutcome>;
@@ -231,7 +232,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const servers = await deps.localServers();
       return Object.fromEntries(await Promise.all(servers.map(async (server) => [
         server.id,
-        await Promise.all(server.secretNames.map(async (name) => ({ name, set: (await deps.secrets.get(server.id, name)) !== null }))),
+        await Promise.all(server.secretNames.map(async (name) => ({ name, set: await deps.secrets.has(server.id, name) }))),
       ])));
     },
     setLocalSecret: async (serverId, secretName) => {
