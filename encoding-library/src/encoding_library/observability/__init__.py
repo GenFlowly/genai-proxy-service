@@ -26,14 +26,18 @@ from .logging_util import (
     setup_logging,
 )
 from .metrics import ALLOWED_DIMENSIONS, configure_observability, count, gauge, observe
+from .secret_redaction import MARKER as REDACTED, redact, redact_value
 
 __all__ = [
     "ALLOWED_DIMENSIONS",
     "JsonFormatter",
+    "REDACTED",
     "configure_observability",
     "count",
     "gauge",
     "observe",
+    "redact",
+    "redact_value",
     "request_id_from_lambda_event",
     "request_id_var",
     "set_request_id",

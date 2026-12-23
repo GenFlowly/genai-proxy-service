@@ -32,6 +32,7 @@ from encoding_library.utils import secrets_cache
 from graph import allocator
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
 
+from routes import validation
 from routes.connectors import router as connectors_router
 from routes.debug_memory import router as debug_memory_router
 from routes.embedding_providers import router as embedding_providers_router
@@ -132,6 +133,7 @@ async def lifespan(app: FastAPI):
 # Embedding is API-backed (Voyage/OpenAI); encoders are lightweight clients
 # instantiated lazily per model in graph.nodes.retrieval — nothing to preload.
 app = FastAPI(lifespan=lifespan)
+validation.install(app)
 
 # Per-endpoint request count / latency / status-code metrics + GET /metrics
 Instrumentator(excluded_handlers=["/health", "/metrics"]).instrument(app).expose(app)

@@ -1,6 +1,5 @@
 import { moderationErrorFrom } from './moderationService';
 import { fetchWithRetry } from "../utils/apiUtils";
-import { config } from '../config/env';
 import { endpoints } from '../config/endpoints';
 import { HttpMethod } from '../constants/http';
 import { ConversationBlock, LearnedFact, MessageSender, ModelUsageShare, ReplyMessage, WebSource } from '../models/conversation.models';
@@ -107,7 +106,7 @@ export async function getConversation(
     conversationId: string
 ): Promise<GetConversationResponse | null> { // Changed return type to include null
 
-    const url = `${config.backend.baseUrl}/api/v1/chat?conversationId=${encodeURIComponent(conversationId)}`;
+    const url = endpoints.getConversation(conversationId);
 
     const headers: Record<string, string> = {
         'Content-Type': 'application/json',
