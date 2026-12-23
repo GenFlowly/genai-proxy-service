@@ -8,8 +8,8 @@ import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer, RecordedRequest } from '../fake-server/fakeServer';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
-import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, windowPresence } from './app';
-import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, SCREENSHOTS, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
+import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * The signed-in sync (UA-466), CI mode: the Mac web build against the fake server, whose sync
@@ -68,7 +68,6 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
   test.beforeAll(async () => {
     guard = vendorGuard();
     profile = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-sync-'));
-    fs.mkdirSync(SCREENSHOTS, { recursive: true });
     // This Mac's own data, from before any sign-in: one conversation with its two messages.
     fs.mkdirSync(path.join(profile, 'agent-data'), { recursive: true });
     const store = new BuildStore(path.join(profile, 'agent-data', 'index.sqlite'));
@@ -114,7 +113,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     await expect(dialog).toBeVisible({ timeout: 15_000 });
     await expect(dialog).toContainText('4');
     expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 4, agents: 0, jobs: 0 });
-    await screenshot(app(), path.join(SCREENSHOTS, '32-sync-attach-offer.png'));
+    await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-attach-offer.png'));
     // Nothing of this Mac's went to the server before the answer.
     expect(sync.conversations.size).toBe(0);
   });
@@ -133,7 +132,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     await expect(page().getByTestId('mac-account-signed-in')).toBeVisible({ timeout: 15_000 });
     await expect(page().getByTestId('mac-account-pending')).toHaveText('0');
     await expect(page().getByTestId('mac-account-last-sync')).not.toHaveText(/never/i);
-    await screenshot(app(), path.join(SCREENSHOTS, '32-sync-account-page.png'));
+    await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-account-page.png'));
   });
 
   test('3. a pull brings a conversation made elsewhere into the list', async () => {
@@ -147,7 +146,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     await expect(page().getByRole('button', { name: /From the server/ }).first()).toBeVisible({ timeout: 15_000 });
     await page().getByRole('button', { name: /From the server/ }).first().click();
     await expect(page().getByTestId('center-section-content').getByText('Written on the website')).toBeVisible({ timeout: 15_000 });
-    await screenshot(app(), path.join(SCREENSHOTS, '32-sync-pulled-conversation.png'));
+    await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-pulled-conversation.png'));
   });
 
   test('4. a title changed on both sides: the later write wins, whichever side made it', async () => {
@@ -181,7 +180,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     await page().goto(ACCOUNT);
     await expect(page().getByTestId('mac-account-offline')).toBeVisible({ timeout: 15_000 });
     await expect(page().getByTestId('mac-account-pending')).not.toHaveText('0');
-    await screenshot(app(), path.join(SCREENSHOTS, '32-sync-offline.png'));
+    await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-offline.png'));
     expect(sync.conversations.get(third)!.title ?? null).toBeNull();
 
     await server.start(port);

@@ -7,10 +7,10 @@ import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer } from '../fake-server/fakeServer';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
-import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, windowPresence } from './app';
+import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
 import {
   approveRun, bundledAgent, contractProblems, conversationIdOf, facadeCalls, fakeCliEnv, frames, hasWebBuild, identityOf, launchLog, logLines, pageReady, recordFrames, rows, runningJob,
-  SCREENSHOTS, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP,
+  startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP,
 } from './webBuild';
 
 /*
@@ -56,7 +56,6 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     guard = vendorGuard();
     profile = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-offline-'));
     repo = gitRepo();
-    fs.mkdirSync(SCREENSHOTS, { recursive: true });
   });
 
   test.afterEach(async ({}, testInfo) => {
@@ -97,7 +96,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     expect(await windowPresence(app)).toEqual({ hidden: true, visible: false });
     await expect(window.getByTestId('runs-on-host')).toContainText('on this Mac');
     await expect(window.getByTestId('agent-picker-select').locator('option')).toHaveCount(3);
-    await screenshot(app, path.join(SCREENSHOTS, '31-offline-build-this-mac.png'));
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-build-this-mac.png'));
 
     await recordFrames(window);
     const started = Date.now();
@@ -124,7 +123,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await expect(window.getByTestId('activity-panel')).toBeVisible();
     await expect(window.getByTestId('thinking-step').first()).toBeVisible();
     await expect(window.getByTestId('activity-panel')).toContainText('changed 1 file');
-    await screenshot(app, path.join(SCREENSHOTS, '31-offline-codex-turn.png'));
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-codex-turn.png'));
 
     // The Mac: the edit landed, the job record is finished, and nothing was refused.
     expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toContain('Hello from the spike.');
@@ -175,7 +174,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await window.goto(`${APP_SCHEME_ORIGIN}/build/${cutId}`);
     await expect(window.getByText('Keep going until I stop you').first()).toBeVisible({ timeout: 30_000 });
     await expect(window.getByText('No responses were generated')).toBeVisible();
-    await screenshot(app, path.join(SCREENSHOTS, '31-offline-disconnected.png'));
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-disconnected.png'));
     expect(await runningJob(app)).toBeNull();
   });
 
@@ -215,7 +214,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await recordFrames(window);
     await startTurn(window, LLM_AGENT_ID, 'Review this folder');
     await expect(window.getByText('Sign in to use agents with LLM steps.')).toBeVisible({ timeout: 30_000 });
-    await screenshot(app, path.join(SCREENSHOTS, '31-offline-llm-step-refused.png'));
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-llm-step-refused.png'));
     const refused = (await frames(window)).find((frame) => frame.t === 'done');
     expect(refused).toMatchObject({ t: 'done', status: 'error', c: 'LOGIN_REQUIRED', p: { feature: 'steps' } });
     expect(app.windows().length).toBe(1);
@@ -239,7 +238,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await expect(window.getByTestId('run-request-stop')).toBeVisible();
     const ai = (await frames(window)).find((frame) => frame.t === 'ai');
     expect(ai).toMatchObject({ t: 'ai', v: { type: 'coding_question', prompt: 'Which colour do you want?', options: [{ label: 'Red' }, { label: 'Blue' }] } });
-    await screenshot(app, path.join(SCREENSHOTS, '31-offline-question-dock.png'));
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-question-dock.png'));
     // Picking an option sends it.
     await window.getByRole('button', { name: /^Blue/ }).click();
     const all = await turnFrames(window, TURN_MS);

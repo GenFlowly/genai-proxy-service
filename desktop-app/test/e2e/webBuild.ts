@@ -26,9 +26,6 @@ export function hasWebBuild(): boolean {
 /** An origin nothing listens on: our API unreachable, as a Mac with no network sees it. */
 export const UNREACHABLE_API = 'http://127.0.0.1:1';
 
-/** Where the suites keep their pictures, next to the security probes' (30-*). */
-export const SCREENSHOTS = '/Users/nk/workplace/offline-screenshots';
-
 export type FakeAgent = 'codex' | 'claude-code';
 
 /**
@@ -123,21 +120,28 @@ export async function facadeCalls(app: ElectronApplication): Promise<{ method: s
  */
 export async function recordFrames(window: Page): Promise<void> {
   await window.evaluate(() => {
-    const w = window as unknown as { __frames: string[]; fetch: typeof fetch };
+    const w = window as unknown as { __frames: string[]; __firstFrameMs: number[]; fetch: typeof fetch };
     w.__frames = [];
+    w.__firstFrameMs = [];
     const original = w.fetch;
     w.fetch = async (...args: Parameters<typeof fetch>) => {
-      const response = await original(...args);
       const url = typeof args[0] === 'string' ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url;
+      const sentAt = performance.now();
+      const response = await original(...args);
       if (!url.includes('generate-text-stream') || !response.body) return response;
       const [forPage, forTest] = response.body.tee();
       void (async () => {
         const reader = forTest.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
+        let first = true;
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (first) {
+            w.__firstFrameMs.push(Math.round(performance.now() - sentAt));
+            first = false;
+          }
           buffer += decoder.decode(value, { stream: true });
           let at: number;
           while ((at = buffer.indexOf('\n')) >= 0) {
@@ -151,6 +155,17 @@ export async function recordFrames(window: Page): Promise<void> {
       return new Response(forPage, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
   });
+}
+
+/** How long each generation stream took from the request to its first bytes, in ms, in order. */
+export function firstFrameMs(window: Page): Promise<number[]> {
+  return window.evaluate(() => (window as unknown as { __firstFrameMs?: number[] }).__firstFrameMs ?? []);
+}
+
+/** The facade's p95 over this launch's calls, in ms, from the log's `ms` field. */
+export async function facadeP95(app: ElectronApplication): Promise<{ p95: number; calls: number }> {
+  const times = (await launchLog(app)).filter((line) => line.event === 'facade').map((line) => Number(line.ms)).sort((a, b) => a - b);
+  return { p95: times.length ? times[Math.min(times.length - 1, Math.ceil(times.length * 0.95) - 1)] : 0, calls: times.length };
 }
 
 /** The frames recorded so far, parsed. */
