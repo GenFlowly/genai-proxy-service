@@ -6,7 +6,11 @@
  * Gatekeeper will. A development release is Unbiase Code Dev.app, in Unbiase Code Dev-<version>.dmg
  * and .zip.
  *
- *   node scripts/release.js [production|development] [--unsigned | --require-signed]
+ *   node scripts/release.js [production|development] [--unsigned | --require-signed] [--arch arm64]
+ *
+ * The app is universal unless --arch names one architecture: a universal build needs the native
+ * search addons for both (scripts/package.js checkNativeBinaries says what is missing), and until
+ * the Intel set is in place `--arch arm64` releases for Apple silicon alone.
  *
  * Signing uses APPLE_SIGNING_IDENTITY, or else the keychain's "Developer ID Application" identity
  * for our team. Notarizing uses an App Store Connect API key: APPLE_API_KEY (the .p8 file's path),
@@ -18,7 +22,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { packageApp, TEAM_ID, MINIMUM_MACOS, FUSES, bundleId, appName } = require('./package');
+const { packageApp, TEAM_ID, MINIMUM_MACOS, FUSES, MODELS_RESOURCE, BUNDLED_MODEL, bundleId, appName } = require('./package');
 
 const ROOT = path.join(__dirname, '..');
 const { version } = require(path.join(ROOT, 'package.json'));
@@ -116,16 +120,57 @@ function verifyZip({ zip, name, unsigned, unnotarized }) {
   }
 }
 
-function verify({ app, dmg, zip, target, signed, notarized }) {
+/** Every file under a folder with one of the extensions, for the native addons outside the asar. */
+function filesUnder(dir, extensions) {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return filesUnder(full, extensions);
+    return extensions.some((ext) => entry.name.endsWith(ext)) ? [full] : [];
+  });
+}
+
+function verify({ app, dmg, zip, target, signed, notarized, arch = 'universal' }) {
   const key = (name) => plistKey(app, name);
   const unsigned = signed ? null : 'not signed';
   const unnotarized = notarized ? null : 'not notarized';
   const name = appName(target);
+  const unpacked = path.join(app, 'Contents', 'Resources', 'app.asar.unpacked');
+  const wanted = arch === 'universal' ? ['arm64', 'x86_64'] : [arch === 'x64' ? 'x86_64' : arch];
   return [
-    check('universal: arm64 and x86_64', null, () => {
+    check(arch === 'universal' ? 'universal: arm64 and x86_64' : `architecture: ${wanted.join(' ')}`, null, () => {
       const archs = run('lipo', ['-archs', path.join(app, 'Contents', 'MacOS', name)]).trim();
-      if (!/arm64/.test(archs) || !/x86_64/.test(archs)) throw new Error(`archs: ${archs}`);
+      if (wanted.some((one) => !archs.split(/\s+/).includes(one))) throw new Error(`archs: ${archs}`);
       return archs;
+    }),
+    check('native addons outside the asar, the worker inside it', null, () => {
+      const addons = filesUnder(unpacked, ['.node', '.dylib']);
+      if (!addons.some((file) => file.endsWith('onnxruntime_binding.node'))) throw new Error(`no onnxruntime_binding.node under ${unpacked}`);
+      if (!fs.existsSync(path.join(app, 'Contents', 'Resources', 'app.asar'))) throw new Error('no app.asar');
+      const listed = run('node', ['-e', 'const a=require("@electron/asar");console.log(a.listPackage(process.argv[1]).join("\\n"))', path.join(app, 'Contents', 'Resources', 'app.asar')], { cwd: ROOT });
+      if (!listed.split('\n').some((line) => line.endsWith(path.join('dist', 'search', 'embedWorker.js')))) throw new Error('dist/search/embedWorker.js is not in app.asar');
+      for (const one of wanted.map((a) => (a === 'x86_64' ? 'x64' : a))) {
+        if (!fs.existsSync(path.join(unpacked, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6', 'darwin', one, 'onnxruntime_binding.node'))) throw new Error(`no darwin/${one} ONNX Runtime addon`);
+      }
+      return `${addons.length} unpacked`;
+    }),
+    check('the bundled embedding model under Resources/models', null, () => {
+      const manifest = path.join(app, 'Contents', 'Resources', MODELS_RESOURCE, BUNDLED_MODEL, 'manifest.json');
+      if (!fs.existsSync(manifest)) throw new Error(`no ${manifest}`);
+      const { variants } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      const weights = path.join(path.dirname(manifest), variants.int8);
+      if (!fs.existsSync(weights)) throw new Error(`no ${weights}`);
+      return BUNDLED_MODEL;
+    }),
+    check('unpacked native addons: signed, hardened runtime', unsigned, () => {
+      const addons = filesUnder(unpacked, ['.node', '.dylib']);
+      if (!addons.length) throw new Error('no native addons to check');
+      for (const file of addons) {
+        run('codesign', ['--verify', '--strict', file]);
+        const { stderr } = spawnSync('codesign', ['-d', '--verbose=2', file], { encoding: 'utf8' });
+        if (!/flags=.*runtime/.test(stderr)) throw new Error(`${path.relative(unpacked, file)}: no hardened runtime`);
+      }
+      return `${addons.length} signed`;
     }),
     check('manifest', null, () => {
       const expected = {
@@ -163,7 +208,11 @@ function verify({ app, dmg, zip, target, signed, notarized }) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const target = args.find((arg) => !arg.startsWith('--')) || 'production';
+  const archAt = args.indexOf('--arch');
+  const arch = archAt >= 0 ? args[archAt + 1] : 'universal';
+  if (!['universal', 'arm64', 'x64'].includes(arch)) throw new Error(`--arch must be universal, arm64 or x64, not "${arch}".`);
+  const positional = args.filter((arg, i) => !arg.startsWith('--') && i !== archAt + 1);
+  const target = positional[0] || 'production';
   const identity = args.includes('--unsigned') ? null : findIdentity();
   const credentials = identity ? notarizeCredentials() : null;
   if (args.includes('--require-signed') && (!identity || !credentials)) {
@@ -177,7 +226,7 @@ async function main() {
 
   const [appDir] = await packageApp(target, {
     web: process.env.GENFLOWLY_WEB_BUILD_DIR,
-    arch: 'universal',
+    arch,
     build: process.env.BUILD_NUMBER,
     sign: identity && { identity },
     notarize: credentials,
@@ -194,13 +243,13 @@ async function main() {
   if (identity) run('codesign', ['--sign', identity, '--timestamp', dmg]);
   if (credentials) notarizeDmg(dmg, credentials);
 
-  const results = verify({ app, dmg, zip, target, signed: Boolean(identity), notarized: Boolean(credentials) });
+  const results = verify({ app, dmg, zip, target, signed: Boolean(identity), notarized: Boolean(credentials), arch });
   for (const [name, status, detail] of results) console.log(`${status.toUpperCase().padEnd(4)}  ${name}${detail ? `  — ${detail.trim().split('\n')[0]}` : ''}`);
   console.log(`\n${zip}\n${dmg}`);
   if (results.some(([, status]) => status === 'fail')) process.exit(1);
 }
 
-module.exports = { pickIdentity, findIdentity, notarizeCredentials, releaseFiles, makeZip, makeDmg, verify };
+module.exports = { pickIdentity, findIdentity, notarizeCredentials, releaseFiles, makeZip, makeDmg, verify, filesUnder };
 
 if (require.main === module) {
   main().catch((error) => {

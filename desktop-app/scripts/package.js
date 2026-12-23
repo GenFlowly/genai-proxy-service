@@ -11,6 +11,12 @@
  * `--web <dir>` (or GENFLOWLY_WEB_BUILD_DIR) packages a build of the web app into the bundle's
  * Resources/web, which the app then serves from its own scheme and starts on (UA-443). A
  * production build must have one; the other targets may leave it out for now and show the live site.
+ *
+ * The search's embedding model (UA-469) goes into Resources/models from resources/models, once
+ * `node scripts/models/fetch.mjs --model granite-embedding-small-english-r2` has fetched its files;
+ * a production build must have it. Its runtime is the app's first native code: the ONNX Runtime
+ * and sharp addons stay outside app.asar (asar.unpack), where Node can dlopen them, and the
+ * binaries for other platforms stay out of the bundle.
  */
 const fs = require('fs');
 const path = require('path');
@@ -21,6 +27,34 @@ const { productName, version } = require(path.join(ROOT, 'package.json'));
 const TEAM_ID = 'FQ229A9NBM';
 /** Where the packaged web build goes, as src/main/config.ts WEB_BUILD_RESOURCE reads it. */
 const WEB_BUILD_RESOURCE = 'web';
+/** The models' folder in the checkout, and their name under Resources, as src/main/main.ts BUNDLED_MODELS reads it. */
+const MODELS_DIR = path.join(ROOT, 'resources', 'models');
+const MODELS_RESOURCE = 'models';
+/** The model every build carries. */
+const BUNDLED_MODEL = 'granite-embedding-small-english-r2';
+
+/**
+ * What stays outside app.asar, in app.asar.unpacked: native addons and the libraries they load,
+ * which Node can only open from a real file. The worker's JavaScript stays in the asar. The
+ * patterns are @electron/asar's, relative to the app folder.
+ */
+const ASAR = {
+  unpack: '**/*.{node,dylib,so,dll}',
+  unpackDir: '{node_modules/onnxruntime-node/bin,node_modules/@img,node_modules/sharp/vendor}{,/**}',
+};
+
+/**
+ * The native binaries a build needs for each architecture, relative to node_modules: the ONNX
+ * Runtime addon and sharp's. A universal app needs both sets; onnxruntime-node's npm package
+ * carries no darwin/x64 binary, so the Intel set must be added by hand before a universal build.
+ */
+function nativeBinaries(arch) {
+  return [
+    path.join('onnxruntime-node', 'bin', 'napi-v6', 'darwin', arch, 'onnxruntime_binding.node'),
+    path.join('@img', `sharp-darwin-${arch}`, 'package.json'),
+    path.join('@img', `sharp-libvips-darwin-${arch}`, 'package.json'),
+  ];
+}
 const MINIMUM_MACOS = '13.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 
@@ -74,8 +108,9 @@ function appName(target) {
  *   build   the build number (CFBundleVersion); the version itself is package.json's.
  *   sign    { identity } signs with the hardened runtime and our entitlements.
  *   notarize { appleApiKey, appleApiKeyId, appleApiIssuer } notarizes and staples the app.
+ *   webBuild the staged web build, and models the models folder, each an extra resource.
  */
-function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date(), webBuild } = {}) {
+function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date(), webBuild, models } = {}) {
   return {
     dir: ROOT,
     name: appName(target),
@@ -96,7 +131,7 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       ITSAppUsesNonExemptEncryption: false,
       ElectronTeamID: TEAM_ID,
     },
-    asar: true,
+    asar: ASAR,
     prune: true,
     afterExtract: [setFuses({ universal: arch === 'universal' })],
     ignore: [
@@ -104,11 +139,17 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       /^\/test($|\/)/,
       /^\/scripts($|\/)/,
       /^\/distribution($|\/)/,
+      // The models go in as an extra resource, not into the asar; the bundled agents stay in it.
+      /^\/resources\/models($|\/)/,
       /^\/(out|coverage|test-results|playwright-report|\.dev-app)($|\/)/,
       /^\/(tsconfig.*|jest\.config\.js|playwright\.config\.ts|eslint\.config\.mjs|README\.md|release-notes\.json|\.gitignore)$/,
+      // The runtime's binaries for other platforms, and its browser build, which the worker never loads.
+      /^\/node_modules\/onnxruntime-node\/bin\/napi-v6\/(linux|win32)($|\/)/,
+      /^\/node_modules\/onnxruntime-web($|\/)/,
+      /^\/node_modules\/@img\/sharp-wasm32($|\/)/,
     ],
-    // A folder's own name is kept under Resources, so the web build is staged as `web` first.
-    ...(webBuild && { extraResource: [webBuild] }),
+    // A folder's own name is kept under Resources, so the web build is staged as `web` first; the models' folder is already named.
+    ...((webBuild || models) && { extraResource: [...(webBuild ? [webBuild] : []), ...(models ? [models] : [])] }),
     ...(sign && {
       osxSign: {
         identity: sign.identity,
@@ -138,6 +179,56 @@ function stageWebBuild(target, webDir, { stageRoot = path.join(ROOT, 'out'), log
   return staged;
 }
 
+/**
+ * Whether a model's files are in place: its manifest and the files it lists, as the registry reads
+ * them (src/search/embedding/registry.ts readInstalled checks sizes too).
+ */
+function modelFetched(dir) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    const weights = (manifest.variants.int8 || Object.values(manifest.variants)[0]).replace(/\.onnx$/, '');
+    const needed = manifest.files.filter((file) => !file.path.startsWith('onnx/') || file.path.startsWith(weights));
+    return needed.length > 0 && needed.every((file) => fs.existsSync(path.join(dir, file.path)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The models folder to bundle, when the bundled model's files have been fetched: it goes under
+ * Resources/models, where the app's registry reads it. A production build without the model is
+ * refused; the other targets get a note and search without a model.
+ */
+function stageModels(target, { modelsDir = MODELS_DIR, log = console.log } = {}) {
+  if (modelFetched(path.join(modelsDir, BUNDLED_MODEL))) return modelsDir;
+  const fetch = `node scripts/models/fetch.mjs --model ${BUNDLED_MODEL}`;
+  if (target === 'production') throw new Error(`A production build needs the bundled embedding model: run \`${fetch}\` first (resources/models/${BUNDLED_MODEL}).`);
+  log(`Note: the embedding model isn't fetched (${fetch}); the ${target} app will have no search model.`);
+  return null;
+}
+
+/**
+ * The native binaries a build of this architecture needs, checked before anything is packaged. A
+ * universal build needs the Intel and the Apple silicon sets side by side in node_modules; with
+ * either missing it stops here with what to install, rather than ship an app that can't search.
+ */
+function checkNativeBinaries(arch, { nodeModules = path.join(ROOT, 'node_modules') } = {}) {
+  const archs = arch === 'universal' ? ['arm64', 'x64'] : [arch];
+  const missing = archs.flatMap((one) => nativeBinaries(one).filter((file) => !fs.existsSync(path.join(nodeModules, file))));
+  if (!missing.length) return;
+  const lines = [`The ${arch} build needs native binaries that aren't in node_modules:`, ...missing.map((file) => `  node_modules/${file}`)];
+  if (arch === 'universal') {
+    lines.push(
+      'A universal app needs the Intel binaries next to the Apple silicon ones. sharp\'s come with `npm install --cpu x64 --os darwin --no-save @img/sharp-darwin-x64 @img/sharp-libvips-darwin-x64`;',
+      'onnxruntime-node\'s npm package has no darwin/x64 folder (bin/napi-v6/darwin holds arm64 only), so the x64 addon must be taken from an ONNX Runtime macOS x64 release of the same version and put under node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/.',
+      'Until then the release is Apple silicon only: node scripts/release.js --arch arm64.',
+    );
+  } else {
+    lines.push('Run `npm ci` in desktop-app/ on a Mac of this architecture.');
+  }
+  throw new Error(lines.join('\n'));
+}
+
 /** The target and the web build from the command line: `[target] [--web <dir>]`, the dir also from GENFLOWLY_WEB_BUILD_DIR. */
 function parseArgs(argv, env = process.env) {
   let target = 'local';
@@ -153,18 +244,20 @@ function parseArgs(argv, env = process.env) {
 /** Builds with the target written where the app reads it, then removes it so unpackaged runs stay local. */
 async function packageApp(target, options = {}) {
   if (!TARGETS.includes(target)) throw new Error(`Unknown target "${target}". Use one of: ${TARGETS.join(', ')}`);
+  checkNativeBinaries(options.arch ?? process.arch);
   const webBuild = stageWebBuild(target, options.web);
+  const models = stageModels(target);
   const marker = path.join(ROOT, 'dist', 'build-target.json');
   fs.writeFileSync(marker, JSON.stringify({ target }));
   try {
     const { packager } = await import('@electron/packager');
-    return await packager(packagerOptions(target, { ...options, webBuild }));
+    return await packager(packagerOptions(target, { ...options, webBuild, models }));
   } finally {
     fs.rmSync(marker, { force: true });
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, WEB_BUILD_RESOURCE, bundleId, appName, packagerOptions, packageApp, stageWebBuild, parseArgs };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, ASAR, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, checkNativeBinaries, nativeBinaries, parseArgs };
 
 if (require.main === module) {
   const { target, web } = parseArgs(process.argv.slice(2));

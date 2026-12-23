@@ -44,7 +44,7 @@ A packaged app with a web build (see Scripts, `--web`) shows it from its own sch
 | `npm run package` | An unsigned app in `out/local/` against the local stack. Without `-- --web <dir>` it shows http://localhost:3500, like `npm start`; with a web build (`genai-react-app`'s Mac build) it shows that from the app scheme. |
 | `npm run package:dev` | The same for development (https://api-development.genflowly.com), in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
 | `npm run package:release` | The same for production, in `out/production/`. A production build must be given a web build: `-- --web <dir>`, or `GENFLOWLY_WEB_BUILD_DIR`. |
-| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
+| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. `-- --arch arm64` makes it for Apple silicon alone. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
 ### One Mac, several builds
@@ -165,6 +165,15 @@ The proxy reads `releases.json`, and apps below the new version show a toast wit
 - **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It makes the ZIP from the stapled app, then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, the stapled tickets on the app and the DMG, and the app the ZIP unpacks to. It publishes nothing.
 - **CI:** the "Desktop app release" workflow above. It signs and notarizes from organization secrets, and writes to the bucket with the target environment's AWS keys.
 - **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
+
+### The native addons and the model
+
+Search (UA-469) brought the app its first native code: the ONNX Runtime addon and sharp, which `@huggingface/transformers` loads in the embed worker. `scripts/package.js` places them:
+
+- **Outside the asar.** Node opens a native addon only from a real file, so `*.node`, `*.dylib` and the folders that hold them (`node_modules/onnxruntime-node/bin`, `node_modules/@img`) are unpacked into `app.asar.unpacked` (`ASAR`). The worker's JavaScript, `dist/search/embedWorker.js`, stays in `app.asar`, so `OnlyLoadAppFromAsar` and the embedded asar integrity still hold; the unpacked files are signed one by one with the hardened runtime, like the rest of the bundle, and `release.js` checks each.
+- **Only this platform's.** The runtime's Linux and Windows binaries and its browser build (`onnxruntime-web`, 140 MB, never loaded in Node) are left out (`ignore`). With them, the app would be twice the size.
+- **The model as a resource.** `resources/models/granite-embedding-small-english-r2` (fetched by `node scripts/models/fetch.mjs --model granite-embedding-small-english-r2`; only the manifest is committed) goes into `Resources/models`, where `src/main/main.ts` reads it (`BUNDLED_MODELS`). A production build refuses to go without it; a local or development one notes the gap and searches without a model.
+- **Universal needs both sets.** Each architecture needs its own addons in `node_modules`: `onnxruntime-node/bin/napi-v6/darwin/<arch>` and `@img/sharp-darwin-<arch>` with `@img/sharp-libvips-darwin-<arch>`. `npm ci` installs this Mac's only. sharp's Intel set comes with `npm install --cpu x64 --os darwin --no-save @img/sharp-darwin-x64 @img/sharp-libvips-darwin-x64`; onnxruntime-node 1.30's npm package has no `darwin/x64` folder at all, so the Intel addon has to come from an ONNX Runtime macOS x64 release of the same version, put under `node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/`. Until the release workflow installs both sets (an `Install the Intel native addons` step before `Build, sign, notarize and check`), a universal build stops before packaging with `checkNativeBinaries`'s message naming what is missing, and `node scripts/release.js --arch arm64` releases for Apple silicon alone.
 
 ## Who the app is
 
