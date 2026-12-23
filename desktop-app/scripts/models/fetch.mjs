@@ -124,10 +124,11 @@ export function readManifest(id = GRANITE.id) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 }
 
-async function download(url, target) {
+/** Downloads one file; an error names the file and the status, never the URL, so the logs stay quiet about addresses. */
+async function download(url, target, name) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const response = await fetch(url, { redirect: 'follow' });
-  if (!response.ok || !response.body) throw new Error(`${url}: HTTP ${response.status}`);
+  if (!response.ok || !response.body) throw new Error(`${name}: HTTP ${response.status} from the model's repository`);
   const temporary = `${target}.part`;
   const out = fs.createWriteStream(temporary);
   for await (const chunk of response.body) {
@@ -170,7 +171,7 @@ export async function fetchModel({ model = GRANITE, fp32 = false, variants = [],
     if (!have) {
       const url = `https://huggingface.co/${model.repo}/resolve/${model.revision}/${name}`;
       log(`fetching ${name}`);
-      await download(url, target);
+      await download(url, target, name);
       have = { size: fs.statSync(target).size, sha256: sha256Of(target) };
       if (expected && (have.size !== expected.size || have.sha256 !== expected.sha256)) {
         fs.rmSync(target, { force: true });
@@ -239,6 +240,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
     }
   })().catch((error) => {
+    // A download that doesn't match the manifest, or can't be read, ends the run with a non-zero status.
     console.error(error.message || error);
     process.exit(1);
   });

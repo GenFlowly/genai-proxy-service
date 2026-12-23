@@ -68,6 +68,18 @@ jobs:
           LIBVIPS=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-libvips-darwin-arm64'].version")
           npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 "@img/sharp-darwin-arm64@$SHARP" "@img/sharp-libvips-darwin-arm64@$LIBVIPS"
 
+      # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
+      # build refuses to package without the weights (~54 MB). They are fetched once per manifest
+      # change and cached; the fetch checks every file against the manifest's sha256s either way.
+      - name: Cache the bundled embedding model
+        uses: actions/cache@v4
+        with:
+          path: desktop-app/resources/models/granite-embedding-small-english-r2
+          key: granite-embedding-small-english-r2-${{ hashFiles('desktop-app/resources/models/granite-embedding-small-english-r2/manifest.json') }}
+
+      - name: Fetch the bundled embedding model
+        run: node scripts/models/fetch.mjs --model granite-embedding-small-english-r2
+
       # Apple silicon only (arm64) since 2026-12-23, as the release is; the Intel runner cross-builds it.
       - name: Apple silicon release build, unsigned, with its checks
         env:
