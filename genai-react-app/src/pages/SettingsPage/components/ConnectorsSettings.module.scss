@@ -52,15 +52,18 @@
     white-space: nowrap;
 }
 
-// On a narrow card the row puts these under the address, full width, and they wrap
 .connectorActions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
+    // A PillButton's min-width is min(120px, 100%), which can't size a flex box around it:
+    // each button gets a column at least that wide instead.
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(120px, max-content);
     gap: 0.5rem;
 
-    > * {
-        flex: 1 1 auto;
+    // A narrow card puts these under the address, full width: they share it, wrapping when they don't fit
+    @container (max-width: 480px) {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     }
 }
 
