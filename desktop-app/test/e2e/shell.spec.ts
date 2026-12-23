@@ -59,12 +59,12 @@ test.describe('Mac app shell, CI mode', () => {
       return { version: api.version, calls: Object.keys(api).filter((key) => typeof api[key] === 'function').sort(), frozen: Object.isFrozen(api) };
     });
     expect(bridge).toEqual({
-      version: 2,
+      version: 3,
       calls: [
         'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'cancelImport', 'changeFolder',
-        'continueInBuild', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'importAgentData', 'importStatus',
-        'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onUpdate', 'planRemoveOriginals', 'removeImported', 'removeOriginals',
-        'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns', 'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'takeHandoff', 'terminalSwitch',
+        'continueInBuild', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus',
+        'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onIdentityChange', 'onUpdate', 'planRemoveOriginals', 'removeImported', 'removeOriginals',
+        'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns', 'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'takeHandoff', 'terminalSwitch',
         'testLocalServer', 'updateAction', 'updateState',
       ],
       frozen: true,

@@ -471,6 +471,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       callback({ requestHeaders: details.requestHeaders });
     });
     session.defaultSession.webRequest.onCompleted({ urls: apiUrls }, (details) => capture.observeResponse(details.url, details.statusCode));
+    // The stub page signs out as the web app once did, through the sign-in service's logout page: the token goes with it.
+    session.defaultSession.webRequest.onBeforeRequest({ urls: [`${config.signInOrigin}/v2/logout*`] }, (_details, callback) => {
+      capture.signOut();
+      callback({});
+    });
   }
   runner.onState((state) => {
     showRunnerState(state, updates.state, trayActions);

@@ -91,7 +91,9 @@ export class Runner {
     void this.connect();
   }
 
+  /** The account is gone: the connection ends and nothing more is sent. Already signed out, nothing happens. */
   signOut(): void {
+    if (this.current.kind === 'signed-out') return;
     this.cancel();
     this.generation++;
     this.set({ kind: 'signed-out' });

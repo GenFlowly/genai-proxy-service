@@ -177,6 +177,14 @@ describe('Runner', () => {
     expect(api.register).toHaveBeenCalledTimes(1);
   });
 
+  it('a sign-out while signed out changes nothing and logs nothing', () => {
+    const { runner, states, log } = setup();
+    runner.signOut();
+    expect(runner.state.kind).toBe('signed-out');
+    expect(states).toEqual([]);
+    expect(log).not.toHaveBeenCalledWith('signed out');
+  });
+
   it('a reply that arrives after sign-out changes nothing', async () => {
     const { api, runner } = setup();
     let answer: (reply: ApiReply) => void = () => undefined;
