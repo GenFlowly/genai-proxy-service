@@ -35,7 +35,8 @@ const manifest = require('../scripts/manifest.js') as {
   lastCommit(current: unknown): string;
   notesFor(notesFile: unknown, version: string): { notes?: unknown; minimumVersion?: unknown };
   notesForArch(notes: unknown, arch: string): string;
-  notesFromCommits(subjects: string[], max?: number): string;
+  notesFromCommits(messages: string[], max?: number): string;
+  unreachedNotes(notesFile: unknown, version: string): string[];
   releaseDate(now?: Date): string;
   cli(argv: string[], options?: { now?: Date; log?: (line: string) => void; readInput?: () => string }): Manifest | boolean | string;
 };
@@ -297,6 +298,33 @@ describe('desktop-app/release-notes.json', () => {
       if (minimumVersion !== undefined) expect(manifest.compareVersions(String(minimumVersion), listed)).toBeLessThanOrEqual(0);
     }
   });
+
+  it('gives no notes for a minor or major above package.json\'s version, which no release would reach', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { version } = require('../package.json') as { version: string };
+    const notesFile = require('../release-notes.json') as Record<string, unknown>;
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    expect(manifest.unreachedNotes(notesFile, version)).toEqual([]);
+  });
+});
+
+describe('unreachedNotes', () => {
+  const notesFile = { '0.2.0': { notes: 'A.' }, '0.4.3': { notes: 'B.' }, '0.5.0': { notes: 'C.' }, '1.0.0': { notes: 'D.' }, '0.10.0': { notes: 'E.' } };
+
+  it('lists the entries above the version\'s major and minor, lowest first', () => {
+    expect(manifest.unreachedNotes(notesFile, '0.4.1')).toEqual(['0.5.0', '0.10.0', '1.0.0']);
+    expect(manifest.unreachedNotes(notesFile, '0.10.2')).toEqual(['1.0.0']);
+    expect(manifest.unreachedNotes(notesFile, '1.0.0')).toEqual([]);
+  });
+
+  it('leaves out a higher patch on the same line, which counting reaches', () => {
+    expect(manifest.unreachedNotes(notesFile, '0.4.0')).not.toContain('0.4.3');
+  });
+
+  it('gives nothing for a malformed version, and refuses a file of the wrong shape', () => {
+    expect(manifest.unreachedNotes(notesFile, 'next')).toEqual([]);
+    expect(() => manifest.unreachedNotes([], '0.4.1')).toThrow('not a JSON object');
+  });
 });
 
 describe('nextVersion', () => {
@@ -355,42 +383,43 @@ describe('the release\'s commit', () => {
 });
 
 describe('notesFromCommits', () => {
-  it('keeps feat, fix and perf commits, each a sentence without its type and issue ids', () => {
+  const message = (subject: string, ...body: string[]) => [subject, '', ...body, '', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'].join('\n');
+
+  it('takes each message\'s Release-note line, as a sentence', () => {
     expect(manifest.notesFromCommits([
-      'feat: review each run for learnings, with a Settings toggle (UA-404)',
-      'ci(desktop): the release version counts itself per stage (UA-426)',
-      'fix(desktop,web): Restart to Update waits for a running import too (UA-420)',
-      'test(desktop): the live check reads the whole value (UA-421)',
-      'perf(desktop)!: the import reads each file once.',
-    ])).toBe('Review each run for learnings, with a Settings toggle. Restart to Update waits for a running import too. The import reads each file once.');
+      message('fix(desktop): a local Build run\'s step names the agent (UA-555)', 'The step start now carries the workspace.', '', 'Release-note: the thinking panel names the coding agent, not a folder id'),
+      message('feat(desktop): instructions answered on this Mac (UA-545)', 'Release-note: Instructions work on this Mac without an account.'),
+    ])).toBe('The thinking panel names the coding agent, not a folder id. Instructions work on this Mac without an account.');
   });
 
-  it('leaves out tests, CI, docs, chores, refactors and subjects with no type', () => {
+  it('never uses a subject: a message without a Release-note line gives nothing', () => {
     expect(manifest.notesFromCommits([
-      'test(desktop): OpenCode tests hold on a busy Mac (UA-417)',
-      'ci: Desktop app CI runs on Intel',
-      'docs(desktop): a released target keeps its name',
-      'chore(desktop): version 0.2.1',
-      'refactor(desktop): one place for paths',
+      message('fix(desktop): a run stored before the step fix reads as a new one: its step\'s folder key is left out (UA-555)', 'Runs saved before 615332a9 keep the key.'),
+      message('feat: review each run for learnings (UA-404)'),
       'Merge pull request #557 from GenFlowly/development',
-      'feature: not a conventional type',
     ])).toBe('');
   });
 
-  it('removes every list of issue ids, keeping other parentheses', () => {
-    expect(manifest.notesFromCommits(['feat(web): the landing page follows the chosen boards (UA-409, UA-411, UA-412) (P2-7)']))
-      .toBe('The landing page follows the chosen boards.');
-    expect(manifest.notesFromCommits(['fix: Settings (in the app menu) opens in place (UA-12)'])).toBe('Settings (in the app menu) opens in place.');
+  it('reads the key in any case, keeps a note\'s own end, and removes issue ids', () => {
+    expect(manifest.notesFromCommits([
+      message('fix: x', 'release-note: Settings (in the app menu) opens in place (UA-12)'),
+      message('feat: y', 'RELEASE-NOTE: Search finds your past runs (UA-409, UA-411)!'),
+      message('feat: z', 'Release-note: Is it faster? Yes.'),
+    ])).toBe('Settings (in the app menu) opens in place. Search finds your past runs! Is it faster? Yes.');
   });
 
-  it('takes the newest three, once each', () => {
-    const subjects = ['fix: a', 'fix: a.', 'feat: b', 'fix: c', 'fix: d'];
-    expect(manifest.notesFromCommits(subjects)).toBe('A. B. C.');
-    expect(manifest.notesFromCommits(subjects, 1)).toBe('A.');
+  it('joins a note wrapped over lines, up to a blank line or the next trailer', () => {
+    expect(manifest.notesFromCommits([
+      ['fix: x', '', 'Release-note: Deleting a part from an instruction keeps', '  its text in place.', 'Co-Authored-By: someone'].join('\n'),
+      ['fix: y', '', 'Release-note: Updates wait for a running import', 'to finish.', '', 'More about the change.'].join('\n'),
+    ])).toBe('Deleting a part from an instruction keeps its text in place. Updates wait for a running import to finish.');
   });
 
-  it('skips a subject that is only its type and ids', () => {
-    expect(manifest.notesFromCommits(['fix: (UA-1)', 'fix:   ', 'fix: real'])).toBe('Real.');
+  it('takes the newest three, once each, and skips an empty note', () => {
+    const messages = ['a', 'a.', '', 'b', 'c', 'd'].map((note, i) => message(`fix: ${i}`, `Release-note: ${note}`));
+    expect(manifest.notesFromCommits(messages)).toBe('A. B. C.');
+    expect(manifest.notesFromCommits(messages, 1)).toBe('A.');
+    expect(manifest.notesFromCommits([message('fix: x', 'Release-note:   (UA-1)')])).toBe('');
   });
 });
 
@@ -556,6 +585,18 @@ describe('the command line', () => {
     expect(read(out).releases[0].notes).toBe(`Given. ${NOTE}`);
   });
 
+  it('refuses a release while the notes file has notes for a higher minor or major, writing nothing', () => {
+    const notesFile = path.join(dir, 'release-notes.json');
+    fs.writeFileSync(notesFile, JSON.stringify({ '0.4.0': { notes: 'Old.' }, '0.5.0': { notes: 'Instructions work on this Mac.' } }));
+    const out = path.join(dir, 'out.json');
+    const refusal = `${notesFile} has notes for 0.5.0, which 0.4.1 can't take: counting raises only the patch. Raise package.json's version to 0.5.0 so this release is 0.5.0.`;
+    expect(() => add(...fields('0.4.1', ''), '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out)).toThrow(refusal);
+    expect(() => add(...fields('0.4.1'), '--notes-file', notesFile, '--dry-run')).toThrow(refusal);
+    expect(fs.existsSync(out)).toBe(false);
+    add(...fields('0.5.0', ''), '--notes-file', notesFile, '--out', out);
+    expect(read(out).releases[0].notes).toBe(`Instructions work on this Mac. ${NOTE}`);
+  });
+
   describe('--arch', () => {
     it('is arm64 unless given, and the notes then end with the Apple silicon line, once', () => {
       const out = path.join(dir, 'new.json');
@@ -591,19 +632,22 @@ describe('the command line', () => {
     });
   });
 
-  it('commit-notes: makes the notes from the subjects on standard input', () => {
-    const input = 'feat: review each run for learnings (UA-404)\nci(desktop): counts itself (UA-426)\n\nfix(desktop): OpenCode ends a command (UA-417)\n';
-    expect(manifest.cli(['commit-notes'], { log, readInput: () => input })).toBe('Review each run for learnings. OpenCode ends a command.');
-    expect(manifest.cli(['commit-notes'], { log, readInput: () => 'test: x\n' })).toBe('');
-    expect(lines).toEqual(['Review each run for learnings. OpenCode ends a command.', '']);
+  it('commit-notes: makes the notes from the messages on standard input, each ended by a NUL', () => {
+    const input = 'feat: review each run (UA-404)\n\nRelease-note: A finished run can be reviewed for learnings.\n\0'
+      + 'ci(desktop): counts itself (UA-426)\n\0'
+      + 'fix(desktop): OpenCode ends a command (UA-417)\n\nRelease-note: OpenCode runs stop when the command ends.\n\0';
+    expect(manifest.cli(['commit-notes'], { log, readInput: () => input })).toBe('A finished run can be reviewed for learnings. OpenCode runs stop when the command ends.');
+    expect(manifest.cli(['commit-notes'], { log, readInput: () => 'fix(desktop): the toast names the version once\n\0' })).toBe('');
+    expect(lines).toEqual(['A finished run can be reviewed for learnings. OpenCode runs stop when the command ends.', '']);
     expect(() => manifest.cli(['commit-notes', '--in', 'x'], { log, readInput: () => '' })).toThrow('Unknown option --in');
   });
 
-  it('commit-notes runs as a script, reading git log\'s lines from a pipe', () => {
+  it('commit-notes runs as a script, reading git log\'s messages from a pipe', () => {
     const script = path.join(__dirname, '..', 'scripts', 'manifest.js');
-    const run = spawnSync(process.execPath, [script, 'commit-notes'], { input: 'fix(desktop): the toast names the version once (UA-433)\ndocs: x\n', encoding: 'utf8' });
+    const input = 'fix(desktop): the toast names the version once (UA-433)\n\nRelease-note: The update message names the version once.\n\0docs: x\n\0';
+    const run = spawnSync(process.execPath, [script, 'commit-notes'], { input, encoding: 'utf8' });
     expect(run.status).toBe(0);
-    expect(run.stdout).toBe('The toast names the version once.\n');
+    expect(run.stdout).toBe('The update message names the version once.\n');
   });
 
   it('says so when --in is not JSON', () => {

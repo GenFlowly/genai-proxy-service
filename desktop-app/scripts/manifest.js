@@ -8,7 +8,7 @@
  *
  * Newest release first. Versions are major.minor.patch, compared number by number. minimumVersion
  * is optional: apps below it must update. `commit` is what the release was built from; the next
- * release's notes are the commits since it. `notes` is left out when there are none, and the
+ * release's notes may come from the commits since it. `notes` is left out when there are none, and the
  * update toast then names only the version. `arch` is which Macs the release runs on: "arm64"
  * (Apple silicon only, every release since 2026-12-23) or "universal" (Apple silicon and Intel);
  * a release without it is universal, from before the key. The proxy passes it through the feed and
@@ -30,7 +30,7 @@
  *     --version 0.2.1 --build 57 [--commit <sha>] [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
  *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>] [--arch arm64|universal]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
- *   git log --format=%s <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
+ *   git log --format=%B%x00 <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
  *   node scripts/manifest.js add-model [--in releases.json] [--out new.json | --dry-run] --entry model.json --package <key> [--pub-date <ISO>]
  *
  * --in may name a file that doesn't exist: the first release. `next` prints the version to release:
@@ -38,9 +38,11 @@
  * a bump of package.json's minor or major still takes effect. `last-commit` prints the current
  * release's commit, or nothing. --dry-run checks and writes nothing. Notes and a minimum left empty
  * come from the version's entry in --notes-file; notes still empty are --commit-notes (what
- * commit-notes printed), and else none. Written notes win over the commits. `released` prints true
- * when the manifest already lists the version, else false. `commit-notes` turns the commit subjects
- * it reads, newest first, into notes (see notesFromCommits), and prints nothing when none qualify.
+ * commit-notes printed), and else none. Written notes win over the commits. An entry in
+ * --notes-file for a higher major or minor than --version stops `add` (see unreachedNotes).
+ * `released` prints true when the manifest already lists the version, else false. `commit-notes`
+ * reads commit messages, newest first and each ended by a NUL, and prints their `Release-note:`
+ * lines as the notes (see notesFromCommits), or nothing when none has one.
  * --arch is arm64 unless given; an arm64 release's notes end with ARCH_NOTE, added once.
  * `add-model` puts a model package's entry (--entry, from fetch.mjs) into `models` under the
  * package's key, replacing the model's earlier entry; the releases are left as they are, and the
@@ -265,26 +267,54 @@ function notesFor(notesFile, version) {
   return { notes: entry.notes, minimumVersion: entry.minimumVersion };
 }
 
-/** A commit subject whose change people would notice: `feat`, `fix` or `perf`, any scope. */
-const USER_FACING = /^(?:feat|fix|perf)(?:\([^)]*\))?!?:\s*/;
-/** A list of Linear issue ids in parentheses, as subjects end: " (UA-404)", " (UA-409, UA-411)". */
+/**
+ * The versions release-notes.json gives notes for that a release of `version`'s line can never
+ * reach: a higher major or minor. Counting only raises the patch, so they wait for package.json's
+ * version to be raised, and `add` refuses to release without them. Empty for a malformed version,
+ * which addRelease refuses itself.
+ */
+function unreachedNotes(notesFile, version) {
+  if (!notesFile || typeof notesFile !== 'object' || Array.isArray(notesFile)) throw new Error('The release notes file is not a JSON object.');
+  if (!isVersion(version)) return [];
+  const [major, minor] = parseVersion(version);
+  return Object.keys(notesFile).filter((listed) => {
+    if (!isVersion(listed)) return false;
+    const [listedMajor, listedMinor] = parseVersion(listed);
+    return listedMajor > major || (listedMajor === major && listedMinor > minor);
+  }).sort(compareVersions);
+}
+
+/** The line of a commit message that gives the update toast a sentence: "Release-note: …". */
+const RELEASE_NOTE = /^release-note:[ \t]*(.*)$/i;
+/** A trailer line, such as "Co-Authored-By: …", which ends a release note wrapped over lines. */
+const TRAILER = /^[A-Za-z][A-Za-z0-9-]*:\s/;
+/** A list of Linear issue ids in parentheses: " (UA-404)", " (UA-409, UA-411)". */
 const ISSUE_IDS = /\s*\((?:[A-Z][A-Z0-9]*-\d+)(?:\s*,\s*[A-Z][A-Z0-9]*-\d+)*\)/g;
 
 /**
- * Release notes from commit subjects, newest first: only the `feat`, `fix` and `perf` ones, each
- * without its type and issue ids, as a sentence; at most `max`. Tests, CI, docs and chores aren't
- * news to the person updating. Empty when none qualify.
+ * Release notes from commit messages, newest first: each `Release-note:` line, written for the
+ * person updating, as a sentence without issue ids; at most `max`, once each. A note may wrap onto
+ * the lines after it, up to a blank line or the next trailer. Subjects are never used: they are
+ * written for whoever reads the code. Empty when no message has a note.
  */
-function notesFromCommits(subjects, max = 3) {
+function notesFromCommits(messages, max = 3) {
   const lines = [];
-  for (const subject of subjects) {
+  for (const message of messages) {
+    const rows = message.split('\n');
+    for (let i = 0; i < rows.length && lines.length < max; i += 1) {
+      const match = RELEASE_NOTE.exec(rows[i].trim());
+      if (!match) continue;
+      let text = match[1];
+      while (i + 1 < rows.length && rows[i + 1].trim() && !TRAILER.test(rows[i + 1].trim())) {
+        i += 1;
+        text = `${text} ${rows[i].trim()}`;
+      }
+      text = text.replace(ISSUE_IDS, '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const line = `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
+      if (!lines.includes(line)) lines.push(line);
+    }
     if (lines.length >= max) break;
-    const match = USER_FACING.exec(subject.trim());
-    if (!match) continue;
-    const text = subject.trim().slice(match[0].length).replace(ISSUE_IDS, '').trim().replace(/[.\s]+$/, '');
-    if (!text) continue;
-    const line = `${text[0].toUpperCase()}${text.slice(1)}.`;
-    if (!lines.includes(line)) lines.push(line);
   }
   return lines.join(' ');
 }
@@ -336,13 +366,13 @@ const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.js
   + '       node scripts/manifest.js released [--in releases.json] --version …\n'
   + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
   + '       node scripts/manifest.js last-commit [--in releases.json]\n'
-  + '       git log --format=%s … | node scripts/manifest.js commit-notes\n'
+  + '       git log --format=%B%x00 … | node scripts/manifest.js commit-notes\n'
   + '       node scripts/manifest.js add-model [--in old.json] (--out new.json | --dry-run) --entry model.json --package <key>';
 
 /**
  * The CLI; `add` returns the new manifest, `released` whether the version is listed, `next` the
  * version to release, `last-commit` the current release's commit, `commit-notes` the notes made
- * from the commit subjects on standard input.
+ * from the commit messages on standard input.
  */
 function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.readFileSync(0, 'utf8') } = {}) {
   const { command, options } = parseArgs(argv);
@@ -351,7 +381,7 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   if (unknown.length) throw new Error(`Unknown option ${unknown.map((name) => `--${name}`).join(', ')}.`);
 
   if (command === 'commit-notes') {
-    const notes = notesFromCommits(readInput().split('\n').filter((line) => line.trim()));
+    const notes = notesFromCommits(readInput().split('\0').filter((message) => message.trim()));
     log(notes);
     return notes;
   }
@@ -387,7 +417,13 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
     return next;
   }
 
-  const fromFile = options['notes-file'] ? notesFor(readJson(options['notes-file']), options.version) : {};
+  const notesFile = options['notes-file'] ? readJson(options['notes-file']) : null;
+  const unreached = notesFile ? unreachedNotes(notesFile, options.version) : [];
+  if (unreached.length) {
+    throw new Error(`${options['notes-file']} has notes for ${unreached.join(', ')}, which ${options.version} can't take: counting raises only the patch. `
+      + `Raise package.json's version to ${unreached[0]} so this release is ${unreached[0]}.`);
+  }
+  const fromFile = notesFile ? notesFor(notesFile, options.version) : {};
   const arch = parseArch(given(options.arch) ? options.arch.trim() : DEFAULT_ARCH, 'arch');
   const notes = notesForArch([options.notes, fromFile.notes, options['commit-notes']].find(given) ?? '', arch);
   const next = addRelease(current, {
@@ -412,7 +448,7 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   return next;
 }
 
-module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, addModel, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, releaseDate, cli };
+module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, addModel, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, unreachedNotes, releaseDate, cli };
 
 if (require.main === module) {
   try {
