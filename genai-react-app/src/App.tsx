@@ -22,10 +22,14 @@ function AppCrashedFallback(): React.ReactElement {
   );
 }
 
-export default function App(): React.ReactElement {
-  const { domain, clientId, audience } = config.auth0;
+/**
+ * Auth0's provider for a build that has an Auth0 application. A build without one (the Mac build,
+ * whose identity the host announces) renders the app without it: the SDK's context stub is never
+ * called into, and AuthContext treats the missing session as signed out.
+ */
+function SignInProvider({ children }: { children: React.ReactElement }): React.ReactElement {
+  const { domain, clientId, audience, configured } = config.auth0;
   const navigate = useNavigate();
-  useVisualViewportHeight();
 
   const onRedirectCallback = (appState: any) => {
     const returnTo = appState?.returnTo || window.location.pathname;
@@ -33,6 +37,7 @@ export default function App(): React.ReactElement {
     else navigate(returnTo);
   };
 
+  if (!configured) return children;
   return (
     <Auth0Provider
       domain={domain}
@@ -47,6 +52,16 @@ export default function App(): React.ReactElement {
       useRefreshTokens={true}
       useRefreshTokensFallback={silentSignInInFrame(navigator.userAgent, config.desktop.signInCallback)}
     >
+      {children}
+    </Auth0Provider>
+  );
+}
+
+export default function App(): React.ReactElement {
+  useVisualViewportHeight();
+
+  return (
+    <SignInProvider>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <AuthProvider>
@@ -57,6 +72,6 @@ export default function App(): React.ReactElement {
           </AuthProvider>
         </ThemeProvider>
       </QueryClientProvider>
-    </Auth0Provider>
+    </SignInProvider>
   );
 }

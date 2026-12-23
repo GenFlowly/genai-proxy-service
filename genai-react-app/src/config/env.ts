@@ -3,6 +3,9 @@ export const config = {
         domain: process.env.REACT_APP_AUTH0_DOMAIN ?? '',
         clientId: process.env.REACT_APP_AUTH0_CLIENT_ID ?? '',
         audience: process.env.REACT_APP_AUTH0_AUDIENCE ?? '',
+        // A build without an Auth0 application (the Mac build) mounts no Auth0Provider; the host's
+        // identity signs the page in, and without one the page is signed out.
+        configured: !!(process.env.REACT_APP_AUTH0_DOMAIN && process.env.REACT_APP_AUTH0_CLIENT_ID),
     },
     backend: {
         baseUrl: process.env.REACT_APP_BACKEND_URL ?? 'https://api-development.genflowly.com',

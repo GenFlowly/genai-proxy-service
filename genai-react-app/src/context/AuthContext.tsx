@@ -11,6 +11,7 @@ import React, {
 import { useAuth0 } from '@auth0/auth0-react'
 import { AuthContextType, User } from '../types/auth.types'
 import { HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity } from '../utils/macBridge'
+import { config } from '../config/env'
 import { onboardCustomer } from '../services/onboardUserService'
 import { acceptAiDataConsent as acceptAiDataConsentRequest, completeOnboarding as completeOnboardingRequest } from '../services/userService'
 import { CacheVersions, OnboardCustomerResponse } from '../models/onboardUser.models'
@@ -91,7 +92,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         : null, [hostUser])
     const auth0User = hostIdentity ? hostSessionUser : auth0.user
     const isAuthenticated = hostIdentity ? true : auth0.isAuthenticated
-    const auth0Loading = hostIdentity ? false : hostIdentityState === undefined || auth0.isLoading
+    // Without an Auth0 application there is no session to wait for: the page is signed out.
+    const auth0Loading = hostIdentity ? false : hostIdentityState === undefined || (config.auth0.configured && auth0.isLoading)
     const { logout: auth0Logout, getAccessTokenSilently: originalGetAccessTokenSilently } = auth0
 
     const [customerId, setCustomerId] = useState<string | null>(() =>
