@@ -101,7 +101,7 @@ class InstructionComposer(private val parts: PartService?) {
 
     private suspend fun systemRendered(block: PartBlock, previous: FrozenPart?, owner: String): FrozenPart {
         val name = previous?.name ?: block.partId
-        val latest = parts?.latest(block.partId, consistent = true)?.takeIf { parts.accessOf(owner, it) != null }
+        val latest = parts?.latestSeenBy(owner, block.partId)
         val row = if (latest == null) null else if (block.version != null) parts?.versionOf(block.partId, block.version) else latest
         return row?.let { FrozenPart(it.name, it.version, it.text) } ?: previous ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name, "partId" to block.partId)
     }

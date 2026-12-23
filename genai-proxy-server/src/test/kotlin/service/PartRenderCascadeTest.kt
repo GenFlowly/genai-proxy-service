@@ -364,4 +364,26 @@ class PartRenderCascadeTest {
         }
         assertTrue(followers.rows.values.none { it.pendingRender != null })
     }
+
+    @Test
+    fun `a cascade run reads the part and its shares the same number of times however many follow it`() = runTest {
+        var partReads = 0
+        var shareReads = 0
+        coEvery { parts.repo.getLatest(prt, any()) } answers { partReads++; parts.latestOf(prt) }
+        coEvery { parts.shareRepo.getSharesForEntity(prt) } answers { shareReads++; parts.shares[prt].orEmpty().map { it.key to it.value } }
+        suspend fun readsOfCommit(text: String): Pair<Int, Int> {
+            partReads = 0
+            shareReads = 0
+            commitPart(text)
+            return partReads to shareReads
+        }
+        repeat(2) { n -> create(author, "First $n", TextBlock("First $n."), PartBlock(prt)) }
+        val withTwo = readsOfCommit("Cite every source.")
+        repeat(6) { n -> create(other, "Then $n", TextBlock("Then $n."), PartBlock(prt)) }
+        val withEight = readsOfCommit("Cite every claim.")
+
+        assertEquals(withTwo, withEight)
+        assertTrue(rows.values.filter { it.name.startsWith("First") || it.name.startsWith("Then") }.groupBy { it.id }.values
+            .all { versions -> versions.maxBy { it.version!! }.instructions.endsWith("Cite every claim.") })
+    }
 }

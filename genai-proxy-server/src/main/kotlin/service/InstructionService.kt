@@ -147,12 +147,11 @@ class InstructionService(
         owner: String? = null,
     ) = composer.compose(authorId, instructionId, blocks, base, system, owner)
 
-    /** Whether [customerId] can see [partId] now. */
-    suspend fun canSeePart(customerId: String, partId: String): Boolean {
-        val parts = parts ?: return false
-        val part = parts.latest(partId, consistent = true) ?: return false
-        return parts.accessOf(customerId, part) != null
-    }
+    /** Whether [customerId] can see [partId] now (within a cascade run, as the run read it). */
+    suspend fun canSeePart(customerId: String, partId: String): Boolean = parts?.latestSeenBy(customerId, partId) != null
+
+    /** What one cascade run of [partId] reads once (see [CascadePart]); null without parts. */
+    suspend fun cascadePart(partId: String): CascadePart? = parts?.cascadePart(partId)
 
     /**
      * Creates an instruction. [existingInstructionId] is one the caller may

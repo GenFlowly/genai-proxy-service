@@ -77,6 +77,18 @@ class InstructionBudgetsTest {
             ms
         }.drop(WARMUP_COMMITS)
         val counted = calls.describe(COMMITS)
+        val withFollowers = calls.medianTotal(COMMITS)
+
+        val lone = stack.parts.createPart(owner, "Alone", text(1)).id
+        val alone = (2..4).map { version ->
+            val draft = stack.versioning.saveDraft(
+                owner, VersionedType.PART, lone, SaveDraftRequest(version - 1, snapshot = PartSnapshot("Alone", text(version)).toJson()),
+            )
+            calls.reset()
+            stack.versioning.commit(owner, VersionedType.PART, lone, CommitRequest(draft.draft!!.rev))
+            calls.total().also { stack.backgroundWorkDone() }
+        }.sorted()[1]
+        val perFollower = "%s; %d without followers, so %.1f per follower".format(counted, alone, (withFollowers - alone) / FOLLOWERS.toDouble())
 
         val last = 1 + WARMUP_COMMITS + COMMITS
         followers.forEachIndexed { i, id ->
@@ -84,7 +96,7 @@ class InstructionBudgetsTest {
             assertEquals(last, latest.version, "follower ${i + 1}")
             assertEquals("Follower ${i + 1}.\n\n${text(last)}", latest.instructions)
         }
-        record("commit of a part with $FOLLOWERS followers, the cascade included", times, counted, budget = "dev budget 3000 ms")
+        record("commit of a part with $FOLLOWERS followers, the cascade included", times, perFollower, budget = "dev budget 3000 ms")
     }
 
     @Test
@@ -227,6 +239,12 @@ private class CallCounter {
     fun sample() {
         samples += current.mapValues { it.value.get() }
     }
+
+    /** The calls since [reset]. */
+    fun total(): Int = current.values.sumOf { it.get() }
+
+    /** The median sample's calls, of the last [count]. */
+    fun medianTotal(count: Int): Int = samples.takeLast(count).map { it.values.sum() }.sorted().let { it[it.size / 2] }
 
     /** The median operation's calls, by operation, of the last [count] samples. */
     fun describe(count: Int): String {

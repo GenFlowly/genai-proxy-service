@@ -3,7 +3,9 @@ package com.genflowly.service
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.models.Instruction
+import com.genflowly.models.Part
 import com.genflowly.models.PartBlock
+import com.genflowly.models.ShareRole
 import com.genflowly.models.TextBlock
 import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
@@ -11,14 +13,33 @@ import com.genflowly.repository.PartFollowerRepository
 import com.genflowly.di.AppScope
 import java.time.Duration
 import java.time.Instant
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.random.Random
 import com.genflowly.utils.mapConcurrently
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
+
+/**
+ * The part one cascade run re-renders, read once for the run: its latest
+ * version and its shares. Within the run (this element in the coroutine
+ * context) each follower's visibility check and render use them instead of
+ * reading them again ([PartService.latestSeenBy]); nothing outlives the run,
+ * so the next commit reads afresh.
+ */
+class CascadePart(
+    val partId: String,
+    val latest: Part?,
+    val shares: List<Pair<String, ShareRole>>,
+) : AbstractCoroutineContextElement(CascadePart) {
+    companion object Key : CoroutineContext.Key<CascadePart>
+}
 
 /** Finishes the re-renders [latest], an instruction's latest version, still waits for; true when it committed one. */
 fun interface RenderHealer {
@@ -32,7 +53,7 @@ fun interface RenderHealer {
  * through the system path (reason PART_UPDATED, author the part's
  * committer), one transaction each. Every follower is marked first, oldest
  * placement first; then up to [RENDER_PARALLELISM] re-render at once, each
- * clearing its own mark after. One that fails keeps its mark, with the code
+ * clearing its own mark after, all from one read of the part ([CascadePart]). One that fails keeps its mark, with the code
  * when it was refused, and the next read of its latest ([heal]) or the next
  * [sweep] finishes it.
  */
@@ -63,14 +84,24 @@ class PartRenderCascade(
                 false
             }
         }
-        val done = marked.mapConcurrently(RENDER_PARALLELISM) { follower ->
-            try {
-                rerender(follower.instructionId, partId, version, authorId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn(e) { "Re-render of ${follower.instructionId} for part $partId v$version failed; it stays marked" }
-                false
+        val part = try {
+            instructions.cascadePart(partId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(e) { "Couldn't read part $partId for its re-renders; each follower reads it" }
+            null
+        }
+        val done = withContext(part ?: EmptyCoroutineContext) {
+            marked.mapConcurrently(RENDER_PARALLELISM) { follower ->
+                try {
+                    rerender(follower.instructionId, partId, version, authorId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn(e) { "Re-render of ${follower.instructionId} for part $partId v$version failed; it stays marked" }
+                    false
+                }
             }
         }.count { it }
         if (following.isNotEmpty()) logger.info { "Re-rendered part $partId v$version into $done of ${following.size} instruction(s)" }

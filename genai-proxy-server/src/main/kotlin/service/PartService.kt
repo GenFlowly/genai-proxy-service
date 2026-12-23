@@ -40,6 +40,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -479,6 +480,21 @@ class PartService(
     /** [customerId]'s access to [part]; null when it isn't shared with them, or a block stands between them. */
     suspend fun accessOf(customerId: String, part: Part): Access? =
         accessFrom(customerId, part, shares.getSharesForEntity(part.id)) { blocks.isBlockedEitherWay(customerId, part.creator) }
+
+    /**
+     * [partId]'s latest version, read consistently, when [customerId] can see
+     * it; within a cascade run of [partId] ([CascadePart]) from what the run
+     * read.
+     */
+    suspend fun latestSeenBy(customerId: String, partId: String): Part? {
+        val run = coroutineContext[CascadePart]?.takeIf { it.partId == partId }
+            ?: return latest(partId, consistent = true)?.takeIf { accessOf(customerId, it) != null }
+        val latest = run.latest ?: return null
+        return latest.takeIf { accessFrom(customerId, it, run.shares) { blocks.isBlockedEitherWay(customerId, it.creator) } != null }
+    }
+
+    /** [partId]'s latest version and its shares, read once for a cascade run. */
+    suspend fun cascadePart(partId: String) = CascadePart(partId, latest(partId, consistent = true), shares.getSharesForEntity(partId))
 
     /** [accessOf] given [part]'s shares, asking [blockedEitherWay] only when a share would let [customerId] see it. */
     private suspend fun accessFrom(
