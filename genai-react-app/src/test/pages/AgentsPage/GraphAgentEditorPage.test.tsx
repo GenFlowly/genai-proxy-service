@@ -14,6 +14,8 @@ import * as testRunsService from '../../../services/agentTestRunsService';
 import { cancelGeneration } from '../../../services/cancelGenerationService';
 import { resumeRun } from '../../../services/resumeRunService';
 import type { Agent } from '../../../models/agents.models';
+import { LOCAL_IDENTITY } from '../../../utils/macBridge';
+import { installAgentDataBridge, removeMacBridge } from '../../../pages/SettingsPage/settingsTestUtils';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
 
@@ -29,8 +31,15 @@ jest.mock('@genflowly/component-library', () => ({
         require('react').useEffect(() => {
             mockEditorMounts += 1;
         }, []);
-        return <div data-testid="agent-editor">{props.tryIt}</div>;
+        return <div data-testid="agent-editor">{props.banner}{props.tryIt}</div>;
     },
+    PillButton: ({ label, onClick, 'data-testid': testId }: any) => <button type="button" data-testid={testId} onClick={onClick}>{label}</button>,
+    DEFAULT_STEP_CHOICES: [
+        { nodeType: 'GENERATION', label: 'LLM Loop', description: 'Calls the model.', group: 'steps' },
+        { nodeType: 'MEMORY', label: 'Memory', description: 'Adds what the system knows.', group: 'steps' },
+        { nodeType: 'CODING_AGENT', label: 'Coding agent', description: 'Runs a coding CLI on your Mac.', group: 'steps', desktopOnly: true },
+        { nodeType: 'FOR_EACH', label: 'For each', description: 'Runs the steps inside once per item.', group: 'flow' },
+    ],
     AgentTryIt: (props: any) => {
         mockTryItProps = props;
         return <div data-testid="try-it">{props.replyBox}</div>;
@@ -1417,5 +1426,137 @@ describe('GraphAgentEditorPage', () => {
         renderAt('/agents/new');
         expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
         expect(mockTryItProps.disabledReason).toBe('Save the agent to try it.');
+    });
+});
+
+// ── Under a host identity (the Mac app) ───────────────────────────────────────
+
+describe('GraphAgentEditorPage under a host identity', () => {
+    const ADA = { id: 'cust-1', name: 'Ada' };
+    const authAs = (hostIdentity: unknown) => (useAuth as jest.Mock).mockReturnValue({
+        getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
+        hostIdentity,
+    });
+    const codingOnly = { ...emittedFrom(baseAgent), entryPoint: 'code', edges: '{"edges":[{"from":"code","to":"__end__"}]}', nodes: [] as Agent['nodes'] };
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockEditorProps = null;
+        mockTryItProps = null;
+        mockAIConfigs = mockDefaultAIConfigs;
+        (testRunsService.listTestRuns as jest.Mock).mockResolvedValue([]);
+        setViewport(true);
+        authAs(undefined);
+        (instructionService.getCustomerInstructions as jest.Mock).mockResolvedValue({ instructions: mockInstructions });
+        (agentsService.getAgentValidation as jest.Mock).mockResolvedValue({ valid: true, issues: [], readableKeys: {} });
+        (helpersService.listHelpers as jest.Mock).mockResolvedValue([]);
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({ publishedVersion: 1, draft: null });
+    });
+    afterEach(() => removeMacBridge());
+
+    test('on the website and for a signed-in account the palette and the categories are the library\'s own', async () => {
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(mockEditorProps.stepChoices).toBeUndefined();
+        expect(mockEditorProps.category).toBe('CONVERSATION');
+        expect(mockEditorProps.categoryOptions.map((o: any) => o.value)).toEqual(['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS']);
+        expect(mockEditorProps.banner).toBeUndefined();
+    });
+
+    test('signed in through the host, nothing is held back either', async () => {
+        authAs({ mode: 'signedIn', user: ADA });
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(mockEditorProps.stepChoices).toBeUndefined();
+        expect(mockEditorProps.category).toBe('CONVERSATION');
+    });
+
+    test('as this Mac, the palette offers the Coding agent step alone, the other kinds say Sign in, and the agent is a Code agent', async () => {
+        authAs(LOCAL_IDENTITY);
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        const choices = mockEditorProps.stepChoices;
+        expect(choices.map((c: any) => [c.nodeType, c.disabled ?? false])).toEqual([
+            ['GENERATION', true], ['MEMORY', true], ['CODING_AGENT', false], ['FOR_EACH', true],
+        ]);
+        expect(choices[0]).toEqual({ nodeType: 'GENERATION', label: 'LLM Loop · Sign in', description: 'This step runs on the server. Sign in to use it.', group: 'steps', disabled: true });
+        expect(choices[3]).toMatchObject({ label: 'For each · Sign in', description: 'This step runs on the server. Sign in to use it.' });
+        expect(choices[2]).toEqual({ nodeType: 'CODING_AGENT', label: 'Coding agent', description: 'Runs a coding CLI on your Mac.', group: 'steps', desktopOnly: true });
+        expect(mockEditorProps.category).toBe('CODE');
+        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+        expect(mockEditorProps.breadcrumbs.map((b: any) => b.label)).toEqual(['Agents', 'Code']);
+    });
+
+    test("as a cached account, the other kinds say Offline and that the server can't be reached", async () => {
+        authAs({ mode: 'cached', user: ADA });
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(mockEditorProps.stepChoices[1]).toMatchObject({
+            nodeType: 'MEMORY', disabled: true, label: 'Memory · Offline', description: "This step runs on the server, which can't be reached right now.",
+        });
+        expect(mockEditorProps.stepChoices[2].disabled).toBeUndefined();
+        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+    });
+
+    test('a saved Code agent opened as this Mac keeps Code locked too', async () => {
+        authAs(LOCAL_IDENTITY);
+        await renderLoadedEditor({ ...baseAgent, graphId: '6f1d2c3b-4a5e-4f60-8a9b-0c1d2e3f4a5b', category: 'CODE', ...withCodingStep(codingOnly, 'code') } as Agent);
+        expect(mockEditorProps.category).toBe('CODE');
+        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+        expect(mockEditorProps.readOnly).toBe(false);
+    });
+
+    test('a save the Mac refuses for the account shows the translated text in the editor', async () => {
+        authAs(LOCAL_IDENTITY);
+        (agentsService.createGraphAgent as jest.Mock).mockRejectedValue(new Error('Sign in to use agents with LLM steps.'));
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        await act(async () => mockEditorProps.onSave(emittedFrom(baseAgent)));
+        expect(mockEditorProps.errorMessage).toBe('Sign in to use agents with LLM steps.');
+        expect(mockEditorProps.saving).toBe(false);
+    });
+
+    test("without the Mac's folder picker a Coding agent step's workspace stays a text field", async () => {
+        authAs(LOCAL_IDENTITY);
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        act(() => mockEditorProps.onDraftChange(withCodingStep(codingOnly, 'code')));
+        expect(screen.queryByTestId('graph-editor-choose-folder')).not.toBeInTheDocument();
+        expect(mockEditorProps.banner).toBeUndefined();
+    });
+
+    test('with the picker, Choose folder… shows for the Coding agent step without a workspace and the pick fills its name', async () => {
+        const chooseFolder = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ name: 'website', folder: '/Users/ada/website' });
+        installAgentDataBridge({ chooseFolder });
+        authAs(LOCAL_IDENTITY);
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(screen.queryByTestId('graph-editor-choose-folder')).not.toBeInTheDocument();
+        act(() => mockEditorProps.onDraftChange(withCodingStep(codingOnly, 'code')));
+        expect(screen.getByTestId('graph-editor-folder-bar')).toHaveTextContent('Workspace folder');
+        expect(screen.getByTestId('graph-editor-workspace')).toHaveTextContent('No folder chosen yet');
+
+        await act(async () => { fireEvent.click(screen.getByTestId('graph-editor-choose-folder')); });
+        expect(chooseFolder).toHaveBeenCalledTimes(1);
+        expect(mockEditorProps.draft).toBeNull();
+
+        await act(async () => { fireEvent.click(screen.getByTestId('graph-editor-choose-folder')); });
+        expect(chooseFolder).toHaveBeenCalledTimes(2);
+        await waitFor(() => expect(mockEditorProps.draft).not.toBeNull());
+        const code = mockEditorProps.draft.nodes.find((n: any) => n.nodeId === 'code');
+        expect(JSON.parse(code.config)).toEqual({ workspace: 'website' });
+        expect(screen.getByTestId('graph-editor-workspace')).toHaveTextContent('website');
+        expect(mockEditorProps.readOnly).toBe(false);
+    });
+
+    test('a bundled default opens read-only with Fork, and no folder bar', async () => {
+        const chooseFolder = jest.fn();
+        installAgentDataBridge({ chooseFolder });
+        authAs(LOCAL_IDENTITY);
+        await renderLoadedEditor({ ...baseAgent, graphId: 'bundled:codex', name: 'Codex', isSystem: true, category: 'CODE', ...withCodingStep(codingOnly, 'code') } as Agent, '/agents/bundled:codex');
+        expect(mockEditorProps.readOnly).toBe(true);
+        expect(mockEditorProps.categoryOptions).toBeUndefined();
+        expect(screen.getByTestId('graph-editor-fork')).toBeInTheDocument();
+        expect(screen.queryByTestId('graph-editor-choose-folder')).not.toBeInTheDocument();
     });
 });

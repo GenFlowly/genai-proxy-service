@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, AgentTryIt, Icon, RunRequestDock, TextContainer, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
-import type { CompareRun } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, DEFAULT_STEP_CHOICES, Icon, PillButton, RunRequestDock, TextContainer, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
+import type { CompareRun, StepChoice } from '@genflowly/component-library'
 import type {
     AgentGraph,
     AgentSpecApi,
@@ -39,12 +39,14 @@ import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
 import { AIVendor, catalogIdFor } from '../../../constants/vendors'
 import { ICONS } from '../../../constants/icons'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
+import { folderChooser, lacksAccount } from '../../../utils/macBridge'
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
 import {
     AGENT_CATEGORIES,
     Agent,
     AgentCategory,
     AgentValidationResponse,
+    CODING_AGENT_NODE_TYPE,
     CreateGraphAgentRequest,
     agentCategory,
     hasCodingAgentStep,
@@ -234,7 +236,9 @@ export default function GraphAgentEditorPage() {
     const initialStepId = searchParams.get('step')
     const focusTryIt = searchParams.get('tryIt') === '1'
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
-    const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList } = useAuth()
+    const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList, hostIdentity } = useAuth()
+    // This Mac, or an account the server can't reach: only a Coding agent step runs here, so an agent is a Code agent.
+    const needsAccount = lacksAccount(hostIdentity)
     const isDesktop = useIsDesktop()
     const isNew = !graphId || graphId === 'new'
 
@@ -273,7 +277,7 @@ export default function GraphAgentEditorPage() {
     // last one brings it back.
     const pickedCategory = agent ? pickedCategoryOf(draftCategoryChoice, agent) : newAgentCategory
     const hasCodingStep = hasCodingAgentStep(draft ?? openDraft ?? agent ?? { nodes: [] })
-    const draftCategory: AgentCategory = hasCodingStep ? 'CODE' : pickedCategory
+    const draftCategory: AgentCategory = hasCodingStep || needsAccount ? 'CODE' : pickedCategory
     const categoryRef = useRef({ draft: draftCategory, published: publishedCategory, picked: pickedCategory })
     categoryRef.current = { draft: draftCategory, published: publishedCategory, picked: pickedCategory }
     const autosave = useDraftAutosave<AgentSnapshot>({
@@ -798,12 +802,67 @@ export default function GraphAgentEditorPage() {
         [t],
     )
 
-    // With a Coding agent step the select holds Code alone, so it can't change; otherwise Code isn't offered.
+    // With a Coding agent step, or without the account, the select holds Code alone, so it can't change; otherwise Code isn't offered.
     const categoryOptions = useMemo(
-        () => (hasCodingStep ? (['CODE'] as AgentCategory[]) : AGENT_CATEGORIES.filter(c => c !== 'CODE'))
+        () => (hasCodingStep || needsAccount ? (['CODE'] as AgentCategory[]) : AGENT_CATEGORIES.filter(c => c !== 'CODE'))
             .map(c => ({ value: c, label: categoryLabel(c) })),
-        [hasCodingStep, categoryLabel],
+        [hasCodingStep, needsAccount, categoryLabel],
     )
+
+    // Without the account the palette offers the Coding agent step alone; the other kinds stay listed, with what they wait for.
+    const stepChoices = useMemo<StepChoice[] | undefined>(() => {
+        if (!needsAccount) return undefined
+        const signIn = hostIdentity?.mode === 'local'
+        const badge = t(signIn ? 'sidebar.agentPickerWidget.signInBadge' : 'sidebar.agentPickerWidget.offlineBadge')
+        const hint = t(signIn ? 'agentsPage.graphEditorPage.stepNeedsSignIn' : 'agentsPage.graphEditorPage.stepNeedsServer')
+        return DEFAULT_STEP_CHOICES.map(choice => (choice.nodeType === CODING_AGENT_NODE_TYPE
+            ? choice
+            : { ...choice, disabled: true, label: `${choice.label} · ${badge}`, description: hint }))
+    }, [needsAccount, hostIdentity, t])
+
+    // The Mac's folder picker fills a Coding agent step's workspace: the step without one, else the first.
+    const chooseFolder = folderChooser()
+    const currentGraph = draft ?? openDraft ?? graph
+    const workspaceOf = (node: { config: string }): string => {
+        try {
+            const workspace = (JSON.parse(node.config || '{}') as { workspace?: unknown }).workspace
+            return typeof workspace === 'string' ? workspace.trim() : ''
+        } catch {
+            return ''
+        }
+    }
+    const codingSteps = currentGraph?.nodes.filter(n => n.nodeType === CODING_AGENT_NODE_TYPE) ?? []
+    const folderStep = codingSteps.find(n => !workspaceOf(n)) ?? codingSteps[0] ?? null
+    const pickFolder = useCallback(async () => {
+        if (!chooseFolder || !currentGraph || !folderStep) return
+        const picked = await chooseFolder()
+        if (!picked) return
+        const next: AgentGraph = {
+            ...currentGraph,
+            nodes: currentGraph.nodes.map(n => (n.nodeId === folderStep.nodeId
+                ? { ...n, config: JSON.stringify({ ...(JSON.parse(n.config || '{}') as Record<string, unknown>), workspace: picked.name }) }
+                : n)),
+        }
+        setOpenDraft(next)
+        setDraft(next)
+        handleDirtyChange(true)
+        if (editable) autosave.schedule(snapshotOf(next, 'CODE'))
+    }, [chooseFolder, currentGraph, folderStep, editable, autosave, handleDirtyChange])
+    const folderBar = chooseFolder && folderStep && !isReadOnly ? (
+        <div className={styles.folderBar} data-testid="graph-editor-folder-bar">
+            <span className={styles.folderLabel}>{t('agentsPage.graphEditorPage.workspaceFolder')}</span>
+            <span className={styles.folderName} data-testid="graph-editor-workspace">
+                {workspaceOf(folderStep) || t('agentsPage.graphEditorPage.noWorkspaceYet')}
+            </span>
+            <PillButton
+                size="sm"
+                variant="secondary"
+                label={t('agentsPage.graphEditorPage.chooseFolder')}
+                onClick={() => { void pickFolder() }}
+                data-testid="graph-editor-choose-folder"
+            />
+        </div>
+    ) : undefined
 
     // A saved agent is listed under its published category; a new one under the one it will get.
     const crumbCategory = agent ? agentCategory(agent) : draftCategory
@@ -886,6 +945,8 @@ export default function GraphAgentEditorPage() {
                         conditionOptions={conditionOptions}
                         vendors={vendors}
                         getModelsForVendor={getModelsForVendor}
+                        stepChoices={stepChoices}
+                        banner={folderBar}
                         readOnly={isReadOnly}
                         saving={saving}
                         errorMessage={errorMessage ?? (autosave.status === 'failed' ? autosave.error : null) ?? staleDraftMessage}

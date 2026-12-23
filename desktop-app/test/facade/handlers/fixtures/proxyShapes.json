@@ -220,5 +220,83 @@
   "helpers": {
     "$source": "models/api/HelperModels.kt; helpersService.ts listHelpers reads body.helpers",
     "helpers": []
+  },
+  "validation": {
+    "$source": "models/api/AgentValidationModels.kt AgentValidationResponse, ValidationIssue; agents.models.ts AgentValidationResponse",
+    "valid": "boolean",
+    "issues": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ],
+    "readableKeys": "object",
+    "warnings": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ]
+  },
+  "validationError": {
+    "$source": "models/api/AgentValidationModels.kt AgentValidationErrorResponse; agentsService.ts reads error, issues, code",
+    "error": "string",
+    "issues": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ],
+    "code": "string|null",
+    "params": "object|null"
+  },
+  "specCheck": {
+    "$source": "models/api/AgentSpecModels.kt AgentSpecCheckResponse; component-library SpecCheck",
+    "valid": "boolean",
+    "issues": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ],
+    "readableKeys": "object",
+    "graph": "object|null",
+    "warnings": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ]
+  },
+  "specRender": {
+    "$source": "models/api/AgentSpecModels.kt AgentSpecRenderResponse; component-library SpecRender",
+    "spec": "string",
+    "stepIds": "object"
+  },
+  "importAgent": {
+    "$source": "models/api/AgentSpecModels.kt ImportAgentResponse; agentSpecService.ts importAgentSpec",
+    "agent": { "graphId": "string", "name": "string", "isDefault": "boolean", "entryPoint": "string", "maxIterations": "number", "edges": "string", "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string", "instructionName": "string|null" } ], "layout": "string|null", "inputName": "string|null", "isSystem": "boolean", "requestType": "string|null", "category": "string", "createdAt": "string|null", "updatedAt": "string|null", "version": "number", "usageCount": "number", "lastUsedAt": "string|null", "isTemplate": "boolean" },
+    "helpersCreated": [],
+    "helpersReused": [],
+    "instructionsCreated": [],
+    "instructionsReused": []
+  },
+  "editorGraph": {
+    "$source": "models/api/AgentSpecModels.kt EditorGraph, EditorGraphNode (a version's snapshot); GraphAgentEditorPage.tsx AgentSnapshot",
+    "name": "string",
+    "category": "string|null",
+    "maxIterations": "number",
+    "inputName": "string|null",
+    "entryPoint": "string",
+    "edges": "string",
+    "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string" } ],
+    "layout": "string|null"
+  },
+  "versionHistory": {
+    "$source": "models/api/VersioningModels.kt VersionHistoryResponse, VersionSummary; versioningService.ts VersionHistory",
+    "type": "string",
+    "entityId": "string",
+    "publishedVersion": "number",
+    "versions": [ { "version": "number", "createdAt": "string", "authorId": "string", "authorName": "string|null", "reason": "string", "message": "string|null", "details": "object" } ],
+    "nextBefore": "number|null",
+    "draft": "object|null"
+  },
+  "versionDraftSummary": {
+    "$source": "models/api/VersioningModels.kt DraftSummary; versioningService.ts DraftSummary",
+    "baseVersion": "number",
+    "rev": "number",
+    "updatedAt": "string",
+    "restoredFrom": "number|null"
+  },
+  "versionDetail": {
+    "$source": "models/api/VersioningModels.kt VersionDetailResponse; versioningService.ts VersionDetail",
+    "summary": { "version": "number", "createdAt": "string", "authorId": "string", "authorName": "string|null", "reason": "string", "message": "string|null", "details": "object" },
+    "snapshot": "object",
+    "text": "string"
+  },
+  "draft": {
+    "$source": "models/api/VersioningModels.kt DraftResponse; versioningService.ts DraftState",
+    "publishedVersion": "number",
+    "draft": "object|null",
+    "snapshot": "object|null"
+  },
+  "commit": {
+    "$source": "models/api/VersioningModels.kt CommitResponse; versioningService.ts commitDraft",
+    "version": "number"
   }
 }
