@@ -62,7 +62,7 @@ from routes.retrieve import (
 )
 from activity import ActivityRecorder
 from activity.schema import TURN_COMPLETED, TURN_ERROR
-from streaming import stream_events_dicts
+from streaming import stream_events_dicts, user_facing_llm_error
 
 logger = logging.getLogger(__name__)
 
@@ -481,15 +481,29 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
     )
     run_start = time.perf_counter()
     on_other_keys = OtherKeyUsage()
-    result = await graph.ainvoke(
-        state,
-        config={"recursion_limit": max_iterations, "configurable": {"thread_id": run_id}, "callbacks": [on_other_keys]},
-    )
-    summary = {
-        "generated_response": result.get("generated_response"),
-        "error": result.get("error"),
-        "usage": on_other_keys.add_to(result.get("usage", {})),
-    }
+    try:
+        result = await graph.ainvoke(
+            state,
+            config={"recursion_limit": max_iterations, "configurable": {"thread_id": run_id}, "callbacks": [on_other_keys]},
+        )
+        summary = {
+            "generated_response": result.get("generated_response"),
+            "error": result.get("error"),
+            "usage": on_other_keys.add_to(result.get("usage", {})),
+        }
+    except Exception as e:
+        # The workflow ends with the error as data, like agent_run. Raised, DBOS
+        # would pickle the exception into workflow_status.error, and a vendor
+        # SDK's exception carries the request it sent, API key included.
+        logger.error("request_agent_run run_id=%s failed: %s", run_id, e, exc_info=True)
+        kind, payload = user_facing_llm_error(e, req.llm_provider)
+        summary = {
+            "generated_response": None,
+            "error": payload["error"],
+            "error_type": kind,
+            **{key: payload[key] for key in ("code", "params", "detail") if key in payload},
+            "usage": on_other_keys.add_to({}),
+        }
     status = "error" if summary["error"] else "completed"
     count("request_agent_run_total", status=status, source=req.request_source or "internal")
     observe("request_agent_run_duration_seconds", time.perf_counter() - run_start)

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import { restrictSqliteFileModes } from '../store/sqliteFileModes';
 import type { AgentEvent } from '../adapters/types';
 import { ConversationRecord, ConversationVendor, Counts, DataKind, emptyCounts, ImportedConversation, IndexedEvent, isConversationVendor, Turn, Vendor } from './model';
 
@@ -133,6 +134,7 @@ export class HistoryIndex {
     this.db.exec('pragma journal_mode = wal');
     this.db.exec('pragma foreign_keys = on');
     this.db.exec(SCHEMA);
+    restrictSqliteFileModes(file);
   }
 
   close(): void {

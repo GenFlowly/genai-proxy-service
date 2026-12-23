@@ -11,6 +11,7 @@ import com.genflowly.messages.respondMessage
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
+import com.genflowly.service.ChatKeyResolver
 import com.genflowly.utils.MemoryRedaction
 import com.genflowly.utils.SourceRedaction
 import com.genflowly.utils.redactedForLog
@@ -123,7 +124,12 @@ fun Route.registerRunRoutes(
                 try {
                     write(" ")  // heartbeat so the client sees TTFB immediately
                     flush()
-                    runsClient.streamRun(runId, fromSeq).collect { chunk ->
+                    runsClient.streamRun(runId, fromSeq).collect { received ->
+                        // The same vendor-detail scrub as the live relay: a
+                        // reconnecting client is no more entitled to the
+                        // vendor's words (which can quote the key) than the
+                        // first connection was.
+                        val chunk = ChatKeyResolver.scrub(received)
                         val safeChunk = when {
                             !redactForViewer -> chunk
                             chunk is StreamChunk.Activity ->

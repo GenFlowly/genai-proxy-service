@@ -476,6 +476,7 @@ def _build_agent_graph_state(
         search_params={"metric_type": "COSINE", "params": {"nprobe": 10}},
         similarity_threshold=0.6,
         llm_credentials=req.llm_credentials,
+        platform_key_id=req.platform_key_id,
         llm_provider=req.llm_provider,
         llm_model=req.llm_model,
         llm_max_tokens=req.llm_max_tokens,

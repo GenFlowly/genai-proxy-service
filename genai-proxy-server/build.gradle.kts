@@ -42,8 +42,9 @@ dependencies {
     // Metrics: Prometheus registry + /metrics, scraped by Fly's org Prometheus
     implementation("io.ktor:ktor-server-metrics-micrometer:3.0.0")
     implementation("io.micrometer:micrometer-registry-prometheus:1.13.6")
-    // Structured JSON logs (Grafana/Loki-queryable), request_id via MDC
-    runtimeOnly("net.logstash.logback:logstash-logback-encoder:8.0")
+    // Structured JSON logs (Grafana/Loki-queryable), request_id via MDC.
+    // Compile scope: utils/LogValueMasker implements its ValueMasker.
+    implementation("net.logstash.logback:logstash-logback-encoder:8.0")
     // MDCContext: AppScope jobs keep the launching request's request_id.
     // Already on the runtime classpath via ktor-server-call-logging; pinned
     // to the version that resolves there.

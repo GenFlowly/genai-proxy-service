@@ -104,12 +104,13 @@ class CredentialsForPlatformKeyTest(unittest.TestCase):
         platform.assert_called_once_with("K1", "openai")
         customer.assert_not_called()
 
-    def test_request_credentials_still_win(self):
+    def test_the_platform_key_wins_over_the_request_credentials(self):
         state = {"customer_id": "c", "llm_provider": "openai", "llm_credentials": {"openai_api_key": "sk-req"},
                  "platform_key_id": "K1"}
-        with patch.object(credentials, "platform_key_credentials") as platform:
-            self.assertEqual(credentials_for(state), {"openai_api_key": "sk-req"})
-        platform.assert_not_called()
+        with patch.object(credentials, "platform_key_credentials", return_value={"openai_api_key": "sk-p"}) as platform, \
+                patch.object(credentials, "count"):
+            self.assertEqual(credentials_for(state), {"openai_api_key": "sk-p"})
+        platform.assert_called_once_with("K1", "openai")
 
     def test_a_step_on_another_vendor_resolves_the_customer_key(self):
         state = {"customer_id": "c", "llm_provider": "xai", "llm_credentials": {}, "platform_key_id": "K1"}

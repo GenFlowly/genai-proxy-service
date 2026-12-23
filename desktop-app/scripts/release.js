@@ -1,16 +1,17 @@
 /*
- * Makes the release: a universal Unbiase Code.app (Apple silicon and Intel), signed with our
- * Developer ID under the hardened runtime, notarized and stapled. In out/release/ it puts the app in
+ * Makes the release: Unbiase Code.app for Apple silicon (arm64), signed with our Developer ID under
+ * the hardened runtime, notarized and stapled. In out/release/ it puts the app in
  * Unbiase Code-<version>.dmg, signed, notarized and stapled, which people download, and in
  * Unbiase Code-<version>.zip, which the app's updater installs from. Then checks both the way
  * Gatekeeper will. A development release is Unbiase Code Dev.app, in Unbiase Code Dev-<version>.dmg
  * and .zip.
  *
- *   node scripts/release.js [production|development] [--unsigned | --require-signed] [--arch arm64]
+ *   node scripts/release.js [production|development] [--unsigned | --require-signed] [--arch arm64|universal]
  *
- * The app is universal unless --arch names one architecture: a universal build needs the native
- * search addons for both (scripts/package.js checkNativeBinaries says what is missing), and until
- * the Intel set is in place `--arch arm64` releases for Apple silicon alone.
+ * --arch is arm64 unless given: the Mac app ships for Apple silicon only, because the local search's
+ * embedding runtime (onnxruntime-node) has no Intel macOS binary. --arch universal (Apple silicon and
+ * Intel, the shape of the 0.2.x releases) needs the native search addons for both architectures in
+ * node_modules; scripts/package.js checkNativeBinaries stops the build and says what is missing.
  *
  * Signing uses APPLE_SIGNING_IDENTITY, or else the keychain's "Developer ID Application" identity
  * for our team. Notarizing uses an App Store Connect API key: APPLE_API_KEY (the .p8 file's path),
@@ -130,18 +131,41 @@ function filesUnder(dir, extensions) {
   });
 }
 
-function verify({ app, dmg, zip, target, signed, notarized, arch = 'universal' }) {
+/** The architectures a release may be built for; the default is Apple silicon alone. */
+const ARCHES = ['arm64', 'universal'];
+const DEFAULT_ARCH = 'arm64';
+
+/**
+ * The target and the architecture from the command line. --arch takes the next argument, which is
+ * never read as the target; anything but arm64 or universal is refused.
+ */
+function parseArgs(args) {
+  const archAt = args.indexOf('--arch');
+  const arch = archAt >= 0 ? args[archAt + 1] : DEFAULT_ARCH;
+  if (!ARCHES.includes(arch)) throw new Error(`--arch must be ${ARCHES.join(' or ')}, not "${arch ?? ''}".`);
+  const positional = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--arch');
+  return { target: positional[0] || 'production', arch, unsigned: args.includes('--unsigned'), requireSigned: args.includes('--require-signed') };
+}
+
+/**
+ * The checks on the built release. The architecture check reads the executable with lipo: an arm64
+ * release must hold arm64 and nothing else (a universal binary would run on Intel Macs, where the
+ * search's runtime can't load), and a universal one both arm64 and x86_64.
+ */
+function verify({ app, dmg, zip, target, signed, notarized, arch = DEFAULT_ARCH }) {
   const key = (name) => plistKey(app, name);
   const unsigned = signed ? null : 'not signed';
   const unnotarized = notarized ? null : 'not notarized';
   const name = appName(target);
   const unpacked = path.join(app, 'Contents', 'Resources', 'app.asar.unpacked');
-  const wanted = arch === 'universal' ? ['arm64', 'x86_64'] : [arch === 'x64' ? 'x86_64' : arch];
+  const universal = arch === 'universal';
+  const wanted = universal ? ['arm64', 'x86_64'] : ['arm64'];
   return [
-    check(arch === 'universal' ? 'universal: arm64 and x86_64' : `architecture: ${wanted.join(' ')}`, null, () => {
-      const archs = run('lipo', ['-archs', path.join(app, 'Contents', 'MacOS', name)]).trim();
-      if (wanted.some((one) => !archs.split(/\s+/).includes(one))) throw new Error(`archs: ${archs}`);
-      return archs;
+    check(universal ? 'universal: arm64 and x86_64' : 'Apple silicon only: arm64', null, () => {
+      const archs = run('lipo', ['-archs', path.join(app, 'Contents', 'MacOS', name)]).trim().split(/\s+/).filter(Boolean).sort();
+      const same = archs.length === wanted.length && [...wanted].sort().every((one, i) => one === archs[i]);
+      if (!same) throw new Error(`archs: ${archs.join(' ')}`);
+      return archs.join(' ');
     }),
     check('native addons outside the asar, the worker inside it', null, () => {
       const addons = filesUnder(unpacked, ['.node', '.dylib']);
@@ -207,15 +231,10 @@ function verify({ app, dmg, zip, target, signed, notarized, arch = 'universal' }
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const archAt = args.indexOf('--arch');
-  const arch = archAt >= 0 ? args[archAt + 1] : 'universal';
-  if (!['universal', 'arm64', 'x64'].includes(arch)) throw new Error(`--arch must be universal, arm64 or x64, not "${arch}".`);
-  const positional = args.filter((arg, i) => !arg.startsWith('--') && i !== archAt + 1);
-  const target = positional[0] || 'production';
-  const identity = args.includes('--unsigned') ? null : findIdentity();
+  const { target, arch, unsigned, requireSigned } = parseArgs(process.argv.slice(2));
+  const identity = unsigned ? null : findIdentity();
   const credentials = identity ? notarizeCredentials() : null;
-  if (args.includes('--require-signed') && (!identity || !credentials)) {
+  if (requireSigned && (!identity || !credentials)) {
     console.error(identity
       ? 'No App Store Connect API key (APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER) to notarize with.'
       : `No Developer ID Application identity for team ${TEAM_ID} to sign with.`);
@@ -249,7 +268,7 @@ async function main() {
   if (results.some(([, status]) => status === 'fail')) process.exit(1);
 }
 
-module.exports = { pickIdentity, findIdentity, notarizeCredentials, releaseFiles, makeZip, makeDmg, verify, filesUnder };
+module.exports = { ARCHES, DEFAULT_ARCH, parseArgs, pickIdentity, findIdentity, notarizeCredentials, releaseFiles, makeZip, makeDmg, verify, filesUnder };
 
 if (require.main === module) {
   main().catch((error) => {

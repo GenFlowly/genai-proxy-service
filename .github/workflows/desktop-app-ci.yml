@@ -58,10 +58,38 @@ jobs:
           npm install
           npm run build:mac:production
 
-      - name: Universal release build, unsigned, with its checks
+      # The runner is Intel, so `npm ci` installs sharp's x64 packages only; the Apple silicon release
+      # needs its arm64 ones (scripts/package.js checkNativeBinaries). They are added at
+      # package-lock.json's versions, next to the host's, without touching package.json or the
+      # lockfile; npm refuses a named package for another CPU even under --os/--cpu, so --force.
+      - name: Install the Apple silicon native addons
+        run: |
+          SHARP=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-darwin-arm64'].version")
+          LIBVIPS=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-libvips-darwin-arm64'].version")
+          npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 "@img/sharp-darwin-arm64@$SHARP" "@img/sharp-libvips-darwin-arm64@$LIBVIPS"
+
+      # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
+      # build refuses to package without the weights (~54 MB). They are fetched once per manifest
+      # change and cached; the fetch checks every file against the manifest's sha256s either way.
+      # The fetch sits after the unit and end-to-end tests on purpose: the app starts the embed
+      # worker at launch and loads the model when it is there, and this Intel runner has no
+      # onnxruntime binding for it, so the model must not be in the tree while the tests run.
+      - name: Cache the bundled embedding model
+        uses: actions/cache@v4
+        with:
+          path: desktop-app/resources/models/granite-embedding-small-english-r2
+          key: granite-embedding-small-english-r2-${{ hashFiles('desktop-app/resources/models/granite-embedding-small-english-r2/manifest.json') }}
+
+      - name: Fetch the bundled embedding model
+        run: node scripts/models/fetch.mjs --model granite-embedding-small-english-r2
+
+      # Apple silicon only (arm64) since 2026-12-23, as the release is; the Intel runner cross-builds it.
+      - name: Apple silicon release build, unsigned, with its checks
         env:
           GENFLOWLY_WEB_BUILD_DIR: ${{ github.workspace }}/genai-react-app/build-mac
-        run: npm run release:check
+        run: |
+          npm run release:check -- --arch arm64
+          echo "Apple silicon only: the release build is arm64; Intel Macs keep their 0.2.x release." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep test results on failure
         if: failure()

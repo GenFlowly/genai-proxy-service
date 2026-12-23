@@ -1,10 +1,14 @@
 name: Desktop app release
 
-# Releases Unbiase Code to one stage: a universal app, signed with our Developer ID, notarized and
-# stapled, as Unbiase Code-<version>.dmg (the download) and Unbiase Code-<version>.zip (what the
-# app's updater installs); development's app is Unbiase Code Dev, in Unbiase Code Dev-<version>.*. Both go to the stage's desktop releases bucket (the S3 stack's
-# DesktopReleasesBucketName output) under <version>/, and then the release is added to
-# releases.json at the bucket's root, which the proxy reads to offer the update.
+# Releases Unbiase Code to one stage: an Apple silicon (arm64) app, signed with our Developer ID,
+# notarized and stapled, as Unbiase Code-<version>.dmg (the download) and Unbiase Code-<version>.zip
+# (what the app's updater installs); development's app is Unbiase Code Dev, in Unbiase Code Dev-<version>.*.
+# Both go to the stage's desktop releases bucket (the S3 stack's DesktopReleasesBucketName output)
+# under <version>/, and then the release is added to releases.json at the bucket's root, with
+# arch "arm64", which the proxy reads to offer the update. Apple silicon only since 2026-12-23:
+# the local search's embedding runtime (onnxruntime-node) has no Intel macOS binary. Intel Macs
+# keep the last universal release (0.2.x), which their app declines to update from; minimumVersion
+# must stay at a version Intel can run (see desktop-app/README.md, Releasing).
 #
 # Every push to development that touches desktop-app releases to development, and every push to
 # main (a merged development → main PR) releases to production. The version counts itself: one
@@ -148,7 +152,8 @@ jobs:
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64
+          echo "Apple silicon only: $VERSION is built for arm64 and recorded so in releases.json. Intel Macs keep their 0.2.x release." >> "$GITHUB_STEP_SUMMARY"
           {
             echo "release=true"
             echo "version=$VERSION"
@@ -163,7 +168,9 @@ jobs:
     needs: check
     if: needs.check.outputs.release == 'true'
     # The standard Intel pool: GitHub's arm64 pool (macos-latest) cancelled queued release jobs
-    # for lack of capacity three times on 2026-12-22. The app is built universal either way.
+    # for lack of capacity three times on 2026-12-22. The app is built for arm64 either way: the
+    # packager cross-builds, so its native modules must not come from this runner's own CPU (see
+    # scripts/package.js).
     runs-on: macos-15-intel
     timeout-minutes: 60
     environment: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
@@ -190,6 +197,28 @@ jobs:
 
       - name: Install
         run: npm ci
+
+      # The runner is Intel, so `npm ci` installs sharp's x64 packages only; the Apple silicon release
+      # needs its arm64 ones (scripts/package.js checkNativeBinaries). They are added at
+      # package-lock.json's versions, next to the host's, without touching package.json or the
+      # lockfile; npm refuses a named package for another CPU even under --os/--cpu, so --force.
+      - name: Install the Apple silicon native addons
+        run: |
+          SHARP=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-darwin-arm64'].version")
+          LIBVIPS=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-libvips-darwin-arm64'].version")
+          npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 "@img/sharp-darwin-arm64@$SHARP" "@img/sharp-libvips-darwin-arm64@$LIBVIPS"
+
+      # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
+      # build refuses to package without the weights (~54 MB). They are fetched once per manifest
+      # change and cached; the fetch checks every file against the manifest's sha256s either way.
+      - name: Cache the bundled embedding model
+        uses: actions/cache@v4
+        with:
+          path: desktop-app/resources/models/granite-embedding-small-english-r2
+          key: granite-embedding-small-english-r2-${{ hashFiles('desktop-app/resources/models/granite-embedding-small-english-r2/manifest.json') }}
+
+      - name: Fetch the bundled embedding model
+        run: node scripts/models/fetch.mjs --model granite-embedding-small-english-r2
 
       # The app ships the web app's Mac build (UA-443, UA-444): the window loads it from the
       # app's own scheme, so a production release refuses to build without one.
@@ -235,7 +264,7 @@ jobs:
           printf '%s' "$P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           chmod 600 "$RUNNER_TEMP/notary.p8"
 
-      - name: Build, sign, notarize and check
+      - name: Build, sign, notarize and check (Apple silicon only)
         env:
           APPLE_API_KEY: ${{ runner.temp }}/notary.p8
           APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -246,7 +275,7 @@ jobs:
         # CFBundleShortVersionString and user agent say what the release says.
         run: |
           npm version "$VERSION" --no-git-tag-version --allow-same-version
-          npm run build && node scripts/release.js "$TARGET" --require-signed
+          npm run build && node scripts/release.js "$TARGET" --require-signed --arch arm64
 
       - name: Keep the DMG and the ZIP
         uses: actions/upload-artifact@v4
@@ -277,10 +306,11 @@ jobs:
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors
           echo "Released $VERSION to $TARGET: s3://$BUCKET/$VERSION/ and releases.json."
+          echo "Released $VERSION (arm64, Apple silicon only) to $TARGET." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove the keychain and key
         if: always()

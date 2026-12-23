@@ -80,7 +80,7 @@ class GenerationAgentExecutorTest {
     }
 
     private suspend fun MockKMatcherScope.graphCalls() = retrievalClient.executeAgentGraph(
-        any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
+        any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
     )
 
     @Test
@@ -277,7 +277,7 @@ class GenerationAgentExecutorTest {
 
     private suspend fun keyUsed(): String? {
         val credentials = mutableListOf<Map<String, String>>()
-        coVerify { retrievalClient.executeAgentGraph(any(), any(), any(), capture(credentials), any(), any(), any(), any(), any(), any(), any(), any()) }
+        coVerify { retrievalClient.executeAgentGraph(any(), any(), any(), capture(credentials), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
         return credentials.lastOrNull()?.values?.single()
     }
 
@@ -314,7 +314,7 @@ class GenerationAgentExecutorTest {
         coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(null, null, adminPanel = true)
         coEvery {
             retrievalClient.executeAgentGraph(
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), durable = false
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
             )
         } returns graphResult("system ok")
 
@@ -326,7 +326,7 @@ class GenerationAgentExecutorTest {
         coVerify {
             retrievalClient.executeAgentGraph(
                 any(), any(), any(), llmCredentials = mapOf("openai_api_key" to "SAK1-key"),
-                any(), llmModel = "gpt-5.6-sol", any(), any(), any(), any(), any(), durable = false
+                any(), llmModel = "gpt-5.6-sol", any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
             )
         }
     }
@@ -341,7 +341,7 @@ class GenerationAgentExecutorTest {
         coEvery {
             retrievalClient.executeAgentGraph(
                 any(), any(), any(), any(), llmProvider = "anthropic", llmModel = "claude-haiku-4-5",
-                any(), any(), any(), any(), any(), durable = false
+                any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
             )
         } returns graphResult("from claude")
 
@@ -353,7 +353,7 @@ class GenerationAgentExecutorTest {
         coVerify {
             retrievalClient.executeAgentGraph(
                 any(), any(), any(), mapOf("openai_api_key" to "SAK1-key"), "openai", "gpt-5-nano",
-                any(), any(), any(), any(), any(), durable = false
+                any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
             )
         }
     }
@@ -479,7 +479,7 @@ class GenerationAgentExecutorTest {
         paygo("CU1", "FREE")
         coEvery { graphCalls() } returns graphFailure("500 Graph error: AuthenticationError: Error code: 401 - invalid api key")
         coEvery {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns graphResult("from B")
 
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
@@ -496,16 +496,16 @@ class GenerationAgentExecutorTest {
         platformKey("SAKB")
         paygo("CU1", "PAID")
         coEvery {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns graphFailure("RateLimitError: Error code: 429")
         coEvery {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns graphResult("from B")
 
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
         coVerify(exactly = 1) {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
         assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKA").status)
 

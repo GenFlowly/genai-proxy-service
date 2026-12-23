@@ -7,8 +7,8 @@
  *   node scripts/package.js prod-local    -> https://genflowly.com too, as Unbiase Code Prod: a build of this
  *                                            Mac's code against production, next to the installed app
  * Local is the default so a build made to try something out never wakes the development apps,
- * which stop when idle. Unsigned and for this Mac's architecture. A signed, notarized universal
- * release is scripts/release.js.
+ * which stop when idle. Unsigned and for this Mac's architecture. A signed, notarized release for
+ * Apple silicon is scripts/release.js.
  *
  * `--web <dir>` (or GENFLOWLY_WEB_BUILD_DIR) packages a build of the web app into the bundle's
  * Resources/web, which the app then serves from its own scheme and starts on (UA-443). A
@@ -47,8 +47,10 @@ const ASAR = {
 
 /**
  * The native binaries a build needs for each architecture, relative to node_modules: the ONNX
- * Runtime addon and sharp's. A universal app needs both sets; onnxruntime-node's npm package
- * carries no darwin/x64 binary, so the Intel set must be added by hand before a universal build.
+ * Runtime addon and sharp's. onnxruntime-node's tarball carries darwin/arm64 on any host; sharp's
+ * platform packages are optional dependencies, and `npm ci` installs the host's only, so an arm64
+ * build on an Intel runner adds them with addonsInstall('arm64'). A universal app needs both sets,
+ * and onnxruntime-node's npm package carries no darwin/x64 binary at all.
  */
 function nativeBinaries(arch) {
   return [
@@ -56,6 +58,36 @@ function nativeBinaries(arch) {
     path.join('@img', `sharp-darwin-${arch}`, 'package.json'),
     path.join('@img', `sharp-libvips-darwin-${arch}`, 'package.json'),
   ];
+}
+/**
+ * The native binaries of the other Mac architecture, which a single-architecture build leaves out of
+ * the bundle: a cross-build from an Intel runner has sharp's x64 packages in node_modules, and the
+ * arm64 app would otherwise carry an x86_64 .node and a libvips dylib as dead weight under
+ * app.asar.unpacked. A universal build keeps both sets; a build for this Mac leaves out the other's.
+ */
+function otherArchBinaries(arch) {
+  if (arch === 'universal') return [];
+  const other = arch === 'arm64' ? 'x64' : 'arm64';
+  return [
+    new RegExp(`^/node_modules/@img/sharp-darwin-${other}($|/)`),
+    new RegExp(`^/node_modules/@img/sharp-libvips-darwin-${other}($|/)`),
+    new RegExp(`^/node_modules/onnxruntime-node/bin/napi-v6/darwin/${other}($|/)`),
+  ];
+}
+
+/** sharp's two platform packages for an architecture, as package-lock.json pins them (the release workflows read it too). */
+function sharpPackages(arch) {
+  const { packages } = require(path.join(ROOT, 'package-lock.json'));
+  return [`@img/sharp-darwin-${arch}`, `@img/sharp-libvips-darwin-${arch}`].map((name) => `${name}@${packages[`node_modules/${name}`].version}`);
+}
+
+/**
+ * The npm command that adds sharp's packages for another architecture next to the host's, at the
+ * lockfile's versions, without touching package.json or the lockfile. npm refuses a named package
+ * for another CPU even under --os/--cpu (notsup), so --force is what lifts that check.
+ */
+function addonsInstall(arch) {
+  return `npm install --no-save --ignore-scripts --force --os=darwin --cpu=${arch} ${sharpPackages(arch).join(' ')}`;
 }
 const MINIMUM_MACOS = '13.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
@@ -107,7 +139,8 @@ function appName(target) {
 /**
  * The options @electron/packager builds with: the app's manifest (Info.plist), what goes in it,
  * and, for a release, how it's signed and notarized.
- *   arch    'universal' for a release, else this Mac's.
+ *   arch    'arm64' for a release (Apple silicon only, scripts/release.js's default), 'universal'
+ *           for one that also runs on Intel (needs both native sets), else this Mac's.
  *   build   the build number (CFBundleVersion); the version itself is package.json's.
  *   icon    the .icns to use; the target's own (scripts/targetIcon.js: gray for prod-local) by default.
  *   sign    { identity } signs with the hardened runtime and our entitlements.
@@ -151,6 +184,7 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       /^\/node_modules\/onnxruntime-node\/bin\/napi-v6\/(linux|win32)($|\/)/,
       /^\/node_modules\/onnxruntime-web($|\/)/,
       /^\/node_modules\/@img\/sharp-wasm32($|\/)/,
+      ...otherArchBinaries(arch),
     ],
     // A folder's own name is kept under Resources, so the web build is staged as `web` first; the models' folder is already named.
     ...((webBuild || models) && { extraResource: [...(webBuild ? [webBuild] : []), ...(models ? [models] : [])] }),
@@ -212,9 +246,10 @@ function stageModels(target, { modelsDir = MODELS_DIR, log = console.log } = {})
 }
 
 /**
- * The native binaries a build of this architecture needs, checked before anything is packaged. A
- * universal build needs the Intel and the Apple silicon sets side by side in node_modules; with
- * either missing it stops here with what to install, rather than ship an app that can't search.
+ * The native binaries a build of this architecture needs, checked before anything is packaged: an
+ * arm64 build needs exactly the Apple silicon set (the ONNX Runtime addon under darwin/arm64 and
+ * sharp's two arm64 packages), a universal build the Intel set beside it. With any missing it stops
+ * here with what to install, rather than ship an app that can't search.
  */
 function checkNativeBinaries(arch, { nodeModules = path.join(ROOT, 'node_modules') } = {}) {
   const archs = arch === 'universal' ? ['arm64', 'x64'] : [arch];
@@ -223,9 +258,14 @@ function checkNativeBinaries(arch, { nodeModules = path.join(ROOT, 'node_modules
   const lines = [`The ${arch} build needs native binaries that aren't in node_modules:`, ...missing.map((file) => `  node_modules/${file}`)];
   if (arch === 'universal') {
     lines.push(
-      'A universal app needs the Intel binaries next to the Apple silicon ones. sharp\'s come with `npm install --cpu x64 --os darwin --no-save @img/sharp-darwin-x64 @img/sharp-libvips-darwin-x64`;',
+      `A universal app needs the Intel binaries next to the Apple silicon ones. sharp's come with \`${addonsInstall('x64')}\`;`,
       'onnxruntime-node\'s npm package has no darwin/x64 folder (bin/napi-v6/darwin holds arm64 only), so the x64 addon must be taken from an ONNX Runtime macOS x64 release of the same version and put under node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/.',
-      'Until then the release is Apple silicon only: node scripts/release.js --arch arm64.',
+      'Until then the release is Apple silicon only: node scripts/release.js --arch arm64 (the default).',
+    );
+  } else if (arch === 'arm64') {
+    lines.push(
+      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${addonsInstall('arm64')}\` (the release workflows do).`,
+      'onnxruntime-node\'s darwin/arm64 addon comes with its package on any Mac: when it is missing, run `npm ci` in desktop-app/ again.',
     );
   } else {
     lines.push('Run `npm ci` in desktop-app/ on a Mac of this architecture.');
@@ -261,7 +301,7 @@ async function packageApp(target, options = {}) {
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, ASAR, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, checkNativeBinaries, nativeBinaries, parseArgs };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, ASAR, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, sharpPackages, addonsInstall, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, checkNativeBinaries, nativeBinaries, parseArgs };
 
 if (require.main === module) {
   const { target, web } = parseArgs(process.argv.slice(2));

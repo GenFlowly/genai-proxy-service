@@ -149,6 +149,22 @@ interface Current {
   ended: AbortController;
 }
 
+/** Claude Code's command tools, which only Edit files and run commands gives. */
+const COMMAND_TOOLS = new Set(['Bash', 'BashOutput', 'KillShell']);
+/** Claude Code's edit tools, which Read only never gives. */
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+/**
+ * Why a permission request for this tool is refused at this level without asking the person: the
+ * level's tool list is the run's, and no answer to a question widens it (UA-465). Null when the
+ * tool is within the level, so the person is asked.
+ */
+export function outsideLevel(toolName: string, level: PermissionLevel): string | null {
+  if (level !== 'edit_and_run' && COMMAND_TOOLS.has(toolName)) return "This run's level doesn't allow commands.";
+  if (level === 'read' && EDIT_TOOLS.has(toolName)) return "This run is read only: it doesn't allow edits.";
+  return null;
+}
+
 /** The levels up to the step's most, and of those the ones the coding agent can run, lowest first. */
 export function allowedLevels(max: PermissionLevel | null | undefined, offered?: readonly PermissionLevel[]): PermissionLevel[] {
   const top = max && PERMISSION_LEVELS.includes(max) ? PERMISSION_LEVELS.indexOf(max) : PERMISSION_LEVELS.length - 1;
@@ -339,7 +355,7 @@ export class JobLoop {
       this.end(current, 'server');
     };
     const recallOn = this.recallFor(job, folder);
-    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn });
+    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn }, level);
     if (current.ending) {
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
       return;
@@ -563,10 +579,10 @@ export class JobLoop {
   }
 
   /** The job's MCP servers and the ask tool for its run, or null when they couldn't be set up. */
-  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext): Promise<McpRun | null> {
+  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext, level: PermissionLevel): Promise<McpRun | null> {
     if (!this.options.mcp) return null;
     try {
-      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name), run);
+      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name, level), run);
     } catch (error) {
       this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
       return null;
@@ -578,10 +594,16 @@ export class JobLoop {
    * question at a time, in the chat; the replies go back as the tool's answers. Any other tool is
    * asked about with Allow / Deny. No answer, because the job ended, is a refusal.
    */
-  private asker(job: Job, signal: AbortSignal, cli: string): (request: AskRequest) => Promise<AskReply> {
+  private asker(job: Job, signal: AbortSignal, cli: string, level: PermissionLevel): (request: AskRequest) => Promise<AskReply> {
     const unanswered: AskReply = { behavior: 'deny', message: "The person didn't answer." };
     return async (request) => {
       const id = request.toolUseId || `ask_${Date.now()}`;
+      // A tool the level doesn't give is refused before anyone is asked: an Allow can't widen the run (UA-465).
+      const outside = outsideLevel(request.toolName, level);
+      if (outside) {
+        this.options.log('permission refused by level', { jobId: job.jobId, tool: request.toolName, level });
+        return { behavior: 'deny', message: outside };
+      }
       if (request.toolName === 'AskUserQuestion') {
         const questions = (Array.isArray(request.input.questions) ? request.input.questions : []) as Record<string, unknown>[];
         const answers: Record<string, string> = {};

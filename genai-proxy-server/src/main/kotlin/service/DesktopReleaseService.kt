@@ -98,7 +98,9 @@ class DesktopReleaseService(
      * Electron's JSON update feed (Squirrel.Mac's static format), with the current release only and
      * a link to its zip, and under `models` the embedding model packages the Mac app may download,
      * each as the manifest lists it with `packageUrl`, the download route's path (relative to the
-     * feed) for its package; null when there is no release.
+     * feed) for its package; null when there is no release. Our `arch` rides along on the release's
+     * entry and in its `updateTo`, keys Squirrel ignores, so the app knows whether this Mac can run
+     * the release before it downloads anything.
      */
     suspend fun feed(): JsonObject? {
         val store = store ?: return null
@@ -111,12 +113,14 @@ class DesktopReleaseService(
             putJsonArray("releases") {
                 addJsonObject {
                     put("version", release.version.toString())
+                    put("arch", release.arch)
                     putJsonObject("updateTo") {
                         put("version", release.version.toString())
                         put("name", "$APP_NAME ${release.version}")
                         put("notes", release.notes)
                         release.pubDate?.let { put("pub_date", it) }
                         put("url", url)
+                        put("arch", release.arch)
                     }
                 }
             }

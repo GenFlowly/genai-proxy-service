@@ -25,6 +25,8 @@ const packaging = require('../scripts/package.js') as {
   modelFetched(dir: string): boolean;
   checkNativeBinaries(arch: string, options?: { nodeModules?: string }): void;
   nativeBinaries(arch: string): string[];
+  sharpPackages(arch: string): string[];
+  addonsInstall(arch: string): string;
   WEB_BUILD_RESOURCE: string;
   MODELS_RESOURCE: string;
   BUNDLED_MODEL: string;
@@ -36,6 +38,9 @@ const packaging = require('../scripts/package.js') as {
   TEAM_ID: string;
 };
 const release = require('../scripts/release.js') as {
+  ARCHES: string[];
+  DEFAULT_ARCH: string;
+  parseArgs(args: string[]): { target: string; arch: string; unsigned: boolean; requireSigned: boolean };
   pickIdentity(output: string, team?: string): string | null;
   notarizeCredentials(env: Record<string, string | undefined>): Record<string, string> | null;
   releaseFiles(version?: string, target?: string): { zip: string; dmg: string };
@@ -104,7 +109,8 @@ describe('the manifest', () => {
 });
 
 describe('what goes in the app', () => {
-  const ignored = (file: string) => packaging.packagerOptions('production').ignore.some((pattern: RegExp) => pattern.test(file));
+  // The release's architecture, not this Mac's: CI's Intel runners cross-build the arm64 app.
+  const ignored = (file: string) => packaging.packagerOptions('production', { arch: 'arm64' }).ignore.some((pattern: RegExp) => pattern.test(file));
 
   it.each(['/src/main/main.ts', '/test/e2e/app.ts', '/scripts/release.js', '/distribution/entitlements.mac.plist',
     '/.dev-app/Unbiase Code.app', '/out/release', '/README.md', '/release-notes.json', '/tsconfig.json', '/jest.config.js'])('leaves out %s', (file) => {
@@ -122,6 +128,22 @@ describe('what goes in the app', () => {
     "leaves out %s: the models are a resource, the other platforms' binaries never load", (file) => {
       expect(ignored(file)).toBe(true);
     });
+
+  it("leaves the other architecture's native binaries out of a single-architecture build, and keeps both in a universal one", () => {
+    const x64 = ['/node_modules/@img/sharp-darwin-x64/lib/sharp-darwin-x64.node', '/node_modules/@img/sharp-libvips-darwin-x64/lib/libvips-cpp.42.dylib',
+      '/node_modules/@img/sharp-darwin-x64/package.json', '/node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node'];
+    const arm64 = ['/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node', '/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.42.dylib',
+      '/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node'];
+    const leftOut = (arch: string, file: string) => packaging.packagerOptions('production', { arch }).ignore.some((pattern: RegExp) => pattern.test(file));
+    for (const file of x64) expect(leftOut('arm64', file)).toBe(true);
+    for (const file of arm64) expect(leftOut('arm64', file)).toBe(false);
+    for (const file of arm64) expect(leftOut('x64', file)).toBe(true);
+    for (const file of x64) expect(leftOut('x64', file)).toBe(false);
+    for (const file of [...x64, ...arm64]) expect(leftOut('universal', file)).toBe(false);
+    // Only the Mac binaries of the other architecture: the rest of the packages' files stay as they were.
+    expect(leftOut('arm64', '/node_modules/sharp/lib/index.js')).toBe(false);
+    expect(leftOut('arm64', '/node_modules/@img/sharp-darwin-x64-extra/index.js')).toBe(false);
+  });
 
   it('keeps the native addons and the libraries they load outside the asar, where Node can open them, and the worker inside', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -203,27 +225,119 @@ describe('the native binaries', () => {
     }
   };
 
-  it("are this Mac's, as installed", () => {
-    expect(() => packaging.checkNativeBinaries(process.arch)).not.toThrow();
+  it("the release's set is at hand: onnxruntime-node's darwin/arm64 addon is installed on any Mac, and sharp's arm64 packages are, or the check names them", () => {
+    const installed = path.join(__dirname, '..', 'node_modules');
+    const [onnx, ...sharp] = packaging.nativeBinaries('arm64');
+    expect(fs.existsSync(path.join(installed, onnx))).toBe(true);
+    const message = (() => {
+      try {
+        packaging.checkNativeBinaries('arm64');
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return '';
+    })();
+    const missing = sharp.filter((file) => !fs.existsSync(path.join(installed, file)));
+    if (!missing.length) {
+      expect(message).toBe('');
+    } else {
+      // An Intel Mac after npm ci: the two sharp packages are what the workflows' npm install step adds.
+      for (const file of missing) expect(message).toContain(`  node_modules/${file}`);
+      expect(message).not.toContain('onnxruntime_binding.node');
+      expect(message).toContain(packaging.addonsInstall('arm64'));
+    }
   });
 
-  it('must be there for the architecture built; a universal build needs both sets and says what is missing and how to get it', () => {
+  it("the npm command for another architecture's sharp packages pins package-lock.json's versions and forces past npm's platform check", () => {
+    const { packages } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package-lock.json'), 'utf8')) as Record<string, Record<string, { version: string }>>;
+    const sharp = packages['node_modules/@img/sharp-darwin-arm64'].version;
+    const libvips = packages['node_modules/@img/sharp-libvips-darwin-arm64'].version;
+    expect(packaging.sharpPackages('arm64')).toEqual([`@img/sharp-darwin-arm64@${sharp}`, `@img/sharp-libvips-darwin-arm64@${libvips}`]);
+    expect(packaging.addonsInstall('arm64')).toBe(
+      `npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 @img/sharp-darwin-arm64@${sharp} @img/sharp-libvips-darwin-arm64@${libvips}`,
+    );
+    expect(packaging.addonsInstall('x64')).toMatch(/^npm install --no-save --ignore-scripts --force --os=darwin --cpu=x64 @img\/sharp-darwin-x64@\d+\.\d+\.\d+ @img\/sharp-libvips-darwin-x64@\d+\.\d+\.\d+$/);
+  });
+
+  const failure = (arch: string) => {
+    try {
+      packaging.checkNativeBinaries(arch, { nodeModules });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
+  };
+
+  it("an arm64 build needs exactly the Apple silicon set: the ONNX Runtime addon and sharp's two arm64 packages", () => {
+    expect(packaging.nativeBinaries('arm64')).toEqual([
+      'onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node',
+      '@img/sharp-darwin-arm64/package.json',
+      '@img/sharp-libvips-darwin-arm64/package.json',
+    ]);
     install('arm64');
     expect(() => packaging.checkNativeBinaries('arm64', { nodeModules })).not.toThrow();
-    expect(() => packaging.checkNativeBinaries('x64', { nodeModules })).toThrow(/darwin\/x64\/onnxruntime_binding\.node/);
-    let message = '';
-    try {
-      packaging.checkNativeBinaries('universal', { nodeModules });
-    } catch (error) {
-      message = (error as Error).message;
+  });
+
+  it("on an Intel runner after npm ci (sharp's x64 packages, the ORT arm64 addon) an arm64 build names sharp's arm64 packages and the npm command", () => {
+    install('x64');
+    fs.rmSync(path.join(nodeModules, 'onnxruntime-node', 'bin', 'napi-v6', 'darwin', 'x64'), { recursive: true });
+    for (const file of packaging.nativeBinaries('arm64').filter((one) => one.startsWith('onnxruntime-node'))) {
+      fs.mkdirSync(path.dirname(path.join(nodeModules, file)), { recursive: true });
+      fs.writeFileSync(path.join(nodeModules, file), 'x');
     }
+    const message = failure('arm64');
+    expect(message).toContain("The arm64 build needs native binaries that aren't in node_modules:");
+    expect(message).toContain('  node_modules/@img/sharp-darwin-arm64/package.json');
+    expect(message).toContain('  node_modules/@img/sharp-libvips-darwin-arm64/package.json');
+    expect(message).not.toContain('onnxruntime_binding.node');
+    expect(message).toContain(packaging.addonsInstall('arm64'));
+    expect(message).not.toContain('--cpu=x64');
+    install('arm64');
+    expect(() => packaging.checkNativeBinaries('arm64', { nodeModules })).not.toThrow();
+  });
+
+  it('an arm64 build without the ONNX Runtime addon says to run npm ci again', () => {
+    install('arm64');
+    fs.rmSync(path.join(nodeModules, 'onnxruntime-node'), { recursive: true });
+    const message = failure('arm64');
+    expect(message).toContain('  node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node');
+    expect(message).toContain('npm ci');
+  });
+
+  it('a universal build needs both sets and says what is missing and how to get it', () => {
+    install('arm64');
+    expect(() => packaging.checkNativeBinaries('x64', { nodeModules })).toThrow(/darwin\/x64\/onnxruntime_binding\.node/);
+    const message = failure('universal');
     expect(message).toContain('universal build needs native binaries');
     expect(message).toContain('node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node');
     expect(message).toContain('@img/sharp-darwin-x64');
+    expect(message).toContain(packaging.addonsInstall('x64'));
     expect(message).toContain('--arch arm64');
     expect(message).not.toContain('darwin/arm64/onnxruntime_binding.node');
     install('x64');
     expect(() => packaging.checkNativeBinaries('universal', { nodeModules })).not.toThrow();
+  });
+});
+
+describe("release.js's command line", () => {
+  it('builds for Apple silicon alone unless --arch says universal', () => {
+    expect(release.DEFAULT_ARCH).toBe('arm64');
+    expect(release.ARCHES).toEqual(['arm64', 'universal']);
+    expect(release.parseArgs([])).toEqual({ target: 'production', arch: 'arm64', unsigned: false, requireSigned: false });
+    expect(release.parseArgs(['development', '--unsigned'])).toEqual({ target: 'development', arch: 'arm64', unsigned: true, requireSigned: false });
+    expect(release.parseArgs(['--arch', 'universal', 'development', '--require-signed'])).toEqual({ target: 'development', arch: 'universal', unsigned: false, requireSigned: true });
+  });
+
+  it("never reads --arch's value as the target, wherever it comes", () => {
+    expect(release.parseArgs(['--arch', 'arm64']).target).toBe('production');
+    expect(release.parseArgs(['production', '--require-signed', '--arch', 'arm64'])).toMatchObject({ target: 'production', arch: 'arm64' });
+    expect(release.parseArgs(['--arch', 'universal', 'production'])).toMatchObject({ target: 'production', arch: 'universal' });
+  });
+
+  it('refuses any other architecture, or none after --arch', () => {
+    expect(() => release.parseArgs(['--arch', 'x64'])).toThrow('--arch must be arm64 or universal, not "x64".');
+    expect(() => release.parseArgs(['--arch', 'ARM64'])).toThrow(/--arch must be arm64 or universal/);
+    expect(() => release.parseArgs(['production', '--arch'])).toThrow(/--arch must be arm64 or universal/);
   });
 });
 

@@ -1,4 +1,6 @@
-import { poolOutputs } from '../../src/search/embedding/transformersJs';
+// From the pure module, not transformersJs: importing that loads onnxruntime-node's native binding,
+// which the tarball has for darwin/arm64 only, so the suite would fail on an Intel runner.
+import { poolOutputs } from '../../src/search/embedding/pooling';
 
 describe('pooling a model\'s outputs', () => {
   const tensor = (dims: number[], data: number[]) => ({ dims, data: Float32Array.from(data), normalize: () => tensor(dims, data), tolist: () => [] });

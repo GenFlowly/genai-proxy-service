@@ -42,6 +42,7 @@ from encoding_library.utils.paygo import PaygoRefusal
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.entitlements import entitled_tools
 from graph.model_capabilities import max_output_tokens
+from graph.persisted_errors import error_text
 from graph.state import RetrievalState
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY
 
@@ -321,7 +322,7 @@ def _failed(e: BaseException) -> dict:
         "trace": [],
         "artifacts": [],
         "sources": [],
-        "error": f"{type(e).__name__}: {e}",
+        "error": error_text(e),
     }
 
 

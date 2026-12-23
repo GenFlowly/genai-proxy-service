@@ -29,12 +29,17 @@ export type UpdateState =
   /** Sent once after Check for Updates… found nothing; the state then reads idle. */
   | { kind: 'up-to-date'; currentVersion: string }
   | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
+  /** The feed's release is for another kind of Mac (`arch`, an arm64 release on an Intel Mac): it is never downloaded. */
+  | { kind: 'unsupported'; currentVersion: string; version: string; arch: string }
   | { kind: 'downloading'; currentVersion: string; version: string; progress: DownloadProgress }
   /** `afterJob` and `afterImport`: a restart is waiting for the running coding job, or import, to end. */
   | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport: boolean; onQuit: boolean }
   | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
-  /** This version may no longer run coding jobs. `version` is the release to update to, when known. */
-  | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean };
+  /**
+   * This version may no longer run coding jobs. `version` is the release to update to, when known;
+   * `unsupported` when that release is for another kind of Mac, so there is nothing to download.
+   */
+  | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean; unsupported?: true };
 
 /**
  * What the person can choose. `update` is the consent to download; `later` hides the toast until
@@ -71,9 +76,18 @@ export function isNewer(a: string, b: string): boolean {
   return false;
 }
 
+/** The Macs a release runs on: `universal` (every Mac), else Node's name for the CPU it was built for (`arm64`). */
+export const UNIVERSAL = 'universal';
+
 export interface Release {
   version: string;
   notes: string;
+  arch: string;
+}
+
+/** Whether a release built for `arch` runs on a Mac whose CPU Node calls `hostArch`. */
+export function runsOn(arch: string, hostArch: string): boolean {
+  return arch === UNIVERSAL || arch === hostArch;
 }
 
 /**
@@ -89,7 +103,8 @@ export interface Feed {
 /**
  * The feed's body, in Squirrel.Mac's JSON format: `currentRelease`, an optional `minimumVersion`,
  * and `releases`, which must list the current release (Squirrel downloads its `updateTo.url`).
- * Null when it isn't one.
+ * The listed release's `arch` (ours, on the entry or in `updateTo`) says which Macs it runs on; a
+ * release without one is universal. Null when the body isn't a feed.
  */
 export function parseFeed(body: unknown): Feed | null {
   if (!body || typeof body !== 'object') return null;
@@ -97,12 +112,14 @@ export function parseFeed(body: unknown): Feed | null {
   if (typeof currentRelease !== 'string' || !parseVersion(currentRelease)) return null;
   if (minimumVersion !== undefined && minimumVersion !== null && !parseVersion(minimumVersion)) return null;
   const listed = Array.isArray(releases)
-    ? (releases as unknown[]).find((release) => (release as { version?: unknown } | null)?.version === currentRelease) as { updateTo?: { notes?: unknown; url?: unknown } } | undefined
+    ? (releases as unknown[]).find((release) => (release as { version?: unknown } | null)?.version === currentRelease) as { arch?: unknown; updateTo?: { notes?: unknown; url?: unknown; arch?: unknown } } | undefined
     : undefined;
   if (!listed) return null;
   const notes = typeof listed.updateTo?.notes === 'string' ? listed.updateTo.notes.slice(0, MAX_NOTES) : '';
   const url = typeof listed.updateTo?.url === 'string' && /^https?:\/\//.test(listed.updateTo.url) ? listed.updateTo.url : null;
-  return { currentRelease: { version: currentRelease, notes }, minimumVersion: (minimumVersion as string | undefined) ?? null, url };
+  const given = [listed.arch, listed.updateTo?.arch].find((value) => typeof value === 'string' && value.trim() !== '') as string | undefined;
+  const arch = given ? given.trim().toLowerCase() : UNIVERSAL;
+  return { currentRelease: { version: currentRelease, notes, arch }, minimumVersion: (minimumVersion as string | undefined) ?? null, url };
 }
 
 /** An error's message for the log, with any URL taken out: a download's address is signed. */
@@ -147,6 +164,8 @@ export interface UpdaterOptions {
   feedUrl: string;
   /** app.getVersion(). */
   currentVersion: string;
+  /** This Mac's CPU as Node names it (`arm64`, `x64`); process.arch unless given. */
+  arch?: string;
   autoUpdater: AutoUpdaterLike;
   host: UpdaterHost;
   files: UpdateFiles;
@@ -175,7 +194,10 @@ function parseJson(text: string): unknown {
  * from this Mac (`downloading`, then `ready`, or `failed`). Restart installs it now, or once the running coding job and agent
  * data import have ended; a quit installs it anyway. A feed or a server that needs a later version
  * makes it `update-required`, whose restart ends a running job and cancels an import rather than
- * wait: the server refuses the job's events anyway. Every change is a line in the runner's log.
+ * wait: the server refuses the job's events anyway. A release built for another kind of Mac (an
+ * arm64 release read on an Intel Mac) is `unsupported`: the page is told once, and nothing is
+ * downloaded whatever is chosen, so this Mac stays on the version it has. Every change is a line
+ * in the runner's log.
  */
 export class Updater {
   /** The feed's release, when it is later than this version. */
@@ -199,6 +221,9 @@ export class Updater {
   private progress: DownloadProgress = { received: 0, total: null, verifying: false };
   /** Counts the downloads, so a download that was given up on changes nothing when it ends. */
   private attempt = 0;
+  /** The feed has been read at least once (a release, or none): the arch of what it offers is known. */
+  private feedRead = false;
+  private readonly arch: string;
   private timer: unknown = null;
   private current: UpdateState;
   private readonly listeners: ((state: UpdateState) => void)[] = [];
@@ -208,6 +233,7 @@ export class Updater {
   constructor(private readonly options: UpdaterOptions) {
     this.timers = options.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) };
     this.fetchImpl = options.fetch ?? fetch;
+    this.arch = options.arch ?? process.arch;
     this.current = this.derive();
   }
 
@@ -279,12 +305,15 @@ export class Updater {
 
   /**
    * The server refused this version (a runner call's 426): it needs `minimumVersion`, and offers
-   * `currentRelease` when it says.
+   * `currentRelease` when it says. The 426 doesn't say which Macs that release runs on, so the
+   * feed is read now if it hasn't been: an Intel Mac must learn of an arm64 release before anyone
+   * can choose Update and Restart.
    */
   required(minimumVersion: string, currentRelease: string | null): void {
     this.requiredByServer = minimumVersion;
-    if (!this.release && currentRelease && isNewer(currentRelease, this.options.currentVersion)) this.release = { version: currentRelease, notes: '' };
+    if (!this.release && currentRelease && isNewer(currentRelease, this.options.currentVersion)) this.release = { version: currentRelease, notes: '', arch: UNIVERSAL };
     this.emit();
+    if (!this.feedRead) void this.check(false);
   }
 
   /** The server takes this version again. */
@@ -316,6 +345,7 @@ export class Updater {
   private async check(manual: boolean): Promise<void> {
     const feed = await this.readFeed();
     if (feed === undefined) return;
+    this.feedRead = true;
     const { currentVersion } = this.options;
     this.release = feed && isNewer(feed.currentRelease.version, currentVersion) ? feed.currentRelease : null;
     this.requiredByFeed = feed?.minimumVersion && isNewer(feed.minimumVersion, currentVersion) ? feed.minimumVersion : null;
@@ -349,7 +379,7 @@ export class Updater {
       this.options.log('update feed malformed');
       return undefined;
     }
-    this.options.log('update feed', { currentRelease: feed.currentRelease.version, minimumVersion: feed.minimumVersion });
+    this.options.log('update feed', { currentRelease: feed.currentRelease.version, arch: feed.currentRelease.arch, minimumVersion: feed.minimumVersion });
     return feed;
   }
 
@@ -360,8 +390,13 @@ export class Updater {
     return feed ?? server;
   }
 
+  /** The feed's release is for another kind of Mac: Squirrel must never be handed the feed. */
+  private unsupported(): boolean {
+    return this.release !== null && !runsOn(this.release.arch, this.arch);
+  }
+
   private canDownload(): boolean {
-    return !!this.release || this.phase === 'failed' || !!this.minimum();
+    return !this.unsupported() && (!!this.release || this.phase === 'failed' || !!this.minimum());
   }
 
   /**
@@ -369,7 +404,7 @@ export class Updater {
    * and Squirrel gets it from this Mac. One download at a time.
    */
   private async download(): Promise<void> {
-    if (this.phase === 'downloading' || this.phase === 'ready') return;
+    if (this.phase === 'downloading' || this.phase === 'ready' || this.unsupported()) return;
     const version = this.release?.version ?? this.target ?? this.minimum();
     if (!version) return;
     const attempt = ++this.attempt;
@@ -386,6 +421,7 @@ export class Updater {
       if (!feed.url) throw new Error('The feed has no download link');
       const release = feed.currentRelease;
       if (!isNewer(release.version, this.options.currentVersion)) throw new Error(`The feed offers ${release.version}, which is not later than this version`);
+      if (!runsOn(release.arch, this.arch)) throw new Error(`The feed offers a release for ${release.arch}, which this Mac (${this.arch}) can't run`);
       if (attempt !== this.attempt) return;
       if (release.version !== this.target) {
         this.target = release.version;
@@ -520,11 +556,13 @@ export class Updater {
     const currentVersion = this.options.currentVersion;
     const target = this.target ?? '';
     const minimumVersion = this.minimum();
+    const unsupported = this.unsupported();
     if (minimumVersion && this.phase !== 'ready') {
       const version = this.phase === 'none' ? this.release?.version : target;
       return {
         kind: 'update-required', currentVersion, minimumVersion, ...(version && { version }),
         downloading: this.phase === 'downloading', ...(this.phase === 'downloading' && { progress: this.progress }), failed: this.phase === 'failed',
+        ...(unsupported && { unsupported: true }),
       };
     }
     switch (this.phase) {
@@ -538,9 +576,9 @@ export class Updater {
       case 'failed':
         return { kind: 'failed', currentVersion, version: target, dismissed: this.dismissed === target };
       case 'none':
-        return this.release
-          ? { kind: 'available', currentVersion, version: this.release.version, notes: this.release.notes, dismissed: this.dismissed === this.release.version }
-          : { kind: 'idle', currentVersion };
+        if (!this.release) return { kind: 'idle', currentVersion };
+        if (unsupported) return { kind: 'unsupported', currentVersion, version: this.release.version, arch: this.release.arch };
+        return { kind: 'available', currentVersion, version: this.release.version, notes: this.release.notes, dismissed: this.dismissed === this.release.version };
     }
   }
 

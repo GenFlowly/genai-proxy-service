@@ -61,7 +61,7 @@ describe('the facade', () => {
   const registry = new HandlerRegistry();
   registry.registerAll(emptyHandlers());
   registry.register('conversations.list', async (request) => json({ conversations: [], partition: request.partition, space: request.query.get('space') }));
-  registry.register('conversations.get', async (_request, params) => json({ id: params.conversationId }));
+  registry.register('conversations.get', async (request) => json({ id: request.query.get('conversationId') }));
   registry.register('generate.stream', async (request) => {
     const body = await request.json<{ prompt: string }>();
     const stream = ndjson({ 'X-Conversation-Id': 'c-local-1' });
@@ -188,7 +188,7 @@ describe('the facade', () => {
       identity = SIGNED_IN;
       expect((await (await call('GET', '/v1/conversations?space=build')).json()).partition).toBe('cus_1');
       identity = LOCAL;
-      expect(await (await call('GET', '/v1/conversation/c%201')).json()).toEqual({ id: 'c 1' });
+      expect(await (await call('GET', '/v1/chat?conversationId=c%201')).json()).toEqual({ id: 'c 1' });
     });
 
     it('answers the page’s profile and onboarding locally: onboarding done, no consent to ask for', async () => {

@@ -23,12 +23,14 @@ Verdicts per model:
 """
 import asyncio
 import logging
+from typing import Optional
 
 import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel
 
 from encoding_library.utils.model_registry import is_contextualized_model
+from graph.credentials import resolve_api_key
 from routes.models import _list_provider_models
 
 logger = logging.getLogger(__name__)
@@ -45,7 +47,12 @@ _PROBE_TIMEOUT_S = 20
 
 class ProbeVendorCredentials(BaseModel):
     provider: str  # "voyage" | "openai"
-    api_key: str
+    # The embedding key is resolved here: the platform EMBEDDING key by id,
+    # else the customer's own key. `api_key` is the older contract, the last
+    # resort until the proxy stops sending it (UA-509).
+    platform_key_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    api_key: str = ""
 
 
 class ProbeModelsRequest(BaseModel):
@@ -139,13 +146,17 @@ async def _probe_vendor(vendor: ProbeVendorCredentials) -> VendorProbeResult:
         return VendorProbeResult(provider=provider, error=f"unknown provider: {provider}")
     if not candidates:
         return VendorProbeResult(provider=provider, error=f"no embedding models for provider {provider}")
+    api_key = resolve_api_key(provider, vendor.customer_id, vendor.platform_key_id, vendor.api_key,
+                              source="embedding_probe", kind="EMBEDDING")
+    if not api_key:
+        return VendorProbeResult(provider=provider, error="no key for this vendor")
 
     sem = asyncio.Semaphore(_MAX_CONCURRENCY)
 
     async with httpx.AsyncClient() as client:
         async def _guarded(model: str) -> tuple[str, str]:
             async with sem:
-                return model, await _probe_one(client, provider, model, vendor.api_key)
+                return model, await _probe_one(client, provider, model, api_key)
 
         verdicts = await asyncio.gather(*(_guarded(m) for m in candidates))
 

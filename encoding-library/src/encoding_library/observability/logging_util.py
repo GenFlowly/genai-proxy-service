@@ -12,6 +12,8 @@ import logging
 import time
 import uuid
 
+from .secret_redaction import redact, redact_value
+
 request_id_var = contextvars.ContextVar("request_id", default=None)
 
 # logging.LogRecord attributes — anything else on the record came from
@@ -44,6 +46,11 @@ def request_id_from_lambda_event(event) -> str | None:
 
 
 class JsonFormatter(logging.Formatter):
+    """One JSON object per record. The message, every `extra=` field and the
+    traceback go through secret_redaction.redact on the way out: a vendor
+    error, an SDK exception printing its request, or an upstream echoing a
+    header can all quote a key, and no call site has to remember that."""
+
     def __init__(self, service: str):
         super().__init__()
         self._service = service
@@ -56,16 +63,16 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "service": self._service,
-            "message": record.getMessage(),
+            "message": redact(record.getMessage()) or "",
         }
         rid = request_id_var.get()
         if rid:
             entry["request_id"] = rid
         for key, value in record.__dict__.items():
             if key not in _RECORD_FIELDS and not key.startswith("_"):
-                entry[key] = value
+                entry[key] = redact_value(value)
         if record.exc_info:
-            entry["exc_info"] = self.formatException(record.exc_info)
+            entry["exc_info"] = redact(self.formatException(record.exc_info))
         try:
             return json.dumps(entry, default=str)
         except (TypeError, ValueError):
@@ -73,7 +80,7 @@ class JsonFormatter(logging.Formatter):
                 "level": record.levelname,
                 "logger": record.name,
                 "service": self._service,
-                "message": record.getMessage(),
+                "message": redact(record.getMessage()) or "",
             })
 
 

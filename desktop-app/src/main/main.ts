@@ -66,7 +66,7 @@ import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray
 import { buildMenuTemplate, IdentityMenu, SyncMenu } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
-import { ExternalOpener, guardNavigation, originOf, permissionHandler } from './security';
+import { ExternalOpener, guardAppScheme, guardNavigation, originOf, permissionHandler } from './security';
 import { AutoUpdaterLike, Updater, UpdateState } from './updater';
 import { LocalUpdateFiles } from './updateFiles';
 import { buildUserAgent, desktopMarker } from './userAgent';
@@ -562,6 +562,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const updates = new Updater({
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     currentVersion: app.getVersion(),
+    // A universal 0.2.x opened under Rosetta on Apple silicon reports x64; the Mac still takes the arm64 release.
+    arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
     autoUpdater: backend,
     files: updateFiles,
     host: {
@@ -884,6 +886,9 @@ async function start(): Promise<void> {
       log: facadeLog,
     }),
   }));
+  // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.
+  guardAppScheme(session.defaultSession, () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null), config.appOrigins,
+    (details) => facadeLog('app scheme request refused', { resourceType: details.resourceType, webContents: details.webContentsId ?? null }));
   showAppMenu(config, updates, showUpdateRequired);
   updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);

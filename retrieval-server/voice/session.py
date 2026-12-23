@@ -36,6 +36,7 @@ import time
 from fastapi import WebSocket, WebSocketDisconnect
 
 from encoding_library.observability import count, observe
+from graph.credentials import resolve_api_key
 from voice.graph_tool import make_graph_tool_executor
 
 logger = logging.getLogger(__name__)
@@ -98,11 +99,17 @@ async def handle_voice_session(websocket: WebSocket) -> None:
     if key_name is None:
         return await fail(f"Unsupported voice provider: '{provider}' (use openai or gemini)")
 
-    api_key = (init.get("llm_credentials") or {}).get(key_name)
-    if not api_key:
-        return await fail(f"Missing {key_name} in llm_credentials")
     if not init.get("customer_id"):
         return await fail("Missing customer_id")
+    # The key is resolved here by customer_id / platform_key_id; a key in
+    # llm_credentials is the older contract, the last resort until the proxy
+    # stops sending it (UA-509).
+    api_key = resolve_api_key(
+        provider, init.get("customer_id"), init.get("platform_key_id"),
+        (init.get("llm_credentials") or {}).get(key_name), source="voice_session",
+    )
+    if not api_key:
+        return await fail(f"No {provider} key for this customer")
 
     tool_executor = make_graph_tool_executor(init)
     adapter = _make_adapter(provider, api_key, init, emit, tool_executor)

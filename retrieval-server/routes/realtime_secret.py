@@ -13,6 +13,8 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from graph.credentials import resolve_api_key
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -21,7 +23,12 @@ _CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
 
 
 class RealtimeClientSecretRequest(BaseModel):
-    api_key: str
+    # The OpenAI key is resolved here: the platform key by id, else the
+    # customer's own key. `api_key` is the older contract, the last resort
+    # until the proxy stops sending it (UA-509).
+    customer_id: str | None = None
+    platform_key_id: str | None = None
+    api_key: str = ""
     model: str  # e.g. "gpt-realtime-2.1"
     instructions: str
     voice: str | None = None  # e.g. "marin"
@@ -60,6 +67,9 @@ async def create_realtime_client_secret(
 ) -> RealtimeClientSecretResponse:
     import httpx
 
+    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id, req.api_key, source="voice_secret")
+    if not api_key:
+        return RealtimeClientSecretResponse(model=req.model, error="no OpenAI key for this customer")
     attempts = [True, False] if req.input_transcription_model else [True]
     last_error: str | None = None
 
@@ -67,7 +77,7 @@ async def create_realtime_client_secret(
         for with_transcription in attempts:
             response = await client.post(
                 _CLIENT_SECRETS_URL,
-                headers={"Authorization": f"Bearer {req.api_key}"},
+                headers={"Authorization": f"Bearer {api_key}"},
                 json=_session_payload(req, with_transcription),
             )
             if response.is_success:
