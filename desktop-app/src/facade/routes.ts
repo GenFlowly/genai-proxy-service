@@ -98,6 +98,7 @@ export function featureOf(path: string): Feature {
       return 'memory';
     case 'indexing':
       return 'sync';
+    case 'chat':
     case 'conversation':
     case 'conversations':
     case 'project':
@@ -191,7 +192,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/conversation/share', 'sharing'),
     forward('GET', '/v1/conversation/shared', 'sharing'),
     local('GET', '/v1/conversation/:conversationId/messages/:messageId/activity-detail', 'conversations.activityDetail', ownedParam('conversation', 'conversationId')),
-    local('GET', '/v1/conversation/:conversationId', 'conversations.get', ownedParam('conversation', 'conversationId')),
+    local('GET', '/v1/chat', 'conversations.get', ownedQuery('conversation', 'conversationId')),
+    forward('GET', '/v1/chat', 'chat'),
     local('DELETE', '/v1/conversation/:conversationId', 'conversations.delete', ownedParam('conversation', 'conversationId')),
     forward('*', '/v1/conversation/*', 'chat'),
 

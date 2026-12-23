@@ -282,9 +282,9 @@ describe('knownIdsFrom', () => {
   it('sends a signed-in request for a stored conversation to the local handler, and an unknown one to the server', async () => {
     const routes = buildRoutes(knownIdsFrom(t.store));
     const conversation = t.store.createConversation('cus_1', { title: 'Mine' });
-    const local = await matchRoute(routes, fakeRequest({ path: `/v1/conversation/${conversation.id}`, identity: SIGNED_IN, partition: 'cus_1' }));
+    const local = await matchRoute(routes, fakeRequest({ path: '/v1/chat', query: { conversationId: conversation.id }, identity: SIGNED_IN, partition: 'cus_1' }));
     expect(local?.route).toMatchObject({ class: 'local', handlerName: 'conversations.get' });
-    const remote = await matchRoute(routes, fakeRequest({ path: '/v1/conversation/elsewhere', identity: SIGNED_IN, partition: 'cus_1' }));
+    const remote = await matchRoute(routes, fakeRequest({ path: '/v1/chat', query: { conversationId: 'elsewhere' }, identity: SIGNED_IN, partition: 'cus_1' }));
     expect(remote?.route).toMatchObject({ class: 'forward' });
     const bundled = await matchRoute(routes, fakeRequest({ path: '/v1/agents/bundled:claude-code', identity: SIGNED_IN, partition: 'cus_1' }));
     expect(bundled?.route).toMatchObject({ class: 'local', handlerName: 'agents.get' });

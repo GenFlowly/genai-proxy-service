@@ -75,7 +75,7 @@ describe('the route table', () => {
     ['POST', '/v1/conversation/pin?conversationId=c1', 'local:conversations.pin', 'forward:chat'],
     ['POST', '/v1/conversation/read?conversationId=c1', 'local:conversations.read', 'forward:chat'],
     ['POST', '/v1/conversation/fork?conversationId=c1&messageId=m', 'local:conversations.fork', 'forward:chat'],
-    ['GET', '/v1/conversation/c1', 'local:conversations.get', 'forward:chat'],
+    ['GET', '/v1/chat?conversationId=c1', 'local:conversations.get', 'forward:chat'],
     ['DELETE', '/v1/conversation/c1', 'local:conversations.delete', 'forward:chat'],
     ['GET', '/v1/conversation/c1/messages/m1/activity-detail', 'local:conversations.activityDetail', 'forward:chat'],
     ['GET', '/v1/conversation/learned-facts?conversationId=c1&messageId=m1', 'local:empties.learnedFacts', 'forward:chat'],
@@ -183,8 +183,8 @@ describe('the route table', () => {
       responseMessage: async (id) => id === 'm-local',
     };
     const table = buildRoutes(known);
-    expect(await classOf('GET', '/v1/conversation/c-local', SIGNED_IN, undefined, table)).toBe('local:conversations.get');
-    expect(await classOf('GET', '/v1/conversation/c-server', SIGNED_IN, undefined, table)).toBe('forward:chat');
+    expect(await classOf('GET', '/v1/chat?conversationId=c-local', SIGNED_IN, undefined, table)).toBe('local:conversations.get');
+    expect(await classOf('GET', '/v1/chat?conversationId=c-server', SIGNED_IN, undefined, table)).toBe('forward:chat');
     expect(await classOf('POST', '/v1/conversation/pin?conversationId=c-local', SIGNED_IN, undefined, table)).toBe('local:conversations.pin');
     expect(await classOf('POST', '/v1/conversation/title', SIGNED_IN, { conversationId: 'c-local' }, table)).toBe('local:conversations.title');
     expect(await classOf('POST', '/v1/conversation/title', SIGNED_IN, { conversationId: 'c-server' }, table)).toBe('forward:chat');
