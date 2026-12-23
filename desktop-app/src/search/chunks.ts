@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import { restrictSqliteFileModes } from '../store/sqliteFileModes';
 import { chunkNote, chunkTurn, identifiers, TextChunk } from './chunker';
 
 /** Where a chunk's text came from: an imported turn, a Build message, or a note in the agent data folder. */
@@ -263,6 +264,7 @@ export class ChunkIndex {
     this.db.exec('pragma busy_timeout = 5000');
     this.db.exec('pragma foreign_keys = on');
     this.db.exec(SCHEMA);
+    restrictSqliteFileModes(file);
   }
 
   close(): void {
