@@ -13,10 +13,12 @@ export function partBoxLabels(t: TFunction): Partial<PartBoxLabels> {
     return {
         part: t('instructionsPage.partBox.part'),
         yours: t('instructionsPage.partBox.yours'),
-        byCreator: name => t('instructionsPage.partBox.byCreator', { name }),
+        // A part the reader can't see comes without its creator's name.
+        byCreator: name => t('instructionsPage.partBox.byCreator', { name: name || t('moderation.theOwner') }),
         shared: t('instructionsPage.partBox.shared'),
         public: t('instructionsPage.partBox.public'),
         notShared: t('instructionsPage.partBox.notShared'),
+        noLongerAvailable: t('instructionsPage.partBox.noLongerAvailable'),
         actions: t('instructionsPage.partBox.actions'),
         updateToLatest: t('instructionsPage.partBox.updateToLatest'),
         openPart: t('instructionsPage.partBox.openPart'),

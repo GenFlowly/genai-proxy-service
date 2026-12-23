@@ -462,6 +462,11 @@ describe('a draft whose box names a part deleted since', () => {
         expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^no longer available$/)
         expect(within(box).getByTestId('part-box-1-follow-latest')).toBeDisabled()
         expect(read).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', 5)
+        await userEvent.click(within(box).getByTestId('part-box-1-menu'))
+        expect(await screen.findByTestId('part-box-1-remove')).toBeInTheDocument()
+        expect(screen.queryByTestId('part-box-1-open')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('part-box-1-update')).not.toBeInTheDocument()
+        await userEvent.keyboard('{Escape}')
 
         const body = { error: 'The part "PRT-GONE" doesn\'t exist any more, or you can\'t see it.', code: 'PART_NOT_FOUND', params: { name: 'PRT-GONE', partId: 'PRT-GONE' } }
         ;(versioningService.commitDraft as jest.Mock).mockRejectedValueOnce(new VersioningError(serverMessageText(body), 400, body.code, body.params))
@@ -491,6 +496,21 @@ describe('a draft whose box names a part deleted since', () => {
         expect(read).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', 5)
         expect(read).toHaveBeenCalledWith('tok', 'instructions', 'INS-RULES', 3)
         expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^no longer available$/)
+    })
+
+    test('a part the instruction says is not shared with you keeps its text and says so', async () => {
+        upsertInstruction({
+            ...RULES, version: 7, draft: null,
+            blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId: 'PRT-HID', version: null }],
+            parts: [{ partId: 'PRT-HID', name: 'Hidden rules', version: null, renderedVersion: 2, unavailable: true, text: GONE_TEXT }],
+        })
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({ publishedVersion: 7, draft: null })
+        renderAt('/instructions/INS-RULES')
+
+        const box = await screen.findByTestId('part-box-1')
+        expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent(/^by the owner · not shared with you$/)
+        expect(within(box).getByTestId('part-box-1-text')).toHaveTextContent(GONE_TEXT.replace('\n', ' '))
+        expect(partService.getPart).not.toHaveBeenCalledWith('tok', 'PRT-HID')
     })
 
     test('when no version has it, the box stays empty and still says so', async () => {

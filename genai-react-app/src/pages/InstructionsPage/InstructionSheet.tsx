@@ -86,8 +86,6 @@ export interface InstructionSheetProps {
 interface SheetContextValue {
     known: KnownParts
     boxLabels: Partial<PartBoxLabels>
-    /** The owner line of a box whose part is gone. */
-    goneLabel: string
     editable: boolean
     record: boolean
     highlighted: BoxBlock | null
@@ -144,21 +142,6 @@ function SheetPartBox({ block, index, api }: { block: BoxBlock; index: number; a
     const summary = known?.summary ?? boxPart(block.partId, undefined)
     const savedText = savedTextOf(sheet.known, block)
     const renaming = naming && naming.target === block.partId
-    // Nobody can say whose a part is that can't be read and has no creator: it's gone from the reader's side.
-    if (summary.unavailable && !summary.creatorName) {
-        return (
-            <PartBox
-                part={{ ...summary, unavailable: false, visibility: 'yours', latestVersion: null }}
-                labels={{ ...sheet.boxLabels, yours: sheet.goneLabel }}
-                mode={{ version: block.version }}
-                savedText={savedText}
-                onRemove={() => api.replaceWithText(savedText)}
-                editable={sheet.editable}
-                readOnly={sheet.record}
-                data-testid={testId}
-            />
-        )
-    }
     return (
         <PartBox
             part={summary}
@@ -480,13 +463,11 @@ export default function InstructionSheet({
 
     // ── The sheet ───────────────────────────────────────────────────────────
 
-    const goneLabel = t('instructionsPage.sheet.partUnavailable')
     const boxLabels = useMemo(() => partBoxLabels(t), [t])
     const pickerLabels = useMemo(() => partPickerLabels(t), [t])
     const context = useMemo<SheetContextValue>(() => ({
         known,
         boxLabels,
-        goneLabel,
         editable,
         record,
         highlighted,
@@ -495,7 +476,7 @@ export default function InstructionSheet({
         finishNaming,
         openPart: partId => navigate(partPath(partId)),
         createNewPart,
-    }), [known, boxLabels, goneLabel, editable, record, highlighted, naming, setNamingValue, finishNaming, navigate, createNewPart])
+    }), [known, boxLabels, editable, record, highlighted, naming, setNamingValue, finishNaming, navigate, createNewPart])
 
     const blank = isBlankSnapshot(snapshot)
     const boxes = partBlockCount(snapshot.blocks)

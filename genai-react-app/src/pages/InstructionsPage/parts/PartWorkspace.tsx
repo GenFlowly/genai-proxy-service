@@ -189,8 +189,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const { hint: accountHint } = useAccountHint()
     const { showToast } = useToast()
     const { isInstructionsDockExpanded, setInstructionsDockExpanded, toggleInstructionsDock } = useLayout()
-    // A phone's sub-bar holds only the actions (its title can't be wider than the width less 20rem):
-    // the header names the part, and the meta line and rows say the version.
+    // A phone's sub-bar names the part and holds the actions; the meta line and rows say the version.
     const { isMobile: compact } = useResponsiveBreakpoints()
 
     const partQuery = usePart(routeId)
@@ -358,7 +357,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                 : t('instructionsPage.part.sharedWithYou')
     const canShare = canEdit && entitlements.canShare && committed && !accountHint
     const name = snapshot.name.trim()
-    const crumb = t('instructionsPage.part.crumb', { name: name || (partId ? t('instructionsPage.part.untitled') : t('instructionsPage.part.newPart')) })
+    const shownName = name || (partId ? t('instructionsPage.part.untitled') : t('instructionsPage.part.newPart'))
+    const crumb = t('instructionsPage.part.crumb', { name: shownName })
     const meta = committed
         ? t('instructionsPage.sheet.metaCommitted', { version: publishedVersion, date: committedWhen(t, part?.updatedAt ?? part?.createdAt), name: creatorName })
         : t('instructionsPage.sheet.metaNew')
@@ -497,18 +497,20 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             <main className={pageStyles.main} data-testid="part-main">
                 <div className={pageStyles.subBar}>
                     <ConversationSubBar
-                        title={compact ? '' : crumb}
+                        title={compact ? shownName : crumb}
                         items={[]}
                         onSelectItem={noop}
                         actions={(
-                            <VersionCommitBar
-                                {...barProps}
-                                version={compact ? undefined : barProps.version}
-                                draftFrom={stale ? draft.draftBase ?? undefined : undefined}
-                                draftStatus={canEdit ? draft.status : null}
-                                onShowHistory={openHistory}
-                                menuActions={menuActions}
-                            />
+                            <div className={pageStyles.subBarActions}>
+                                <VersionCommitBar
+                                    {...barProps}
+                                    version={compact ? undefined : barProps.version}
+                                    draftFrom={stale ? draft.draftBase ?? undefined : undefined}
+                                    draftStatus={canEdit ? draft.status : null}
+                                    onShowHistory={openHistory}
+                                    menuActions={menuActions}
+                                />
+                            </div>
                         )}
                         data-testid="part-sub-bar"
                     />

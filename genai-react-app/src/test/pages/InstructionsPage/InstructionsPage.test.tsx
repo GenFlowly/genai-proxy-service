@@ -434,12 +434,12 @@ describe('phone', () => {
         expect(location()).toBe('/instructions/INS-VC/history')
     })
 
-    test('the sub-bar holds only the actions: no crumb, no version status, Use in a new chat as an icon', async () => {
+    test('the sub-bar names the instruction and holds the actions: no version status, Use in a new chat as an icon', async () => {
         renderAt('/instructions/INS-VC')
         await screen.findByTestId('instruction-sheet')
 
         const bar = screen.getByTestId('instruction-sub-bar')
-        expect(within(bar).getByTestId('sub-bar-title')).toHaveTextContent(/^$/)
+        expect(within(bar).getByTestId('sub-bar-title')).toHaveTextContent(/^Early-Stage AI\/Tech VC$/)
         expect(screen.queryByTestId('instruction-version')).not.toBeInTheDocument()
         const chat = screen.getByTestId('instruction-use-in-chat')
         expect(chat).toHaveAccessibleName('Use in a new chat')
