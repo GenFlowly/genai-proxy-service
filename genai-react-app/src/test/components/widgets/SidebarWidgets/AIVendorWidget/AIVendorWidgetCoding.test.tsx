@@ -13,6 +13,7 @@ import * as refreshService from '../../../../../services/getTextGenerationModels
 
 jest.mock('../../../../../hooks/useSidebarWidget');
 jest.mock('../../../../../hooks/useCodingAgentSelected');
+jest.mock('../../../../../hooks/useLocalCodeAgent', () => ({ useLocalCodeAgent: () => null }));
 jest.mock('../../../../../context/AuthContext');
 jest.mock('../../../../../context/ToastContext');
 jest.mock('../../../../../services/getTextGenerationModelsService');

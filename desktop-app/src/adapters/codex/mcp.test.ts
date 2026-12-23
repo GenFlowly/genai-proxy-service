@@ -5,9 +5,8 @@ import type { AgentEvent, McpStdioServer } from '../types';
 import { codexArgs, mcpOverride } from './index';
 import { CodexParser } from './parser';
 
-const APP = '/Applications/Unbiase Code.app/Contents/MacOS/Unbiase Code';
-const relay = (n: number, dir = '<run folder>'): Pick<McpStdioServer, 'command' | 'args' | 'env'> =>
-  ({ command: APP, args: [`${dir}/relay.js`, `${dir}/s${n}.sock`], env: { ELECTRON_RUN_AS_NODE: '1' } });
+const relay = (n: number, dir = '<run folder>'): Pick<McpStdioServer, 'command' | 'args'> =>
+  ({ command: '/usr/bin/nc', args: ['-U', `${dir}/s${n}.sock`] });
 const servers = (dir?: string): McpStdioServer[] => [
   { name: 'github', kind: 'connector', ...relay(1, dir) },
   { name: 'fake-local', kind: 'local', ...relay(2, dir) },

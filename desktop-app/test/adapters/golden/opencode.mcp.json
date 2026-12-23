@@ -3,24 +3,18 @@
     "github": {
       "type": "local",
       "command": [
-        "/Applications/Unbiase Code.app/Contents/MacOS/Unbiase Code",
-        "<run folder>/relay.js",
+        "/usr/bin/nc",
+        "-U",
         "<run folder>/s1.sock"
-      ],
-      "environment": {
-        "ELECTRON_RUN_AS_NODE": "1"
-      }
+      ]
     },
     "fake-local": {
       "type": "local",
       "command": [
-        "/Applications/Unbiase Code.app/Contents/MacOS/Unbiase Code",
-        "<run folder>/relay.js",
+        "/usr/bin/nc",
+        "-U",
         "<run folder>/s2.sock"
-      ],
-      "environment": {
-        "ELECTRON_RUN_AS_NODE": "1"
-      }
+      ]
     }
   }
 }

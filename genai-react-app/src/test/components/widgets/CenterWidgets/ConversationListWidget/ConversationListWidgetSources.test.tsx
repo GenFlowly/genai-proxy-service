@@ -33,6 +33,7 @@ jest.mock('../../../../../context/LayoutContext', () => ({
 jest.mock('../../../../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }))
 jest.mock('../../../../../hooks/useVendorDisplayNames', () => ({ useVendorDisplayNames: () => (id: string) => id }))
 jest.mock('../../../../../hooks/useSpaceAgents', () => ({ useCodeAgentNeeded: () => false }))
+jest.mock('../../../../../hooks/useLocalCodeAgent', () => ({ useLocalCodeAgent: () => null }))
 jest.mock('../../../../../components/widgets/CenterWidgets/ConversationListWidget/InstructionChip', () => ({
     __esModule: true,
     default: () => null,

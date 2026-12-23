@@ -64,8 +64,8 @@ export interface McpHostOptions {
   log(event: string, fields?: LogFields): void;
   /** Where the job's folder goes; the system's temporary folder by default. */
   tempDir?: string;
-  /** The program that runs relay.js: this app in Node mode, or Node in tests. */
-  relayCommand?: { command: string; env: Record<string, string> };
+  /** What the CLI starts to reach a server's socket, before the socket's path; RELAY by default. */
+  relayCommand?: { command: string; args: string[] };
 }
 
 /** What the recall tools search for a job: the app's searcher, scoped to the job's workspace record and the global notes. */
@@ -74,12 +74,20 @@ export interface RecallOptions {
   workspaceId: string;
 }
 
+/**
+ * The relay the CLI starts for each server: it pipes the CLI's MCP messages to the host's socket
+ * for that server, and back, and exits when either side closes. It is macOS's own netcat, which
+ * every Mac has: the packaged app can't run as Node (its RunAsNode fuse is off, scripts/package.js),
+ * so a script of our own would need a runtime the CLI's Mac may not have.
+ */
+export const RELAY = { command: '/usr/bin/nc', args: ['-U'] };
+
 /** The folders of this runner's jobs start with this, so a crash's leftovers can be found. */
 export function runFolderPrefix(runnerId: string): string {
   return `unbiase-mcp-${runnerId.slice(0, 8)}-`;
 }
 
-/** Deletes what a crashed run left: its temporary MCP setup, sockets and relay. */
+/** Deletes what a crashed run left: its temporary MCP setup and sockets. */
 export function sweepRunFolders(runnerId: string, tempDir = os.tmpdir()): number {
   let swept = 0;
   for (const name of fs.readdirSync(tempDir)) {
@@ -89,18 +97,6 @@ export function sweepRunFolders(runnerId: string, tempDir = os.tmpdir()): number
   }
   return swept;
 }
-
-/**
- * What the CLI starts for each server: it pipes the CLI's MCP messages to the host's socket for
- * that server, and back. Written into the job's folder, so it runs the same from a packaged app.
- */
-const RELAY = `const net = require('net');
-const socket = net.connect(process.argv[2]);
-process.stdin.pipe(socket);
-socket.pipe(process.stdout);
-socket.on('error', () => process.exit(1));
-socket.on('close', () => process.exit(0));
-`;
 
 /** A server's name as the CLI sees it (mcp__<name>__<tool>): letters, digits and dashes, unique in the job. */
 export function serverNames(servers: JobMcpServer[]): string[] {
@@ -139,7 +135,7 @@ interface Served {
 
 /**
  * The MCP servers a coding job may use, offered to its CLI. Each one gets a socket in the job's
- * folder and a line in the CLI's MCP setup that starts the relay to it.
+ * folder and a line in the CLI's MCP setup that starts RELAY to it.
  *
  * - A connector's tools are listed and called through our server (the MCP bridge), so its key and
  *   address never reach this Mac.
@@ -161,7 +157,6 @@ export class McpHost {
   static async start(options: McpHostOptions): Promise<McpHost> {
     const dir = fs.mkdtempSync(path.join(options.tempDir ?? os.tmpdir(), runFolderPrefix(options.runnerId)));
     fs.chmodSync(dir, 0o700);
-    fs.writeFileSync(path.join(dir, 'relay.js'), RELAY, { mode: 0o600 });
     const host = new McpHost(dir, options);
     try {
       if (options.ask || options.recall) await host.serve(APP_SERVER, { kind: 'app', id: APP_SERVER }, 0, host.appServer(options.ask, options.recall));
@@ -363,8 +358,8 @@ export class McpHost {
       listen.listen(socketPath, () => resolve());
     });
     fs.chmodSync(socketPath, 0o600);
-    const relay = this.options.relayCommand ?? { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } };
-    const server: McpStdioServer = { name, kind: job.kind, command: relay.command, args: [path.join(this.dir, 'relay.js'), socketPath], env: relay.env };
+    const relay = this.options.relayCommand ?? RELAY;
+    const server: McpStdioServer = { name, kind: job.kind, command: relay.command, args: [...relay.args, socketPath] };
     this.servers.push(server);
     this.served.push({ server, listen, sockets });
   }

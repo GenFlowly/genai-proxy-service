@@ -18,6 +18,7 @@ import { getLearnedFacts, deleteMemoryFact } from '../../../../services/learnedF
 import { getActivityDetail } from '../../../../services/activityDetailService'
 import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
 import { useCodeAgentNeeded } from '../../../../hooks/useSpaceAgents'
+import { localCodeKeyStatus, useLocalCodeAgent } from '../../../../hooks/useLocalCodeAgent'
 import InstructionPickerModal from '../../../common/InstructionPickerModal/InstructionPickerModal'
 import CodeAgentNeeded from '../../../common/CodeAgentNeeded/CodeAgentNeeded'
 import ChatNeedsAccount from '../../../common/ChatNeedsAccount/ChatNeedsAccount'
@@ -61,6 +62,13 @@ export default function ConversationListWidget() {
     // takes the composer's place
     const chatNeedsAccount = space === 'chat' && lacksAccount(hostIdentity)
     const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded && !chatNeedsAccount
+    // The widget's composer sends when a vendor has a key. Build without the account runs its
+    // Code agent by the agent's CLI on the host, which needs none: the CLI stands in as that vendor
+    const localCodeAgent = useLocalCodeAgent()
+    const keyStatuses = useMemo(
+        () => (localCodeAgent ? [...aiVendorAPIKeyStatusList, localCodeKeyStatus(localCodeAgent.cli)] : aiVendorAPIKeyStatusList),
+        [aiVendorAPIKeyStatusList, localCodeAgent],
+    )
     const { awaitingInputs, submitRunAnswer, stopRun } = useRunHitl()
     const navigate = useNavigate()
 
@@ -121,7 +129,7 @@ export default function ConversationListWidget() {
             customerName,
             customerPicture,
             user,
-            aiVendorAPIKeyStatusList,
+            aiVendorAPIKeyStatusList: keyStatuses,
             getAccessTokenSilently
         },
         services: {
@@ -146,7 +154,7 @@ export default function ConversationListWidget() {
         customerName,
         customerPicture,
         user,
-        aiVendorAPIKeyStatusList,
+        keyStatuses,
         getAccessTokenSilently,
         getVendorDisplayName,
         memoryNavigation,

@@ -2773,6 +2773,7 @@
             "pleaseLogInFirst": "Please log in first.",
             "preferencesSavedSuccessfully": "Preferences saved successfully!",
             "refreshModels": "Refresh Models",
+            "runsOnHost": "Runs with {{cli}} on this Mac",
             "setAsDefault": "Set as default",
             "title": "Models",
             "reasoning": "Reasoning effort",
