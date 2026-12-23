@@ -2,7 +2,11 @@ import type { BuildStore } from '../store/buildStore';
 import { emptyHandlers as hostEmptyHandlers } from './empties';
 import { BUNDLED_PREFIX } from './handlers/agents';
 import { buildHandlers, HandlerOptions } from './handlers';
+import { generateHandlers } from './handlers/generate';
+import { jobHandlers } from './handlers/jobs';
 import { refuse } from './handlers/replies';
+import { runHandlers } from './handlers/runs';
+import type { LocalOrchestrator } from './orchestrator/orchestrator';
 import type { HandlerRegistry } from './registry';
 import type { KnownIds } from './routes';
 import type { Handler, RouteParams } from './types';
@@ -40,16 +44,33 @@ function renamingParam(handler: Handler, from: string, to: string): Handler {
 const activityDetail: Handler = async (_request, params: RouteParams) =>
   refuse(404, 'CONVERSATION_MESSAGE_NOT_FOUND', { messageId: params.messageId ?? '', conversationId: params.conversationId ?? '' });
 
+export interface WiringOptions extends HandlerOptions {
+  /**
+   * The local runs (UA-452 to UA-455): with an orchestrator the generate, run and job routes are
+   * answered here, Try it runs through it and a history read mid-run shows the run in flight.
+   */
+  orchestrator?: LocalOrchestrator;
+}
+
 /**
  * Registers the Build store's handlers under the names the route table expects (UA-449, UA-450,
  * UA-451): each under its own name, the aliased ones under the route's name, the MCP server routes
  * with their `:id` read as `serverId`. The host's empty answers (empties.ts) fill in what the store's
  * handlers don't cover: the local profile and onboarding, `empties.ok` and `empties.blocks`; where
- * both have a name, the store's wins, since it branches on the path. Returns the names registered.
+ * both have a name, the store's wins, since it branches on the path. The coding job record routes
+ * answer from the store; the generate and run routes from the orchestrator, when there is one.
+ * Returns the names registered.
  */
-export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, options: HandlerOptions = {}): string[] {
-  const built = buildHandlers(store, options);
-  const wired: Record<string, Handler> = { ...built };
+export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, options: WiringOptions = {}): string[] {
+  const { orchestrator, ...handlerOptions } = options;
+  const built = buildHandlers(store, {
+    ...handlerOptions,
+    ...(orchestrator && {
+      startTestRun: handlerOptions.startTestRun ?? ((spec, prompt, request) => orchestrator.testRun(spec, prompt, request)),
+      activeRun: handlerOptions.activeRun ?? ((conversationId) => orchestrator.activeRun(conversationId)),
+    }),
+  });
+  const wired: Record<string, Handler> = { ...built, ...jobHandlers(store), ...(orchestrator && { ...generateHandlers(orchestrator), ...runHandlers(orchestrator) }) };
   for (const [routeName, handlerName] of Object.entries(ROUTE_ALIASES)) {
     const handler = built[handlerName];
     if (!handler) throw new Error(`The route table expects ${routeName}, but no handler is published as ${handlerName}.`);
@@ -67,15 +88,15 @@ export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, 
 
 /**
  * What the Build store holds, for the route table's signed-in branching: a conversation, project or
- * agent is known when the request's partition has it (a bundled agent is always this Mac's). Runs
- * and response messages aren't recorded yet, so they are never known.
+ * agent is known when the request's partition has it (a bundled agent is always this Mac's). A run
+ * or response message is known while the orchestrator is running it; without one, never.
  */
-export function knownIdsFrom(store: BuildStore): KnownIds {
+export function knownIdsFrom(store: BuildStore, orchestrator?: Pick<LocalOrchestrator, 'knowsRun' | 'knowsResponseMessage'>): KnownIds {
   return {
     conversation: async (id, request) => !!store.conversation(request.partition, id),
     project: async (id, request) => !!store.project(request.partition, id),
     agent: async (id, request) => id.startsWith(BUNDLED_PREFIX) || !!store.agent(request.partition, id),
-    run: async () => false,
-    responseMessage: async () => false,
+    run: async (id) => orchestrator?.knowsRun(id) ?? false,
+    responseMessage: async (id) => orchestrator?.knowsResponseMessage(id) ?? false,
   };
 }

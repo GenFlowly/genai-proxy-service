@@ -4,7 +4,7 @@ import type { Job } from '../../../src/runner/job';
 import { STOPPED_CODE } from '../../../src/runner/localJobApi';
 import type { Message } from '../../../src/store/buildStore';
 import { LOCAL_IDENTITY } from '../handlers/fakeRequest';
-import { agentSpec, CACHED_IDENTITY, harness, readFrames, SIGNED_IN_IDENTITY, wait, type Frame, type Harness } from './harness';
+import { agentSpec, CACHED_IDENTITY, harness, readFrames, SIGNED_IN_IDENTITY, until, wait, type Frame, type Harness } from './harness';
 
 const CLAUDE = 'bundled:claude-code';
 const RUNNER = 'r-1';
@@ -518,6 +518,108 @@ describe('the local orchestrator (UA-453)', () => {
       expect(response.status).toBe(400);
       expect(isForward(await t.handlers['generate.stream'](t.request({ method: 'POST', path: '/v1/generate-text-stream', identity: { mode: 'none' }, body: {} }), {}))).toBe(true);
     });
+  });
+
+  it('Try it through testRun(spec, prompt, request): the generate stream with no conversation, the vendor from the step\'s CLI unless the request names one', async () => {
+    const spec = t.catalog.get('local', 'bundled:codex')!;
+    const response = await t.orchestrator.testRun(spec, 'Fix the tests', t.request({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: { prompt: 'Fix the tests' } }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Conversation-Id')).toBeNull();
+    expect(response.headers.get('X-Ai-Vendor')).toBe('codex');
+    const stream = readFrames(response);
+    const job = await t.take();
+    expect(job).toMatchObject({ settings: { agent: 'codex', agentName: spec.name }, prompt: 'Fix the tests', preferences: { conversationId: null, agentId: 'bundled:codex' } });
+    expect(t.orchestrator.knowsRun(job.runId)).toBe(true);
+    expect(t.orchestrator.knowsResponseMessage(response.headers.get('X-Response-Message-Id')!)).toBe(true);
+    await runToTheEnd(t, job, 'Tests fixed.');
+    await stream.done;
+    expect(stream.frames.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
+    expect(stream.of('c')).toEqual([expect.objectContaining({ t: 'c', v: 'Tests fixed.' })]);
+    expect(t.store.listConversations('local').items).toEqual([]);
+    expect(t.orchestrator.knowsRun(job.runId)).toBe(false);
+
+    const named = await t.orchestrator.testRun(spec, 'Again', t.request({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: { prompt: 'Again', aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' } } }));
+    expect(named.headers.get('X-Ai-Vendor')).toBe('OPENAI');
+    t.orchestrator.cancel(named.headers.get('X-Response-Message-Id')!);
+    await named.body!.cancel();
+
+    expect((await t.orchestrator.testRun(spec, 'No one', t.request({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: {}, identity: { mode: 'none' } }))).status).toBe(FORWARD_STATUS);
+  });
+
+  it('reports the run a conversation is in the middle of, with its vendor and model, until the reply is written', async () => {
+    const conversation = t.store.createConversation('local', { title: 'Site' });
+    expect(t.orchestrator.activeRun(conversation.id)).toBeNull();
+    const response = await t.generate({ agentId: CLAUDE, prompt: 'Fix it.', conversationId: conversation.id, vendor: 'ANTHROPIC' });
+    const stream = readFrames(response);
+    const active = t.orchestrator.activeRun(conversation.id)!;
+    expect(active).toEqual({ runId: expect.stringMatching(/^run_/), responseMessageId: response.headers.get('X-Response-Message-Id'), vendor: 'ANTHROPIC', model: 'gpt-5.4-nano' });
+    await runToTheEnd(t, await t.take());
+    await stream.done;
+    expect(t.orchestrator.activeRun(conversation.id)).toBeNull();
+    expect(t.store.messages('local', conversation.id).at(-1)).toMatchObject({ id: active.responseMessageId, role: 'assistant' });
+  });
+
+  it('pulls a conversation the server ran turns of before a local turn, signed in only; a failing pull doesn\'t stop the turn', async () => {
+    const pulled: string[] = [];
+    let fail = false;
+    t.cleanup();
+    t = harness({ pullBeforeTurn: async (conversationId) => {
+      pulled.push(conversationId);
+      if (fail) throw new Error('offline');
+    } });
+    const partition = 'cust_1';
+    const fromServer = t.store.createConversation(partition, { title: 'Server', origin: 'server' });
+    const fromMac = t.store.createConversation(partition, { title: 'Mac' });
+
+    const mac = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'A.', conversationId: fromMac.id, identity: SIGNED_IN_IDENTITY }));
+    await runToTheEnd(t, await t.take());
+    await mac.done;
+    expect(pulled).toEqual([]);
+
+    const server = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'B.', conversationId: fromServer.id, identity: SIGNED_IN_IDENTITY }));
+    expect(pulled).toEqual([fromServer.id]);
+    await runToTheEnd(t, await t.take());
+    await server.done;
+    expect(server.frames.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
+
+    fail = true;
+    const despite = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'C.', conversationId: fromServer.id, identity: SIGNED_IN_IDENTITY }));
+    expect(pulled).toEqual([fromServer.id, fromServer.id]);
+    await runToTheEnd(t, await t.take());
+    await despite.done;
+    expect(despite.frames.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
+
+    // A cached account can't reach the server: no pull is asked for.
+    const cachedServer = t.store.createConversation('cust_1', { title: 'Server', origin: 'server' });
+    const cached = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'D.', conversationId: cachedServer.id, identity: CACHED_IDENTITY }));
+    await runToTheEnd(t, await t.take());
+    await cached.done;
+    expect(pulled).toHaveLength(2);
+  });
+
+  it('generate.text answers the whole turn once it ended, in the proxy\'s GenerateTextResponse shape; a failure as its message', async () => {
+    const text = t.handlers['generate.text'];
+    const body = (prompt: string, conversationId: string | null = null) => ({ aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, prompt: { prompt }, conversationId, agentId: CLAUDE, client: 'web' });
+    const whole = text(t.request({ method: 'POST', path: '/v1/generate-text', body: body('Fix it.') }), {});
+    await until(() => t.store.jobs('local', { status: 'queued' }).length === 1);
+    await runToTheEnd(t, await t.take(), 'All fixed.');
+    const answer = await whole;
+    expect(answer.status).toBe(200);
+    const conversation = t.store.listConversations('local').items[0];
+    expect(await answer.json()).toMatchObject({
+      text: 'All fixed.', aiVendor: 'OPENAI', conversationId: conversation.id, messageId: t.store.messages('local', conversation.id).at(-1)!.id, inFlight: false, runId: null, error: null,
+    });
+
+    const failing = text(t.request({ method: 'POST', path: '/v1/generate-text', body: body('Break it.', conversation.id) }), {});
+    await until(() => t.store.jobs('local', { status: 'queued' }).length === 1);
+    const job = await t.take();
+    await t.local.fail(RUNNER, job.jobId, 'CODING_AGENT_NOT_APPROVED', {});
+    const failed = await failing;
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toMatchObject({ code: 'CODING_AGENT_NOT_APPROVED', params: { job: job.jobId } });
+
+    expect((await text(t.request({ method: 'POST', path: '/v1/generate-text', body: body('No one'), identity: { mode: 'none' } }), {})).status).toBe(FORWARD_STATUS);
+    expect((await text(t.request({ method: 'POST', path: '/v1/generate-text', body: { nope: true } }), {})).status).toBe(400);
   });
 
   it('writes the activity log the history read returns, phases and questions included (UA-455)', async () => {

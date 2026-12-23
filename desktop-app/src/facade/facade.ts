@@ -1,5 +1,6 @@
 import type { LogFields } from '../runner/log';
 import { carriesMarker, FetchLike, forward } from './forward';
+import { isForward } from './handlers/agentNeeds';
 import type { HandlerRegistry } from './registry';
 import { loginRequired, message, notImplementedLocally, offline } from './respond';
 import { featureOf, matchRoute } from './routes';
@@ -57,20 +58,24 @@ export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeReq
 /**
  * The /api branch of the app scheme (design rules 7 to 10): the route table decides the class, the
  * identity decides the answer. `local` is answered by the named handler, or 501 until one is
- * registered. `forward` goes to our API with the real token when signed in; as This Mac it is
- * 401 LOGIN_REQUIRED, with a cached account 503 OFFLINE. `public` always goes to our API, with no
- * token. A route not in the table is forwarded.
+ * registered; a handler that answers the FORWARD sentinel (handlers/agentNeeds.ts) hands the
+ * request to the server after all, as a `forward` route, its body sent again as it came. `forward`
+ * goes to our API with the real token when signed in; as This Mac it is 401 LOGIN_REQUIRED, with a
+ * cached account 503 OFFLINE. `public` always goes to our API, with no token. A route not in the
+ * table is forwarded.
  */
 export function createFacade(options: FacadeOptions): (raw: Request) => Promise<Response> {
   const forwardOptions = { apiOrigin: options.apiOrigin, fetch: options.fetch, userAgent: options.userAgent };
   const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'none' }> => {
     const matched = await matchRoute(options.routes, request);
-    const routeClass: RouteClass = matched?.route.class ?? 'forward';
+    let routeClass: RouteClass = matched?.route.class ?? 'forward';
     if (matched && routeClass === 'local') {
       const { route, params } = matched;
       const handler = route.handler ?? (route.handlerName ? options.registry.get(route.handlerName) : undefined);
       if (!handler) return { response: notImplementedLocally(route.handlerName ?? route.pattern), routeClass };
-      return { response: await handler(request, params), routeClass };
+      const response = await handler(request, params);
+      if (!isForward(response)) return { response, routeClass };
+      routeClass = 'forward';
     }
     const feature = matched?.route.feature ?? featureOf(request.path);
     if (routeClass === 'forward') {

@@ -1,17 +1,23 @@
 import { emptyHandlers as hostEmptyHandlers } from '../../src/facade/empties';
+import { AgentCatalog, loadBundledAgents } from '../../src/facade/handlers/agents';
+import { LocalOrchestrator } from '../../src/facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../../src/facade/registry';
 import { buildRoutes, matchRoute } from '../../src/facade/routes';
 import type { HostIdentity, Route } from '../../src/facade/types';
 import { knownIdsFrom, ROUTE_ALIASES, wireBuildHandlers } from '../../src/facade/wiring';
+import { LocalJobApi } from '../../src/runner/localJobApi';
 import { fakeRequest, FakeRequestInit, tempStore } from './handlers/fakeRequest';
 
-/** The local routes whose handlers other agents are still building; every other local route answers from the store. */
-const STILL_BUILDING = [
-  'generate.stream', 'generate.text', 'generate.cancel',
-  'runs.reattach', 'runs.resume',
-  'jobs.record', 'jobs.diff',
-  'search.unified',
-];
+/** The local routes whose handlers other agents are still building; every other local route answers from the store or the orchestrator. */
+const STILL_BUILDING = ['search.unified'];
+
+/** The local runs' side, over a store: the queue the loop would take from and the orchestrator that feeds it. */
+function localRuns(store: ReturnType<typeof tempStore>['store']) {
+  const catalog = new AgentCatalog(store, loadBundledAgents());
+  const jobs = new LocalJobApi(store);
+  const orchestrator = new LocalOrchestrator({ store, agents: catalog, jobs, stopJob: () => undefined, keepAliveMs: 60_000 });
+  return { catalog, jobs, orchestrator };
+}
 
 /** The editor's create request for a one-step Code agent. */
 const CREATE_BODY = {
@@ -36,14 +42,16 @@ const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: '
 
 describe('wireBuildHandlers', () => {
   let t: ReturnType<typeof tempStore>;
+  let runs: ReturnType<typeof localRuns>;
   let registry: HandlerRegistry;
   let routes: Route[];
 
   beforeEach(() => {
     t = tempStore();
+    runs = localRuns(t.store);
     registry = new HandlerRegistry();
-    wireBuildHandlers(registry, t.store);
-    routes = buildRoutes(knownIdsFrom(t.store));
+    wireBuildHandlers(registry, t.store, { catalog: runs.catalog, orchestrator: runs.orchestrator });
+    routes = buildRoutes(knownIdsFrom(t.store, runs.orchestrator));
   });
   afterEach(() => t.cleanup());
 
@@ -64,6 +72,14 @@ describe('wireBuildHandlers', () => {
     const missing = [...named].filter((name) => !registry.has(name)).sort();
     expect(missing).toEqual([...STILL_BUILDING].sort());
     for (const name of STILL_BUILDING) expect(named.has(name)).toBe(true);
+  });
+
+  it('without an orchestrator, the job record routes still answer from the store and the generate and run routes wait for one', () => {
+    const storeOnly = new HandlerRegistry();
+    wireBuildHandlers(storeOnly, t.store);
+    expect(storeOnly.has('jobs.record')).toBe(true);
+    expect(storeOnly.has('jobs.diff')).toBe(true);
+    for (const name of ['generate.stream', 'generate.text', 'generate.cancel', 'runs.reattach', 'runs.resume']) expect(storeOnly.has(name)).toBe(false);
   });
 
   it('registers every alias and nothing under the aliased handler names', () => {
@@ -166,9 +182,27 @@ describe('wireBuildHandlers', () => {
     expect(t.store.agent('local', importedId)).not.toBeNull();
   });
 
-  it("answers Try it on an agent's test-runs route: 501 without an orchestrator, 404 for an agent this Mac doesn't hold", async () => {
-    expect(await send({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: { prompt: 'Fix the tests' } })).toMatchObject({ handlerName: 'agents.testRun', status: 501, body: { code: 'NOT_IMPLEMENTED_LOCALLY' } });
+  it("answers Try it on an agent's test-runs route through the orchestrator: a stream with no conversation, the job queued; 501 without one, 404 for an agent this Mac doesn't hold", async () => {
+    const request = fakeRequest({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: { prompt: 'Fix the tests' } });
+    const matched = await matchRoute(routes, request);
+    expect(matched?.route).toMatchObject({ class: 'local', handlerName: 'agents.testRun' });
+    const response = await registry.get('agents.testRun')!(request, matched!.params);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Conversation-Id')).toBeNull();
+    expect(response.headers.get('X-Ai-Vendor')).toBe('codex');
+    const responseMessageId = response.headers.get('X-Response-Message-Id')!;
+    expect(t.store.jobs('local', { status: 'queued' })).toHaveLength(1);
+    expect(await knownIdsFrom(t.store, runs.orchestrator).responseMessage(responseMessageId, request)).toBe(true);
+    expect(runs.orchestrator.cancel(responseMessageId)).toBe(true);
+    await response.body!.cancel();
+
     expect(await send({ method: 'POST', path: '/v1/agents/nope/test-runs', body: { prompt: 'Fix the tests' } })).toMatchObject({ handlerName: 'agents.testRun', status: 404, body: { code: 'AGENT_GRAPH_NOT_FOUND', params: { graphId: 'nope' } } });
+
+    const storeOnly = new HandlerRegistry();
+    wireBuildHandlers(storeOnly, t.store);
+    const refused = await storeOnly.get('agents.testRun')!(fakeRequest({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: { prompt: 'Fix the tests' } }), { graphId: 'bundled:codex' });
+    expect(refused.status).toBe(501);
+    expect(await refused.json()).toMatchObject({ code: 'NOT_IMPLEMENTED_LOCALLY' });
   });
 
   it("answers an agent's draft and version routes, and refuses another kind of item's as This Mac", async () => {
@@ -217,6 +251,32 @@ describe('knownIdsFrom', () => {
     expect(await known.agent('bundled:claude-code', theirs)).toBe(true);
     expect(await known.run('r1', mine)).toBe(false);
     expect(await known.responseMessage('m1', mine)).toBe(false);
+  });
+
+  it('knows a run and its response message while the orchestrator runs it, so a signed-in reattach, resume or cancel stays here', async () => {
+    const runs = localRuns(t.store);
+    const known = knownIdsFrom(t.store, runs.orchestrator);
+    const mine = fakeRequest({ identity: SIGNED_IN, partition: 'cus_1' });
+    expect(await known.run('run_x', mine)).toBe(false);
+    const response = await runs.orchestrator.generate(fakeRequest({
+      method: 'POST', path: '/v1/generate-text-stream', identity: SIGNED_IN, partition: 'cus_1',
+      body: { aiConfig: { aiVendor: 'OPENAI' }, prompt: { prompt: 'Fix it' }, agentId: 'bundled:codex', generationId: 'gen-1' },
+    }));
+    expect(response.status).toBe(200);
+    const responseMessageId = response.headers.get('X-Response-Message-Id')!;
+    const { runId } = runs.orchestrator.activeRun(response.headers.get('X-Conversation-Id')!)!;
+    expect(await known.run(runId, mine)).toBe(true);
+    const routes = buildRoutes(known);
+    expect(await known.responseMessage(responseMessageId, mine)).toBe(true);
+    expect(await known.responseMessage('gen-1', mine)).toBe(true);
+    const cancel = await matchRoute(routes, fakeRequest({ method: 'POST', path: '/v1/generations/cancel', query: { responseMessageId }, identity: SIGNED_IN, partition: 'cus_1', body: {} }));
+    expect(cancel?.route).toMatchObject({ class: 'local', handlerName: 'generate.cancel' });
+    const elsewhere = await matchRoute(routes, fakeRequest({ method: 'POST', path: '/v1/generations/cancel', query: { responseMessageId: 'theirs' }, identity: SIGNED_IN, partition: 'cus_1', body: {} }));
+    expect(elsewhere?.route).toMatchObject({ class: 'forward' });
+    const reattach = await matchRoute(routes, fakeRequest({ path: `/v1/runs/${runId}/stream`, identity: SIGNED_IN, partition: 'cus_1' }));
+    expect(reattach?.route).toMatchObject({ class: 'local', handlerName: 'runs.reattach' });
+    runs.orchestrator.cancel(responseMessageId);
+    await response.body!.cancel();
   });
 
   it('sends a signed-in request for a stored conversation to the local handler, and an unknown one to the server', async () => {

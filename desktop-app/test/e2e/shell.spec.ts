@@ -61,11 +61,12 @@ test.describe('Mac app shell, CI mode', () => {
     expect(bridge).toEqual({
       version: 3,
       calls: [
-        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'cancelImport', 'changeFolder', 'chooseFolder',
-        'continueInBuild', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus',
-        'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onIdentityChange', 'onUpdate', 'planRemoveOriginals', 'removeImported',
-        'removeOriginals', 'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns', 'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn',
-        'signOut', 'takeHandoff', 'terminalSwitch', 'testLocalServer', 'updateAction', 'updateState',
+        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'attachLocalData', 'cancelImport', 'changeFolder',
+        'chooseFolder', 'continueInBuild', 'deleteNote', 'dismissAttachOffer', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData',
+        'importStatus', 'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onAttachOffer', 'onIdentityChange', 'onSyncStatus', 'onUpdate',
+        'partitions', 'planRemoveOriginals', 'removeAccountData', 'removeImported', 'removeOriginals', 'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns',
+        'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff', 'terminalSwitch', 'testLocalServer',
+        'updateAction', 'updateState',
       ],
       frozen: true,
     });
