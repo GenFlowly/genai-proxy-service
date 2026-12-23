@@ -513,18 +513,13 @@ class PartService(
         return Access(role, visibility)
     }
 
-    /** Whether [accessFrom] asks about a block between [customerId] and [part]'s creator. */
-    private fun asksAboutBlock(customerId: String, part: Part, shared: List<Pair<String, ShareRole>>): Boolean =
-        part.creator != customerId && customerId != PUBLIC_CUSTOMER_ID &&
-            shared.any { it.first == customerId || it.first == PUBLIC_CUSTOMER_ID }
-
     /** One reader's view of parts within a request (see [Reader]). */
     fun readerFor(readerId: String) = Reader(readerId)
 
     /**
      * Parts as [readerId] sees them within one request: each part's latest
      * version, its shares, its creator's name and whether a block stands
-     * between them, each read at most once. [load] reads what many parts need
+     * between the reader and its creator, each read at most once. [load] reads what many parts need
      * at once, [PARALLEL_READS] at a time; a lookup it didn't cover reads on
      * its own.
      */
@@ -547,7 +542,7 @@ class PartService(
                 shareLists.putAll(lists.await())
                 names.putAll(creators.await())
             }
-            present.filter { asksAboutBlock(readerId, it, shareLists[it.id].orEmpty()) }
+            present.filter { it.creator != readerId && readerId != PUBLIC_CUSTOMER_ID }
                 .map { it.creator }.distinct().filter { it !in blockedCreators }
                 .mapConcurrently(gate) { it to blocks.isBlockedEitherWay(readerId, it) }
                 .forEach { (creator, blocked) -> blockedCreators[creator] = blocked }
@@ -558,12 +553,17 @@ class PartService(
 
         suspend fun access(part: Part): Access? {
             val shared = shareLists[part.id] ?: shares.getSharesForEntity(part.id).also { shareLists[part.id] = it }
-            return accessFrom(readerId, part, shared) {
-                blockedCreators[part.creator] ?: blocks.isBlockedEitherWay(readerId, part.creator).also { blockedCreators[part.creator] = it }
-            }
+            return accessFrom(readerId, part, shared) { blockedWith(part.creator) }
         }
 
         suspend fun creatorName(creator: String): String? = usernameOf(creator, names)
+
+        /** [part]'s creator's username for a part the reader may not see: none when a block stands between them. */
+        suspend fun shownCreatorName(part: Part): String? =
+            if (part.creator != readerId && readerId != PUBLIC_CUSTOMER_ID && blockedWith(part.creator)) null else creatorName(part.creator)
+
+        private suspend fun blockedWith(creator: String): Boolean =
+            blockedCreators[creator] ?: blocks.isBlockedEitherWay(readerId, creator).also { blockedCreators[creator] = it }
     }
 
 

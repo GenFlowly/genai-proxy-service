@@ -203,9 +203,9 @@ class InstructionBlocksTest {
                 """"blocks":[{"type":"text","text":"You are an analyst."},{"type":"part","partId":"PRT-cite","version":null},""" +
                 """{"type":"part","partId":"PRT-format","version":1}],""" +
                 """"parts":[{"partId":"PRT-cite","name":"Citations","creatorName":"maria","visibility":"private","role":"OWNER",""" +
-                """"version":null,"renderedVersion":2,"latestVersion":2,"unavailable":false,"text":"Cite every source with a link."},""" +
+                """"version":null,"renderedVersion":2,"latestVersion":2,"unavailable":false,"deleted":false,"text":"Cite every source with a link."},""" +
                 """{"partId":"PRT-format","name":"Output format","creatorName":"sam","visibility":"shared","role":"VIEW",""" +
-                """"version":1,"renderedVersion":1,"latestVersion":2,"unavailable":false,"text":"Use bullet points."}],"draft":null,"usageCount":null,"lastUsedAt":null}""",
+                """"version":1,"renderedVersion":1,"latestVersion":2,"unavailable":false,"deleted":false,"text":"Use bullet points."}],"draft":null,"usageCount":null,"lastUsedAt":null}""",
             DefaultJson.encodeToString(com.genflowly.models.api.InstructionResponse.serializer(), response.copy(createdAt = null)),
         )
         assertTrue(service.getInstructionVersion(owner, ins, version)!!.parts.isEmpty())
@@ -267,6 +267,29 @@ class InstructionBlocksTest {
         assertNull(box.latestVersion)
         val pinned = assertFailsWith<InvalidInputException> { commit(editor, draft(TextBlock("Be very brief."), PartBlock(cite, 1)), base = version) }
         assertEquals(PartMessage.PART_NOT_FOUND to mapOf("name" to "Citations", "partId" to cite), pinned.serverMessage to pinned.params)
+    }
+
+    @Test
+    fun `a box whose part the reader can't see names its creator, and one whose part is gone says so, on past versions too`() = runTest {
+        seedParts()
+        seedInstruction(TextBlock("Be brief."), text = "Be brief.")
+        val placed = commit(owner, draft(TextBlock("Hi."), PartBlock(format), PartBlock(cite)))
+        val latest = commit(owner, draft(TextBlock("Hello."), PartBlock(format), PartBlock(cite)), base = placed)
+        parts.shares[format]?.remove(owner)
+        parts.rows.keys.removeIf { it.first == cite }
+
+        listOf(placed, latest).forEach { version ->
+            val (hidden, gone) = service.getInstructionVersion(owner, ins, version, withParts = true)!!.parts
+            assertEquals(listOf(true, false, true, true), listOf(hidden.unavailable, hidden.deleted, gone.unavailable, gone.deleted), "v$version")
+            assertEquals(listOf("sam", null), listOf(hidden.creatorName, gone.creatorName), "v$version")
+            assertEquals(listOf("Output format", "Citations"), listOf(hidden.name, gone.name), "v$version")
+            assertEquals(listOf("Use short paragraphs.", "Cite every source with a link."), listOf(hidden.text, gone.text), "v$version")
+            assertEquals(listOf(null, null), listOf(hidden.latestVersion, gone.latestVersion), "v$version")
+        }
+
+        coEvery { blocks.isBlockedEitherWay(owner, editor) } returns true
+        val blocked = service.getInstructionVersion(owner, ins, latest, withParts = true)!!.parts.first()
+        assertEquals(Triple(true, false, null), Triple(blocked.unavailable, blocked.deleted, blocked.creatorName))
     }
 
     @Test

@@ -128,9 +128,11 @@ class InstructionComposer(private val parts: PartService?) {
                 InstructionPartResponse(
                     partId = block.partId,
                     name = shown?.name.orEmpty(),
+                    creatorName = latest?.let { reader.shownCreatorName(it) },
                     version = block.version,
                     renderedVersion = shown?.version,
                     unavailable = true,
+                    deleted = reader != null && latest == null,
                     text = shown?.text.orEmpty(),
                 )
             } else {

@@ -36,7 +36,11 @@ data class InstructionPartResponse(
     val partId: String,
     /** The part's name; the name it rendered with when the reader can't see it. */
     val name: String,
-    /** Null when [unavailable]. */
+    /**
+     * The creator's username, also when [unavailable] while the part still
+     * exists; null when it's [deleted] or a block stands between the reader
+     * and its creator.
+     */
     val creatorName: String? = null,
     val visibility: PartVisibility? = null,
     val role: ShareRole? = null,
@@ -46,8 +50,10 @@ data class InstructionPartResponse(
     val renderedVersion: Int? = null,
     /** Null when [unavailable]. */
     val latestVersion: Int? = null,
-    /** The reader can't see the part (not shared with them, or deleted): [text] is the text it rendered with. */
+    /** The reader can't see the part (not shared with them, or deleted): [name] and [text] are what it rendered with. */
     val unavailable: Boolean = false,
+    /** The part no longer exists (and is [unavailable]). */
+    val deleted: Boolean = false,
     /** The part text this instruction version rendered with. */
     val text: String = "",
 )
