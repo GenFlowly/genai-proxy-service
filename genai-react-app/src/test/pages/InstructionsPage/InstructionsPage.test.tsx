@@ -271,6 +271,24 @@ describe('the dock', () => {
         expect(location()).toBe('/instructions/INS-VC?restore=3')
     })
 
+    test('an automatic version names a part the instruction no longer holds from that version\'s frozen map', async () => {
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue({
+            type: 'instructions', entityId: 'INS-VC', publishedVersion: 4, draft: null,
+            versions: [
+                summary(4, 'PART_REMOVED', { details: { partId: 'PRT-GONE' } }),
+                summary(3, 'PART_UPDATED', { details: { partId: 'PRT-GONE', from: '1', to: '2' }, authorId: 'C2', authorName: 'maria' }),
+                ...HISTORY.slice(2),
+            ],
+        })
+        jest.spyOn(versioningService, 'getVersion').mockImplementation(async (_t, _k, _id, version) => ({
+            summary: summary(version, 'X'), text: '',
+            snapshot: version === 3 ? { frozen: { 'PRT-GONE': { name: 'Old citations', version: 2, text: 'x' } } } : { frozen: {} },
+        }))
+        renderAt('/instructions/INS-VC')
+        await waitFor(() => expect(screen.getByTestId('instruction-version-3')).toHaveTextContent('Old citations v2 by maria · automatic'))
+        expect(screen.getByTestId('instruction-version-4')).toHaveTextContent('Old citations became text · automatic')
+    })
+
     test('a draft not committed yet: no version, no Usage, and a Draft row', async () => {
         jest.spyOn(versioningService, 'getDraft').mockResolvedValue({
             publishedVersion: 0, draft: { baseVersion: 0, rev: 1, updatedAt: 'now' }, snapshot: { name: 'Seed Pitch Reviewer', blocks: [{ type: 'text', text: 'You review decks.' }] },

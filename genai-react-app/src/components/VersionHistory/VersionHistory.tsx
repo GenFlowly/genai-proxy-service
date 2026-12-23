@@ -36,6 +36,8 @@ export interface VersionHistoryProps {
     viewPath?: (version: number) => string
     /** What a version's reason names: the parts an instruction holds, and the reader. */
     reasonContext?: VersionReasonContext
+    /** Every version loaded so far, for a host that resolves what their reasons name. */
+    onVersionsLoaded?: (versions: VersionSummary[]) => void
     'data-testid'?: string
 }
 
@@ -47,7 +49,8 @@ const PAGE = 50
  * The same for agents, instructions and memories.
  */
 export default function VersionHistory({
-    type, entityId, editable, onRestored, describe, conversationLabels, onOpenDraft, viewPath, reasonContext, 'data-testid': testId = 'version-history',
+    type, entityId, editable, onRestored, describe, conversationLabels, onOpenDraft, viewPath, reasonContext, onVersionsLoaded,
+    'data-testid': testId = 'version-history',
 }: VersionHistoryProps): React.ReactElement {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
@@ -80,6 +83,10 @@ export default function VersionHistory({
     }, [type, entityId, getAccessTokenSilently])
 
     useEffect(() => { load(null) }, [load])
+
+    useEffect(() => {
+        if (versions.length > 0) onVersionsLoaded?.(versions)
+    }, [versions, onVersionsLoaded])
 
     // The two versions picked, older first.
     const pair = useMemo(() => [...picked].sort((a, b) => a - b), [picked])

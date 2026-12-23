@@ -37,12 +37,13 @@ import {
     unshareInstruction,
 } from '../../services/instructionService'
 import { ModerationError } from '../../services/moderationService'
-import { getVersionHistory } from '../../services/versioningService'
+import { VersionSummary, getVersionHistory } from '../../services/versioningService'
 import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
 import { formatServerDateOnly } from '../../utils/timeUtils'
 import { ServerMessageError } from '../../utils/serverMessage'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
 import InstructionSheet, { AddPartRequest } from './InstructionSheet'
+import { useVersionPartNames } from './useVersionPartNames'
 import { InstructionSnapshot, countChanges, emptyNewParts, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
 import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
 import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
@@ -156,10 +157,9 @@ export default function InstructionWorkspace({
     const sharing = sharingSummary(t, role, sharesQuery.data)
     const canShare = canEdit && entitlements.canShare
     const sheetPath = instructionId ? instructionPath(instructionId) : INSTRUCTIONS_PATH
-    const reasonContext: VersionReasonContext = useMemo(() => ({
-        partName: partId => instruction?.parts?.find(part => part.partId === partId)?.name,
-        selfId: customerId,
-    }), [instruction, customerId])
+    const [historyLoaded, setHistoryLoaded] = useState<VersionSummary[] | undefined>(undefined)
+    const partName = useVersionPartNames(instructionId, historyLoaded ?? historyQuery.data?.versions, instruction?.parts)
+    const reasonContext: VersionReasonContext = useMemo(() => ({ partName, selfId: customerId }), [partName, customerId])
 
     const onCommit = async (message: string) => {
         if (!instructionId) return
@@ -333,6 +333,7 @@ export default function InstructionWorkspace({
                     onOpenDraft={() => navigate(sheetPath)}
                     viewPath={version => instructionPath(instructionId, '', { version: String(version) })}
                     reasonContext={reasonContext}
+                    onVersionsLoaded={setHistoryLoaded}
                 />
             </section>
         )
