@@ -110,6 +110,19 @@ function notFound(): Response {
 }
 
 /**
+ * Whether the file, links followed, is still inside the build folder (UA-465): a link planted in
+ * the build that points outside it serves nothing. A file that isn't there is a 404 either way.
+ */
+async function staysInside(root: string, file: string): Promise<boolean> {
+  try {
+    const [realRoot, realFile] = await Promise.all([fs.promises.realpath(root), fs.promises.realpath(file)]);
+    return realFile === realRoot || realFile.startsWith(`${realRoot}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The scheme's handler: `unbiase-app://app/api/*` is the facade; every other path is a file of the
  * web build, index.html for the router's pages. HTML carries the policy and is never cached; the
  * build's hashed assets are cached for good; the rest is checked each time.
@@ -125,7 +138,7 @@ export function createAppSchemeHandler(options: AppSchemeOptions): (request: Req
       return new Response('This build of the app carries no web build.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     const file = resolveWebFile(options.webBuildDir, url.pathname);
-    if (!file) return notFound();
+    if (!file || !(await staysInside(options.webBuildDir, file))) return notFound();
     let bytes: Buffer;
     try {
       bytes = await readFile(file);

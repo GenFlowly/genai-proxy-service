@@ -125,3 +125,51 @@ export function permissionHandler(allowedOrigins: readonly string[], denied: rea
     callback(ALLOWED_PERMISSIONS.has(permission) && !denied.includes(permission) && isAllowedUrl(origin, allowedOrigins));
   };
 }
+
+/** The parts of a webRequest's details the app scheme guard reads. */
+export interface SchemeRequestDetails {
+  url: string;
+  resourceType: string;
+  /** The window the request came from; absent for a request with no window behind it, such as a service worker's. */
+  webContentsId?: number;
+  frame?: { url: string; parent: unknown } | null;
+}
+
+/**
+ * Whether a request to the app scheme may be answered (UA-465). Electron hands the scheme's handler
+ * no Origin, Referer or Sec-Fetch header and lets a page on any origin read the answer, so the
+ * requests are checked where their origin is known: the session's webRequest, before the handler.
+ * The main window may navigate to the scheme, and its top frame on our origin may ask anything.
+ * Everything else is refused: another window or frame, and a request with no window behind it (the
+ * scheme allows no service worker, so the page never makes one; a worker of another origin would).
+ */
+export function appSchemeRequestAllowed(details: SchemeRequestDetails, mainContentsId: number | null, appOrigins: readonly string[]): boolean {
+  if (details.webContentsId === undefined || mainContentsId === null || details.webContentsId !== mainContentsId) return false;
+  if (details.resourceType === 'mainFrame') return true;
+  const frame = details.frame;
+  return !!frame && frame.parent === null && isAllowedUrl(frame.url, appOrigins);
+}
+
+/** The webRequest pattern the guard watches: the app scheme and nothing else. */
+export const APP_SCHEME_REQUESTS = `${APP_SCHEME}://*/*`;
+
+/** The part of a session the guard uses, so tests can pass a fake. */
+export interface SchemeGuardSession {
+  webRequest: {
+    onBeforeRequest(filter: { urls: string[] }, listener: (details: SchemeRequestDetails, callback: (response: { cancel?: boolean }) => void) => void): void;
+  };
+}
+
+/** Refuses every request to the app scheme that appSchemeRequestAllowed doesn't allow; `refused` hears each one. */
+export function guardAppScheme(
+  session: SchemeGuardSession,
+  mainContentsId: () => number | null,
+  appOrigins: readonly string[],
+  refused: (details: SchemeRequestDetails) => void = () => undefined,
+): void {
+  session.webRequest.onBeforeRequest({ urls: [APP_SCHEME_REQUESTS] }, (details, callback) => {
+    const allowed = appSchemeRequestAllowed(details, mainContentsId(), appOrigins);
+    if (!allowed) refused(details);
+    callback({ cancel: !allowed });
+  });
+}
