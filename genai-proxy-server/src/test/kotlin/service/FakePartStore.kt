@@ -46,6 +46,10 @@ class FakePartStore {
             shares.filter { prefix == null || it.key.startsWith(prefix) }
                 .mapNotNull { (id, with) -> with[firstArg()]?.let { id to it } }
         }
+        coEvery { repo.shareEntityWithCustomer(any(), any(), any(), any()) } answers {
+            shares.getOrPut(firstArg()) { mutableMapOf() }[secondArg()] = arg(3)
+            Unit
+        }
         coEvery { repo.unshareEntityWithCustomer(any(), any()) } answers {
             shares[firstArg()]?.remove(secondArg<String>())
             Unit

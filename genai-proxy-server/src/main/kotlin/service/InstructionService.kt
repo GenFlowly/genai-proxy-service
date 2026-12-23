@@ -18,7 +18,12 @@ import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import com.genflowly.DynamoDBConstants
 import com.genflowly.models.api.DraftInfo
+import com.genflowly.models.api.PartFollowerEntry
+import com.genflowly.models.api.PartFollowerFailure
+import com.genflowly.models.api.PartFollowersResponse
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
@@ -73,6 +78,7 @@ class InstructionService(
     private val parts: PartService? = null,
     private val followers: PartFollowerRepository? = null,
     private val healer: RenderHealer? = null,
+    private val cacheVersions: CacheVersionService? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -181,7 +187,7 @@ class InstructionService(
             instructionRepository.saveInstruction(newInstruction)
             versions?.putVersionIfAbsent(VersionedType.INSTRUCTION, instructionId, firstRow)
         }
-        changed(instructionId)
+        changed(instructionId, creator)
 
         // Push the new version into the embedding pipeline (semantic search
         // index). Only when the caller is the creator: index rows are stamped
@@ -230,6 +236,7 @@ class InstructionService(
             val persona = personaOrNull(text, customerId) ?: return@launch
             try {
                 instructionRepository.updatePersona(instructionId, version, persona)
+                changed(instructionId)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -351,8 +358,54 @@ class InstructionService(
             instructionId, before.filterIsInstance<PartBlock>(), after.filterIsInstance<PartBlock>(), java.time.Instant.now().toString(),
         ).orEmpty()
 
-    /** [instructionId] has a new version or is gone: whoever reads it should read it again. */
-    suspend fun changed(instructionId: String) = Unit
+    /**
+     * [instructionId] has a new version, a new share or is gone: its owner
+     * ([creator], read when not given) and everyone it's shared with read
+     * their instructions again (the System counter for PUBLIC and System).
+     */
+    suspend fun changed(instructionId: String, creator: String? = null) {
+        val cache = cacheVersions ?: return
+        val sharedWith = try {
+            shareRepository.getSharesForEntity(instructionId).map { it.first }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.error(e) { "Couldn't read who $instructionId is shared with; their instructions may stay stale" }
+            emptyList()
+        }
+        cache.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, creator ?: latestRow(instructionId)?.creator, sharedWith)
+    }
+
+    /** [customerId] started or ended a draft: their list (which shows it) reads again. */
+    suspend fun draftsChanged(customerId: String) {
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, customerId, emptyList())
+    }
+
+    /** [instructionId]'s name as [customerId] sees it; null when they can't. Nothing is re-rendered to answer. */
+    suspend fun nameFor(customerId: String, instructionId: String): String? =
+        latestRow(instructionId)?.takeIf { roleOf(customerId, it) != null }?.name
+
+    /**
+     * The instructions that place [partId] as [customerId] sees them: each one
+     * they can see with how it places the part, how many they can't, and the
+     * ones whose re-render was refused, with the code. Null when they can't
+     * see the part.
+     */
+    suspend fun partFollowers(customerId: String, partId: String): PartFollowersResponse? {
+        val parts = parts ?: return null
+        val part = parts.latest(partId) ?: return null
+        parts.accessOf(customerId, part) ?: return null
+        val seen = followers?.followersOf(partId).orEmpty().map { it to nameFor(customerId, it.instructionId) }
+        return PartFollowersResponse(
+            followers = seen.mapNotNull { (row, name) ->
+                name?.let { PartFollowerEntry(row.instructionId, it, row.mode, row.pinnedVersion) }
+            },
+            hidden = seen.count { it.second == null },
+            failed = seen.mapNotNull { (row, name) ->
+                if (name == null || row.failedCode == null) null else PartFollowerFailure(row.instructionId, name, row.failedCode)
+            },
+        )
+    }
 
     suspend fun versionOf(instructionId: String, version: Int): com.genflowly.models.Instruction? =
         instructionRepository.getInstruction(instructionId, version, consistent = true)
@@ -438,30 +491,89 @@ class InstructionService(
     }
 
     /** Every version the customer can access; with [withDrafts], their new instructions that are only a draft, as version 0, first. */
-    suspend fun getCustomerInstructions(customerId: String, withDrafts: Boolean = false): GetCustomerInstructionListResponse {
-        val drafts = if (withDrafts && customerId != PUBLIC_CUSTOMER_ID) unpublishedDrafts(customerId) else emptyList()
-        return GetCustomerInstructionListResponse(instructions = drafts + accessibleInstructions(customerId).map { it.second })
+    /** Every version the customer can access, the latest of each with its part boxes: the list before it went latest-only. */
+    suspend fun getCustomerInstructions(customerId: String): GetCustomerInstructionListResponse =
+        GetCustomerInstructionListResponse(instructions = accessibleInstructions(customerId, withParts = true).map { it.second })
+
+    /**
+     * The latest version of each instruction the customer can see, newest
+     * first, with their own use of it, their draft of it and its part boxes;
+     * their new instructions that are only a draft come first, as version 0.
+     */
+    suspend fun listInstructions(customerId: String): GetCustomerInstructionListResponse {
+        val latest = latestOf(accessibleInstructions(customerId, withParts = true))
+        if (customerId == PUBLIC_CUSTOMER_ID) return GetCustomerInstructionListResponse(latest)
+        val usage = try {
+            instructionRepository.getInstructionUsages(customerId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(e) { "Couldn't read the instruction usage of $customerId; the list goes without it" }
+            emptyMap()
+        }
+        val drafts = versions?.let { it.getDrafts(VersionedType.INSTRUCTION, it.draftIdsOf(customerId, VersionedType.INSTRUCTION), customerId) }.orEmpty()
+        val listed = latest.map { it.id }.toSet()
+        val unpublished = drafts.filter { (id, draft) -> draft.baseVersion == 0 && id !in listed }
+            .mapNotNull { (id, draft) -> unpublishedResponse(customerId, id, draft) }
+            .sortedByDescending { it.draft?.updatedAt }
+        val rows = latest.map { row ->
+            row.copy(
+                usageCount = usage[row.id]?.count ?: 0,
+                lastUsedAt = usage[row.id]?.lastUsedAt,
+                draft = drafts[row.id]?.let { DraftInfo(it.baseVersion, it.updatedAt) },
+            )
+        }
+        return GetCustomerInstructionListResponse(instructions = unpublished + rows)
     }
 
-    private suspend fun unpublishedDrafts(customerId: String): List<InstructionResponse> =
-        versions?.draftIdsOf(customerId, VersionedType.INSTRUCTION).orEmpty().mapNotNull { id ->
-            val draft = unpublishedDraft(customerId, id) ?: return@mapNotNull null
-            val snapshot = runCatching { InstructionSnapshot.from(jsonParser.parseToJsonElement(draft.snapshot)) }.getOrNull()
-                ?: return@mapNotNull null
-            InstructionResponse(
-                id = id,
-                version = 0,
-                name = snapshot.name,
-                instruction = InstructionRenderer.render(snapshot.content),
-                role = ShareRole.OWNER,
-                blocks = snapshot.content,
-                parts = composer.describe(customerId, snapshot.content, emptyMap()),
-                draft = DraftInfo(draft.baseVersion, draft.updatedAt),
-            )
-        }.sortedByDescending { it.draft?.updatedAt }
+    /** A new instruction that is only [customerId]'s [draft], as version 0. */
+    private suspend fun unpublishedResponse(customerId: String, id: String, draft: EntityVersionRepository.DraftRow): InstructionResponse? {
+        val snapshot = runCatching { InstructionSnapshot.from(jsonParser.parseToJsonElement(draft.snapshot)) }.getOrNull() ?: return null
+        return InstructionResponse(
+            id = id,
+            version = 0,
+            name = snapshot.name,
+            instruction = InstructionRenderer.render(snapshot.content),
+            role = ShareRole.OWNER,
+            blocks = snapshot.content,
+            parts = composer.describe(customerId, snapshot.content, emptyMap()),
+            draft = DraftInfo(draft.baseVersion, draft.updatedAt),
+        )
+    }
 
-    /** Every accessible version, sorted by id and version desc, with the stored row it came from. */
-    private suspend fun accessibleInstructions(customerId: String): List<Pair<com.genflowly.models.Instruction, InstructionResponse>> {
+    /**
+     * The latest version of every System instruction and every public one the
+     * customer can see, newest first, with its blocks and part boxes: the
+     * starting points of a new instruction.
+     */
+    suspend fun templates(customerId: String): GetCustomerInstructionListResponse {
+        val hidden = if (customerId == PUBLIC_CUSTOMER_ID) emptySet() else blockService.relatedCustomerIds(customerId)
+        val system = instructionRepository.getInstructionsByCreator(DynamoDBConstants.SYSTEM_GRAPH_OWNER)
+            .groupBy { it.id }.values.map { rows -> rows.maxBy { it.version ?: 1 } }
+        val systemIds = system.map { it.id }.toSet()
+        val public = shareRepository.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, "INS-")
+            .map { it.first }.filter { it !in systemIds }.distinct()
+            .mapNotNull { id -> instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) } }
+        val names = mutableMapOf<String, String?>()
+        return GetCustomerInstructionListResponse(
+            instructions = (system + public)
+                .filter { it.creator !in hidden }
+                .sortedByDescending { it.createdAt.orEmpty() }
+                .map { row -> responseOf(row, roleOf(customerId, row) ?: ShareRole.VIEW, customerId) }
+        )
+    }
+
+    private fun latestOf(rows: List<Pair<com.genflowly.models.Instruction, InstructionResponse>>): List<InstructionResponse> =
+        rows.groupBy { it.first.id }.values
+            .map { versions -> versions.maxBy { it.second.version } }
+            .sortedByDescending { it.first.createdAt.orEmpty() }
+            .map { it.second }
+
+    /** Every accessible version, sorted by id and version desc, with the stored row it came from; [withParts]: the latest of each with its part boxes. */
+    private suspend fun accessibleInstructions(
+        customerId: String,
+        withParts: Boolean = false,
+    ): List<Pair<com.genflowly.models.Instruction, InstructionResponse>> {
         val ownedInstructions = instructionRepository.getInstructionsByCreator(customerId)
 
         val sharedInstructionIds = shareRepository.getSharedEntityIdsForCustomer(customerId, "INS-")
@@ -499,12 +611,12 @@ class InstructionService(
         ).map { instruction ->
             val role = if (instruction.creator == customerId) ShareRole.OWNER else roleMap[instruction.id] ?: ShareRole.VIEW
             val isLatest = (instruction.version ?: 1) == latest[instruction.id]
-            instruction to responseOf(instruction, role, customerId.takeIf { isLatest })
+            instruction to responseOf(instruction, role, customerId.takeIf { withParts && isLatest })
         }
     }
 
     suspend fun getLatestCustomerInstructions(customerId: String): List<InstructionResponse> {
-        val response = getCustomerInstructions(customerId)
+        val response = GetCustomerInstructionListResponse(instructions = accessibleInstructions(customerId).map { it.second })
 
         // Group by ID and find max version for each
         return response.instructions
@@ -535,7 +647,7 @@ class InstructionService(
      * is searched; other vector-index failures propagate to the caller.
      */
     suspend fun searchInstructions(customerId: String, query: String): GetCustomerInstructionListResponse {
-        val latestRows = accessibleInstructions(customerId)
+        val latestRows = accessibleInstructions(customerId, withParts = true)
             .groupBy { it.first.id }
             .values
             .mapNotNull { versions -> versions.maxByOrNull { it.second.version } }
@@ -594,12 +706,15 @@ class InstructionService(
         val alreadyShared = shareRepository.getSharesForEntity(instructionId).any { it.first == targetCustomerId }
         if (!alreadyShared && instruction != null) ensureInstructionIsShareable(instructionId, instruction.name, instruction.instructions)
         shareRepository.shareEntityWithCustomer(instructionId, targetCustomerId, sharedByCustomerId, role)
+        changed(instructionId, instruction?.creator)
     }
 
     /** Anyone may take themselves off a share; removing someone else needs owner or EDIT rights. */
     suspend fun unshareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String) {
         if (targetCustomerId != sharedByCustomerId) requireOwnerOrEdit(sharedByCustomerId, instructionId)
         shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
+        changed(instructionId)
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))
     }
 
     private suspend fun requireOwnerOrEdit(customerId: String, instructionId: String): com.genflowly.models.Instruction? {
@@ -649,7 +764,7 @@ class InstructionService(
                 instructionRepository.deleteInstruction(instructionId)
                 versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
                 followers?.deleteForInstruction(instructionId)
-                changed(instructionId)
+                changed(instructionId, instruction.creator)
                 // Hard-delete its embeddings asynchronously (same fire-and-forget
                 // convention as notes); a failure leaves orphaned vectors but
                 // never blocks or fails the delete itself.
@@ -742,6 +857,7 @@ class InstructionService(
                                 tags = generatedPersona.tags
                             )
                             instructionRepository.saveInstruction(backfilled)
+                            changed(existing.id, existing.creator)
                             logger.info { "AI backfilled instruction ${existing.id} for $customerId" }
                         }
                     }

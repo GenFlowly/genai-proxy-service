@@ -11,9 +11,12 @@ import com.genflowly.models.PartVisibility
 import com.genflowly.models.ShareRole
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.DraftResponse
+import com.genflowly.models.api.PartFollowerEntry
+import com.genflowly.models.api.PartFollowersResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.InstructionService
 import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.VersioningService
@@ -51,6 +54,7 @@ class PartRoutesTest {
     private val azp = "client-1"
     private val parts = mockk<PartService>()
     private val versioning = mockk<VersioningService>()
+    private val instructions = mockk<InstructionService>()
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
 
     private val part = PartResponse(
@@ -68,7 +72,7 @@ class PartRoutesTest {
             }
             bearer("apiKey") { authenticate { null } }
         }
-        routing { registerPartRoutes(parts, versioning, profiles) }
+        routing { registerPartRoutes(parts, versioning, instructions, profiles) }
         coEvery { profiles.getCustomerIdForToken(sub, azp) } returns "CU-1"
         coEvery { profiles.hasAiDataConsent(sub, azp) } returns consent
     }
@@ -108,7 +112,7 @@ class PartRoutesTest {
             bearer("auth0") { authenticate { null } }
             bearer("apiKey") { authenticate { null } }
         }
-        routing { registerPartRoutes(parts, versioning, profiles) }
+        routing { registerPartRoutes(parts, versioning, instructions, profiles) }
 
         listOf("/api/v1/parts", "/api/v1/parts/PRT-1", "/api/v1/parts/PRT-1/version?version=1").forEach {
             assertEquals(HttpStatusCode.Unauthorized, client.get(it).status, it)
@@ -196,5 +200,20 @@ class PartRoutesTest {
 
         assertEquals(428, response.status.value)
         coVerify(exactly = 0) { versioning.startDraft(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a part's followers answer for a part the caller can see, and 404 otherwise`() = testApplication {
+        setUp()
+        coEvery { instructions.partFollowers("CU-1", "PRT-1") } returns
+            PartFollowersResponse(listOf(PartFollowerEntry("INS-1", "Research", "pinned", 2)), hidden = 3, failed = emptyList())
+        coEvery { instructions.partFollowers("CU-1", "PRT-2") } returns null
+
+        val seen = client.get("/api/v1/parts/PRT-1/followers") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.OK, seen.status)
+        val body = Json.parseToJsonElement(seen.bodyAsText()).jsonObject
+        assertEquals("3", body["hidden"]?.jsonPrimitive?.content)
+        val missing = client.get("/api/v1/parts/PRT-2/followers") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.NotFound to "PART_NOT_FOUND", code(missing, missing.bodyAsText()))
     }
 }

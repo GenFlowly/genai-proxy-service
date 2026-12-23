@@ -43,5 +43,9 @@ data class CacheVersions(
     val agents: Long = 0,
     val requestAgents: Long = 0,
     val projects: Long = 0,
+    /** The instructions list (GET /instructions) and every instruction in it. */
+    val instructions: Long = 0,
+    /** The parts lists (GET /parts) and every part in them. */
+    val parts: Long = 0,
 )
 

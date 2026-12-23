@@ -24,6 +24,9 @@ class CacheVersionRepository(private val dynamoDbClient: DynamoDbClient) {
         AGENTS("cacheVersionAgents"),
         REQUEST_AGENTS("cacheVersionRequestAgents"),
         PROJECTS("cacheVersionProjects"),
+        // Bumped for the owner and every sharee; a public item's change bumps the System counter.
+        INSTRUCTIONS("cacheVersionInstructions"),
+        PARTS("cacheVersionParts"),
         // System-only: the admin panel's lists, served with ETag "<name>:<version>".
         SYSTEM_KEYS("cacheVersionSystemKeys"),
         VENDOR_ALLOWLIST("cacheVersionVendorAllowlist"),

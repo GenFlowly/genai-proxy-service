@@ -85,9 +85,14 @@ class PartVersionAdapter(
         return Publication(
             items = listOf(parts.versionPut(next)),
             snapshot = PartSnapshot.of(next).toJson(),
-            afterCommit = { cascade()?.run(id, version, authorId) },
+            afterCommit = {
+                parts.changed(id, next.creator)
+                cascade()?.run(id, version, authorId)
+            },
         )
     }
+
+    override suspend fun draftChanged(customerId: String, id: String) = parts.draftsChanged(customerId)
 
     override suspend fun render(customerId: String, snapshot: JsonElement): String {
         val shown = PartSnapshot.from(snapshot)

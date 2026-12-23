@@ -133,6 +133,15 @@ class EntityVersionRepository(
         ).items().mapNotNull { it[ENTITY_KEY]?.s()?.removePrefix(prefix) }.toList()
     }
 
+    /** [customerId]'s drafts of the [type] items [ids], by item id, read in batches. */
+    suspend fun getDrafts(type: VersionedType, ids: Collection<String>, customerId: String): Map<String, DraftRow> {
+        if (ids.isEmpty()) return emptyMap()
+        val prefix = "${type.name}#"
+        return withContext(Dispatchers.IO) {
+            dynamoDbClient.batchGetWithRetry(ENTITY_VERSIONS_TABLE, ids.distinct().map { key(type, it, draftKey(customerId)) }, consistentRead = true)
+        }.mapNotNull { item -> item[ENTITY_KEY]?.s()?.removePrefix(prefix)?.let { it to draftRow(item) } }.toMap()
+    }
+
     suspend fun getDraft(type: VersionedType, id: String, customerId: String): DraftRow? = withContext(Dispatchers.IO) {
         dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId))).build()

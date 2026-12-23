@@ -164,6 +164,8 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
 
     override fun comparable(snapshot: JsonElement): JsonElement = InstructionSnapshot.from(snapshot).comparable()
 
+    override suspend fun draftChanged(customerId: String, id: String) = instructions.draftsChanged(customerId)
+
     override fun restorable(snapshot: JsonElement): JsonElement =
         InstructionSnapshot.from(snapshot).let { it.copy(blocks = it.content) }.toJson()
 

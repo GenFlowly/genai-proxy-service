@@ -95,6 +95,9 @@ interface VersionedAdapter {
     /** [snapshot], an older version's, as Restore puts it into a draft: as it is by default. */
     fun restorable(snapshot: JsonElement): JsonElement = snapshot
 
+    /** [customerId] started a draft of [id] or ended one without a commit. */
+    suspend fun draftChanged(customerId: String, id: String) {}
+
     /**
      * The item as published, whoever may see it, for a change the system
      * makes on its owner's behalf ([VersioningService.commitSystem]); null
@@ -189,6 +192,7 @@ class VersioningService(
         requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
         val saved = repo.saveDraft(type, id, customerId, 0, text, expectedRev = null) ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         logger.info { "Started a draft of new ${type.name} $id for $customerId" }
+        adapter(type).draftChanged(customerId, id)
         return DraftResponse(publishedVersion = 0, draft = draftSummary(saved), snapshot = parse(saved.snapshot))
     }
 
@@ -203,12 +207,15 @@ class VersioningService(
         val current = repo.getDraft(type, id, customerId)
         val saved = repo.saveDraft(type, id, customerId, req.baseVersion, text, req.rev, current?.restoredFrom)
             ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        if (current == null) adapter.draftChanged(customerId, id)
         return draftResponse(type, id, published, saved)
     }
 
     suspend fun discardDraft(customerId: String, type: VersionedType, id: String, rev: Long?, admin: Boolean = false): DraftResponse {
-        val published = editable(adapter(type), customerId, id, admin)
+        val adapter = adapter(type)
+        val published = editable(adapter, customerId, id, admin)
         if (!repo.deleteDraft(type, id, customerId, rev)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        adapter.draftChanged(customerId, id)
         return draftResponse(type, id, published, null)
     }
 
@@ -220,6 +227,7 @@ class VersioningService(
         val snapshot = row.snapshot?.let { adapter.restorable(parse(it)).toString() } ?: "null"
         val saved = repo.saveDraft(type, id, customerId, published.version, snapshot, req.rev, req.version)
             ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        if (req.rev == null) adapter.draftChanged(customerId, id)
         return draftResponse(type, id, published, saved)
     }
 

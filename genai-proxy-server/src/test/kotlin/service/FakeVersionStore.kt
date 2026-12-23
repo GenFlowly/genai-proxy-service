@@ -77,6 +77,10 @@ class FakeVersionStore(
                 .filter { before == null || it.version < before }.sortedByDescending { it.version }.take(arg(3))
         }
         coEvery { repo.getDraft(any(), any(), any()) } answers { drafts[key(firstArg(), secondArg()) + "/" + thirdArg<String>()] }
+        coEvery { repo.getDrafts(any(), any(), any()) } answers {
+            val prefix = "${firstArg<VersionedType>().name}#"
+            secondArg<Collection<String>>().mapNotNull { id -> drafts["$prefix$id/${thirdArg<String>()}"]?.let { id to it } }.toMap()
+        }
         coEvery { repo.draftIdsOf(any(), any()) } answers {
             val prefix = "${secondArg<VersionedType>().name}#"
             drafts.keys.filter { it.startsWith(prefix) && it.endsWith("/" + firstArg<String>()) }

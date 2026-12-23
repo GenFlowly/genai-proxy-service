@@ -18,6 +18,7 @@ import com.genflowly.models.VersionedType
 import com.genflowly.models.api.DraftInfo
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
@@ -55,6 +56,7 @@ class PartService(
     private val versions: EntityVersionRepository,
     private val followers: PartFollowerRepository? = null,
     private val users: PartUsers? = null,
+    private val cacheVersions: CacheVersionService? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -65,6 +67,7 @@ class PartService(
         val (part, writes) = newPart(customerId, name, text, fromInstructionId)
         check(versions.transact(writes, "create part ${part.id}")) { "Part ${part.id} exists already" }
         logger.info { "Created part ${part.id} for $customerId" }
+        changed(part.id, customerId)
         return responseOf(part, Access(ShareRole.OWNER, PartVisibility.PRIVATE))
     }
 
@@ -148,29 +151,54 @@ class PartService(
     suspend fun listParts(customerId: String, scope: PartScope, cursor: String?, limit: Int): PartListResponse {
         val start = cursor?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: invalidInput(GeneralMessage.INVALID_REQUEST) } ?: 0
         val size = limit.coerceIn(1, MAX_PAGE)
-        val drafts = if (scope == PartScope.MINE || scope == PartScope.ALL) unpublishedDrafts(customerId) else emptyList()
-        val listed = (drafts.map { it.first to ShareRole.OWNER } + listed(customerId, scope))
+        val drafts = versions.getDrafts(VersionedType.PART, versions.draftIdsOf(customerId, VersionedType.PART), customerId)
+        val existing = listed(customerId, scope)
+        val shownIds = existing.map { it.first.id }.toSet()
+        val unpublished = if (scope == PartScope.MINE || scope == PartScope.ALL) {
+            drafts.filter { (id, draft) -> draft.baseVersion == 0 && id !in shownIds }.mapNotNull { (id, draft) -> unpublished(customerId, id, draft) }
+        } else emptyList()
+        val listed = (unpublished.map { it to ShareRole.OWNER } + existing)
             .sortedWith(compareByDescending<Pair<Part, ShareRole>> { it.first.updatedAt ?: it.first.createdAt.orEmpty() }.thenBy { it.first.id })
-        val draftOf = drafts.associate { (part, draft) -> part.id to DraftInfo(draft.baseVersion, draft.updatedAt) }
+        val unpublishedIds = unpublished.map { it.id }.toSet()
         val page = listed.drop(start).take(size)
         val names = mutableMapOf<String, String?>()
         return PartListResponse(
             parts = page.map { (part, role) ->
-                val visibility = if (part.id in draftOf) PartVisibility.PRIVATE else visibilityOf(part.id)
-                responseOf(part, Access(role, visibility), names).copy(draft = draftOf[part.id])
+                val visibility = if (part.id in unpublishedIds) PartVisibility.PRIVATE else visibilityOf(part.id)
+                responseOf(part, Access(role, visibility), names).copy(draft = drafts[part.id]?.let { DraftInfo(it.baseVersion, it.updatedAt) })
             },
             nextCursor = (start + size).takeIf { it < listed.size }?.toString(),
         )
     }
 
-    /** [customerId]'s new parts that are only a draft, as version 0 of what the draft holds. */
-    private suspend fun unpublishedDrafts(customerId: String): List<Pair<Part, EntityVersionRepository.DraftRow>> =
-        versions.draftIdsOf(customerId, VersionedType.PART).mapNotNull { id ->
-            val draft = unpublishedDraft(customerId, id) ?: return@mapNotNull null
-            val snapshot = runCatching { PartSnapshot.from(Json.parseToJsonElement(draft.snapshot)) }.getOrNull()
-                ?: return@mapNotNull null
-            Part(id, customerId, snapshot.name, snapshot.text, version = 0, updatedAt = draft.updatedAt) to draft
+    /** A new part that is only [customerId]'s [draft], as version 0 of what the draft holds. */
+    private fun unpublished(customerId: String, id: String, draft: EntityVersionRepository.DraftRow): Part? {
+        val snapshot = runCatching { PartSnapshot.from(Json.parseToJsonElement(draft.snapshot)) }.getOrNull() ?: return null
+        return Part(id, customerId, snapshot.name, snapshot.text, version = 0, updatedAt = draft.updatedAt)
+    }
+
+    /**
+     * [partId] has a new version, a new share or is gone: its owner
+     * ([creator], read when not given) and everyone it's shared with read
+     * their parts again (the System counter for the Library).
+     */
+    suspend fun changed(partId: String, creator: String? = null) {
+        val cache = cacheVersions ?: return
+        val sharedWith = try {
+            shares.getSharesForEntity(partId).map { it.first }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.error(e) { "Couldn't read who $partId is shared with; their parts may stay stale" }
+            emptyList()
         }
+        cache.bumpFor(CacheVersionRepository.Resource.PARTS, creator ?: parts.getLatest(partId)?.creator, sharedWith)
+    }
+
+    /** [customerId] started or ended a draft: their list (which shows it) reads again. */
+    suspend fun draftsChanged(customerId: String) {
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, customerId, emptyList())
+    }
 
     private suspend fun listed(customerId: String, scope: PartScope): List<Pair<Part, ShareRole>> {
         val mine = if (scope == PartScope.MINE || scope == PartScope.ALL) {
@@ -238,6 +266,7 @@ class PartService(
             }
             placed.forEach { users?.freeze(customerId, it.instructionId, partId) }
         }
+        changed(partId, latest.creator)
         parts.delete(partId)
         versions.deleteItem(VersionedType.PART, partId)
         followers?.deleteForPart(partId)

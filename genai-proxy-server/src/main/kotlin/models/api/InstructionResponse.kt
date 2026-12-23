@@ -24,6 +24,10 @@ data class InstructionResponse(
     val parts: List<InstructionPartResponse> = emptyList(),
     /** On the list: the caller's draft. With [version] 0 the instruction is only that draft. */
     val draft: DraftInfo? = null,
+    /** On the list: how many of the caller's chats used it. */
+    val usageCount: Int? = null,
+    /** On the list: when the caller last used it in a new chat. */
+    val lastUsedAt: String? = null,
 )
 
 /** A part box as the reader sees it, so a client can draw it without asking for the part. */
@@ -46,4 +50,31 @@ data class InstructionPartResponse(
     val unavailable: Boolean = false,
     /** The part text this instruction version rendered with. */
     val text: String = "",
+)
+
+/** GET /parts/{id}/followers: the instructions that place the part, as the caller sees them. */
+@Serializable
+data class PartFollowersResponse(
+    val followers: List<PartFollowerEntry>,
+    /** How many the caller can't see. */
+    val hidden: Int,
+    /** The ones the caller can see whose re-render to the part's latest was refused. */
+    val failed: List<PartFollowerFailure>,
+)
+
+@Serializable
+data class PartFollowerEntry(
+    val instructionId: String,
+    val name: String,
+    /** "latest" or "pinned". */
+    val mode: String,
+    val pinnedVersion: Int? = null,
+)
+
+@Serializable
+data class PartFollowerFailure(
+    val instructionId: String,
+    val name: String,
+    /** The refusal's message code, e.g. CONTENT_BLOCKED. */
+    val code: String,
 )

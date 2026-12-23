@@ -248,7 +248,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.PartFollowerRepository(get()) }
     single {
         com.genflowly.service.PartService(
-            get(), get(), get(), get(), get(), get(), followers = get(),
+            get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(),
             users = object : com.genflowly.service.PartUsers {
                 override suspend fun of(customerId: String, instructionId: String) =
                     get<InstructionService>().latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
@@ -294,6 +294,7 @@ fun appModule(): Module = module {
     single {
         InstructionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
+            cacheVersions = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
         )
     }

@@ -17,10 +17,12 @@ import com.genflowly.models.api.CreatePartDraftRequest
 import com.genflowly.models.api.CreatePartRequest
 import com.genflowly.models.api.CreatedDraftResponse
 import com.genflowly.models.api.ErrorResponse
+import com.genflowly.models.api.PartFollowersResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.InstructionService
 import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.VersioningService
@@ -42,6 +44,7 @@ import io.ktor.server.routing.Route
 fun Route.registerPartRoutes(
     partService: PartService,
     versioningService: VersioningService,
+    instructionService: InstructionService,
     customerProfileService: CustomerProfileService,
 ) {
     authenticate("auth0", "apiKey") {
@@ -129,6 +132,22 @@ fun Route.registerPartRoutes(
                 val part = partService.getPartVersion(customerId, partId, version)
                     ?: return@parts call.respondMessage(HttpStatusCode.NotFound, PartMessage.PART_NOT_FOUND, "name" to partId)
                 call.respond(part)
+            }
+        }
+
+        get(Routes.PART_FOLLOWERS, {
+            tags("Parts")
+            summary = "List the instructions that use a part"
+            description = "The instructions you can see that place the part, with how (follow its latest, or " +
+                "pinned), how many you can't see, and the ones whose re-render to its latest was refused."
+            request { pathParameter<String>("partId") }
+            responses<PartFollowersResponse>()
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                val partId = call.parameters["partId"].orEmpty()
+                val followers = instructionService.partFollowers(customerId, partId)
+                    ?: return@parts call.respondMessage(HttpStatusCode.NotFound, PartMessage.PART_NOT_FOUND, "name" to partId)
+                call.respond(followers)
             }
         }
 

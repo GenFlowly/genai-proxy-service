@@ -249,13 +249,14 @@ class InstructionVersionsTest {
         versioning.startDraft(owner, VersionedType.INSTRUCTION, id, draft("One line.", name = "Analyst"))
         versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("two")))
 
-        val listed = service.getCustomerInstructions(owner, withDrafts = true).instructions
+        val listed = service.listInstructions(owner).instructions
 
         val new = listed.single { it.id == id }
         assertEquals(Triple(0, "Analyst", 0), Triple(new.version, new.name, new.draft!!.baseVersion))
         assertEquals(listOf(id, ins), listed.map { it.id })
+        assertEquals(1, listed.single { it.id == ins }.draft!!.baseVersion)
         assertTrue(service.getCustomerInstructions(owner).instructions.none { it.id == id })
-        assertTrue(service.getCustomerInstructions(editor, withDrafts = true).instructions.none { it.id == id })
+        assertTrue(service.listInstructions(editor).instructions.none { it.id == id })
         assertTrue(service.searchInstructions(owner, "").instructions.none { it.id == id })
     }
 

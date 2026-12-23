@@ -83,6 +83,7 @@ class PartRenderCascadeTest {
     private val executor = mockk<GenerationAgentExecutor>(relaxed = true)
     private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val scope = AppScope()
+    private val cache = FakeCacheVersions()
     private lateinit var cascade: PartRenderCascade
     private val filter = ContentFilter(listOf("badword"))
     private val partService = PartService(
@@ -100,7 +101,7 @@ class PartRenderCascadeTest {
         instructionRepo, instructionShareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true),
         executor, encoding, mockk(relaxed = true), scope,
         entitlementServiceWith(), blocks, filter, store.repo, parts = partService, followers = followers.repo,
-        healer = RenderHealer { cascade.heal(it) },
+        healer = RenderHealer { cascade.heal(it) }, cacheVersions = cache.service,
     )
     private val versioning = VersioningService(
         store.repo, null, listOf(InstructionVersionAdapter(service), PartVersionAdapter(partService, cascade = { cascade })),
@@ -143,6 +144,16 @@ class PartRenderCascadeTest {
         assertEquals(mapOf("partId" to prt, "from" to "1", "to" to "2", "by" to author), automatic.details)
         assertEquals(other, automatic.ownerId)
         assertTrue(followers.rows.values.all { it.pendingRender == null })
+    }
+
+    @Test
+    fun `every re-render bumps the instructions version of the follower's owner`() = runTest {
+        create(other, "Theirs", PartBlock(prt))
+        val before = cache.of(other, com.genflowly.repository.CacheVersionRepository.Resource.INSTRUCTIONS)
+
+        commitPart("Cite every source.")
+
+        assertEquals(before + 1, cache.of(other, com.genflowly.repository.CacheVersionRepository.Resource.INSTRUCTIONS))
     }
 
     @Test

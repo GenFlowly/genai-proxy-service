@@ -352,6 +352,25 @@ class InstructionRepository(
         logger.info("Incremented usage count for instruction $instructionId / customer $customerId")
     }
 
+    /** The customer's own use of every instruction they used, by instruction id. */
+    suspend fun getInstructionUsages(customerId: String): Map<String, InstructionUsageCount> =
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.queryPaginator(
+                QueryRequest.builder()
+                    .tableName(DynamoDBConstants.INSTRUCTION_USAGE_TABLE)
+                    .keyConditionExpression("#pk = :cid")
+                    .expressionAttributeNames(mapOf("#pk" to CUSTOMER_ID_KEY))
+                    .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                    .build()
+            ).items().mapNotNull { item ->
+                val id = item[INSTRUCTION_ID_KEY]?.s() ?: return@mapNotNull null
+                id to InstructionUsageCount(
+                    count = item[DynamoDBConstants.INSTRUCTION_USAGE_COUNT_KEY]?.n()?.toIntOrNull() ?: 0,
+                    lastUsedAt = item[DynamoDBConstants.INSTRUCTION_LAST_USED_KEY]?.s()
+                )
+            }.toMap()
+        }
+
     /**
      * The customer's own use of the instruction: how many conversations used it
      * and when it was last used in a new one. Null when they never used it.

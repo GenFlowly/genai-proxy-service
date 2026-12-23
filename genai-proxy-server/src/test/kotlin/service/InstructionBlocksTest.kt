@@ -205,7 +205,7 @@ class InstructionBlocksTest {
                 """"parts":[{"partId":"PRT-cite","name":"Citations","creatorName":"maria","visibility":"private","role":"OWNER",""" +
                 """"version":null,"renderedVersion":2,"latestVersion":2,"unavailable":false,"text":"Cite every source with a link."},""" +
                 """{"partId":"PRT-format","name":"Output format","creatorName":"sam","visibility":"shared","role":"VIEW",""" +
-                """"version":1,"renderedVersion":1,"latestVersion":2,"unavailable":false,"text":"Use bullet points."}],"draft":null}""",
+                """"version":1,"renderedVersion":1,"latestVersion":2,"unavailable":false,"text":"Use bullet points."}],"draft":null,"usageCount":null,"lastUsedAt":null}""",
             DefaultJson.encodeToString(com.genflowly.models.api.InstructionResponse.serializer(), response.copy(createdAt = null)),
         )
         assertTrue(service.getInstructionVersion(owner, ins, version)!!.parts.isEmpty())
