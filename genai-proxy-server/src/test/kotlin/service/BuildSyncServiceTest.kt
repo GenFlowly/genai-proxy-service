@@ -2,6 +2,8 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
+import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
+import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
 import com.genflowly.DynamoDBConstants.CONVERSATION_AGENT_ID_KEY
 import com.genflowly.DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
@@ -14,6 +16,7 @@ import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
 import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
+import com.genflowly.activity.coding.registerCodingJobRecordRoutes
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.ForbiddenException
@@ -21,14 +24,26 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
+import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.Space
 import com.genflowly.models.api.NewAgentNode
 import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
@@ -51,7 +66,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The Build sync over DynamoDB Local (the real conversation, project and sequence
+ * The Build sync over DynamoDB Local (the real conversation, project, sequence and audit
  * repositories) with the agent services over in-memory stores: what a push writes, how
  * conflicts resolve, what a pull answers, and that the deletion repositories reach every
  * synced row.
@@ -65,6 +80,7 @@ class BuildSyncServiceTest {
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
+    private val audit = CodingAuditRepository(ddb, logger)
     private val purge = PurgeRepository(ddb, logger)
     private val projectService = ProjectService(projects, conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
     private val management = mockk<ConversationManagementService>().also { service ->
@@ -85,7 +101,7 @@ class BuildSyncServiceTest {
             Unit
         }
     }
-    private val service = BuildSyncService(conversations, projects, projectService, management, f.graphRepo, f.graphService, f.specService, sequence)
+    private val service = BuildSyncService(conversations, projects, projectService, management, f.graphRepo, f.graphService, f.specService, sequence, audit)
 
     private val c1 = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"
     private val c2 = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a02"
@@ -96,6 +112,7 @@ class BuildSyncServiceTest {
     private val m2 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d02"
     private val m3 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d03"
     private val m4 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d04"
+    private val job = "job_5b1d0c7e2a6f4e0f9d3c8b7a6e5f4d3c"
 
     private val base: Instant = Instant.now().minusSeconds(3600)
     private fun at(seconds: Long): String = base.plusSeconds(seconds).toString()
@@ -103,7 +120,8 @@ class BuildSyncServiceTest {
     @BeforeEach
     fun setUp() {
         DynamoDbLocal.recreate(
-            CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE,
+            CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
+            SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE,
         )
     }
 
@@ -472,6 +490,69 @@ class BuildSyncServiceTest {
         assertEquals(listOf("agents:$graphId"), changes["tombstones"]!!.jsonArray.map { it.jsonObject }.map { "${it["table"]!!.jsonPrimitive.content}:${it["id"]!!.jsonPrimitive.content}" })
     }
 
+    // ─── The audit mirror ─────────────────────────────────────────────────────
+
+    private fun jobRecord(status: String = "finished") = """{"jobId":"$job","runnerId":"7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f","status":"$status",
+        "prompt":"Fix the failing test","agent":"claude-code","model":"haiku","workspace":"website","folder":"/Users/dev/website",
+        "agentVersion":"2.1.309","level":"edit","conversationId":"$c1","startedAt":"${at(1)}","endedAt":"${at(60)}",
+        "finalAnswer":"Updated the expectation.","exitStatus":0,"usage":{"inputTokens":12000,"outputTokens":800,"costUsd":0.04},
+        "git":{"branch":"development","commitBefore":"27768ae4","commitAfter":"27768ae4","dirtyBefore":false},
+        "filesChanged":[{"path":"src/a.test.ts","added":1,"removed":1}],"diffTruncated":false}"""
+
+    private fun event(seq: Int) = """{"seq":$seq,"at":"${at(seq.toLong())}","type":"message","text":"event $seq"}"""
+
+    @Test
+    fun `a Mac-run job's record, events and diff land in the audit record, read through the record routes, once`() = runBlocking {
+        val push = body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(1)},${event(2)},${event(3)}],"diffChunks":["--- a\n+++ b\n","@@ -1 +1 @@\n-x\n+y\n"]}"""))
+        assertEquals(emptyList(), service.push(cid, push).rejected)
+        val record = assertNotNull(audit.getJob(cid, job))
+        assertEquals("mac", record.fields["source"]?.s())
+        assertEquals("finished", record.fields["status"]?.s())
+        assertEquals("3", record.fields["lastSeq"]?.n())
+        assertEquals("/Users/dev/website", record.fields["folder"]?.s())
+        assertEquals(3, audit.events(job).events.size)
+        assertEquals("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n", audit.diff(job))
+
+        // The same push again stores nothing twice; the next batch continues; a gap is refused with the number to resume from.
+        assertEquals(emptyList(), service.push(cid, push).rejected)
+        assertEquals(3, audit.events(job).events.size)
+        val gap = service.push(cid, body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(5)}]}""")))
+        assertEquals(listOf(BuildSyncService.Rejected("jobs", job, com.genflowly.messages.DesktopMessage.DESKTOP_EVENTS_GAP, mapOf("jobId" to job, "expectedSeq" to "4"))), gap.rejected)
+        assertEquals(emptyList(), service.push(cid, body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(3)},${event(4)}]}"""))).rejected)
+        assertEquals(4, audit.events(job).events.size)
+        assertNull(audit.getJob("CU-grace", job))
+
+        testApplication {
+            install(ContentNegotiation) { json() }
+            install(Authentication) {
+                bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
+                bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
+            }
+            routing { registerCodingJobRecordRoutes(audit, mockk(relaxed = true)) }
+            val mine = client.get("/api/v1/coding-jobs/$job") { bearerAuth(cid) }
+            assertEquals(HttpStatusCode.OK, mine.status)
+            val read = Json.parseToJsonElement(mine.bodyAsText()).jsonObject
+            assertEquals("mac", read["job"]!!.jsonObject["source"]!!.jsonPrimitive.content)
+            assertEquals(12000L, read["job"]!!.jsonObject["usage"]!!.jsonObject["inputTokens"]!!.jsonPrimitive.content.toLong())
+            assertEquals(4, read["events"]!!.jsonArray.size)
+            val diff = client.get("/api/v1/coding-jobs/$job/diff") { bearerAuth(cid) }
+            assertEquals("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n", diff.bodyAsText())
+            assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/coding-jobs/$job") { bearerAuth("CU-grace") }.status)
+        }
+    }
+
+    @Test
+    fun `a job pushed while running ends when its record comes back ended`() = runBlocking {
+        service.push(cid, body("jobs" to listOf("""{"record":${jobRecord("running")},"events":[${event(1)}]}""")))
+        assertEquals("running", audit.getJob(cid, job)!!.fields["status"]?.s())
+        service.push(cid, body("jobs" to listOf("""{"record":${jobRecord("finished")},"events":[${event(2)}],"diffChunks":["diff"]}""")))
+        val ended = audit.getJob(cid, job)!!
+        assertEquals("finished", ended.fields["status"]?.s())
+        assertEquals("Updated the expectation.", ended.fields["finalAnswer"]?.s())
+        assertEquals("diff", audit.diff(job))
+        assertEquals(2, audit.events(job).events.size)
+    }
+
     // ─── Deletion ─────────────────────────────────────────────────────────────
 
     @Test
@@ -480,15 +561,20 @@ class BuildSyncServiceTest {
             "projects" to listOf(project(p1, "Website", at(1))),
             "conversations" to listOf(conversation(c1, "A", at(1), projectId = p1), conversation(c2, "B", at(1))),
             "messages" to listOf(message(m1, c1, null), message(m2, c2, null)),
+            "jobs" to listOf("""{"record":${jobRecord()},"events":[${event(1)}],"diffChunks":["d"]}"""),
         ))
         assertEquals(setOf(c1, c2), purge.ownedConversationIds(cid).toSet())
 
-        // The account purge takes the row, its messages and the project partition.
+        // The account purge takes the row, its messages and the project partition; the audit purge every job.
         purge.deleteConversation(cid, c1)
         assertNull(row(c1))
         assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
         purge.deleteCustomerPartition(cid, CUSTOMER_PROJECTS_TABLE, PROJECT_ID_KEY)
         assertEquals(emptyList(), projects.listBuildProjectRows(cid))
+        assertEquals(1, audit.deleteAll(cid))
+        assertNull(audit.getJob(cid, job))
+        assertEquals(emptyList(), audit.events(job).events)
+        assertEquals("", audit.diff(job))
 
         // The content deletion keeps a build row as its tombstone, which the pull carries.
         val cursor = service.pull(cid, null, 50).cursor()

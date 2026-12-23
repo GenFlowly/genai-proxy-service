@@ -21,6 +21,7 @@ import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
+import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.SyncMessage
@@ -34,9 +35,11 @@ import com.genflowly.models.VersionReason
 import com.genflowly.models.api.EditorGraph
 import com.genflowly.models.api.EditorGraphNode
 import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ConversationRepository.BuildConversationSync
 import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.ProjectRepository
 import java.time.Duration
 import java.time.Instant
@@ -92,6 +95,7 @@ class BuildSyncService(
     private val graphService: GraphService,
     private val agentSpecs: AgentSpecService,
     private val sequence: BuildSyncSequenceRepository,
+    private val codingAudit: CodingAuditRepository? = null,
     private val clock: () -> Instant = Instant::now,
 ) {
 
@@ -135,6 +139,7 @@ class BuildSyncService(
         val projects = rows(PROJECTS)
         val pins = rows(PINS)
         val tombstones = rows(TOMBSTONES)
+        val jobs = rows(JOBS)
     }
 
     /** One push's bookkeeping. */
@@ -178,6 +183,7 @@ class BuildSyncService(
         applyConversations(context, push.conversations.filterNot { it.string("id") in deletedConversations }, graphRows, knownProjects)
         applyPins(context, push.pins.filterNot { it.string("id") in deletedConversations })
         applyMessages(context, push.messages)
+        applyJobs(context, push.jobs)
 
         return PushResult(encode(Cursor.Changes(sequence.current(customerId))), context.agentIds, context.rejected, context.clamped)
     }
@@ -436,6 +442,54 @@ class BuildSyncService(
         )
     }
 
+    private suspend fun applyJobs(context: PushContext, rows: List<JsonObject>) {
+        val audit = codingAudit ?: return
+        for (row in rows) {
+            val record = row["record"] as? JsonObject
+            val jobId = record?.string("jobId")?.takeIf { JOB_ID.matches(it) }
+            if (record == null || jobId == null) {
+                context.reject(JOBS, record?.string("jobId") ?: "", SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId"); continue
+            }
+            val events = (row["events"] as? JsonArray).orEmpty()
+            if (events.any { it !is JsonObject || ((it["seq"] as? JsonPrimitive)?.intOrNull ?: 0) < 1 }) {
+                context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENTS_INVALID); continue
+            }
+            if (events.size > MAX_EVENTS_PER_JOB) {
+                context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENTS_TOO_MANY, "max" to MAX_EVENTS_PER_JOB.toString()); continue
+            }
+            if (events.any { it.toString().length > MAX_EVENT_CHARS }) {
+                context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENT_TOO_LARGE, "max" to MAX_EVENT_CHARS.toString()); continue
+            }
+            val chunks = (row["diffChunks"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            val created = audit.putLocalJob(context.customerId, record)
+            if (!created) {
+                val existing = audit.getLocalJob(context.customerId, jobId)
+                if (existing == null) { context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId"); continue }
+                val status = record.string("status")
+                if (existing.fields["status"]?.s() == CodingAuditRepository.RUNNING && status != null && status != CodingAuditRepository.RUNNING) {
+                    audit.recordEnd(
+                        context.customerId, jobId, status,
+                        result = endResult(record, chunks), code = record.string("errorCode"), params = record["errorParams"],
+                    )
+                }
+            }
+            if (events.isNotEmpty()) {
+                when (val stored = audit.putLocalEvents(context.customerId, jobId, events.map { it as JsonObject })) {
+                    is LocalEventsResult.Gap -> context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENTS_GAP, "jobId" to jobId, "expectedSeq" to stored.expectedSeq.toString())
+                    LocalEventsResult.NotFound -> context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
+                    is LocalEventsResult.Stored -> Unit
+                }
+            }
+            if (created && chunks.isNotEmpty()) audit.putLocalDiff(context.customerId, jobId, chunks)
+        }
+    }
+
+    /** A Mac-run job's end as `recordEnd` reads a runner's result, the diff from its chunks. */
+    private fun endResult(record: JsonObject, chunks: List<String>): JsonObject = buildJsonObject {
+        for (key in listOf("finalAnswer", "exitStatus", "usage", "git", "filesChanged", "diffTruncated")) record[key]?.let { put(key, it) }
+        if (chunks.isNotEmpty()) put("diff", chunks.joinToString(""))
+    }
+
     // ─── Pull ─────────────────────────────────────────────────────────────────
 
     /** Where a pull continues: the history's index page, or the sequence number read up to. */
@@ -670,10 +724,14 @@ class BuildSyncService(
         /** An agent the Mac app ships, named as is. */
         const val BUNDLED_AGENT_PREFIX = "bundled:"
         const val MAX_TITLE_LENGTH = 200
+        /** A Mac-run job's events in one push, and the longest event: the runner's own limits. */
+        const val MAX_EVENTS_PER_JOB = 500
+        const val MAX_EVENT_CHARS = 300_000
 
         private val UUID_V4 = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
         /** A project the server made (generateProjectId), which a Mac may rename or delete. */
         private val SERVER_PROJECT_ID = Regex("PRJ[0-9A-F]{12}")
+        private val JOB_ID = Regex("[A-Za-z0-9_-]{1,128}")
         private val cursorSerializer = MapSerializer(String.serializer(), String.serializer())
     }
 }

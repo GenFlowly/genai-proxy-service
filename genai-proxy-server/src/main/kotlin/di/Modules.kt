@@ -282,7 +282,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.BuildSyncService(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.BuildSyncService(get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }
