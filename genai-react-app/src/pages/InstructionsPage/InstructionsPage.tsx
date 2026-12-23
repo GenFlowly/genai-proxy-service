@@ -11,6 +11,9 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useInstructionsList } from '../../hooks/queries/useInstructionsList'
 import { PartsView } from './InstructionCards'
+import { usePart } from '../../hooks/queries/useParts'
+import PartWorkspace from './parts/PartWorkspace'
+import { LibraryView, PartsListView } from './parts/PartsLists'
 import InstructionsSidebar, { InstructionsMenuContent, InstructionsNavProps } from './InstructionsSidebar'
 import InstructionWorkspace, { InstructionView } from './InstructionWorkspace'
 import { sortedForSidebar } from './instructionLabels'
@@ -18,16 +21,18 @@ import {
     INSTRUCTIONS_PATH,
     LIBRARY_PATH,
     NEW_INSTRUCTION_PATH,
+    NEW_PART_PATH,
     PARTS_PATH,
     SHARED_PARTS_PATH,
     instructionPath,
     lastInstruction,
+    partPath,
     rememberInstruction,
 } from './instructionPaths'
 import styles from './InstructionsPage.module.scss'
 
 /** Which of the page's routes is on screen. */
-export type InstructionsPageView = 'root' | 'new' | InstructionView | 'parts' | 'library' | 'part'
+export type InstructionsPageView = 'root' | 'new' | InstructionView | 'parts' | 'library' | 'part' | 'newPart' | 'partHistory'
 
 const versionParam = (value: string | null): number | null => {
     const number = Number(value)
@@ -43,7 +48,7 @@ const versionParam = (value: string | null): number | null => {
 export default function InstructionsPage({ view = 'root' }: { view?: InstructionsPageView }): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const { instructionId: routeId } = useParams<{ instructionId: string }>()
+    const { instructionId: routeId, partId: routePartId } = useParams<{ instructionId: string; partId: string }>()
     const [params] = useSearchParams()
     const { isNarrow } = useResponsiveBreakpoints()
     const { setLeftSidebarExpanded } = useLayout()
@@ -70,7 +75,13 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
         () => (addPartId ? { partId: addPartId, version: versionParam(pinParam) } : null),
         [addPartId, pinParam],
     )
-    const partsView: PartsView | null = view === 'library' ? 'library' : view === 'parts' ? (params.get('scope') === 'shared' ? 'shared' : 'mine') : null
+    const isPartView = view === 'part' || view === 'newPart' || view === 'partHistory'
+    const partId = view === 'part' || view === 'partHistory' ? routePartId ?? null : null
+    const shownPart = usePart(partId).data
+    const partsView: PartsView | null = view === 'library' ? 'library'
+        : view === 'parts' ? (params.get('scope') === 'shared' ? 'shared' : 'mine')
+            : view === 'newPart' ? 'mine'
+                : shownPart ? (shownPart.role === 'OWNER' ? 'mine' : shownPart.visibility === 'public' ? 'library' : 'shared') : null
 
     // A visitor with no session sees what's public; the list route answers them too.
     useEffect(() => {
@@ -91,7 +102,9 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
     const [newSession, setNewSession] = useState(0)
     const aliases = useRef(new Map<string, string>())
     const [reloads, setReloads] = useState(0)
-    const workspaceKey = `${instructionId ? aliases.current.get(instructionId) ?? instructionId : `new-${newSession}`}:${reloads}`
+    const workspaceKey = isPartView
+        ? `part:${partId ? aliases.current.get(partId) ?? partId : `new-${newSession}`}`
+        : `${instructionId ? aliases.current.get(instructionId) ?? instructionId : `new-${newSession}`}:${reloads}`
 
     const [liveName, setLiveName] = useState<string | undefined>(undefined)
     useEffect(() => setLiveName(undefined), [workspaceKey])
@@ -99,6 +112,11 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
     const startNew = useCallback(() => {
         setNewSession(session => session + 1)
         navigate(NEW_INSTRUCTION_PATH)
+    }, [navigate])
+
+    const startNewPart = useCallback(() => {
+        setNewSession(session => session + 1)
+        navigate(NEW_PART_PATH)
     }, [navigate])
 
     const openInstruction = useCallback((id: string) => navigate(instructionPath(id)), [navigate])
@@ -110,6 +128,11 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
         navigate(instructionPath(id), { replace: true })
     }, [navigate])
 
+    const partCreated = useCallback((id: string) => {
+        aliases.current.set(id, workspaceKeyRef.current.replace(/^part:/, ''))
+        navigate(partPath(id), { replace: true })
+    }, [navigate])
+
     const addPartDone = useCallback(() => {
         navigate(instructionId ? instructionPath(instructionId) : NEW_INSTRUCTION_PATH, { replace: true })
     }, [navigate, instructionId])
@@ -117,10 +140,11 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
         navigate(target === 'library' ? LIBRARY_PATH : target === 'shared' ? SHARED_PARTS_PATH : PARTS_PATH)
     }, [navigate])
 
-    const displayName = (liveName ?? instruction?.name ?? '').trim()
+    const displayName = (liveName ?? (isPartView ? shownPart?.name : instruction?.name) ?? '').trim()
     const title = view === 'new' ? displayName || t('instructionsPage.newInstruction')
         : instruction ? displayName || t('instructionsPage.untitled')
-            : partsView ? t(`instructionsPage.parts.${partsView}`) : t('instructionsPage.title')
+            : isPartView ? displayName || t(view === 'newPart' ? 'instructionsPage.part.newPart' : 'instructionsPage.part.untitled')
+                : partsView ? t(`instructionsPage.parts.${partsView}`) : t('instructionsPage.title')
     useDocumentTitle(title === t('instructionsPage.title') ? [title] : [title, t('instructionsPage.title')])
 
     if (view === 'root') {
@@ -140,11 +164,25 @@ export default function InstructionsPage({ view = 'root' }: { view?: Instruction
         onOpen: openInstruction,
         onOpenParts: openParts,
         onNew: startNew,
+        onNewPart: startNewPart,
     }
 
     let main: React.ReactNode
-    if (partsView || view === 'part') {
-        main = <PartsPanel title={title} />
+    if (isPartView) {
+        main = (
+            <PartWorkspace
+                key={workspaceKey}
+                view={view === 'partHistory' ? 'history' : 'sheet'}
+                partId={partId}
+                narrow={isNarrow}
+                onLiveName={setLiveName}
+                onCreated={partCreated}
+            />
+        )
+    } else if (view === 'library') {
+        main = <PartsPanel title={title}><LibraryView addTo={params.get('addTo')} /></PartsPanel>
+    } else if (view === 'parts') {
+        main = <PartsPanel title={title}><PartsListView scope={partsView === 'shared' ? 'shared' : 'mine'} /></PartsPanel>
     } else if (notFound) {
         main = <NotFoundPanel title={title} />
     } else if (instructionId && !instruction) {
@@ -246,10 +284,17 @@ function PanelShell({ title, children, testId }: { title: string; children?: Rea
     )
 }
 
-/** The Parts lists and a part's page (UA-536 fills them in). */
-function PartsPanel({ title }: { title: string }) {
+/** The Parts lists in the main panel. */
+function PartsPanel({ title, children }: { title: string; children: React.ReactNode }) {
     const { t } = useTranslation()
-    return <PanelShell title={t('instructionsPage.crumb', { name: title })} testId="parts-panel" />
+    return (
+        <main className={styles.main} data-testid="parts-panel">
+            <div className={styles.subBar}>
+                <ConversationSubBar title={t('instructionsPage.crumb', { name: title })} items={[]} onSelectItem={noop} data-testid="instruction-sub-bar" />
+            </div>
+            <ScrollArea className={styles.scroll}>{children}</ScrollArea>
+        </main>
+    )
 }
 
 function LoadingPanel({ title }: { title: string }) {

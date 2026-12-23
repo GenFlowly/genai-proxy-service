@@ -5,6 +5,7 @@ import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
 import { blockUser, getSharedItemOwner, reportContent } from '../../services/moderationService'
 import { deleteConversation } from '../../services/conversationHistoryService'
 import { unshareInstruction } from '../../services/instructionService'
+import { unsharePart } from '../../services/partService'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../constants/events'
 
 const mockRefresh = jest.fn()
@@ -27,12 +28,13 @@ jest.mock('../../services/moderationService', () => ({
 }))
 jest.mock('../../services/conversationHistoryService', () => ({ deleteConversation: jest.fn() }))
 jest.mock('../../services/instructionService', () => ({ unshareInstruction: jest.fn() }))
+jest.mock('../../services/partService', () => ({ unsharePart: jest.fn() }))
 
 const mockOwner = getSharedItemOwner as jest.Mock
 const mockBlock = blockUser as jest.Mock
 const owner = { ownerCustomerId: 'CU-M', ownerUsername: 'mara', ownerName: 'Mara', canBlock: true, canRemove: true, alreadyReported: false }
 
-function Harness({ entityType = 'CONVERSATION', enabled = true, onGone }: { entityType?: 'CONVERSATION' | 'INSTRUCTION'; enabled?: boolean; onGone: () => void }) {
+function Harness({ entityType = 'CONVERSATION', enabled = true, onGone }: { entityType?: 'CONVERSATION' | 'INSTRUCTION' | 'PART'; enabled?: boolean; onGone: () => void }) {
     const moderation = useSharedItemModeration({ entityType, entityId: 'item-1', enabled, onGone })
     return (
         <div>
@@ -61,6 +63,7 @@ describe('useSharedItemModeration', () => {
         ;(reportContent as jest.Mock).mockResolvedValue(undefined)
         ;(deleteConversation as jest.Mock).mockResolvedValue(undefined)
         ;(unshareInstruction as jest.Mock).mockResolvedValue(undefined)
+        ;(unsharePart as jest.Mock).mockResolvedValue(undefined)
     })
 
     test('offers nothing and asks nothing for an item you own', async () => {
@@ -137,6 +140,19 @@ describe('useSharedItemModeration', () => {
         fireEvent.click(screen.getByTestId('report-remove'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
         expect(unshareInstruction).toHaveBeenCalledWith('token', 'item-1', 'CU-ME')
+    })
+
+    test('a shared part: Report part, and Remove from my list takes you off the part', async () => {
+        const onGone = renderHarness({ entityType: 'PART' })
+        fireEvent.click(await screen.findByTestId('part-report'))
+        expect(screen.getByText('Report this part')).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('report-reason-SPAM'))
+        fireEvent.click(screen.getByTestId('report-send'))
+        await screen.findByTestId('report-sent')
+        fireEvent.click(screen.getByTestId('report-remove'))
+        await waitFor(() => expect(onGone).toHaveBeenCalled())
+        expect(unsharePart).toHaveBeenCalledWith('token', 'item-1', 'CU-ME')
+        expect(mockOwner).toHaveBeenCalledWith('token', 'PART', 'item-1')
     })
 
     test('a failed Remove says so and leaves the item', async () => {

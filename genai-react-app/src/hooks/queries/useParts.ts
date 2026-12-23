@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../context/AuthContext'
 import { PartScope } from '../../models/part.models'
-import { listParts, searchParts } from '../../services/partService'
+import { getPart, getPartFollowers, getPartSharedUsers, listParts, searchParts } from '../../services/partService'
 import { ServerMessageError } from '../../utils/serverMessage'
-import { PART_SEARCH_QUERY_KEY, PARTS_QUERY_KEY } from './queryKeys'
+import { PART_FOLLOWERS_QUERY_KEY, PART_QUERY_KEY, PART_SEARCH_QUERY_KEY, PART_SHARES_QUERY_KEY, PARTS_QUERY_KEY } from './queryKeys'
 
 /** How many parts one list asks for: the sidebar counts them, the picker shows them. */
 export const PARTS_PAGE = 100
@@ -53,6 +53,40 @@ export function usePartSearch(query: string, enabled = true) {
         },
         enabled: enabled && isAuthenticated && !!customerId && trimmed !== '',
         staleTime: Infinity,
+        retry: false,
+    })
+}
+
+/** A part's latest version, kept until the /onboard parts counter moves or a change here invalidates it. */
+export function usePart(partId: string | null | undefined, enabled = true) {
+    const { getAccessTokenSilently, isAuthenticated, cacheVersions } = useAuth()
+    return useQuery({
+        queryKey: [PART_QUERY_KEY, partId, cacheVersions?.parts ?? null],
+        queryFn: async () => getPart(await getAccessTokenSilently(), partId!),
+        enabled: enabled && isAuthenticated && !!partId,
+        staleTime: Infinity,
+        retry: false,
+    })
+}
+
+/** The instructions that place a part, as the caller sees them. */
+export function usePartFollowers(partId: string | null | undefined, enabled = true) {
+    const { getAccessTokenSilently, isAuthenticated, cacheVersions } = useAuth()
+    return useQuery({
+        queryKey: [PART_FOLLOWERS_QUERY_KEY, partId, cacheVersions?.instructions ?? null, cacheVersions?.parts ?? null],
+        queryFn: async () => getPartFollowers(await getAccessTokenSilently(), partId!),
+        enabled: enabled && isAuthenticated && !!partId,
+        retry: false,
+    })
+}
+
+/** Who a part is shared with; only its creator and editors may ask. */
+export function usePartShares(partId: string | null | undefined, enabled: boolean) {
+    const { getAccessTokenSilently, isAuthenticated } = useAuth()
+    return useQuery({
+        queryKey: [PART_SHARES_QUERY_KEY, partId],
+        queryFn: async () => getPartSharedUsers(await getAccessTokenSilently(), partId!),
+        enabled: enabled && isAuthenticated && !!partId,
         retry: false,
     })
 }

@@ -11,8 +11,10 @@ export function instructionPath(instructionId: string, suffix = '', extra: Recor
     return `${INSTRUCTIONS_PATH}/${encodeURIComponent(instructionId)}${suffix}${search ? `?${search}` : ''}`
 }
 
-/** A part's own page. */
-export const partPath = (partId: string): string => `${PARTS_PATH}/${encodeURIComponent(partId)}`
+/** A part's own page, plus [suffix] (`/history`). */
+export const partPath = (partId: string, suffix = ''): string => `${PARTS_PATH}/${encodeURIComponent(partId)}${suffix}`
+
+export const NEW_PART_PATH = `${PARTS_PATH}/new`
 
 /** The Parts card's Shared with me row. */
 export const SHARED_PARTS_PATH = `${PARTS_PATH}?scope=shared`

@@ -156,7 +156,9 @@ export default function AppContent(): React.ReactElement | null {
                                 <Route path="/instructions/new" element={<InstructionsPage view="new" />} />
                                 <Route path="/instructions/parts" element={<InstructionsPage view="parts" />} />
                                 <Route path="/instructions/parts/library" element={<InstructionsPage view="library" />} />
+                                <Route path="/instructions/parts/new" element={<InstructionsPage view="newPart" />} />
                                 <Route path="/instructions/parts/:partId" element={<InstructionsPage view="part" />} />
+                                <Route path="/instructions/parts/:partId/history" element={<InstructionsPage view="partHistory" />} />
                                 <Route path="/instructions/:instructionId" element={<InstructionsPage view="sheet" />} />
                                 <Route path="/instructions/:instructionId/edit" element={<InstructionEditRedirect />} />
                                 <Route path="/instructions/:instructionId/history" element={<InstructionsPage view="history" />} />

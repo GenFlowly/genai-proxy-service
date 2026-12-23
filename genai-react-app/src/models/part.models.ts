@@ -1,4 +1,4 @@
-import { PartVisibilityValue } from './instruction.models'
+import { InstructionDraftInfo, PartVisibilityValue } from './instruction.models'
 
 export type PartScope = 'mine' | 'shared' | 'library' | 'all'
 
@@ -14,6 +14,14 @@ export interface PartResponse {
     visibility: PartVisibilityValue;
     createdAt?: string | null;
     updatedAt?: string | null;
+    /** On the list: the caller's draft. With `version` 0 the part is only that draft. */
+    draft?: InstructionDraftInfo | null;
+}
+
+/** A part as its draft keeps it. */
+export interface PartSnapshot {
+    name: string;
+    text: string;
 }
 
 export interface PartListResponse {

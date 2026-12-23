@@ -2,15 +2,15 @@ import React from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { CollapseStrip, PillButton, SidebarRail, SidebarStack, SidebarWidget } from '@genflowly/component-library'
-import type { SidebarListGroup } from '@genflowly/component-library'
 import { ConversationList, DetailRow, DetailRows, UsageStats } from '../../components/DetailPage/DetailParts'
-import { VersionReasonContext, versionReasonText } from '../../components/VersionHistory/versionReason'
+import { VersionReasonContext } from '../../components/VersionHistory/versionReason'
 import { ICONS } from '../../constants/icons'
 import { useLayout } from '../../context/LayoutContext'
 import { InstructionUsageResponse } from '../../models/instruction.models'
 import { VersionSummary } from '../../services/versioningService'
 import { formatServerDateOnly, formatServerTime } from '../../utils/timeUtils'
-import { shortWhen, usageSummary } from './instructionLabels'
+import { usageSummary } from './instructionLabels'
+import { KeyValue, VersionsCard } from './dockCards'
 import { instructionPath } from './instructionPaths'
 import styles from './InstructionsPage.module.scss'
 
@@ -43,15 +43,6 @@ export interface InstructionDockModel {
     onManageSharing: () => void
     onOpenVersion: (version: number) => void
     onOpenDraft: () => void
-}
-
-function KeyValue({ label, value, testId }: { label: string; value: React.ReactNode; testId: string }) {
-    return (
-        <div className={styles.keyValue} data-testid={testId}>
-            <span className={styles.key}>{label}</span>
-            <span className={styles.value}>{value}</span>
-        </div>
-    )
 }
 
 function DetailsCard({ model }: { model: InstructionDockModel }) {
@@ -128,74 +119,27 @@ function UsageCard({ model }: { model: InstructionDockModel }) {
     )
 }
 
-function VersionsCard({ model }: { model: InstructionDockModel }) {
-    const { t } = useTranslation()
-    const row = (label: string, detail: string) => (
-        <span className={styles.row}>
-            <span className={styles.versionLabel}>{label}</span>
-            {detail ? <span className={styles.versionDetail} title={detail}>{detail}</span> : null}
-        </span>
-    )
-    const items: SidebarListGroup['items'] = []
-    if (model.draftChanges !== null) {
-        items.push({
-            id: 'draft',
-            label: row(
-                t('instructionsPage.dock.draft'),
-                model.version === 0
-                    ? t('instructionsPage.dock.notCommitted')
-                    : model.draftChanges > 0
-                        ? t('instructionsPage.dock.changesSince', { count: model.draftChanges, version: model.version })
-                        : t('instructionsPage.dock.noChanges'),
-            ),
-            isActive: model.shownVersion === null,
-            ariaCurrent: 'page' as const,
-            onSelect: model.onOpenDraft,
-            testId: 'instruction-version-draft',
-        })
-    }
-    for (const summary of model.versions ?? []) {
-        const reason = summary.message || (summary.reason === 'COMMITTED' ? '' : versionReasonText(summary, 'instructions', t, model.reasonContext))
-        items.push({
-            id: `v${summary.version}`,
-            label: row(t('instructionsPage.dock.versionRow', { version: summary.version, date: shortWhen(t, summary.createdAt) }), reason),
-            isActive: model.shownVersion === summary.version || (model.draftChanges === null && model.shownVersion === null && summary.version === model.version),
-            ariaCurrent: 'page' as const,
-            onSelect: () => model.onOpenVersion(summary.version),
-            testId: `instruction-version-${summary.version}`,
-        })
-    }
-    return (
-        <SidebarWidget
-            variant="history"
-            title={t('instructionsPage.dock.versions')}
-            icon={ICONS.HISTORY}
-            data-testid="instruction-versions"
-            list={{
-                groups: items.length > 0 ? [{ id: 'versions', label: '', items }] : [],
-                isLoading: model.version > 0 && !model.versions && !model.versionsFailed,
-                hasError: model.versionsFailed && items.length === 0,
-                errorText: t('instructionsPage.dock.versionsFailed'),
-                emptyText: '',
-                listAriaLabel: t('instructionsPage.dock.versions'),
-                footer: model.instructionId && model.version > 0 ? (
-                    <Link className={`${styles.cardLink} ${styles.cardFooterLink}`} to={instructionPath(model.instructionId, '/history')} data-testid="instruction-all-versions">
-                        {t('instructionsPage.dock.allVersions')}
-                    </Link>
-                ) : undefined,
-                'data-testid': 'instruction-versions-list',
-            }}
-        />
-    )
-}
-
 /** The dock's cards: Details always; Usage and Versions once there is a version or a draft. */
 function DockCards({ model }: { model: InstructionDockModel }) {
     return (
         <>
             <DetailsCard model={model} />
             {model.version > 0 && <UsageCard model={model} />}
-            {(model.version > 0 || model.draftChanges !== null) && model.instructionId && <VersionsCard model={model} />}
+            {(model.version > 0 || model.draftChanges !== null) && model.instructionId && (
+                <VersionsCard
+                    type="instructions"
+                    version={model.version}
+                    draftChanges={model.draftChanges}
+                    versions={model.versions}
+                    versionsFailed={model.versionsFailed}
+                    shownVersion={model.shownVersion}
+                    reasonContext={model.reasonContext}
+                    historyPath={model.version > 0 ? instructionPath(model.instructionId, '/history') : null}
+                    onOpenVersion={model.onOpenVersion}
+                    onOpenDraft={model.onOpenDraft}
+                    testId="instruction"
+                />
+            )}
         </>
     )
 }

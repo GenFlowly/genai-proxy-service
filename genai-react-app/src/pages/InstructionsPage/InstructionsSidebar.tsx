@@ -22,6 +22,7 @@ export interface InstructionsNavProps {
     onOpen: (instructionId: string) => void
     onOpenParts: (view: PartsView) => void
     onNew: () => void
+    onNewPart: () => void
 }
 
 /**
@@ -160,6 +161,7 @@ export default function InstructionsSidebar(props: InstructionsNavProps): React.
                 partsView={props.partsView}
                 onOpen={props.onOpen}
                 onOpenParts={props.onOpenParts}
+                onNewPart={props.onNewPart}
             />
         </ResizableSidebar>
     )
@@ -189,6 +191,7 @@ export function InstructionsMenuContent({ onClose, ...props }: InstructionsNavPr
                 partsView={props.partsView}
                 onOpen={close(props.onOpen)}
                 onOpenParts={close(props.onOpenParts)}
+                onNewPart={close(props.onNewPart)}
             />
         </MobileMenuBody>
     )

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SidebarWidget } from '@genflowly/component-library'
+import { Icon, SidebarWidget } from '@genflowly/component-library'
+import { ICONS } from '../../constants/icons'
 import type { SidebarListGroup } from '@genflowly/component-library'
 import { InstructionResponse } from '../../models/instruction.models'
 import { useCustomerAgents } from '../../hooks/queries/useCustomerAgents'
@@ -26,6 +27,7 @@ export interface InstructionCardsProps {
     partsView?: PartsView | null
     onOpen: (instructionId: string) => void
     onOpenParts: (view: PartsView) => void
+    onNewPart: () => void
     /** The phone's L2 Menu: finger-sized rows and collapsible headings. */
     menu?: boolean
 }
@@ -38,7 +40,7 @@ const partCount = (data: { parts: unknown[]; nextCursor?: string | null } | unde
  * and the Parts lists (Mine, Shared with me, Library).
  */
 export default function InstructionCards({
-    instructions, total, activeId, liveName, loading, failed, searching, partsView, onOpen, onOpenParts, menu = false,
+    instructions, total, activeId, liveName, loading, failed, searching, partsView, onOpen, onOpenParts, onNewPart, menu = false,
 }: InstructionCardsProps): React.ReactElement {
     const { t } = useTranslation()
     const { isAuthenticated } = useAuth()
@@ -77,6 +79,17 @@ export default function InstructionCards({
         onSelect: () => onOpenParts(view),
         testId: `parts-row-${view}`,
     }))
+    partRows.push({
+        id: 'new-part',
+        label: (
+            <span className={styles.row}>
+                <Icon src={ICONS.PLUS} size={14} aria-hidden={true} className={styles.rowIcon} />
+                <span className={styles.rowLabel}>{t('instructionsPage.part.newPart')}</span>
+            </span>
+        ),
+        onSelect: onNewPart,
+        testId: 'parts-row-new',
+    })
 
     const group = (id: string, label: string, rows: SidebarListGroup['items']): SidebarListGroup[] =>
         menu

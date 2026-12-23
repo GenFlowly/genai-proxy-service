@@ -102,6 +102,12 @@
     @include ellipsis;
 }
 
+.rowIcon {
+    flex: none;
+    align-self: center;
+    color: $color-text-muted;
+}
+
 .rowLabelMuted {
     color: $color-text-muted;
 }
