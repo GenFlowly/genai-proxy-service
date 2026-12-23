@@ -1,6 +1,7 @@
 import { thisDevice } from '../../src/connectors/device';
 import { callRemoteTool, checkServerUrl, connectRemote, ConnectorCallError, discoverTools, flattenContent, renderHeaders } from '../../src/connectors/mcpRemote';
-import { availableId, connectorNameFrom, labelFor, specSlugFor } from '../../src/connectors/names';
+import { availableId, connectorNameFrom } from '../../src/connectors/names';
+import { labelFor } from '../../src/connectors/openapi';
 import { plant } from '../helpers/secretScan';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -75,24 +76,14 @@ describe('a server reached by its address (Streamable HTTP)', () => {
   });
 });
 
-describe("a connector's name, label and id, as the cloud derives them", () => {
-  it('labels by host and names by label, else host, inside the tool name regex', () => {
-    expect(labelFor('https://www.example.com:8443/mcp')).toBe('example.com');
-    expect(labelFor('https://user@mcp.deepwiki.com/mcp')).toBe('mcp.deepwiki.com');
+describe("an MCP connector's id, as the cloud derives it", () => {
+  it('names by label, else host, inside the tool name regex', () => {
     expect(connectorNameFrom('DeepWiki', 'https://mcp.deepwiki.com/mcp')).toBe('deepwiki');
     expect(connectorNameFrom('My GitHub (work)', 'https://x.com')).toBe('my_github_work');
     expect(connectorNameFrom('42', 'https://mcp.deepwiki.com/mcp')).toBe('mcp_42');
     expect(connectorNameFrom(labelFor('https://mcp.deepwiki.com/mcp'), 'https://mcp.deepwiki.com/mcp')).toBe('mcp_deepwiki_com');
     expect(connectorNameFrom('', 'https://mcp.deepwiki.com/mcp')).toBe('mcp');
     expect(connectorNameFrom('!', '')).toBe('mcp');
-  });
-
-  it("slugs a spec's address with a digest, the same every time", () => {
-    const slug = specSlugFor('https://api.example.com/openapi.json');
-    expect(slug).toMatch(/^api-example-com-openapi-json-[0-9a-f]{8}$/);
-    expect(specSlugFor(' https://api.example.com/openapi.json ')).toBe(slug);
-    expect(specSlugFor('https://api.example.com/other.json')).not.toBe(slug);
-    expect(specSlugFor('https://')).toMatch(/^spec-[0-9a-f]{8}$/);
   });
 
   it('keeps an id for the same address and gives another address the first free variant', () => {

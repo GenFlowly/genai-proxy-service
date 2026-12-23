@@ -2,8 +2,10 @@ import type { Device } from '../../connectors/device';
 import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
 import { HeldConnectors } from '../../connectors/held';
 import { checkServerUrl, ConnectorCallError, discoverTools, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
-import { availableId, CONNECTOR_NAME, connectorNameFrom, labelFor, specSlugFor } from '../../connectors/names';
-import type { OpenApiReader } from '../../connectors/openapiPorts';
+import { ConnectorError } from '../../connectors/messages';
+import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
+import { importOperations, labelFor, previewSpec } from '../../connectors/openapi';
+import type { FetchDeps } from '../../connectors/safeClient';
 import { isSealingKey, seal, type SealingKey } from '../../connectors/sealing';
 import { connectorKeys, MemoryVault, type ConnectorKeys, type CredentialMap, type SecretStore } from '../../runner/secrets';
 import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
@@ -15,8 +17,6 @@ import { forward } from './agentNeeds';
 import { serverOf } from './mcpServers';
 import { bodyOf, isString, json, noContent, refuse } from './replies';
 
-/** ConnectorsService.MAX_IMPORTED_OPERATIONS */
-export const MAX_IMPORTED_OPERATIONS = 20;
 /** The most tools one MCP connector keeps (LocalMcpServerService's limit for a local server's). */
 const MAX_TOOLS = 500;
 /** The credential map's authType the pages send (Settings → Connectors). */
@@ -121,7 +121,11 @@ function mcpToolRecord(connector: StoredConnector): Record<string, unknown> {
 /** A field of an operation as a tool record keeps it: JSON text. */
 const asJsonText = (value: unknown): string => (isString(value) ? value : value === undefined || value === null ? '' : JSON.stringify(value));
 
-/** An OpenAPI connector's operation as the cloud's tool list shows it (CustomerTool): read-only, the connector's key named. */
+/**
+ * An OpenAPI connector's operation as the cloud's tool list shows it (CustomerTool): read-only, the
+ * connector's key named. Active: on this Mac the operations a person picked are usable at once, as
+ * there's no Tools page without an account to turn drafts on.
+ */
 function operationRecord(connector: StoredConnector, operation: unknown): Record<string, unknown> | null {
   const op = operation as Record<string, unknown> | null;
   if (!op || !isString(op.name) || !op.name) return null;
@@ -186,8 +190,8 @@ export interface ConnectorHandlerDeps {
   server?: ServerCall;
   /** How an MCP server is reached from this Mac. */
   remote?: RemoteOptions;
-  /** The OpenAPI reader (connectors/openapi.ts); until it is wired, the OpenAPI routes answer 501. */
-  openapi?: OpenApiReader;
+  /** How an OpenAPI spec is fetched (connectors/safeClient.ts); without it, the OpenAPI routes answer 501. */
+  fetch?: FetchDeps;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }
 
@@ -321,34 +325,35 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
   };
 
   const openapiPreview = async (request: FacadeRequest): Promise<Response> => {
-    if (!deps.openapi) return notImplementedLocally('connectors.openapiPreview');
+    if (!deps.fetch) return notImplementedLocally('connectors.openapiPreview');
     const body = await bodyOf(request);
     if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const specUrl = isString(body.specUrl) ? body.specUrl.trim() : '';
-    if (!specUrl) return refuse(400, 'CONNECTOR_SPEC_URL_MISSING');
-    return json(await deps.openapi.preview({ specUrl, credentialRef: isString(body.credentialRef) ? body.credentialRef.trim() : '' }));
+    try {
+      return json(await previewSpec(isString(body.specUrl) ? body.specUrl : '', deps.fetch));
+    } catch (error) {
+      if (error instanceof ConnectorError) return json(error.body, 400);
+      throw error;
+    }
   };
 
+  /** The ticked operations, checked as the cloud's import checks them, kept on the connector and usable at once. */
   const openapiImport = async (request: FacadeRequest): Promise<Response> => {
-    if (!deps.openapi) return notImplementedLocally('connectors.openapiImport');
+    if (!deps.fetch) return notImplementedLocally('connectors.openapiImport');
     const body = await bodyOf(request);
     if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-    const specUrl = isString(body.specUrl) ? body.specUrl.trim() : '';
-    if (!specUrl) return refuse(400, 'CONNECTOR_IMPORT_SPEC_URL_MISSING');
-    const operations = Array.isArray(body.operations) ? body.operations : [];
-    if (!operations.length) return refuse(400, 'CONNECTOR_IMPORT_NOTHING_SELECTED');
-    if (operations.length > MAX_IMPORTED_OPERATIONS) return refuse(400, 'CONNECTOR_IMPORT_TOO_MANY_OPERATIONS', { count: String(operations.length), max: String(MAX_IMPORTED_OPERATIONS) });
-    const names = operations.map((o) => (isString((o as { name?: unknown })?.name) ? ((o as { name: string }).name).trim() : ''));
-    const duplicates = [...new Set(names.filter((name, i) => names.indexOf(name) !== i))].sort();
-    if (duplicates.length) return refuse(400, 'CONNECTOR_IMPORT_DUPLICATE_NAMES', { names: duplicates.join(', ') });
-    const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
-    const checked = await deps.openapi.importOperations({ specUrl, credentialRef, operations });
-    if ('refusal' in checked) return message(checked.refusal.status, checked.refusal.code, checked.refusal.params ?? {}, checked.refusal.error);
-    const id = availableId(specSlugFor(specUrl), specUrl, (candidate) => store.connectorRefOf(request.partition, candidate), '-');
-    if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: specSlugFor(specUrl) });
-    const connector = store.putConnector(request.partition, { id, kind: 'openapi', label: labelFor(specUrl) || specUrl, ref: specUrl, credentialRef, operations: checked.operations });
-    log('connector connected', { connector: id, kind: 'openapi', tools: checked.operations.length });
-    return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tools: checked.operations });
+    let imported: ReturnType<typeof importOperations>;
+    try {
+      imported = importOperations(isString(body.specUrl) ? body.specUrl : '', isString(body.credentialRef) ? body.credentialRef : '', body.operations);
+    } catch (error) {
+      if (error instanceof ConnectorError) return json(error.body, 400);
+      throw error;
+    }
+    const id = availableId(imported.connectorId, imported.ref, (candidate) => store.connectorRefOf(request.partition, candidate), '-');
+    if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: imported.connectorId });
+    const rows = imported.rows.map((row) => ({ ...row, status: 'active' }));
+    const connector = store.putConnector(request.partition, { id, kind: 'openapi', label: imported.label, ref: imported.ref, credentialRef: imported.credentialRef, operations: rows });
+    log('connector connected', { connector: id, kind: 'openapi', tools: rows.length });
+    return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tools: rows.map((row) => operationRecord(connector, row)) });
   };
 
   return {

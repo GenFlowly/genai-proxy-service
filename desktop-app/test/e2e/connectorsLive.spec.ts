@@ -135,6 +135,21 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     agentId = (created.body as { graphId: string }).graphId;
   });
 
+  test('an OpenAPI spec by its address is previewed, imported, listed with its key names, and removed, as This Mac', async () => {
+    test.setTimeout(120_000);
+    const spec = 'https://raw.githubusercontent.com/OAI/learn.openapis.org/main/examples/v3.0/petstore-expanded.yaml';
+    const { window } = await launch({});
+    const previewed = await api(window, 'POST', '/v1/connectors/openapi/preview', { specUrl: spec, credentialRef: 'PETS' });
+    expect(previewed).toMatchObject({ status: 200, body: { ok: true } });
+    const operations = (previewed.body as { operations: { name: string }[] }).operations;
+    expect(operations.map((o) => o.name)).toContain('find_pet_by_id');
+    const imported = await api(window, 'POST', '/v1/connectors/openapi/import', { specUrl: spec, credentialRef: 'PETS', operations: operations.filter((o) => o.name === 'find_pet_by_id') });
+    expect(imported).toMatchObject({ status: 200, body: { connector: { kind: 'openapi', toolCount: 1, cloud: false }, tools: [{ name: 'find_pet_by_id', status: 'active' }] } });
+    const id = (imported.body as { connector: { id: string } }).connector.id;
+    expect((await api(window, 'GET', '/v1/tools')).body).toMatchObject({ tools: [{ name: 'find_pet_by_id', credentialRef: 'PETS', originRef: spec }] });
+    expect(await api(window, 'DELETE', `/v1/connectors/${id}`)).toEqual({ status: 200, body: { id, removed: 1, rowsDeleted: 1 } });
+  });
+
   test('UA-570: a Claude Code run on Haiku calls DeepWiki from the app; at Edit files the Mac-run server with a secret runs too', async () => {
     test.setTimeout(TURN_MS + 120_000);
     const record = path.join(profile, 'cli-input.jsonl');

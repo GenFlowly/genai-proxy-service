@@ -13,6 +13,8 @@ import { plant, scan } from '../../../test/helpers/secretScan';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
+import { importOperations, previewSpec } from '../../connectors/openapi';
+import { fakeFetch, lookup } from '../../../test/connectors/fakeNetwork';
 import { leftOutText, McpHost, McpHostOptions } from './host';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -144,20 +146,28 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     expect(host.servers[0]).toMatchObject({ kind: 'local' });
   });
 
-  it("leaves an OpenAPI connector out until the operation runner is wired, then sends each operation through it", async () => {
-    t = setup({ servers: [{ kind: 'connector', id: 'items', name: 'Items' }] });
-    t.store.putConnector('local', { id: 'items', kind: 'openapi', label: 'Items', ref: 'https://api.example.com/openapi.json', credentialRef: '', operations: [{ name: 'list_items', description: 'Lists.', parameters: '{"type":"object","properties":{"q":{"type":"string"}}}' }] });
+  it('serves an OpenAPI connector\'s operations as the cloud offers them, each call sent from the app with the key, and leaves it out without a way to send', async () => {
+    const specUrl = 'https://raw.githubusercontent.com/OAI/learn.openapis.org/main/examples/v3.0/petstore-expanded.yaml';
+    const { fetch: specFetch } = fakeFetch({ status: 200, headers: { 'content-type': 'application/yaml' }, file: 'specs/petstore-expanded.yaml' });
+    const { operations } = await previewSpec(specUrl, { fetch: specFetch, lookup });
+    const imported = importOperations(specUrl, 'PETS', JSON.parse(JSON.stringify(operations.filter((o) => o.name === 'find_pet_by_id'))));
+    t = setup({ servers: [{ kind: 'connector', id: imported.connectorId, name: 'Pets' }] });
+    t.store.putConnector('local', { id: imported.connectorId, kind: 'openapi', label: 'Pets', ref: specUrl, credentialRef: 'PETS', operations: imported.rows.map((row) => ({ ...row, status: 'active' })) });
+    await t.keys.set('PETS', { api_key: decoys.key });
     host = await McpHost.start(t.options);
     expect(host.servers).toEqual([]);
-    expect(host.skipped).toEqual([{ name: 'Items', reason: "this Mac app can't call it yet" }]);
+    expect(host.skipped).toEqual([{ name: 'Pets', reason: "this Mac app can't call it yet" }]);
     await host.close();
-    const run = jest.fn(async () => ({ content: '2 items', isError: false }));
-    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, operations: { run } } });
+
+    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"id": 7, "name": "Rex"}' });
+    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, fetch: { fetch, lookup: async () => ['93.184.216.34'] } } });
     const cli = await connect(host.servers[0]);
     clients.push(cli);
-    expect((await cli.listTools()).tools).toEqual([{ name: 'list_items', description: 'Lists.', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } }]);
-    expect(textOf(await cli.callTool({ name: 'list_items', arguments: { q: 'a' } }))).toBe('2 items');
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({ name: 'list_items' }), { q: 'a' }, {});
+    expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual(['find_pet_by_id']);
+    expect(textOf(await cli.callTool({ name: 'find_pet_by_id', arguments: { id: 7 } }))).toBe('{\n  "id": 7,\n  "name": "Rex"\n}');
+    expect(sent.map((r) => r.url)).toEqual(['https://petstore.swagger.io/v2/pets/7']);
+    expect(t.recorded).toEqual([expect.objectContaining({ connector: imported.connectorId, tool: 'find_pet_by_id', status: 'used' })]);
+    expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls) } })).toEqual([]);
   });
 });
 

@@ -9,7 +9,8 @@ import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } f
 import type { McpStdioServer, PermissionLevel } from '../../adapters/types';
 import type { HeldConnectors } from '../../connectors/held';
 import { callRemoteTool, checkServerUrl, connectRemote, ConnectorCallError, MCP_TIMEOUT_MS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
-import type { OperationRunner } from '../../connectors/openapiPorts';
+import { checkOperation, OperationRow, runOperation } from '../../connectors/httpTool';
+import type { FetchDeps } from '../../connectors/safeClient';
 import type { Partition, StoredConnector } from '../../store/buildStore';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
@@ -118,8 +119,8 @@ export interface HostConnectors {
   held: HeldConnectors;
   partition: Partition;
   remote?: RemoteOptions;
-  /** Sends an OpenAPI connector's operation (connectors/httpTool.ts); without it, such a connector is left out. */
-  operations?: OperationRunner;
+  /** How an OpenAPI connector's operation is sent (connectors/httpTool.ts); without it, such a connector is left out. */
+  fetch?: FetchDeps;
 }
 
 /** What the recall tools search for a job: the app's searcher, scoped to the job's workspace record and the global notes. */
@@ -179,22 +180,6 @@ function text(content: string, isError = false): CallToolResult {
 function errorText(reply: ApiReply, fallback: string): string {
   const error = (reply.body as { error?: unknown } | null)?.error;
   return typeof error === 'string' && error ? error : fallback;
-}
-
-/** An OpenAPI operation as a tool the CLI is offered: its name, description and parameters' schema. */
-function operationTool(operation: unknown): Tool | null {
-  const op = operation as { name?: unknown; description?: unknown; parameters?: unknown } | null;
-  if (!op || typeof op.name !== 'string' || !op.name) return null;
-  let schema: unknown = op.parameters;
-  if (typeof schema === 'string') {
-    try {
-      schema = schema ? JSON.parse(schema) : null;
-    } catch {
-      schema = null;
-    }
-  }
-  const inputSchema = schema && typeof schema === 'object' && !Array.isArray(schema) ? (schema as Tool['inputSchema']) : { type: 'object' as const };
-  return { name: op.name, description: typeof op.description === 'string' ? op.description : '', inputSchema };
 }
 
 interface Served {
@@ -368,14 +353,23 @@ export class McpHost {
    * MCP connector keeps one connection for the run, opened at the first call.
    */
   private heldConnector(name: string, connector: StoredConnector) {
-    const { held, remote, operations } = this.options.connectors!;
+    const { held, remote, fetch } = this.options.connectors!;
     const { log } = this.options;
-    if (connector.kind === 'openapi' && !operations) {
+    if (connector.kind === 'openapi' && !fetch) {
       this.skipped.push({ name: connector.label, reason: "this Mac app can't call it yet" });
       log('mcp server skipped', { server: connector.id, reason: 'no operation runner' });
       return null;
     }
     const timeoutMs = remote?.timeoutMs ?? MCP_TIMEOUT_MS;
+    // The operations the cloud would offer: one it would drop is left out here too.
+    const operations = connector.kind === 'openapi' ? connector.operations.filter((op): op is OperationRow => {
+      try {
+        checkOperation({ ...(op as OperationRow), credentialRef: connector.credentialRef });
+        return true;
+      } catch {
+        return false;
+      }
+    }).map((op) => ({ ...op, credentialRef: connector.credentialRef })) : [];
     let opening: Promise<Client> | null = null;
     const open = (): Promise<Client> => {
       opening ??= (async () => {
@@ -402,15 +396,16 @@ export class McpHost {
           throw error;
         }
       }
-      const operation = connector.operations.find((op) => (op as { name?: unknown })?.name === tool);
-      const credentials = await held.credentials(connector);
-      if (credentials === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
-      const answer = await operations!.run(operation, args, credentials);
-      return { text: answer.content, isError: answer.isError };
+      const operation = operations.find((op) => op.name === tool)!;
+      // runOperation answers every outcome in words for the model, a missing key included, as the cloud's HttpTool does.
+      return { text: await runOperation(operation, args, await held.credentials(connector), fetch!), isError: false };
     };
     const offered = (): Tool[] => connector.kind === 'mcp'
       ? connector.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: (t.inputSchema ?? { type: 'object' }) as Tool['inputSchema'] }))
-      : connector.operations.map((op) => operationTool(op)).filter((t): t is Tool => t !== null);
+      : operations.map((op) => {
+        const tool = checkOperation(op);
+        return { name: tool.name, description: tool.description, inputSchema: (tool.inputSchema ?? { type: 'object' }) as Tool['inputSchema'] };
+      });
     return {
       list: async (): Promise<Tool[]> => offered(),
       call: async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {

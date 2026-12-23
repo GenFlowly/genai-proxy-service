@@ -14,6 +14,7 @@ import { HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '
 import { thisDevice } from '../connectors/device';
 import { HeldConnectors } from '../connectors/held';
 import type { RemoteOptions } from '../connectors/mcpRemote';
+import type { FetchDeps } from '../connectors/safeClient';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
@@ -493,6 +494,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const device = thisDevice(runnerId, os.hostname());
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
   const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
+  // An OpenAPI spec and its operations are fetched with Node's fetch, which hands a redirect back for the safe client to check.
+  const specFetch: FetchDeps = { fetch: (url, init) => fetch(url, init) };
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
   const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors });
   localJobs.recover();
@@ -577,7 +580,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
       level: run.level,
       secretsReadableAt: run.secretsReadableAt,
-      connectors: { held: heldConnectors, partition: localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION, remote },
+      connectors: { held: heldConnectors, partition: localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION, remote, fetch: specFetch },
       recordCall: (record) => void localJobs.recordMcpCall(job.jobId, record),
       secrets,
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
@@ -832,6 +835,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localSecrets: secrets,
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     remote,
+    fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
   return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, search };

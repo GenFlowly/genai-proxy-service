@@ -5,6 +5,7 @@ import type { ServerCall } from '../../../src/facade/forward';
 import type { Handler, HostIdentity } from '../../../src/facade/types';
 import { SEALING_ALGORITHM, sealingAad } from '../../../src/connectors/sealing';
 import { connectorKeys, mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
+import { fakeFetch, lookup } from '../../connectors/fakeNetwork';
 import { plant, scan } from '../../helpers/secretScan';
 import { call, fakeRequest, FakeRequestInit, tempStore } from './fakeRequest';
 
@@ -104,32 +105,36 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(connectorKeys(vault).refs()).toEqual([]);
     });
 
-    it('answers 501 for an OpenAPI spec until the reader is wired, then keeps what its import checked', async () => {
-      expect((await send('connectors.openapiPreview', { body: { specUrl: 'https://api.example.com/openapi.json' } })).status).toBe(501);
-      const operations = [{ name: 'list_items', description: 'Lists.', parameters: '{"type":"object"}', request: '{}', responseTransform: '{}' }];
-      handlers = build({
-        openapi: {
-          preview: async ({ specUrl }) => ({ ok: true, title: 'Items', server_url: specUrl, operations, skipped: [] }),
-          importOperations: async (request) => (request.operations.length ? { operations: request.operations } : { refusal: { status: 400, code: 'X', error: 'x' } }),
-        },
-      });
-      expect(await send('connectors.openapiPreview', { body: { specUrl: '' } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_SPEC_URL_MISSING' } });
-      expect(await send('connectors.openapiPreview', { body: { specUrl: 'https://api.example.com/openapi.json' } })).toMatchObject({ status: 200, body: { ok: true, operations } });
-      expect(await send('connectors.openapiImport', { body: { specUrl: 'https://api.example.com/openapi.json', operations: [] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_NOTHING_SELECTED' } });
-      expect(await send('connectors.openapiImport', { body: { specUrl: 'https://api.example.com/openapi.json', operations: [...operations, ...operations] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_DUPLICATE_NAMES', params: { names: 'list_items' } } });
-      const tooMany = Array.from({ length: 21 }, (_, i) => ({ ...operations[0], name: `op_${i}` }));
-      expect(await send('connectors.openapiImport', { body: { specUrl: 'https://api.example.com/openapi.json', operations: tooMany } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_TOO_MANY_OPERATIONS', params: { count: '21', max: '20' } } });
-      const imported = await send('connectors.openapiImport', { body: { specUrl: 'https://api.example.com/openapi.json', credentialRef: 'ITEMS', operations } });
-      expect(imported).toMatchObject({ status: 200, body: { connector: { kind: 'openapi', label: 'api.example.com', toolCount: 1, credentialRef: 'ITEMS', cloud: false, macs: [] }, tools: operations } });
+    it('reads an OpenAPI spec as the cloud does, and keeps the operations picked, usable at once, with the key names they read', async () => {
+      const specUrl = 'https://raw.githubusercontent.com/OAI/learn.openapis.org/main/examples/v3.0/petstore-expanded.yaml';
+      expect((await send('connectors.openapiPreview', { body: { specUrl } })).status).toBe(501);
+      const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/yaml' }, file: 'specs/petstore-expanded.yaml' });
+      handlers = build({ fetch: { fetch, lookup } });
+      expect(await send('connectors.openapiPreview', { body: { specUrl: ' ' } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_SPEC_URL_MISSING' } });
+      const previewed = await send('connectors.openapiPreview', { body: { specUrl, credentialRef: 'PETS' } });
+      expect(previewed).toMatchObject({ status: 200, body: { ok: true } });
+      expect(sent.map((r) => r.url)).toEqual([specUrl]);
+      const operations = (previewed.body as { operations: { name: string }[] }).operations;
+      expect(operations.map((o) => o.name)).toEqual(['findpets', 'addpet', 'find_pet_by_id', 'deletepet']);
+
+      expect(await send('connectors.openapiImport', { body: { specUrl, operations: [] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_NOTHING_SELECTED' } });
+      expect(await send('connectors.openapiImport', { body: { specUrl, operations: [operations[0], operations[0]] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_IMPORT_DUPLICATE_NAMES', params: { names: 'findpets' } } });
+      const imported = await send('connectors.openapiImport', { body: { specUrl, credentialRef: 'PETS', operations: operations.slice(2, 4) } });
+      expect(imported).toMatchObject({ status: 200, body: {
+        connector: { kind: 'openapi', label: 'raw.githubusercontent.com', ref: specUrl, toolCount: 2, credentialRef: 'PETS', cloud: false, macs: [] },
+        tools: [{ name: 'find_pet_by_id', status: 'active', origin: 'openapi', originRef: specUrl, credentialRef: 'PETS' }, { name: 'deletepet', status: 'active' }],
+      } });
       const id = (imported.body as { connector: { id: string } }).connector.id;
-      expect(id).toMatch(/^api-example-com-openapi-json-[0-9a-f]{8}$/);
-      expect(t.store.connector('local', id)!.operations).toEqual(operations);
+      expect(id).toMatch(/^raw-githubusercontent-com-oai-learn-openapis-org-[0-9a-f]{8}$/);
+      expect(t.store.connector('local', id)!.operations).toEqual([expect.objectContaining({ name: 'find_pet_by_id', status: 'active' }), expect.objectContaining({ name: 'deletepet', status: 'active' })]);
       // The page's Change key reads the operations' key names from the tool list.
-      expect(await send('connectors.tools', { path: '/v1/tools' })).toEqual({ status: 200, body: { tools: [{
-        name: 'list_items', description: 'Lists.', parameters: '{"type":"object"}', provider: 'http', request: '{}', credentialRef: 'ITEMS', responseTransform: '{}',
-        status: 'active', version: 1, origin: 'openapi', originRef: 'https://api.example.com/openapi.json', lastDryRunAt: '', discoveredTools: '',
-        createdAt: expect.any(String), updatedAt: expect.any(String),
-      }] } });
+      const tools = await send('connectors.tools', { path: '/v1/tools' });
+      expect(tools.body).toEqual({ tools: [
+        expect.objectContaining({ name: 'find_pet_by_id', provider: 'http', credentialRef: 'PETS', status: 'active', origin: 'openapi', originRef: specUrl, request: expect.stringContaining('https://petstore.swagger.io/v2/pets/{{args.id}}') }),
+        expect.objectContaining({ name: 'deletepet', status: 'active' }),
+      ] });
+      await connectorKeys(vault).set('PETS', { api_key: 'x' });
+      expect(((await send('connectors.list', { path: '/v1/connectors' })).body as { connectors: { id: string; macs: unknown[] }[] }).connectors).toEqual([expect.objectContaining({ id, macs: [DEVICE] })]);
     });
   });
 
