@@ -52,7 +52,7 @@ import { SyncEngine } from '../sync/syncEngine';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
+import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
@@ -113,7 +113,7 @@ let tray: Tray | null = null;
 let mainWindow: BrowserWindow | null = null;
 // Read by the main window, whose page mustn't keep it open while a restart installs an update.
 let updater: Updater | null = null;
-// Who the app is; the window's sign-in goes through it (UA-446).
+// Who the app is; the window's sign-in goes through it (UA-446). Left null on the live site, where the page signs in itself and the menus show the runner alone.
 let identity: IdentityService | null = null;
 // The window's browser sign-in, when a window is open: the identity service collects the code through it.
 let browserSignIn: BrowserSignIn | null = null;
@@ -432,7 +432,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
   const vault = openVault(log);
   const identityService = startIdentity(config, log, runnerId, vault);
-  identity = identityService;
+  if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
   const store = openBuildStore((event, fields) => log.write(event, fields));
   if (!store) {
@@ -609,7 +609,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     folderExists,
     agentData,
     updates,
-    identity: { current: () => identityService.state, signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
+    identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
     sync,
     search,
     models: {
@@ -637,7 +637,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   identityService.onChange((who) => {
     showRunnerState(runner.state, updates.state, trayActions);
     showAppMenu(config, updates, showUpdateRequired);
-    sendIdentity(mainWindow?.webContents ?? null, who, config.appOrigins);
+    if (!config.liveSite) sendIdentity(mainWindow?.webContents ?? null, who, config.appOrigins);
     if (who.mode === 'signedIn') runner.signIn();
     else if (who.mode === 'local') runner.signOut();
   });
@@ -653,12 +653,25 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
   });
-  if (config.testMode) {
-    // End-to-end tests in CI mode have no Auth0: the stub page's bearer token signs the app in, as before.
-    const capture = new TokenCapture([config.apiOrigin], {
-      signedIn: () => identityService.testSignIn(capture.current()!),
-      signedOut: () => void identityService.signOut(),
-    });
+  if (config.captureToken) {
+    // Without the bundled page the runner takes the page's bearer (UA-446): on the live site, where the page signs in
+    // itself and the app announces no identity, the token goes to the runner alone; end-to-end tests in CI mode have
+    // no Auth0, and the stub page's bearer signs the app in, as before.
+    const capture = new TokenCapture([config.apiOrigin], config.liveSite
+      ? {
+        signedIn: () => {
+          identityService.pageSignIn(capture.current());
+          runner.signIn();
+        },
+        signedOut: () => {
+          identityService.pageSignIn(null);
+          runner.signOut();
+        },
+      }
+      : {
+        signedIn: () => identityService.testSignIn(capture.current()!),
+        signedOut: () => void identityService.signOut(),
+      });
     const apiUrls = [`${config.apiOrigin}/api/*`];
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
       capture.observeRequest(details.url, details.requestHeaders);
@@ -872,8 +885,9 @@ async function start(): Promise<void> {
   showAppMenu(config, updates, showUpdateRequired);
   updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);
-  // The remembered account signs in again with its refresh token; the page hears who the app is as soon as it asks.
-  void who.start();
+  // With the bundled page the remembered account signs in again with its refresh token, and the page hears who the app
+  // is as soon as it asks. On the live site the page keeps its own sign-in and the app's stays out of it (UA-446).
+  if (!config.liveSite) void who.start();
   app.on('activate', () => {
     if (updates.installing || presence.hidden) return;
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);

@@ -85,6 +85,18 @@ export const UPDATE_EVENT = 'unbiase:update';
 /** The channel the identity goes out on, main to page (onIdentityChange). */
 export const IDENTITY_EVENT = 'unbiase:identity-change';
 
+/** No host identity: what the page hears on the live site, so it signs in with its own Auth0 (UA-446). */
+export const NO_IDENTITY: HostIdentity = { mode: 'none' };
+
+/**
+ * Who the bridge says the app is: nobody on the live site, whatever the identity service holds,
+ * since a page there has its own session and would otherwise send the host's marker token to the
+ * real API; else the identity as it is.
+ */
+export function announcedIdentity(liveSite: boolean, identity: HostIdentity): HostIdentity {
+  return liveSite ? NO_IDENTITY : identity;
+}
+
 /** The channel the sync status goes out on, main to page (onSyncStatus). */
 export const SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
 

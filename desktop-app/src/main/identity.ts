@@ -65,6 +65,8 @@ const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Ma
  */
 export class IdentityService {
   private current: HostIdentity = { mode: 'none' };
+  /** The page's own token on the live site (UA-446), for the runner alone; who the app is doesn't change. */
+  private pageToken: string | null = null;
   private record: IdentityRecord = EMPTY_IDENTITY_RECORD;
   private tokens: TokenSet | null = null;
   private refreshTimer: unknown = null;
@@ -105,14 +107,16 @@ export class IdentityService {
     this.tokenListeners.push(listener);
   }
 
-  /** The access token for our API while signed in with one that hasn't expired; else null. */
+  /** The access token for our API: the page's on the live site, else the account's while signed in with one that hasn't expired; else null. */
   token(): string | null {
+    if (this.pageToken !== null) return this.pageToken;
     if (this.current.mode !== 'signedIn' || !this.tokens) return null;
     return this.tokens.expiresAt > this.now() ? this.tokens.accessToken : null;
   }
 
   /** The access token, refreshed first when it is about to expire; null when there is none to be had now. */
   async accessToken(): Promise<string | null> {
+    if (this.pageToken !== null) return this.pageToken;
     if (this.current.mode !== 'signedIn' && this.current.mode !== 'cached') return null;
     if (this.tokens && this.tokens.expiresAt - REFRESH_LEAD_MS > this.now() && this.current.mode === 'signedIn') return this.tokens.accessToken;
     await this.refreshNow();
@@ -190,6 +194,16 @@ export class IdentityService {
     this.record = { ...EMPTY_IDENTITY_RECORD, user };
     this.set({ mode: 'signedIn', user });
     for (const listener of this.tokenListeners) listener();
+  }
+
+  /**
+   * On the live site the page signs in itself and the app announces no identity (UA-446): the
+   * runner connects with the bearer the page sends our API, as it did before the app owned the
+   * sign-in, and lets go of it when the page's session ends. Nothing is kept, nothing refreshed.
+   */
+  pageSignIn(token: string | null): void {
+    this.pageToken = token;
+    if (token !== null) for (const listener of this.tokenListeners) listener();
   }
 
   /** Stops the timers, for quitting. */

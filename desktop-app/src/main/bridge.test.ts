@@ -4,10 +4,7 @@ import path from 'path';
 import type { LocalServer } from '../runner/mcpServers';
 import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
-import {
-  APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, registerSettingsBridge,
-  MODEL_DOWNLOAD_EVENT, sendIdentity, sendModelDownload, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
-} from './bridge';
+import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, registerSettingsBridge, sendIdentity, sendModelDownload, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
 import type { HostIdentity } from '../facade/types';
 import type { SearchStatus } from '../search/searchService';
 import type { SyncStatus } from '../sync/syncEngine';
@@ -398,6 +395,12 @@ describe('the identity (bridge v3)', () => {
     } finally {
       cleanup();
     }
+  });
+
+  it('announces no identity on the live site, whatever the app holds, and the identity itself with the bundled page (UA-446)', () => {
+    expect(announcedIdentity(true, LOCAL)).toEqual({ mode: 'none' });
+    expect(announcedIdentity(true, { mode: 'signedIn', user: { id: 'c1', name: 'Neel' } })).toEqual({ mode: 'none' });
+    expect(announcedIdentity(false, LOCAL)).toBe(LOCAL);
   });
 
   it('sends the identity only to the main window showing our site', () => {
