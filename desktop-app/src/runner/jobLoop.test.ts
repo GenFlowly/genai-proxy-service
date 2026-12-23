@@ -199,6 +199,54 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
 }
 
+describe('the recall switch (UA-477)', () => {
+  it('tells the MCP host and the context pack whether the run gets the recall tools, folder by folder', async () => {
+    const runs: unknown[] = [];
+    const packs: unknown[] = [];
+    const t = setup([job(), job({ jobId: 'job_2', settings: { ...job().settings, workspace: 'other' } })], {}, {}, {
+      recall: (folder) => folder.endsWith('-recall-on'),
+      mcp: async (j, _signal, _ask, run) => {
+        runs.push({ jobId: j.jobId, ...run });
+        return { dir: `/tmp/run-${j.jobId}`, servers: [], skipped: [], close: async () => undefined };
+      },
+      contextPack: (folder, _budget, recallOn) => {
+        packs.push({ folder, recallOn });
+        return null;
+      },
+    });
+    const on = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-')) + '-recall-on';
+    fs.renameSync(on.slice(0, -'-recall-on'.length), on);
+    t.workspaces.set('other', on);
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 2);
+      expect(runs).toEqual([{ jobId: 'job_1', folder: t.repo, recallOn: false }, { jobId: 'job_2', folder: on, recallOn: true }]);
+      expect(packs).toEqual([{ folder: t.repo, recallOn: false }, { folder: on, recallOn: true }]);
+    } finally {
+      t.cleanup();
+      fs.rmSync(on, { recursive: true, force: true });
+    }
+  });
+
+  it('a switch that cannot be read means no recall tools, and the run goes on', async () => {
+    const runs: unknown[] = [];
+    const t = setup([job()], {}, {}, {
+      recall: () => { throw new Error('store locked'); },
+      mcp: async (j, _signal, _ask, run) => {
+        runs.push(run);
+        return { dir: `/tmp/run-${j.jobId}`, servers: [], skipped: [], close: async () => undefined };
+      },
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(runs).toEqual([{ folder: t.repo, recallOn: false }]);
+    } finally {
+      t.cleanup();
+    }
+  });
+});
+
 describe('the context pack (UA-391)', () => {
   it('gives the run its folder\'s notes in a folder of its own, says so first in the record, and cleans up after', async () => {
     const seen: { folder: string; budget: number | undefined }[] = [];

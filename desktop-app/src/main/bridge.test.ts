@@ -189,6 +189,25 @@ describe('the Settings bridge', () => {
     await t.bridge.forgetFolder('site');
     expect(t.workspaces.list()).toEqual([]);
   });
+
+  it("reads and sets the recall switch, for the default or a folder this Mac has (UA-477)", async () => {
+    const setting = { on: true, default: true, override: null };
+    const agentData = { recallSetting: jest.fn(() => setting), setRecallSetting: jest.fn((folder: string | null, on: boolean | null) => ({ ...setting, override: on, on: on ?? setting.default, folder })) };
+    const t = setup({ agentData: agentData as unknown as SettingsBridgeDeps['agentData'] });
+    cleanup = t.cleanup;
+    t.workspaces.set('site', '/Users/someone/site');
+    expect(await t.bridge.recallSetting()).toEqual(setting);
+    expect(agentData.recallSetting).toHaveBeenLastCalledWith(null);
+    expect(await t.bridge.recallSetting('/Users/someone/site')).toEqual(setting);
+    expect(agentData.recallSetting).toHaveBeenLastCalledWith('/Users/someone/site');
+    expect(await t.bridge.setRecallSetting(null, false)).toMatchObject({ on: false, override: false });
+    expect(agentData.setRecallSetting).toHaveBeenLastCalledWith(null, false);
+    await t.bridge.setRecallSetting('/Users/someone/site', null);
+    expect(agentData.setRecallSetting).toHaveBeenLastCalledWith('/Users/someone/site', null);
+    await expect(t.bridge.recallSetting('/Users/someone/elsewhere')).rejects.toThrow('Not a folder on this Mac.');
+    await expect(t.bridge.setRecallSetting('/Users/someone/site', 'yes')).rejects.toThrow('Not a switch position.');
+    await expect(t.bridge.setRecallSetting(['/Users/someone/site'], true)).rejects.toThrow('Not a folder on this Mac.');
+  });
 });
 
 describe("the bridge's updates", () => {

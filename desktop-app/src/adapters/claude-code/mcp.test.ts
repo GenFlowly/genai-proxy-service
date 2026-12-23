@@ -89,6 +89,15 @@ describe('Claude Code: MCP calls in its output', () => {
     expect(parser.line(result('t1', [{ type: 'text', text: '3 results' }]))).toEqual([]);
   });
 
+  it("our server's recall calls (UA-477) are MCP call events on the unbiase server, their result excerpted", () => {
+    const parser = new ClaudeCodeParser([...servers(), { name: 'unbiase', kind: 'app', ...relay(0) }], () => 0);
+    parser.line(use('t1', 'mcp__unbiase__search_memory', { query: 'draft' }));
+    const [event] = parser.line(result('t1', `3 hits in past work in this folder for "draft". ${'x'.repeat(5_000)}`)) as Extract<AgentEvent, { type: 'mcp_call' }>[];
+    expect(event).toMatchObject({ type: 'mcp_call', status: 'used', server: 'unbiase', tool: 'mcp__unbiase__search_memory', arguments: '{"query":"draft"}' });
+    expect(event.text?.length).toBe(2_001);
+    expect(event.text?.startsWith('3 hits in past work')).toBe(true);
+  });
+
   it('cuts a long result and long arguments to the excerpt size', () => {
     const parser = new ClaudeCodeParser(servers(), () => 0);
     parser.line(use('t1', 'mcp__fake-local__echo', { text: 'a'.repeat(5_000) }));

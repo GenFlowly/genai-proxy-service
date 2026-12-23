@@ -36,6 +36,8 @@ export const PRELOAD_CHANNELS = {
   agentDataVersion: 'unbiase:agent-data-version',
   reviewRuns: 'unbiase:review-runs',
   setReviewRuns: 'unbiase:set-review-runs',
+  recallSetting: 'unbiase:recall-setting',
+  setRecallSetting: 'unbiase:set-recall-setting',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',

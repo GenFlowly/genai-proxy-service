@@ -287,11 +287,26 @@ export interface MacAgentDataBridge extends MacBridge {
     reviewRuns?(): Promise<boolean>
     setReviewRuns?(on: boolean): Promise<boolean>
     /**
+     * Let runs search past work with the recall tools (UA-477): a folder's switch (its path, as
+     * `folders()` lists it), or with no folder the default for folders without one. Absent in a
+     * Mac app older than the recall tools.
+     */
+    recallSetting?(folder?: string | null): Promise<MacRecallSetting>
+    /** Sets a folder's switch (null clears it, so the default applies again), or with a null folder the default itself. */
+    setRecallSetting?(folder: string | null, on: boolean | null): Promise<MacRecallSetting>
+    /**
      * Opens the Mac's folder picker for a Coding agent step's workspace (UA-492): the name the
      * step gets and the folder it stands for, remembered on the Mac; null when nothing was
      * picked. Absent in a Mac app older than local Code agents.
      */
     chooseFolder?(): Promise<MacChosenFolder | null>
+}
+
+/** The recall switch for a folder: what applies, the default, and the folder's own setting when it has one. */
+export interface MacRecallSetting {
+    on: boolean
+    default: boolean
+    override: boolean | null
 }
 
 /** A folder picked for a workspace: the name a step writes, and the folder on this Mac it means. */

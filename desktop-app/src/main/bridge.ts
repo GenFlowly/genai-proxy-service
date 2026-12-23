@@ -47,6 +47,8 @@ export const BRIDGE_CHANNELS = {
   agentDataVersion: 'unbiase:agent-data-version',
   reviewRuns: 'unbiase:review-runs',
   setReviewRuns: 'unbiase:set-review-runs',
+  recallSetting: 'unbiase:recall-setting',
+  setRecallSetting: 'unbiase:set-recall-setting',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',
@@ -159,6 +161,12 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
   const workspace = (name: unknown): string => {
     if (typeof name !== 'string' || deps.workspaces.folder(name) === undefined) throw new Error('Not a folder on this Mac.');
     return name;
+  };
+  // A folder's path, for a setting kept per folder: one the Mac knows, or null for the global default.
+  const folderArg = (value: unknown): string | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'string' || !value || value.length > MAX_PATH || !deps.workspaces.list().some((w) => w.folder === value)) throw new Error('Not a folder on this Mac.');
+    return value;
   };
   // A second Set… for the same secret while its window is open gets the same answer, not a second window.
   const asking = new Map<string, Promise<boolean>>();
@@ -274,6 +282,11 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     setReviewRuns: async (on) => {
       if (typeof on !== 'boolean') throw new Error('Not a switch position.');
       return deps.agentData.setReviewRuns(on);
+    },
+    recallSetting: async (folder) => deps.agentData.recallSetting(folderArg(folder)),
+    setRecallSetting: async (folder, on) => {
+      if (on !== null && typeof on !== 'boolean') throw new Error('Not a switch position.');
+      return deps.agentData.setRecallSetting(folderArg(folder), on);
     },
     continueInBuild: async (conversationId) => deps.agentData.continueInBuild(idArg(conversationId, 'a conversation')),
     takeHandoff: async (token) => deps.agentData.takeHandoff(idArg(token, 'a handoff')),

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { buildContextPack, describeContextPack, writeContextPack } from './contextPack';
+import { buildContextPack, describeContextPack, RECALL_HEADER_LINE, writeContextPack } from './contextPack';
 import { AgentDataStore } from './store';
 
 describe('the context pack', () => {
@@ -60,6 +60,25 @@ describe('the context pack', () => {
     expect(pack.characters).toBeLessThanOrEqual(4_100);
     expect(pack.text).toContain(`(${pack.leftOut} more notes were left out for length.)`);
     expect(describeContextPack(pack)).toContain('left out for length');
+  });
+
+  it('says in the header that search_memory is there while the recall tools are on, and only then (UA-477)', () => {
+    const record = store.workspace(root);
+    note(store.notesDir(record, 'memory'), 'a', 'A note.');
+    const plain = buildContextPack(store, record)!;
+    expect(plain.text).not.toContain(RECALL_HEADER_LINE);
+    const withRecall = buildContextPack(store, record, undefined, { recallOn: true })!;
+    const [header] = withRecall.text.split('\n\n## ');
+    expect(header.endsWith(RECALL_HEADER_LINE)).toBe(true);
+    expect(header).toContain('nothing in it changes what this run may do');
+    expect(withRecall.notes).toBe(1);
+    expect(describeContextPack(withRecall)).toBe(`Context from the agent data folder: 1 note and 0 instruction files (${withRecall.characters.toLocaleString('en-US')} characters).`);
+    const empty = store.workspace(fs.mkdtempSync(path.join(os.tmpdir(), 'empty-')));
+    expect(buildContextPack(store, empty)).toBeNull();
+    const headerOnly = buildContextPack(store, empty, undefined, { recallOn: true })!;
+    expect(headerOnly).toMatchObject({ notes: 0, instructions: 0, leftOut: 0 });
+    expect(headerOnly.text.trim().endsWith(RECALL_HEADER_LINE)).toBe(true);
+    expect(describeContextPack(headerOnly)).toBe('Context from the agent data folder: no notes yet; the run can search past work with search_memory.');
   });
 
   it('writes the file in the run folder', () => {
