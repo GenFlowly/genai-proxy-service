@@ -36,9 +36,14 @@ class DesktopReleaseRoutesTest {
 
     private val store = mockk<S3Provider>()
     private val scope = AppScope()
+    private val sha = "c".repeat(64)
     private var manifest: String? = """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[
         {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"Updates now arrive inside the app.",
-         "zip":"0.2.1/Unbiase Code-0.2.1.zip","dmg":"0.2.1/Unbiase Code-0.2.1.dmg"}]}"""
+         "zip":"0.2.1/Unbiase Code-0.2.1.zip","dmg":"0.2.1/Unbiase Code-0.2.1.dmg"}],
+        "models":[{"id":"bge-small-en-v1.5","version":"1","name":"BGE small (English)","dims":384,"maxTokens":512,"pooling":"cls",
+         "license":"MIT","documentPrefix":"","queryPrefix":"query: ","variants":{"int8":"onnx/model_quantized.onnx"},
+         "files":[{"path":"onnx/model_quantized.onnx","size":34000000,"sha256":"$sha"}],
+         "bytes":30000000,"sha256":"$sha","package":"models/bge-small-en-v1.5/1/package.zip","pubDate":"2026-12-22T12:00:00Z"}]}"""
 
     init {
         coEvery { store.getText("releases.json") } answers { manifest }
@@ -79,13 +84,64 @@ class DesktopReleaseRoutesTest {
     }
 
     @Test
+    fun `the feed lists the model packages with a packageUrl relative to it`() = testApplication {
+        setUp()
+        val feed = Json.parseToJsonElement(client.get("/api/v1/desktop/releases").bodyAsText()).jsonObject
+        val model = feed["models"]!!.jsonArray.single().jsonObject
+        assertEquals("bge-small-en-v1.5", model["id"]!!.jsonPrimitive.content)
+        assertEquals("1", model["version"]!!.jsonPrimitive.content)
+        assertEquals("/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=1", model["packageUrl"]!!.jsonPrimitive.content)
+        assertEquals(sha, model["sha256"]!!.jsonPrimitive.content)
+        assertEquals(1, model["files"]!!.jsonArray.size)
+        assertEquals(null, model["package"])
+    }
+
+    @Test
     fun `both routes answer with no Authorization header, and with a token the server doesn't know`() = testApplication {
         setUp()
         val noRedirects = createClient { followRedirects = false }
+        val modelDownload = "/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=1"
         assertEquals(HttpStatusCode.OK, noRedirects.get("/api/v1/desktop/releases").status)
         assertEquals(HttpStatusCode.Found, noRedirects.get("/api/v1/desktop/releases/download").status)
+        assertEquals(HttpStatusCode.Found, noRedirects.get(modelDownload).status)
         assertEquals(HttpStatusCode.OK, noRedirects.get("/api/v1/desktop/releases") { header(HttpHeaders.Authorization, "Bearer not-a-token") }.status)
         assertEquals(HttpStatusCode.Found, noRedirects.get("/api/v1/desktop/releases/download") { header(HttpHeaders.Authorization, "Bearer not-a-token") }.status)
+        assertEquals(HttpStatusCode.Found, noRedirects.get(modelDownload) { header(HttpHeaders.Authorization, "Bearer not-a-token") }.status)
+    }
+
+    @Test
+    fun `a model package download is a 302 to its zip, with the link in Location only`() = testApplication {
+        setUp()
+        val noRedirects = createClient { followRedirects = false }
+        val response = noRedirects.get("/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=1")
+        assertEquals(HttpStatusCode.Found, response.status)
+        assertEquals(
+            "https://releases.s3.example/models/bge-small-en-v1.5/1/package.zip?X-Amz-Expires=3600&X-Amz-Signature=abc",
+            response.headers[HttpHeaders.Location],
+        )
+        assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+        assertEquals("", response.bodyAsText())
+    }
+
+    @Test
+    fun `a model or version the feed doesn't list is 404 with its own code`() = testApplication {
+        setUp()
+        val noRedirects = createClient { followRedirects = false }
+        listOf(
+            "/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=2",
+            "/api/v1/desktop/releases/download?model=e5-small-v2&version=1",
+            "/api/v1/desktop/releases/download?model=bge-small-en-v1.5",
+            "/api/v1/desktop/releases/download?version=1",
+        ).forEach { path ->
+            val response = noRedirects.get(path)
+            assertEquals(HttpStatusCode.NotFound, response.status, path)
+            assertEquals("DESKTOP_MODEL_UNAVAILABLE", response.code(), path)
+            assertEquals(null, response.headers[HttpHeaders.Location], path)
+            assertEquals("no-store", response.headers[HttpHeaders.CacheControl], path)
+        }
+        val body = Json.parseToJsonElement(noRedirects.get("/api/v1/desktop/releases/download?model=e5-small-v2&version=1").bodyAsText()).jsonObject
+        assertEquals("e5-small-v2", body["params"]!!.jsonObject["model"]!!.jsonPrimitive.content)
+        assertEquals("1", body["params"]!!.jsonObject["version"]!!.jsonPrimitive.content)
     }
 
     @Test
@@ -106,7 +162,7 @@ class DesktopReleaseRoutesTest {
     fun `without the bucket both routes are 404 with the code`() = testApplication {
         setUp(DesktopReleaseService(null, scope))
         val noRedirects = createClient { followRedirects = false }
-        listOf("/api/v1/desktop/releases", "/api/v1/desktop/releases/download").forEach { path ->
+        listOf("/api/v1/desktop/releases", "/api/v1/desktop/releases/download", "/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=1").forEach { path ->
             val response = noRedirects.get(path)
             assertEquals(HttpStatusCode.NotFound, response.status, path)
             assertEquals("DESKTOP_RELEASES_UNAVAILABLE", response.code(), path)
@@ -121,6 +177,7 @@ class DesktopReleaseRoutesTest {
         val noRedirects = createClient { followRedirects = false }
         assertEquals("DESKTOP_RELEASES_UNAVAILABLE", noRedirects.get("/api/v1/desktop/releases").code())
         assertEquals("DESKTOP_RELEASES_UNAVAILABLE", noRedirects.get("/api/v1/desktop/releases/download").code())
+        assertEquals("DESKTOP_RELEASES_UNAVAILABLE", noRedirects.get("/api/v1/desktop/releases/download?model=bge-small-en-v1.5&version=1").code())
     }
 
     @Test

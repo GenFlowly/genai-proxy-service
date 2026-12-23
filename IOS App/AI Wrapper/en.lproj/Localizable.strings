@@ -2584,6 +2584,7 @@
 "serverMessages.DESKTOP_QUESTION_WITHDRAWN" = "Coding job '{{jobId}}' no longer waits for an answer to this question.";
 "serverMessages.DESKTOP_UNAVAILABLE" = "Coding jobs aren't available right now. Please try again.";
 "serverMessages.DESKTOP_RELEASES_UNAVAILABLE" = "No Mac app release is available right now.";
+"serverMessages.DESKTOP_MODEL_UNAVAILABLE" = "The embedding model '{{model}}' ({{version}}) isn't available for download.";
 "serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";

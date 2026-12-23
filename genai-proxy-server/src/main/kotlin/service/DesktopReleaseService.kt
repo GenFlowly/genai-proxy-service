@@ -1,14 +1,19 @@
 package com.genflowly.service
 
+import com.genflowly.Routes
 import com.genflowly.di.AppScope
+import com.genflowly.models.DesktopModelPackage
 import com.genflowly.models.DesktopReleaseManifest
 import com.genflowly.providers.S3Provider
+import io.ktor.http.encodeURLParameter
 import java.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -27,6 +32,11 @@ private val FEED_WAIT: Duration = Duration.ofSeconds(10)
 /** How long the links the feed and the download hand out work. */
 private val ZIP_LINK_VALIDITY: Duration = Duration.ofHours(1)
 private val DMG_LINK_VALIDITY: Duration = Duration.ofMinutes(15)
+private val MODEL_LINK_VALIDITY: Duration = ZIP_LINK_VALIDITY
+
+/** The query that asks the download route for a model package rather than the DMG. */
+const val MODEL_QUERY = "model"
+const val MODEL_VERSION_QUERY = "version"
 
 /**
  * The Mac app's releases: releases.json ([DesktopReleaseManifest]) from the releases bucket, kept in
@@ -72,9 +82,23 @@ class DesktopReleaseService(
         return withTimeoutOrNull(left.nanoseconds) { load.result.await() }?.manifest
     }
 
+    /** What asking for a model package's download gives. */
+    sealed interface ModelDownload {
+        /** There is no release manifest at all. */
+        object NoReleases : ModelDownload
+
+        /** The manifest doesn't list this model at this version. */
+        object NotListed : ModelDownload
+
+        /** A link to the package that works for an hour. */
+        class Link(val url: String) : ModelDownload
+    }
+
     /**
      * Electron's JSON update feed (Squirrel.Mac's static format), with the current release only and
-     * a link to its zip; null when there is no release.
+     * a link to its zip, and under `models` the embedding model packages the Mac app may download,
+     * each as the manifest lists it with `packageUrl`, the download route's path (relative to the
+     * feed) for its package; null when there is no release.
      */
     suspend fun feed(): JsonObject? {
         val store = store ?: return null
@@ -96,14 +120,31 @@ class DesktopReleaseService(
                     }
                 }
             }
+            putJsonArray("models") {
+                manifest.models.forEach { model ->
+                    add(JsonObject(model.entry - "package" + ("packageUrl" to JsonPrimitive(packagePath(model)))))
+                }
+            }
         }
     }
+
+    /** The download route's path for [model]'s package, relative to the feed. */
+    private fun packagePath(model: DesktopModelPackage): String =
+        "${Routes.DESKTOP_RELEASE_DOWNLOAD}?$MODEL_QUERY=${model.id.encodeURLParameter()}&$MODEL_VERSION_QUERY=${model.version.encodeURLParameter()}"
 
     /** A link to the current release's DMG; null when there is no release. */
     suspend fun downloadUrl(): String? {
         val store = store ?: return null
         val manifest = manifest(FEED_WAIT) ?: return null
         return store.presignGet(manifest.current.dmgKey, DMG_LINK_VALIDITY)
+    }
+
+    /** A link to the package of model [id] at [version]; see [ModelDownload]. */
+    suspend fun modelDownload(id: String, version: String): ModelDownload {
+        val store = store ?: return ModelDownload.NoReleases
+        val manifest = manifest(FEED_WAIT) ?: return ModelDownload.NoReleases
+        val model = manifest.models.firstOrNull { it.id == id && it.version == version } ?: return ModelDownload.NotListed
+        return ModelDownload.Link(store.presignGet(model.packageKey, MODEL_LINK_VALIDITY))
     }
 
     /** The load under way: one starts when none is and the last began [refreshInterval] ago or more. */
