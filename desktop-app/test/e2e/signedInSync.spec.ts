@@ -3,24 +3,33 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
+import { SECRETS_FILE } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer, RecordedRequest } from '../fake-server/fakeServer';
+import { plant, scan } from '../helpers/secretScan';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
-import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * The signed-in sync (UA-466), CI mode: the Mac web build against the fake server, whose sync
  * route is the fake sync server's. The app signs in through the identity service's test hook,
  * attaches this Mac's data, pushes, pulls, resolves a title changed on both sides by the later
- * write, and catches up after the server was away. Hidden throughout.
+ * write, and catches up after the server was away. Its connectors sync too (UA-573): a remote one
+ * and a Mac-run server made as This Mac go up with Sync, the key sealed and never in a push, the
+ * website then showing them synced and on this Mac; a connector removed there goes from this Mac
+ * with its key. Hidden throughout.
  */
 
 const USER = { id: '11111111-1111-4111-8111-111111111111', name: 'Neel K', email: 'n@example.com' };
 const TOKEN = 'e2e-sync-token-1';
 const ACCOUNT = `${APP_SCHEME_ORIGIN}/settings/mac-app/account`;
+const CONNECTORS = `${APP_SCHEME_ORIGIN}/settings/connectors/connectors`;
+/** A remote connector's address: never called here, only kept and synced. */
+const REMOTE_URL = 'https://mcp.e2e-remote.example/mcp';
 
 /** The fake server answering as our API does to a signed-in page, with the sync route mounted. */
 function mountApi(server: FakeServer, sync: FakeSyncServer): void {
@@ -30,6 +39,13 @@ function mountApi(server: FakeServer, sync: FakeSyncServer): void {
   };
   server.route('GET /api/v1/sync/build', forward);
   server.route('POST /api/v1/sync/build', forward);
+  const credentials = (path: string) => (request: RecordedRequest) => {
+    const answer = sync.respond({ method: request.method, path, query: new URLSearchParams(request.query), headers: request.headers, body: request.body });
+    return answer ? { status: answer.status, json: answer.body } : { status: 500, json: { code: 'LOST' } };
+  };
+  server.route('GET /api/v1/tool-credentials/sealing-key', credentials('/api/v1/tool-credentials/sealing-key'));
+  server.route('POST /api/v1/tool-credentials', credentials('/api/v1/tool-credentials'));
+  server.route('GET /api/v1/connectors', () => ({ json: sync.connectorList() }));
   server.route('POST /api/v1/onboard', () => ({ json: { customerId: USER.id, customerName: USER.name, onboardingCompleted: true, aiConfigPreferences: {} } }));
   server.route('GET /api/v1/profile', () => ({ json: { customerId: USER.id, name: USER.name, email: USER.email, isDiscoverable: false } }));
   server.route('GET /api/v1/agents', () => ({ json: { agents: [] } }));
@@ -48,6 +64,8 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
   let launched: LaunchedApp | undefined;
   let localConversationId = '';
   let serverConversationId = '';
+  let localServerId = '';
+  const decoys = plant('connector key');
   /** Conversations seeded without a title: the title route names an untitled one once, so each conflict gets its own. */
   const untitled: string[] = [];
 
@@ -57,6 +75,13 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     const r = await fetch('/api/v1/conversation/title', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer host-identity' }, body: JSON.stringify(args) });
     return r.status;
   }, { conversationId, title });
+  const api = (method: string, apiPath: string, body?: unknown) => page().evaluate(async ([m, p, b, auth]) => {
+    const r = await fetch(`/api${p}`, { method: m, headers: { 'content-type': 'application/json', Authorization: auth }, ...(b !== undefined && { body: JSON.stringify(b) }) });
+    const text = await r.text();
+    return { status: r.status, body: text ? JSON.parse(text) : null };
+  }, [method, apiPath, body, `Bearer ${HOST_TOKEN_MARKER}`] as const);
+  const device = () => page().evaluate(() => (window as unknown as { unbiaseCode: { device(): Promise<{ id: string; name: string }> } }).unbiaseCode.device());
+  const vaultNames = () => Object.keys((JSON.parse(fs.readFileSync(path.join(profile, SECRETS_FILE), 'utf8')) as { namespaces: Record<string, Record<string, unknown>> }).namespaces.connector ?? {});
   const syncNow = async () => {
     await page().goto(ACCOUNT);
     const button = page().getByTestId('mac-account-sync-now');
@@ -89,6 +114,15 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     mountApi(server, sync);
     launched = await launchApp({ userDataDir: profile, env: { GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: server.url, GENFLOWLY_TEST_UPDATE_DELAY_MS: '600000', ...fakeCliEnv('codex', 'happy-path') } });
     await pageReady(launched.window);
+    // As This Mac: a remote connector with its key in the vault, and a server that runs on this Mac.
+    expect((await api('POST', '/v1/tool-credentials', { toolType: 'E2E_REMOTE', authType: 'api_key', credentials: { token: decoys.token } })).status).toBe(200);
+    const connected = await api('POST', '/v1/connectors/mcp/connect', {
+      serverUrl: REMOTE_URL, label: 'E2E remote', credentialRef: 'E2E_REMOTE', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: 'Echoes.' }],
+    });
+    expect(connected).toMatchObject({ status: 200, body: { connector: { id: 'e2e_remote', cloud: false } } });
+    const made = await api('POST', '/v1/local-mcp-servers', { name: 'E2E local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: [] });
+    expect(made.status).toBe(201);
+    localServerId = (made.body as { id: string }).id;
   });
 
   test.afterEach(async ({}, testInfo) => {
@@ -112,10 +146,12 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     const dialog = page().getByTestId('attach-local-data-dialog');
     await expect(dialog).toBeVisible({ timeout: 15_000 });
     await expect(dialog).toContainText('4');
-    expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 4, agents: 0, jobs: 0 });
+    await expect(dialog).toContainText('2 connectors');
+    expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 4, agents: 0, jobs: 0, connectors: 2 });
     await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-attach-offer.png'));
     // Nothing of this Mac's went to the server before the answer.
     expect(sync.conversations.size).toBe(0);
+    expect(sync.tools.size + sync.localServers.size + sync.toolCredentials.size).toBe(0);
   });
 
   test('2. Attach moves the rows to the account and a push lands them on the server', async () => {
@@ -189,6 +225,40 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     expect(sync.conversations.get(third)!.title).toBe('Written offline');
     await expect(page().getByTestId('mac-account-signed-in')).toBeVisible({ timeout: 15_000 });
     await expect(page().getByTestId('mac-account-pending')).toHaveText('0');
+    expect(await windowPresence(app())).toEqual({ hidden: true, visible: false });
+  });
+
+  test('6. the connector and the Mac-run server went up with Sync, the key sealed and never in a push; the website shows them synced and on this Mac', async () => {
+    const mac = await device();
+    expect(sync.tools.get('e2e_remote')).toMatchObject({ provider: 'mcp', url: REMOTE_URL, label: 'E2E remote', credentialRef: 'E2E_REMOTE', headers: { Authorization: 'Bearer {{credential.token}}' } });
+    expect(sync.localServers.get(localServerId)).toMatchObject({ name: 'E2E local', devices: { [mac.id]: { name: mac.name } } });
+    await expect.poll(() => sync.openKey(USER.id, 'E2E_REMOTE'), { timeout: 20_000 }).toEqual({ token: decoys.token });
+    expect(sync.plainKeys).toEqual([]);
+    expect(vaultNames()).toContain('E2E_REMOTE');
+    expect(await rows(app(), 'select id, in_cloud, pending_sync from build_connectors where account_id = ?', USER.id)).toEqual([{ id: 'e2e_remote', in_cloud: 1, pending_sync: 0 }]);
+    const listed = (await api('GET', '/v1/connectors')).body as { connectors: { id: string; cloud: boolean; macs: { id: string; name: string }[] }[] };
+    expect(listed.connectors.map((c) => [c.id, c.cloud, c.macs])).toEqual([[localServerId, false, [mac]], ['e2e_remote', true, []]]);
+
+    await page().goto(CONNECTORS);
+    await expect(page().getByText('Synced with cloud').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page().getByText(`Connected on ${mac.name}`).first()).toBeVisible();
+    await splashGone(page());
+    await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-connectors.png'));
+
+    const pushes = Object.fromEntries(sync.pushes.map((push, i) => [`sync push ${i + 1}`, JSON.stringify(push)]));
+    const logs = fs.readFileSync(path.join(profile, 'logs', 'runner.log'), 'utf8');
+    expect(scan(decoys, { files: [path.join(profile, 'agent-data', 'index.sqlite'), path.join(profile, SECRETS_FILE)], captures: { ...pushes, logs, stored: JSON.stringify([...sync.toolCredentials.values()]) } })).toEqual([]);
+  });
+
+  test('7. a connector removed on the website goes from this Mac with its key, and one added there comes down', async () => {
+    sync.removeConnector('e2e_remote');
+    sync.putMcpConnector({ name: 'website_tool', url: 'https://website.example/mcp', label: 'Website tool', tools: [{ name: 'w' }] });
+    await syncNow();
+    expect(await rows(app(), 'select id from build_connectors where account_id = ? and deleted_at is null', USER.id)).toEqual([{ id: 'website_tool' }]);
+    expect(vaultNames()).not.toContain('E2E_REMOTE');
+    expect(sync.toolCredentials.has('E2E_REMOTE')).toBe(false);
+    await page().goto(CONNECTORS);
+    await expect(page().getByText('Website tool').first()).toBeVisible({ timeout: 15_000 });
     expect(await windowPresence(app())).toEqual({ hidden: true, visible: false });
   });
 });
