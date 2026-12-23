@@ -67,7 +67,7 @@ class SystemApiKeysRoutesTest {
     }
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
-    private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions)
+    private val pool = PlatformKeyPool(table.repository, AppScope(), versions)
     private val service = SystemApiKeyService(kms, table.repository, pool, retrieval, versions)
     private val goodKey = "sk-good-ROUTE-0123456789"
 

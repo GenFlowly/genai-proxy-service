@@ -9,7 +9,6 @@ import com.genflowly.models.CustomerAIProviderConfig
 import com.genflowly.models.ResolvedAgent
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyTier
-import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
 import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.providers.RetrievalServerClient
@@ -206,7 +205,7 @@ class GenerationAgentExecutor(
                     tried += selection.keyId
                     attempts++
                     val candidate = CustomerAIProviderConfig(
-                        vendor, selection.model!!, selection.apiKey, priority = attempts,
+                        vendor, selection.model!!, priority = attempts,
                         systemKey = true, platformKeyId = selection.keyId
                     )
                     when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)) {
@@ -287,7 +286,6 @@ class GenerationAgentExecutor(
             graphId = agent.graphId,
             customerId = customerId,
             variables = variables,
-            llmCredentials = mapOf(candidate.aiVendor.toCredentialKey() to candidate.apiKey),
             llmProvider = candidate.aiVendor.toProviderString(),
             llmModel = candidate.model,
             llmMaxTokens = maxTokens ?: agent.maxTokens ?: 4096,
@@ -330,11 +328,11 @@ class GenerationAgentExecutor(
 
     /** [model] on the customer's own key for its vendor; null when they hold none. */
     private suspend fun chosenModelCandidate(model: com.genflowly.models.AIConfig, customerId: String): CustomerAIProviderConfig? {
-        val key = customerCredentialsService.getCustomerApiKeyForVendor(model.aiVendor, customerId) ?: run {
+        if (!customerCredentialsService.hasCustomerApiKey(model.aiVendor, customerId)) {
             logger.warn { "No ${model.aiVendor} key for customer $customerId — the chosen model gives way to the primary provider" }
             return null
         }
-        return CustomerAIProviderConfig(model.aiVendor, model.model, key, priority = 1)
+        return CustomerAIProviderConfig(model.aiVendor, model.model, priority = 1)
     }
 
     private suspend fun buildOwnKeyCandidates(
@@ -355,7 +353,7 @@ class GenerationAgentExecutor(
             logger.warn { "${agent.requestType}: primary vendor ${primary.aiVendor} has no model for customer $customerId" }
             return emptyList()
         }
-        return listOf(CustomerAIProviderConfig(primary.aiVendor, model, primary.apiKey, priority = 1))
+        return listOf(CustomerAIProviderConfig(primary.aiVendor, model, priority = 1))
     }
 
     /**

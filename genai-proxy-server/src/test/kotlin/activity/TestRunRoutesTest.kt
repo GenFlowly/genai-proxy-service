@@ -78,7 +78,7 @@ class TestRunRoutesTest {
 
     init {
         coEvery { memoryService.getMemorySettings(cust) } returns MemorySettings(true, true, true)
-        coEvery { credentials.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { credentials.hasCustomerApiKey(any(), cust) } returns true
         coEvery { graphRepository.getCustomerGraph(agent) } returns mapOf(
             "customerId" to AttributeValue.builder().s(cust).build(),
             "latestVersion" to AttributeValue.builder().n("7").build(),

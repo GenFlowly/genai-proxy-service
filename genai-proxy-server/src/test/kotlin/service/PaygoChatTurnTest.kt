@@ -55,7 +55,7 @@ class PaygoChatTurnTest {
     private val keysTable = mockk<SystemApiKeysRepository>()
     private val kms = mockk<KMSProvider>()
     private val pool = spyk(
-        PlatformKeyPool(keysTable, kms, AppScope(), null, Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC), nanoTime = { 1L })
+        PlatformKeyPool(keysTable, AppScope(), null, Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC), nanoTime = { 1L })
     )
     private var rows = listOf<SystemApiKey>()
     private val credentials = mockk<CustomerCredentialsService>()
@@ -75,7 +75,6 @@ class PaygoChatTurnTest {
 
     private val startedKeys = mutableListOf<String?>()
     private val startedModels = mutableListOf<String>()
-    private val streamCredentials = mutableListOf<Map<String, String>>()
     private val streamKeys = mutableListOf<String?>()
     private val runStreams = mutableMapOf<String, Flow<StreamChunk>>()
 
@@ -96,8 +95,8 @@ class PaygoChatTurnTest {
         coEvery { keysTable.queryKind(any()) } answers { rows.filter { it.kind == firstArg<SystemKeyKind>() } }
         coEvery { keysTable.transition(any(), any(), any()) } returns null
         coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
-        coEvery { credentials.getCustomerApiKeyForVendor(any(), any()) } returns null
-        coEvery { credentials.getCustomerApiKeyForVendor(AIVendor.OPENAI, BYOK) } returns "sk-own"
+        coEvery { credentials.hasCustomerApiKey(any(), any()) } returns false
+        coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, BYOK) } returns true
         coEvery { profiles.getAccount(FREE) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
         coEvery { profiles.getAccount(BYOK) } returns CustomerAccount(AccountClass.BYOK, null)
         coEvery { conversationService.resolveWritableConversationId(any(), any(), any(), any(), any()) } returns "conv-1"
@@ -116,7 +115,7 @@ class PaygoChatTurnTest {
         every { runsClient.streamRun(any(), any()) } answers { runStreams.getValue(firstArg()) }
         every {
             retrieval.retrieveAndGenerateStream(
-                customerId = any(), client = any(), query = any(), llmCredentials = capture(streamCredentials),
+                customerId = any(), client = any(), query = any(),
                 llmProvider = any(), llmModel = any(), llmMaxTokens = any(), conversationHistory = any(),
                 systemPrompt = any(), agentic = any(), queryImages = any(), queryFiles = any(), tools = any(),
                 toolChoice = any(), toolResults = any(), responseSchema = any(), memoryEnabled = any(),
@@ -191,13 +190,13 @@ class PaygoChatTurnTest {
     }
 
     @Test
-    fun `a stateless PAYGO turn sends the platform key in the request, with its id`() {
+    fun `a stateless PAYGO turn sends the platform key's id and the proxy never decrypts it`() {
         load(key("KF", SystemKeyTier.FREE))
 
         val (reply, _) = turn(FREE, false)
 
-        assertEquals(listOf(mapOf("openai_api_key" to "plain-KF")), streamCredentials)
         assertEquals(listOf<String?>("KF"), streamKeys)
+        coVerify(exactly = 0) { kms.decrypt(any()) }
         assertEquals("KF", reply.platformKeyId)
         assertEquals("gpt-5", reply.aiConfig.single().model)
     }
@@ -209,7 +208,6 @@ class PaygoChatTurnTest {
         val (stateless, _) = turn(BYOK, false)
         val (durable, _) = turn(BYOK, true, answer)
 
-        assertEquals(listOf(mapOf("openai_api_key" to "sk-own")), streamCredentials)
         assertEquals(listOf<String?>(null), streamKeys)
         assertEquals(listOf<String?>(null), startedKeys)
         assertNull(stateless.platformKeyId)
@@ -284,10 +282,9 @@ class PaygoChatTurnTest {
     fun `a non-streamed PAYGO turn moves past a rejected key and is attributed to the key that answered`() = runBlocking {
         load(key("K1"), key("K2"))
         val batchKeys = mutableListOf<String?>()
-        val batchCredentials = mutableListOf<Map<String, String>>()
         coEvery {
             retrieval.retrieveAndGenerate(
-                customerId = any(), client = any(), query = any(), llmCredentials = capture(batchCredentials),
+                customerId = any(), client = any(), query = any(),
                 llmProvider = any(), llmModel = any(), llmMaxTokens = any(), conversationHistory = any(),
                 systemPrompt = any(), agentic = any(), queryImages = any(), queryFiles = any(), tools = any(),
                 toolChoice = any(), toolResults = any(), responseSchema = any(), memoryEnabled = any(),
@@ -304,7 +301,6 @@ class PaygoChatTurnTest {
         )
 
         assertEquals(listOf<String?>("K1", "K2"), batchKeys)
-        assertEquals(listOf(mapOf("openai_api_key" to "plain-K1"), mapOf("openai_api_key" to "plain-K2")), batchCredentials)
         assertEquals("Hi", replies.single().text)
         assertEquals("K2", replies.single().platformKeyId)
         coVerify(timeout = 2_000) { keysTable.transition("K1", "openai", any()) }

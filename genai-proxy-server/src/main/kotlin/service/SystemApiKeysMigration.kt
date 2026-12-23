@@ -6,12 +6,10 @@ import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
 import com.genflowly.models.toProviderString
-import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.SystemApiKeysRepository
 import com.genflowly.repository.SystemVendorApiKeysRepository
 import java.security.MessageDigest
 import java.time.Clock
-import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
 
@@ -32,7 +30,6 @@ private val logger = KotlinLogging.logger {}
 class SystemApiKeysMigration(
     private val keys: SystemApiKeysRepository,
     private val legacy: SystemVendorApiKeysRepository,
-    private val kmsProvider: KMSProvider,
     private val clock: Clock = Clock.systemUTC(),
 ) {
     data class Result(val ran: Boolean, val copied: Int = 0, val alreadyThere: Int = 0)
@@ -55,7 +52,8 @@ class SystemApiKeysMigration(
                 kind = SystemKeyKind.LLM,
                 aiVendor = provider,
                 label = "$provider-01",
-                keyLast4 = last4(old.encryptedKey, provider),
+                // The proxy never decrypts a key (UA-508): a moved key shows no last four until it is rotated.
+                keyLast4 = "",
                 encryptedKey = old.encryptedKey,
                 tier = SystemKeyTier.ANY,
                 status = if (old.isValid) SystemKeyStatus.ACTIVE else SystemKeyStatus.INVALID,
@@ -72,20 +70,6 @@ class SystemApiKeysMigration(
         val result = Result(ran = true, copied = copied, alreadyThere = legacyKeys.size - copied)
         if (copied > 0) logger.info { "Moved $copied key(s) from SystemVendorApiKeys into SystemApiKeys (${result.alreadyThere} there already)" }
         return result
-    }
-
-    /**
-     * The last four characters the admin panel shows, read through the
-     * secrets cache the pool loads the key with right after. Empty when the
-     * key can't be decrypted; the row is copied all the same.
-     */
-    private suspend fun last4(encryptedKey: String, provider: String): String = try {
-        kmsProvider.decrypt(encryptedKey).takeLast(4)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        logger.warn { "The $provider key from SystemVendorApiKeys could not be decrypted (${e.javaClass.simpleName}); copied without its last four" }
-        ""
     }
 
     companion object {

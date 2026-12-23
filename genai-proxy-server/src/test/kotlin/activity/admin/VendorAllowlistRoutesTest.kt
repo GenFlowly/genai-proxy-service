@@ -116,9 +116,9 @@ class VendorAllowlistRoutesTest {
         )
         coEvery { retrieval.getEmbeddingProviderCatalog() } returns EmbeddingProviderCatalogResponse(emptyList())
         coEvery { retrieval.fetchModelMetadata(any()) } returns emptyList()
-        coEvery { credentials.getCustomerApiKeyForVendor(any(), any()) } returns "sk-customer"
+        coEvery { credentials.hasCustomerApiKey(any(), any()) } returns true
         coEvery { retrieval.listModels(any(), any()) } answers {
-            firstArg<Map<AIVendor, String>>().keys.associateWith { vendor ->
+            firstArg<Collection<AIVendor>>().associateWith { vendor ->
                 when (vendor) {
                     AIVendor.OPENAI -> listOf("gpt-5.4", "gpt-5.4-mini", "gpt-4o-2024-08-06", "text-embedding-3-small")
                     AIVendor.CLAUDE -> listOf("claude-opus-5-5")
@@ -275,8 +275,8 @@ class VendorAllowlistRoutesTest {
 
     @Test
     fun `a refresh with a vendor refreshes that vendor alone and says how many models it stored, and when`() = testApplication {
-        coEvery { systemKeys.catalogKeys() } returns listOf(CatalogKey(AIVendor.OPENAI, "SAK-1", "sk-platform"))
-        coEvery { retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.apiKey } == listOf(AIVendor.OPENAI to "sk-platform") }) } returns listOf(
+        coEvery { systemKeys.catalogKeys() } returns listOf(CatalogKey(AIVendor.OPENAI, "SAK-1"))
+        coEvery { retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.keyId } == listOf(AIVendor.OPENAI to "SAK-1") }) } returns listOf(
             VendorModelMetadata(AIVendor.OPENAI, listOf(ModelCatalogEntry("gpt-5.4", 128_000, 1_050_000, 2.0, 12.0)))
         )
         setUp()
@@ -287,7 +287,7 @@ class VendorAllowlistRoutesTest {
             ModelCatalogRefreshResponse(mapOf("groq" to "1"), listOf(VendorCatalogRefreshResult("groq", 1, now.toString()))),
             json.decodeFromString<ModelCatalogRefreshResponse>(groq.bodyAsText())
         )
-        coVerify(exactly = 0) { retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.apiKey } == listOf(AIVendor.OPENAI to "sk-platform") }) }
+        coVerify(exactly = 0) { retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.keyId } == listOf(AIVendor.OPENAI to "SAK-1") }) }
         coVerify(exactly = 1) { catalogRepo.saveModelCatalogEntries("groq", any(), now) }
         coVerify(exactly = 0) { catalogRepo.saveModelCatalogEntries("OPENAI", any(), any()) }
 

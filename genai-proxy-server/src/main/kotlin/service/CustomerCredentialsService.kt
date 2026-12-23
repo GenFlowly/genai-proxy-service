@@ -24,7 +24,8 @@ private val logger = KotlinLogging.logger {}
 /**
  * Customer-owned secret configuration: AI vendor API keys, external tool
  * credentials and vector-DB configs. All values are KMS-encrypted
- * before they reach the repository, and decrypted here — never anywhere else.
+ * before they reach the repository and never decrypted in the proxy: the
+ * retrieval server reads them by customer id (UA-508).
  */
 /** WEB_SEARCH settings key: hard per-message web-search limit. Name and the
  * 1..20 bounds must stay in sync with the retrieval-server's tool_executor
@@ -127,18 +128,15 @@ class CustomerCredentialsService(
     private fun refusalOf(result: KeyValidationResult): KeyMessage =
         if (result.unavailable) KeyMessage.KEY_VALIDATION_UNAVAILABLE else KeyMessage.KEY_REJECTED
 
-    suspend fun getCustomerApiKeyForVendor(
-        vendor: AIVendor,
-        customerId: String
-    ): String? {
-        val apiKey = customerCredentialsRepository.getCustomerApiKey(vendor.name, customerId)
-        val decrypted = apiKey?.let { kmsProvider.decrypt(it) }
-
-        if (decrypted.isNullOrBlank()) {
-            logger.warn { "API key not found for vendor: ${vendor.name}" }
-            return null
-        }
-        return decrypted
+    /**
+     * Whether [customerId] has a key stored for [vendor]. Reads the row only:
+     * the proxy never decrypts a vendor key; the retrieval server reads it by
+     * customer id when a call needs it (UA-508).
+     */
+    suspend fun hasCustomerApiKey(vendor: AIVendor, customerId: String): Boolean {
+        val stored = !customerCredentialsRepository.getCustomerApiKey(vendor.name, customerId).isNullOrBlank()
+        if (!stored) logger.info { "No ${vendor.name} key stored for customer $customerId" }
+        return stored
     }
 
     /**
@@ -222,7 +220,6 @@ class CustomerCredentialsService(
             ?: primary.selectedModel
         return com.genflowly.models.PrimaryAIProvider(
             aiVendor = primary.vendor,
-            apiKey = kmsProvider.decrypt(primary.encryptedKey),
             chatModel = chatModel?.takeIf { it.isNotBlank() }
         )
     }
@@ -326,10 +323,10 @@ class CustomerCredentialsService(
      * provider exactly as if no key were set.
      */
     suspend fun getEmbeddingModels(customerId: String): List<com.genflowly.models.EmbeddingVendorModels> {
+        // The stored ciphertext only tells the catalog which key it probed; the proxy never decrypts it (UA-508).
         val keysByVendor = com.genflowly.models.EmbeddingVendor.entries.filter { it.embeds }.mapNotNull { vendor ->
-            val decrypted = customerCredentialsRepository.getCustomerApiKey(vendor.name, customerId)
-                ?.let { kmsProvider.decrypt(it) }
-            if (decrypted.isNullOrBlank()) null else vendor to decrypted
+            customerCredentialsRepository.getCustomerApiKey(vendor.name, customerId)
+                ?.takeIf { it.isNotBlank() }?.let { vendor to it }
         }.toMap()
         if (keysByVendor.isEmpty()) return emptyList()
 
@@ -495,13 +492,6 @@ class CustomerCredentialsService(
         json?.takeIf { it.isNotBlank() }?.let {
             runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         }
-
-    suspend fun getToolCredentials(customerId: String, toolType: String): Map<String, String>? {
-        val item = customerCredentialsRepository.getCustomerToolCredentials(customerId, toolType) ?: return null
-        val encrypted = item["credentials"]?.s() ?: return null
-        val decrypted = kmsProvider.decrypt(encrypted)
-        return Json.decodeFromString(decrypted)
-    }
 
     suspend fun listToolCredentialStatuses(customerId: String): GetToolCredentialStatusListResponse {
         val statuses = customerCredentialsRepository.listCustomerToolCredentials(customerId).map { item ->

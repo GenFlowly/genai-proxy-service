@@ -41,7 +41,6 @@ import com.genflowly.models.AttachmentRef
 import com.genflowly.models.ContextSettings
 import com.genflowly.models.retrieval.ConversationMessage
 import com.genflowly.models.Message
-import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
 import com.genflowly.observability.Metrics
 import com.genflowly.observability.metricVendor
@@ -524,7 +523,6 @@ class GenerationOrchestrator(
             customerId = message.customerId,
             client = message.client,
             query = message.text,
-            llmCredentials = mapOf(aiVendor.toCredentialKey() to key.apiKey),
             llmProvider = aiVendor.toProviderString(),
             llmModel = key.model,
             llmMaxTokens = modelCatalogService.resolveMaxTokens(
@@ -945,13 +943,12 @@ class GenerationOrchestrator(
                         requested = config.maxTokens,
                         streaming = true
                     )
-                    // Stateless /retrieve stream (the default path). Credentials are
-                    // sent in the request body.
+                    // Stateless /retrieve stream (the default path). The retrieval
+                    // server reads the key by customer id or platform key id.
                     fun statelessStream(): Flow<StreamChunk> = retrievalService.retrieveAndGenerateStream(
                         customerId = customerId,
                         client = client,
                         query = userRequestRawPrompt,
-                        llmCredentials = mapOf(config.aiVendor.toCredentialKey() to key.apiKey),
                         llmProvider = llmProvider,
                         llmModel = key.model,
                         llmMaxTokens = resolvedMaxTokens,

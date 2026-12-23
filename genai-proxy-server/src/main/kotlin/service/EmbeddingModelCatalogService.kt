@@ -5,7 +5,6 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.models.EmbeddingVendor
-import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.EmbeddingModelCatalogRepository
@@ -50,7 +49,6 @@ sealed interface EmbeddingCatalog {
 }
 
 class EmbeddingModelCatalogService(
-    private val kmsProvider: KMSProvider,
     private val customerCredentialsRepository: CustomerCredentialsRepository,
     private val embeddingModelCatalogRepository: EmbeddingModelCatalogRepository,
     private val retrievalServerClient: RetrievalServerClient,
@@ -71,14 +69,26 @@ class EmbeddingModelCatalogService(
         // An auth failure can be fixed vendor-side (key permissions) without
         // rotating the key, so retry the verdict after minutes, not weekly.
         private val AUTH_RETRY_AFTER: Duration = Duration.ofMinutes(5)
+        private const val KEY_VERSION_PREFIX = "c:"
     }
 
-    /** Stable 16-hex-char fingerprint of a key, so a rotation invalidates the cache. */
-    fun fingerprint(decryptedKey: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(decryptedKey.toByteArray())
+    /**
+     * Which stored key a cached verdict was probed for: a digest of the key's
+     * KMS ciphertext, so saving a key (a new ciphertext) invalidates the
+     * cache. The proxy never decrypts the key itself (UA-508).
+     */
+    fun keyVersion(storedKey: String): String =
+        KEY_VERSION_PREFIX + MessageDigest.getInstance("SHA-256")
+            .digest(storedKey.toByteArray())
             .joinToString("") { "%02x".format(it) }
             .take(16)
+
+    /**
+     * A verdict cached before [keyVersion]: its fingerprint came from the key
+     * itself, which the proxy no longer reads. It is served and re-probed in
+     * the background, so the move doesn't probe every customer at once.
+     */
+    private fun isLegacy(fingerprint: String?): Boolean = fingerprint?.startsWith(KEY_VERSION_PREFIX) == false
 
     /** voyage-* -> VOYAGE, text-embedding-* -> OPENAI, else null (bogus name). */
     fun vendorForModel(modelName: String): EmbeddingVendor? = when {
@@ -88,35 +98,37 @@ class EmbeddingModelCatalogService(
     }
 
     /**
-     * What [vendor]'s key can embed for this customer. Serves the cache when
-     * the key is unchanged (refreshing in the background if stale); otherwise
-     * (cold start or rotated key) probes inline. A cached auth-failed verdict
-     * is retried inline after [AUTH_RETRY_AFTER] so a permissions fix on the
-     * vendor side heals without a key rotation.
+     * What [vendor]'s key can embed for this customer; [storedKey] is the
+     * key's ciphertext as stored. Serves the cache when the key is unchanged
+     * (refreshing in the background if stale); otherwise (cold start or
+     * rotated key) probes inline. A cached auth-failed verdict is retried
+     * inline after [AUTH_RETRY_AFTER] so a permissions fix on the vendor side
+     * heals without a key rotation.
      */
     suspend fun getCatalog(
         customerId: String,
         vendor: EmbeddingVendor,
-        decryptedKey: String
+        storedKey: String
     ): EmbeddingCatalog {
-        val fp = fingerprint(decryptedKey)
+        val version = keyVersion(storedKey)
         val existing = runCatching { embeddingModelCatalogRepository.getProbed(customerId, vendor.name) }.getOrNull()
+        val legacy = isLegacy(existing?.keyFingerprint)
 
-        if (existing != null && existing.keyFingerprint == fp) {
+        if (existing != null && (existing.keyFingerprint == version || legacy)) {
             if (existing.authFailed) {
                 return if (isOlderThan(existing.lastProbedAt, AUTH_RETRY_AFTER)) {
                     // A failed retry keeps the standing verdict: the key was
                     // rejected outright and nothing has shown otherwise.
-                    probeAndStore(customerId, vendor, decryptedKey, existing)
+                    probeAndStore(customerId, vendor, storedKey, existing)
                         ?: EmbeddingCatalog.KeyCannotEmbed
                 } else {
                     EmbeddingCatalog.KeyCannotEmbed
                 }
             }
-            if (isStale(existing.lastProbedAt)) {
+            if (legacy || isStale(existing.lastProbedAt)) {
                 // stale-while-revalidate: serve now, refresh out of band.
                 appScope.launch {
-                    runCatching { probeAndStore(customerId, vendor, decryptedKey, existing) }
+                    runCatching { probeAndStore(customerId, vendor, storedKey, existing) }
                         .onFailure { logger.warn(it) { "Background embedding re-probe failed for $customerId/$vendor" } }
                 }
             }
@@ -126,7 +138,7 @@ class EmbeddingModelCatalogService(
         // Cold start or rotated key: probe now. On an indeterminate failure fall
         // back to any prior usable list (soft — old models are likely still
         // valid for the same vendor); Undetermined only when nothing is known.
-        return probeAndStore(customerId, vendor, decryptedKey, existing)
+        return probeAndStore(customerId, vendor, storedKey, existing)
             ?: existing?.takeIf { !it.authFailed }?.let { EmbeddingCatalog.Models(it.models) }
             ?: EmbeddingCatalog.Undetermined
     }
@@ -142,8 +154,9 @@ class EmbeddingModelCatalogService(
             .getOrNull()?.authFailed == true
 
     /**
-     * Probe [vendor] with [decryptedKey], persist the result, and return the
-     * outcome. An auth rejection persists as a [EmbeddingCatalog.KeyCannotEmbed]
+     * Probe [vendor] with the customer's stored key (the retrieval server
+     * reads it; [storedKey], its ciphertext, versions the verdict), persist
+     * the result, and return the outcome. An auth rejection persists as a [EmbeddingCatalog.KeyCannotEmbed]
      * verdict (so status endpoints can report the unusable key); transport
      * failures and other vendor-level errors return null and leave the prior
      * row untouched.
@@ -151,12 +164,12 @@ class EmbeddingModelCatalogService(
     suspend fun probeAndStore(
         customerId: String,
         vendor: EmbeddingVendor,
-        decryptedKey: String,
+        storedKey: String,
         existing: ProbedModels?
     ): EmbeddingCatalog? {
         val provider = vendor.toProviderString()
         val result = retrievalServerClient
-            .probeEmbeddingModels(mapOf(provider to decryptedKey), customerId)
+            .probeEmbeddingModels(listOf(provider), customerId)
             .firstOrNull { it.provider == provider }
             ?: run {
                 logger.warn { "Embedding probe returned no result for $customerId/$vendor — keeping prior list" }
@@ -166,7 +179,7 @@ class EmbeddingModelCatalogService(
             logger.warn { "Embedding probe for $customerId/$vendor: the key failed authentication" }
             runCatching {
                 embeddingModelCatalogRepository.putProbed(
-                    customerId, vendor.name, emptyList(), fingerprint(decryptedKey), authFailed = true
+                    customerId, vendor.name, emptyList(), keyVersion(storedKey), authFailed = true
                 )
             }.onFailure { logger.warn(it) { "Failed to persist auth-failed verdict for $customerId/$vendor" } }
             refreshEntitlementsOnFlip(customerId, existing, authFailed = true)
@@ -184,7 +197,7 @@ class EmbeddingModelCatalogService(
 
         runCatching {
             embeddingModelCatalogRepository.putProbed(
-                customerId, vendor.name, merged, fingerprint(decryptedKey), authFailed = false
+                customerId, vendor.name, merged, keyVersion(storedKey), authFailed = false
             )
         }.onFailure { logger.warn(it) { "Failed to persist probed embedding models for $customerId/$vendor" } }
         refreshEntitlementsOnFlip(customerId, existing, authFailed = false)
@@ -209,11 +222,9 @@ class EmbeddingModelCatalogService(
         }
     }
 
-    /** Decrypts the customer's stored key for [vendor], or null when unset. */
-    suspend fun decryptedKeyFor(customerId: String, vendor: EmbeddingVendor): String? {
-        val encrypted = customerCredentialsRepository.getCustomerApiKey(vendor.name, customerId) ?: return null
-        return runCatching { kmsProvider.decrypt(encrypted) }.getOrNull()?.takeIf { it.isNotBlank() }
-    }
+    /** The customer's stored key for [vendor] as its ciphertext, or null when unset; never decrypted here. */
+    suspend fun storedKeyFor(customerId: String, vendor: EmbeddingVendor): String? =
+        customerCredentialsRepository.getCustomerApiKey(vendor.name, customerId)?.takeIf { it.isNotBlank() }
 
     /**
      * Fire-and-forget probe after a key is added/rotated, so the dropdown is
@@ -222,9 +233,9 @@ class EmbeddingModelCatalogService(
     fun probeOnKeyChangeAsync(customerId: String, vendor: EmbeddingVendor) {
         appScope.launch {
             runCatching {
+                val storedKey = storedKeyFor(customerId, vendor) ?: return@runCatching
                 val existing = embeddingModelCatalogRepository.getProbed(customerId, vendor.name)
-                // The retrieval server reads the customer's key by id (UA-506); no key travels.
-                probeAndStore(customerId, vendor, decryptedKey = "", existing = existing)
+                probeAndStore(customerId, vendor, storedKey, existing)
             }.onFailure { logger.warn(it) { "Post-key-add embedding probe failed for $customerId/$vendor" } }
         }
     }
@@ -239,7 +250,7 @@ class EmbeddingModelCatalogService(
         if (modelName.isNullOrBlank()) return
         val vendor = vendorForModel(modelName)
             ?: invalidInput(KeyMessage.KEY_EMBEDDING_MODEL_UNKNOWN, "model" to modelName)
-        val key = decryptedKeyFor(customerId, vendor)
+        val key = storedKeyFor(customerId, vendor)
             ?: invalidInput(KeyMessage.KEY_EMBEDDING_KEY_MISSING, "vendor" to vendor.name)
         val valid = when (val catalog = getCatalog(customerId, vendor, key)) {
             is EmbeddingCatalog.Models -> catalog.models
@@ -264,7 +275,7 @@ class EmbeddingModelCatalogService(
      */
     suspend fun isModelUnusable(customerId: String, modelName: String): Boolean {
         val vendor = vendorForModel(modelName) ?: return true
-        val key = decryptedKeyFor(customerId, vendor) ?: return false
+        val key = storedKeyFor(customerId, vendor) ?: return false
         return when (val catalog = getCatalog(customerId, vendor, key)) {
             is EmbeddingCatalog.Models -> modelName !in catalog.models
             EmbeddingCatalog.KeyCannotEmbed, EmbeddingCatalog.Undetermined -> false
@@ -297,10 +308,8 @@ class EmbeddingModelCatalogService(
                 if (customerId == null || vendor == null || encrypted.isNullOrBlank()) {
                     skipped++; continue
                 }
-                val decrypted = runCatching { kmsProvider.decrypt(encrypted) }.getOrNull()?.takeIf { it.isNotBlank() }
-                if (decrypted == null) { skipped++; continue }
                 val existing = runCatching { embeddingModelCatalogRepository.getProbed(customerId, vendor.name) }.getOrNull()
-                val res = runCatching { probeAndStore(customerId, vendor, decrypted, existing) }.getOrNull()
+                val res = runCatching { probeAndStore(customerId, vendor, encrypted, existing) }.getOrNull()
                 if (res != null) probed++ else skipped++
             }
             logger.info { "Embedding model sweep complete: $probed probed, $skipped skipped/failed" }

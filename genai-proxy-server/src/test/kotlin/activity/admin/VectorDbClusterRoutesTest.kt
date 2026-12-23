@@ -54,7 +54,7 @@ class VectorDbClusterRoutesTest {
         coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
     private val versions = mockk<CacheVersionService>(relaxed = true)
-    private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions)
+    private val pool = PlatformKeyPool(table.repository, AppScope(), versions)
     private val endpoint = "https://in03-secretcluster.serverless.gcp-us-west1.cloud.zilliz.com"
     private val token = "zt-good-ROUTE-0123456789"
     private var clusterUp = true

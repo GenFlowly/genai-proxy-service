@@ -25,18 +25,14 @@ class AIModelsService(
     ): List<AIVendorModelList> {
         val startTime = System.currentTimeMillis()
 
-        val apiKeys: Map<AIVendor, String> = vendors.mapNotNull { vendor ->
-            val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(vendor, customerId)
-            // If stored key is null, we can't fetch.
-            if (apiKey == null) {
-                logger.info("Skipping vendor {} as no API key is set.", vendor)
-                null
-            } else {
-                vendor to apiKey
+        // A vendor lists models once the customer stored a key for it; the key itself isn't needed (UA-508).
+        val keyed = vendors.filter { vendor ->
+            customerCredentialsService.hasCustomerApiKey(vendor, customerId).also { stored ->
+                if (!stored) logger.info("Skipping vendor {} as no API key is set.", vendor)
             }
-        }.toMap()
+        }
 
-        val fetchedModels = retrievalServerClient.listModels(apiKeys, capability)
+        val fetchedModels = retrievalServerClient.listModels(keyed, capability)
 
         val aiVendorModelList = vendors.map { vendor ->
             AIVendorModelList(
@@ -54,11 +50,9 @@ class AIModelsService(
         return aiVendorModelList
     }
 
-    suspend fun getModelsWithApiKey(
-        vendor: AIVendor,
-        apiKey: String
-    ): AIVendorModelList {
-        val fetchedModels = retrievalServerClient.listModels(mapOf(vendor to apiKey))
+    /** [vendor]'s catalog models, for a vendor a platform key exists for. */
+    suspend fun getModelsForVendor(vendor: AIVendor): AIVendorModelList {
+        val fetchedModels = retrievalServerClient.listModels(listOf(vendor))
         return AIVendorModelList(
             aiVendor = vendor,
             modelsList = fetchedModels[vendor].orEmpty()

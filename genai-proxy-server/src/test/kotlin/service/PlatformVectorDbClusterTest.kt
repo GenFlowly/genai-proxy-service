@@ -49,7 +49,7 @@ class PlatformVectorDbClusterTest {
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val clock = Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC)
-    private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions, clock)
+    private val pool = PlatformKeyPool(table.repository, AppScope(), versions, clock)
     private var nextId = 0
 
     /** Per token: what the cluster answers. Collections per endpoint; rows per collection. */

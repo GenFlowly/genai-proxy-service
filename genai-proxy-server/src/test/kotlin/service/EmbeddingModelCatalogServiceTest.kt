@@ -18,6 +18,8 @@ import kotlinx.coroutines.test.runTest
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
@@ -29,7 +31,7 @@ class EmbeddingModelCatalogServiceTest {
     private val retrieval = mockk<RetrievalServerClient>()
     private val entitlements = mockk<CustomerEntitlementService>(relaxed = true)
     private val service = EmbeddingModelCatalogService(
-        kms, credsRepo, catalogRepo, retrieval, CoroutineScope(Dispatchers.Unconfined), entitlements
+        credsRepo, catalogRepo, retrieval, CoroutineScope(Dispatchers.Unconfined), entitlements
     )
 
     private val cid = "CU1"
@@ -110,7 +112,7 @@ class EmbeddingModelCatalogServiceTest {
     @Test
     fun `getCatalog serves fresh cache without probing`() = runTest {
         val key = "key"
-        val fp = service.fingerprint(key)
+        val fp = service.keyVersion(key)
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = listOf("voyage-4-large"),
             lastProbedAt = Instant.now(),   // fresh
@@ -129,7 +131,7 @@ class EmbeddingModelCatalogServiceTest {
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = emptyList(),
             lastProbedAt = Instant.now(),   // within the retry cooldown
-            keyFingerprint = service.fingerprint(key),
+            keyFingerprint = service.keyVersion(key),
             authFailed = true
         )
 
@@ -145,7 +147,7 @@ class EmbeddingModelCatalogServiceTest {
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = emptyList(),
             lastProbedAt = Instant.now().minusSeconds(10 * 60),  // past the cooldown
-            keyFingerprint = service.fingerprint(key),
+            keyFingerprint = service.keyVersion(key),
             authFailed = true
         )
         // The customer fixed the key's permissions vendor-side: probe now passes.
@@ -174,8 +176,7 @@ class EmbeddingModelCatalogServiceTest {
     @Test
     fun `assertModelSupported throws for a model the key cannot embed`() = runTest {
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
-        coEvery { kms.decrypt("enc") } returns "key"
-        val fp = service.fingerprint("key")
+        val fp = service.keyVersion("enc")
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = listOf("voyage-4-large"),
             lastProbedAt = Instant.now(),
@@ -191,8 +192,7 @@ class EmbeddingModelCatalogServiceTest {
     @Test
     fun `assertModelSupported passes for a supported model and for blank`() = runTest {
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
-        coEvery { kms.decrypt("enc") } returns "key"
-        val fp = service.fingerprint("key")
+        val fp = service.keyVersion("enc")
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = listOf("voyage-4-large"),
             lastProbedAt = Instant.now(),
@@ -207,11 +207,10 @@ class EmbeddingModelCatalogServiceTest {
     @Test
     fun `isModelUnusable is true only for a model the key's catalog doesn't offer, or an unknown name`() = runTest {
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
-        coEvery { kms.decrypt("enc") } returns "key"
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = listOf("voyage-4-large"),
             lastProbedAt = Instant.now(),
-            keyFingerprint = service.fingerprint("key")
+            keyFingerprint = service.keyVersion("enc")
         )
 
         assertEquals(true, service.isModelUnusable(cid, "voyage-multimodal-3.5"))
@@ -223,11 +222,10 @@ class EmbeddingModelCatalogServiceTest {
     fun `isModelUnusable keeps the lock when the problem is the key, not the model`() = runTest {
         coEvery { credsRepo.getCustomerApiKey("OPENAI", cid) } returns null
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
-        coEvery { kms.decrypt("enc") } returns "key"
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = emptyList(),
             lastProbedAt = Instant.now(),
-            keyFingerprint = service.fingerprint("key"),
+            keyFingerprint = service.keyVersion("enc"),
             authFailed = true
         )
 
@@ -238,11 +236,10 @@ class EmbeddingModelCatalogServiceTest {
     @Test
     fun `assertModelSupported throws when the key cannot embed at all`() = runTest {
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
-        coEvery { kms.decrypt("enc") } returns "key"
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
             models = emptyList(),
             lastProbedAt = Instant.now(),
-            keyFingerprint = service.fingerprint("key"),
+            keyFingerprint = service.keyVersion("enc"),
             authFailed = true
         )
 
@@ -265,11 +262,57 @@ class EmbeddingModelCatalogServiceTest {
     fun `assertModelSupported allows the save when the valid set cannot be determined`() = runTest {
         // Probe infra down (empty result) AND no cache -> Undetermined -> don't block.
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
-        coEvery { kms.decrypt("enc") } returns "key"
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns null
         coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns emptyList()
 
         service.assertModelSupported(cid, "voyage-multimodal-3.5") // no throw
+    }
+
+    @Test
+    fun `the cache is versioned by the stored ciphertext, and no key is decrypted`() = runTest {
+        coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc-v2"
+        coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
+            models = listOf("voyage-4-large"), lastProbedAt = Instant.now(), keyFingerprint = service.keyVersion("enc-v1")
+        )
+        coEvery { retrieval.probeEmbeddingModels(listOf("voyage"), cid) } returns listOf(
+            VendorProbeResult("voyage", supported = listOf("voyage-4-large", "voyage-4-lite"), inconclusive = emptyList(), error = null)
+        )
+        coEvery { catalogRepo.putProbed(any(), any(), any(), any(), any()) } returns Unit
+
+        // A new key (a new ciphertext) probes inline and stores the new version.
+        assertFalse(service.isModelUnusable(cid, "voyage-4-lite"))
+        coVerify { catalogRepo.putProbed(cid, "VOYAGE", listOf("voyage-4-large", "voyage-4-lite"), service.keyVersion("enc-v2"), false) }
+        coVerify(exactly = 0) { kms.decrypt(any()) }
+        assertTrue(service.keyVersion("enc-v2").startsWith("c:"))
+    }
+
+    @Test
+    fun `a verdict cached under the old key fingerprint is served, then re-probed in the background`() = runTest {
+        coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
+        coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns ProbedModels(
+            models = listOf("voyage-4-large"), lastProbedAt = Instant.now(), keyFingerprint = "legacy"
+        )
+        coEvery { retrieval.probeEmbeddingModels(listOf("voyage"), cid) } returns listOf(
+            VendorProbeResult("voyage", supported = listOf("voyage-4-large"), inconclusive = emptyList(), error = null)
+        )
+        coEvery { catalogRepo.putProbed(any(), any(), any(), any(), any()) } returns Unit
+
+        assertFalse(service.isModelUnusable(cid, "voyage-4-large"))
+        coVerify(exactly = 1) { catalogRepo.putProbed(cid, "VOYAGE", listOf("voyage-4-large"), service.keyVersion("enc"), false) }
+    }
+
+    @Test
+    fun `a probe after a key change runs on the stored key's version`() = runTest {
+        coEvery { credsRepo.getCustomerApiKey("OPENAI", cid) } returns "enc-new"
+        coEvery { catalogRepo.getProbed(cid, "OPENAI") } returns null
+        coEvery { retrieval.probeEmbeddingModels(listOf("openai"), cid) } returns listOf(
+            VendorProbeResult("openai", supported = listOf("text-embedding-3-small"), inconclusive = emptyList(), error = null)
+        )
+        coEvery { catalogRepo.putProbed(any(), any(), any(), any(), any()) } returns Unit
+
+        service.probeOnKeyChangeAsync(cid, EmbeddingVendor.OPENAI)
+
+        coVerify { catalogRepo.putProbed(cid, "OPENAI", listOf("text-embedding-3-small"), service.keyVersion("enc-new"), false) }
     }
 
     @Test

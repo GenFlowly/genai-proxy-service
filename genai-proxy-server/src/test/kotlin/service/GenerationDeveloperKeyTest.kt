@@ -51,7 +51,7 @@ class GenerationDeveloperKeyTest {
         coEvery { memoryService.getMemorySettings(cust) } returns
             MemorySettings(learnFromChats = false, learnFromNotes = false, useInReplies = false)
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
-        coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery {
             retrievalService.retrieveAndGenerate(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(),

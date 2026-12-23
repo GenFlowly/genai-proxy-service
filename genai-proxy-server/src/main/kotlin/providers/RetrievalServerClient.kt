@@ -112,7 +112,6 @@ private data class RetrievalAgentPayload(
     val client: String,
     val data_type: String,
     val raw_data: AgentRawData,
-    val llm_credentials: Map<String, String>,
     val llm_provider: String,
     val llm_model: String,
     val llm_max_tokens: Int,
@@ -149,10 +148,9 @@ private data class RetrievalAgentPayload(
      */
     val turn_id: String? = null,
     /**
-     * The SystemApiKeys row [llm_credentials] came from, when the turn runs
-     * on a platform key: never a secret. Steps the retrieval server runs on
-     * credentials it resolves itself (a helper's child run) resolve this key
-     * for the same vendor.
+     * The SystemApiKeys row the turn runs on, when it runs on a platform key:
+     * never a secret. The retrieval server reads the key by this id, and by
+     * customer_id otherwise; no key travels (UA-508).
      */
     val platform_key_id: String? = null,
     val context_window: ContextWindowPayload? = null
@@ -176,7 +174,6 @@ private data class ExecuteAgentGraphPayload(
     val customer_id: String,
     val client: String = "internal",
     val variables: Map<String, String> = emptyMap(),
-    val llm_credentials: Map<String, String>,
     /** The SystemApiKeys row the run runs on, when it is a platform key: the retrieval server resolves it by id. */
     val platform_key_id: String? = null,
     val llm_provider: String,
@@ -215,9 +212,9 @@ private data class ListModelsResponse(val vendor_models: List<VendorModels>)
 
 // --- /probe-embedding-models wire types ---
 
-/** The retrieval server resolves the embedding key by [customer_id]; [api_key] goes once the rollout is done (UA-509). */
+/** The retrieval server reads the customer's embedding key by [customer_id]; no key travels (UA-508). */
 @Serializable
-private data class ProbeVendorCredentials(val provider: String, val api_key: String, val customer_id: String? = null)
+private data class ProbeVendorCredentials(val provider: String, val customer_id: String)
 
 @Serializable
 private data class ProbeModelsPayload(val vendors: List<ProbeVendorCredentials>)
@@ -274,12 +271,11 @@ private const val FAILURE_TEXT_LIMIT = 500
 private const val LOGGED_BODY_LIMIT = 1_000
 
 /**
- * An error body as a log line may show it: the request's keys and anything
- * else key-shaped redacted ([SecretRedaction]). A 422 echoes the request,
- * keys included, and vendor errors quote the key they refused.
+ * An error body as a log line may show it: anything key-shaped redacted
+ * ([SecretRedaction]). No request carries a key (UA-508), but a vendor
+ * error the retrieval server passes on can quote one.
  */
-private fun loggable(body: String?, secrets: Collection<String>): String? =
-    SecretRedaction.redact(body, *secrets.toTypedArray(), maxLength = LOGGED_BODY_LIMIT)
+private fun loggable(body: String?): String? = SecretRedaction.redact(body, maxLength = LOGGED_BODY_LIMIT)
 
 /**
  * Outcome of a provider key check, with the provider's rejection message.
@@ -289,9 +285,9 @@ data class KeyValidationResult(val valid: Boolean, val error: String? = null, va
 
 // --- /voice/calls/* wire types ---
 
+/** The retrieval server reads the customer's OpenAI key by [customer_id]; no key travels (UA-508). */
 @Serializable
 private data class AttachCallPayload(
-    val api_key: String,
     val call_id: String,
     val customer_id: String,
     val session_update: kotlinx.serialization.json.JsonObject? = null,
@@ -311,11 +307,10 @@ private data class CallRefPayload(val call_id: String, val customer_id: String)
 
 // --- /voice/client-secret wire types ---
 
-/** The retrieval server resolves the OpenAI key by [customer_id]; [api_key] goes once the rollout is done (UA-509). */
+/** The retrieval server reads the customer's OpenAI key by [customer_id]; no key travels (UA-508). */
 @Serializable
 private data class RealtimeClientSecretPayload(
-    val api_key: String,
-    val customer_id: String? = null,
+    val customer_id: String,
     val model: String,
     val instructions: String,
     val voice: String? = null,
@@ -340,9 +335,9 @@ data class RealtimeClientSecretResult(
 
 // --- /models/metadata wire types ---
 
-/** The retrieval server resolves the platform key by [platform_key_id]; [api_key] goes once the rollout is done (UA-509). */
+/** The retrieval server reads the platform key by [platform_key_id]; no key travels (UA-508). */
 @Serializable
-private data class MetadataVendorKey(val provider: String, val api_key: String, val platform_key_id: String? = null)
+private data class MetadataVendorKey(val provider: String, val platform_key_id: String)
 
 @Serializable
 private data class ModelMetadataPayload(val vendors: List<MetadataVendorKey>)
@@ -406,7 +401,6 @@ class RetrievalServerClient(
         customerId: String,
         client: String,
         query: String,
-        llmCredentials: Map<String, String>,
         llmProvider: String,
         llmModel: String,
         llmMaxTokens: Int,
@@ -435,7 +429,6 @@ class RetrievalServerClient(
             client = client,
             data_type = "text",
             raw_data = AgentRawData(query_data = query, images = queryImages, files = queryFiles),
-            llm_credentials = llmCredentials,
             llm_provider = llmProvider,
             llm_model = llmModel,
             llm_max_tokens = llmMaxTokens,
@@ -463,7 +456,6 @@ class RetrievalServerClient(
         customerId: String,
         client: String,
         query: String,
-        llmCredentials: Map<String, String>,
         llmProvider: String,
         llmModel: String,
         llmMaxTokens: Int = 4096,
@@ -482,12 +474,12 @@ class RetrievalServerClient(
         thinkingLevel: String? = null,
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
-        /** The platform key [llmCredentials] came from; see RetrievalAgentPayload.platform_key_id. */
+        /** The platform key the turn runs on; see RetrievalAgentPayload.platform_key_id. */
         platformKeyId: String? = null,
         contextWindow: ContextWindowPayload? = null
     ): RetrievalResult {
         logger.info { "Calling retrieval-server (non-streaming) for customer $customerId, provider $llmProvider, model $llmModel, maxTokens $llmMaxTokens, history=${conversationHistory.size}, agentic=$agentic, images=${queryImages.size}, tools=${tools.size}, toolResults=${toolResults.size}, hasSystemPrompt=${!systemPrompt.isNullOrBlank()}, structured=${responseSchema != null}, graphId=$graphId" }
-        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, platformKeyId = platformKeyId, contextWindow = contextWindow)
+        val payload = buildPayload(customerId, client, query, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, platformKeyId = platformKeyId, contextWindow = contextWindow)
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/retrieve") {
                 contentType(ContentType.Application.Json)
@@ -499,7 +491,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
-                logger.error { "Retrieval server error ${response.status}: ${loggable(errorBody, llmCredentials.values)}" }
+                logger.error { "Retrieval server error ${response.status}: ${loggable(errorBody)}" }
                 return RetrievalResult(
                     null, null, null, null, null,
                     errorMessage = attachmentErrorMessage(errorBody),
@@ -581,7 +573,6 @@ class RetrievalServerClient(
         graphId: String,
         customerId: String,
         variables: Map<String, String>,
-        llmCredentials: Map<String, String>,
         llmProvider: String,
         llmModel: String,
         llmMaxTokens: Int = 4096,
@@ -600,7 +591,6 @@ class RetrievalServerClient(
                     graph_id = graphId,
                     customer_id = customerId,
                     variables = variables,
-                    llm_credentials = llmCredentials,
                     platform_key_id = platformKeyId,
                     llm_provider = llmProvider,
                     llm_model = llmModel,
@@ -618,7 +608,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.error { "Agent graph execution error ${response.status}: ${loggable(body, llmCredentials.values)}" }
+                logger.error { "Agent graph execution error ${response.status}: ${loggable(body)}" }
                 return RetrievalResult(null, null, null, null, null, failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT))
             }
             val root = json.parseToJsonElement(body).jsonObject
@@ -650,7 +640,6 @@ class RetrievalServerClient(
         customerId: String,
         client: String,
         query: String,
-        llmCredentials: Map<String, String>,
         llmProvider: String,
         llmModel: String,
         llmMaxTokens: Int = 4096,
@@ -670,12 +659,12 @@ class RetrievalServerClient(
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
         turnId: String? = null,
-        /** The platform key [llmCredentials] came from; see RetrievalAgentPayload.platform_key_id. */
+        /** The platform key the turn runs on; see RetrievalAgentPayload.platform_key_id. */
         platformKeyId: String? = null,
         contextWindow: ContextWindowPayload? = null
     ): Flow<StreamChunk> = channelFlow {
         logger.info { "Calling retrieval-server (streaming) for customer $customerId, provider $llmProvider, model $llmModel, maxTokens $llmMaxTokens, history=${conversationHistory.size}, agentic=$agentic, images=${queryImages.size}, tools=${tools.size}, toolResults=${toolResults.size}, hasSystemPrompt=${!systemPrompt.isNullOrBlank()}, structured=${responseSchema != null}, graphId=$graphId" }
-        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId, platformKeyId = platformKeyId, contextWindow = contextWindow)
+        val payload = buildPayload(customerId, client, query, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId, platformKeyId = platformKeyId, contextWindow = contextWindow)
         try {
             httpClient.preparePost("$retrievalServerUrl/retrieve") {
                 contentType(ContentType.Application.Json)
@@ -691,7 +680,7 @@ class RetrievalServerClient(
             }.execute { response ->
                 if (!response.status.isSuccess()) {
                     val body = runCatching { response.bodyAsText() }.getOrNull()
-                    logger.error { "Retrieval server error ${response.status}: ${loggable(body, llmCredentials.values)}" }
+                    logger.error { "Retrieval server error ${response.status}: ${loggable(body)}" }
                     send(StreamChunk.Error.of(TurnMessage.TURN_RETRIEVAL_SERVER_ERROR, "retrieval_server_error", params("status" to response.status)))
                     return@execute
                 }
@@ -727,15 +716,15 @@ class RetrievalServerClient(
      * any transport error (callers treat missing vendors as "no models").
      */
     suspend fun listModels(
-        apiKeys: Map<AIVendor, String>,
+        vendors: Collection<AIVendor>,
         capability: String = "all"
     ): Map<AIVendor, List<String>> {
-        if (apiKeys.isEmpty()) return emptyMap()
+        if (vendors.isEmpty()) return emptyMap()
 
         val start = System.currentTimeMillis()
         val payload = json.encodeToString(
             ListModelsPayload(
-                vendors = apiKeys.keys.map { vendor ->
+                vendors = vendors.map { vendor ->
                     ListModelsVendorCredentials(provider = vendor.toProviderString(), capability = capability)
                 }
             )
@@ -748,7 +737,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
-                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(errorBody, apiKeys.values)}" }
+                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(errorBody)}" }
                 return emptyMap()
             }
 
@@ -817,18 +806,18 @@ class RetrievalServerClient(
 
     /**
      * [listModels] for providers outside the [AIVendor] enum (e.g. the
-     * embedding-only "voyage"). Keys and results use retrieval-server
+     * embedding-only "voyage"). Providers and results use retrieval-server
      * provider strings; transport failures degrade to an empty map.
      */
     suspend fun listModelsByProvider(
-        apiKeysByProvider: Map<String, String>,
+        providers: Collection<String>,
         capability: String = "all"
     ): Map<String, List<String>> {
-        if (apiKeysByProvider.isEmpty()) return emptyMap()
+        if (providers.isEmpty()) return emptyMap()
 
         val payload = json.encodeToString(
             ListModelsPayload(
-                vendors = apiKeysByProvider.keys.map { provider ->
+                vendors = providers.map { provider ->
                     ListModelsVendorCredentials(provider = provider, capability = capability)
                 }
             )
@@ -841,7 +830,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(body, apiKeysByProvider.values)}" }
+                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(body)}" }
                 return emptyMap()
             }
             json.decodeFromString<ListModelsResponse>(body)
@@ -853,23 +842,22 @@ class RetrievalServerClient(
     }
 
     /**
-     * Probes which of each vendor's catalog embedding models the given key can
-     * actually embed, via /probe-embedding-models (one tiny embed per candidate
-     * against the same vendor endpoint the encoder uses). Keys are
-     * retrieval-server provider strings. Transport failure degrades to an empty
-     * list — callers treat that as "no fresh data", never as "no models".
+     * Probes which of each vendor's catalog embedding models [customerId]'s
+     * stored key can actually embed, via /probe-embedding-models (one tiny
+     * embed per candidate against the same vendor endpoint the encoder uses);
+     * the retrieval server reads the key (UA-508). [providers] are
+     * retrieval-server provider strings. Transport failure degrades to an
+     * empty list — callers treat that as "no fresh data", never as "no models".
      */
     suspend fun probeEmbeddingModels(
-        apiKeysByProvider: Map<String, String>,
-        customerId: String? = null,
+        providers: Collection<String>,
+        customerId: String,
     ): List<VendorProbeResult> {
-        if (apiKeysByProvider.isEmpty()) return emptyList()
+        if (providers.isEmpty()) return emptyList()
 
         val payload = json.encodeToString(
             ProbeModelsPayload(
-                vendors = apiKeysByProvider.map { (provider, apiKey) ->
-                    ProbeVendorCredentials(provider = provider, api_key = apiKey, customer_id = customerId)
-                }
+                vendors = providers.map { provider -> ProbeVendorCredentials(provider = provider, customer_id = customerId) }
             )
         )
 
@@ -880,7 +868,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.warn { "Retrieval server /probe-embedding-models returned ${response.status}: ${loggable(body, apiKeysByProvider.values)}" }
+                logger.warn { "Retrieval server /probe-embedding-models returned ${response.status}: ${loggable(body)}" }
                 return emptyList()
             }
             json.decodeFromString<ProbeModelsResponse>(body).vendor_results.map {
@@ -888,20 +876,15 @@ class RetrievalServerClient(
                     provider = it.provider,
                     supported = it.supported,
                     inconclusive = it.inconclusive,
-                    error = SecretRedaction.redact(it.error, apiKeysByProvider[it.provider])
+                    error = SecretRedaction.redact(it.error)
                 )
             }
         } catch (e: Exception) {
-            logger.warn { "Failed to probe embedding models on retrieval server: ${e.javaClass.simpleName} ${loggable(e.message, apiKeysByProvider.values)}" }
+            logger.warn { "Failed to probe embedding models on retrieval server: ${e.javaClass.simpleName} ${loggable(e.message)}" }
             emptyList()
         }
     }
 
-    /**
-     * [validateApiKey] for providers outside the [AIVendor] enum (e.g. the
-     * embedding-only "voyage"). `provider` is the retrieval-server provider
-     * string.
-     */
     /**
      * One vendor call through the retrieval server's /validate-key against a
      * key the retrieval server reads itself (UA-507): the customer's item
@@ -953,7 +936,6 @@ class RetrievalServerClient(
      * Returns the raw status JSON ({"attached": bool, "error"?: string, ...}).
      */
     suspend fun attachVoiceCall(
-        apiKey: String,
         callId: String,
         customerId: String,
         sessionUpdate: kotlinx.serialization.json.JsonObject?,
@@ -963,7 +945,6 @@ class RetrievalServerClient(
         "/voice/calls/attach",
         json.encodeToString(
             AttachCallPayload(
-                api_key = apiKey,
                 call_id = callId,
                 customer_id = customerId,
                 session_update = sessionUpdate,
@@ -1014,20 +995,19 @@ class RetrievalServerClient(
 
     /**
      * Mints an OpenAI Realtime ephemeral client secret via
-     * /voice/client-secret. The retrieval server is the only component that
-     * talks to OpenAI; the long-lived vendor key never leaves the backend.
+     * /voice/client-secret with [customerId]'s stored OpenAI key, which the
+     * retrieval server reads (UA-508). It is the only component that talks to
+     * OpenAI; the long-lived vendor key never leaves the backend.
      */
     suspend fun createRealtimeClientSecret(
-        apiKey: String,
+        customerId: String,
         model: String,
         instructions: String,
         voice: String?,
         inputTranscriptionModel: String?,
-        customerId: String? = null,
     ): RealtimeClientSecretResult {
         val payload = json.encodeToString(
             RealtimeClientSecretPayload(
-                api_key = apiKey,
                 customer_id = customerId,
                 model = model,
                 instructions = instructions,
@@ -1045,7 +1025,7 @@ class RetrievalServerClient(
                 return RealtimeClientSecretResult(error = "Client-secret service unavailable")
             }
             val parsed = json.decodeFromString<RealtimeClientSecretServerResponse>(response.bodyAsText())
-            val error = SecretRedaction.redact(parsed.error, apiKey)
+            val error = SecretRedaction.redact(parsed.error)
             if (parsed.value == null) {
                 logger.info { "Realtime client-secret mint failed: $error" }
             }
@@ -1055,14 +1035,15 @@ class RetrievalServerClient(
                 error = error,
             )
         } catch (e: Exception) {
-            logger.warn { "Failed to mint realtime client secret: ${e.javaClass.simpleName} ${loggable(e.message, listOf(apiKey))}" }
+            logger.warn { "Failed to mint realtime client secret: ${e.javaClass.simpleName} ${loggable(e.message)}" }
             RealtimeClientSecretResult(error = "Client-secret service unavailable")
         }
     }
 
     /**
      * Fetches per-model metadata (token limits, pricing) for the given
-     * vendor/key pairs via /models/metadata. Returns one entry per vendor the
+     * platform keys via /models/metadata; the retrieval server reads each key
+     * by its id (UA-508). Returns one entry per vendor the
      * server answered for; a vendor-level fetch failure is reported via
      * [VendorModelMetadata.error] with an empty model list.
      */
@@ -1072,7 +1053,7 @@ class RetrievalServerClient(
         val payload = json.encodeToString(
             ModelMetadataPayload(
                 vendors = catalogKeys.map { key ->
-                    MetadataVendorKey(provider = key.vendor.toProviderString(), api_key = key.apiKey, platform_key_id = key.keyId)
+                    MetadataVendorKey(provider = key.vendor.toProviderString(), platform_key_id = key.keyId)
                 }
             )
         )
@@ -1088,7 +1069,6 @@ class RetrievalServerClient(
         }
 
         val parsed = json.decodeFromString<ModelMetadataResponse>(response.bodyAsText())
-        val keys = catalogKeys.associate { it.vendor to it.apiKey }
         return parsed.vendor_models.mapNotNull { vendorMetadata ->
             val vendor = aiVendorFromProviderString(vendorMetadata.provider) ?: return@mapNotNull null
             VendorModelMetadata(
@@ -1107,7 +1087,7 @@ class RetrievalServerClient(
                         cacheReadAudioCostPerMTok = it.cache_read_audio_cost_per_mtok
                     )
                 },
-                error = SecretRedaction.redact(vendorMetadata.error, keys[vendor]),
+                error = SecretRedaction.redact(vendorMetadata.error),
                 authFailed = vendorMetadata.auth_failed
             )
         }

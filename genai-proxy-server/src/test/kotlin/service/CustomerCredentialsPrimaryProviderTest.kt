@@ -70,7 +70,6 @@ class CustomerCredentialsPrimaryProviderTest {
         val primary = service.getPrimaryProvider(cid)
 
         assertEquals(AIVendor.CLAUDE, primary?.aiVendor)
-        assertEquals("plain-enc-CLAUDE", primary?.apiKey)
     }
 
     @Test
@@ -117,13 +116,13 @@ class CustomerCredentialsPrimaryProviderTest {
     }
 
     @Test
-    fun `only the primary key is decrypted`() = runTest {
+    fun `no key is decrypted`() = runTest {
         keys(keyItem("OPENAI", priority = 1), keyItem("CLAUDE", priority = 2), keyItem("GEMINI"))
 
-        service.getPrimaryProvider(cid)
+        assertEquals(AIVendor.OPENAI, service.getPrimaryProvider(cid)?.aiVendor)
 
-        coVerify(exactly = 1) { kms.decrypt(any()) }
-        coVerify { kms.decrypt("enc-OPENAI") }
+        // The retrieval server reads the primary key by customer id (UA-508).
+        coVerify(exactly = 0) { kms.decrypt(any()) }
     }
 
     @Test

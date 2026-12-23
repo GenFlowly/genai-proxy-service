@@ -60,7 +60,7 @@ class GenerationOrchestratorSystemPromptTest {
             id = "i1", version = 1, name = "Coach", instruction = instruction
         )
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
-        coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery {
             retrievalService.retrieveAndGenerate(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -101,8 +101,7 @@ class GenerationOrchestratorSystemPromptTest {
 
         coVerify {
             retrievalService.retrieveAndGenerate(
-                customerId = any(), client = any(), query = any(), llmCredentials = any(),
-                llmProvider = any(), llmModel = any(), llmMaxTokens = any(),
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(), llmMaxTokens = any(),
                 conversationHistory = any(), systemPrompt = decorated, agentic = any(),
                 queryImages = any(), tools = any(), toolChoice = any(), toolResults = any(),
                 responseSchema = any(), memoryEnabled = any(), requestSource = any(), graphId = any(),
@@ -170,8 +169,7 @@ class GenerationOrchestratorSystemPromptTest {
 
         verify {
             retrievalService.retrieveAndGenerateStream(
-                customerId = any(), client = any(), query = any(), llmCredentials = any(),
-                llmProvider = any(), llmModel = any(), llmMaxTokens = any(),
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(), llmMaxTokens = any(),
                 conversationHistory = any(), systemPrompt = decorated, agentic = any(),
                 queryImages = any(), tools = any(), toolChoice = any(), toolResults = any(),
                 responseSchema = any(), memoryEnabled = any(), requestSource = any(), graphId = any(),
@@ -190,8 +188,7 @@ class GenerationOrchestratorSystemPromptTest {
 
         coVerify {
             retrievalService.retrieveAndGenerate(
-                customerId = any(), client = any(), query = any(), llmCredentials = any(),
-                llmProvider = any(), llmModel = any(), llmMaxTokens = any(),
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(), llmMaxTokens = any(),
                 conversationHistory = any(), systemPrompt = instruction, agentic = any(),
                 queryImages = any(), tools = any(), toolChoice = any(), toolResults = any(),
                 responseSchema = any(), memoryEnabled = any(), requestSource = any(), graphId = any(),

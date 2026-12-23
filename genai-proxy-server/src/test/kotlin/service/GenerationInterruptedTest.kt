@@ -36,7 +36,8 @@ class GenerationInterruptedTest {
     private val runsClient = mockk<RunsClient>()
 
     private val orchestrator = GenerationOrchestrator(
-        mockk(relaxed = true),          // credentialsService
+        // The customer holds a key for every vendor; it is never read here (UA-508).
+        mockk<CustomerCredentialsService>(relaxed = true) { coEvery { hasCustomerApiKey(any(), any()) } returns true },
         mockk(relaxed = true),          // instructionService
         conversationService,
         mockk(relaxed = true),          // retrievalService

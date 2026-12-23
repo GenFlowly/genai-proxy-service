@@ -222,7 +222,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CustomerEntitlementService(get(), get(), get(), accounts = get()) }
     single {
         com.genflowly.service.EmbeddingModelCatalogService(
-            get(), get(), get(), get(), get<com.genflowly.di.AppScope>(), get()
+            get(), get(), get(), get<com.genflowly.di.AppScope>(), get()
         )
     }
     single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
@@ -365,8 +365,8 @@ fun appModule(): Module = module {
     single { AIModelsService(get(), get()) }
     single { com.genflowly.service.NotesService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }
-    single { com.genflowly.service.PlatformKeyPool(get(), get(), get(), cacheVersionService = get()) }
-    single { com.genflowly.service.SystemApiKeysMigration(get(), get(), get()) }
+    single { com.genflowly.service.PlatformKeyPool(get(), get(), cacheVersionService = get()) }
+    single { com.genflowly.service.SystemApiKeysMigration(get(), get()) }
     single { com.genflowly.service.PlatformKeyUsageRecorder(get(), get(), get()) }
     single { com.genflowly.repository.PlatformVectorDbAssignmentRepository(get()) }
     single {

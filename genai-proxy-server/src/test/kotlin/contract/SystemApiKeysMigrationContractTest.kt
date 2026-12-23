@@ -11,6 +11,7 @@ import com.genflowly.repository.SystemApiKeysRepository
 import com.genflowly.repository.SystemVendorApiKeysRepository
 import com.genflowly.service.SystemApiKeysMigration
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -43,7 +44,7 @@ class SystemApiKeysMigrationContractTest {
     }
     private val clock = Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC)
 
-    private fun migration() = SystemApiKeysMigration(keys, SystemVendorApiKeysRepository(ddb), kms, clock)
+    private fun migration() = SystemApiKeysMigration(keys, SystemVendorApiKeysRepository(ddb), clock)
 
     @BeforeTest
     fun setUp() {
@@ -88,7 +89,9 @@ class SystemApiKeysMigrationContractTest {
         assertEquals(SystemApiKeysMigration.migratedKeyId("openai"), openai.keyId)
         assertTrue(Regex("^SAK[0-9a-f]{12}$").matches(openai.keyId), openai.keyId)
         assertEquals("cipher:sk-openai-wxyz", openai.encryptedKey)
-        assertEquals("wxyz", openai.keyLast4)
+        // Copied as is and never decrypted (UA-508): a moved key shows no last four until it is rotated.
+        assertEquals("", openai.keyLast4)
+        coVerify(exactly = 0) { kms.decrypt(any()) }
         assertEquals("openai-01", openai.label)
         assertEquals(SystemKeyTier.ANY, openai.tier)
         assertEquals(SystemKeyStatus.ACTIVE, openai.status)

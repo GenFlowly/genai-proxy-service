@@ -82,7 +82,7 @@ class GenerationArtifactsTest {
     init {
         coEvery { memoryService.getMemorySettings(cust) } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
-        coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery { graphRepository.getCustomerGraph(agent) } returns mapOf(
             "graphId" to AttributeValue.builder().s(agent).build(),
             "customerId" to AttributeValue.builder().s(cust).build(),

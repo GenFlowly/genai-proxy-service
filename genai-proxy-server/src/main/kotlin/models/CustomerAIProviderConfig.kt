@@ -1,23 +1,23 @@
 package com.genflowly.models
 
 /**
- * One usable customer AI provider: a vendor the customer has a valid stored
- * key for, with their selected model and failover priority (1 = primary).
- * Carries decrypted key material — server-side only, never serialized.
+ * One usable customer AI provider: a vendor the customer has a stored key
+ * for, or a platform key, with the model and failover priority (1 =
+ * primary). No key material: the retrieval server reads the key by
+ * customer id or [platformKeyId] (UA-508).
  */
 data class CustomerAIProviderConfig(
     val aiVendor: AIVendor,
     val model: String,
-    val apiKey: String,
     val priority: Int,
     /**
-     * True when [apiKey] is one of OUR platform keys rather than the
+     * True when the run is on one of OUR platform keys rather than the
      * customer's own. Durable request-agent execution is disabled for these:
      * the retrieval server resolves credentials from CustomerVendorApiKeys by
      * customer_id, which only holds customer keys.
      */
     val systemKey: Boolean = false,
-    /** The SystemApiKeys row [apiKey] came from, when [systemKey]. */
+    /** The SystemApiKeys row the run is on, when [systemKey]. */
     val platformKeyId: String? = null,
 ) {
     override fun toString(): String =
@@ -26,12 +26,11 @@ data class CustomerAIProviderConfig(
 
 /**
  * The customer's primary AI provider, the one background tasks run on (see
- * CustomerCredentialsService.getPrimaryProvider). Carries decrypted key
- * material — server-side only, never serialized.
+ * CustomerCredentialsService.getPrimaryProvider). No key material: the
+ * retrieval server reads the customer's key for [aiVendor] (UA-508).
  */
 data class PrimaryAIProvider(
     val aiVendor: AIVendor,
-    val apiKey: String,
     /** The model the customer picked for this vendor; null when they never picked one. */
     val chatModel: String?
 )

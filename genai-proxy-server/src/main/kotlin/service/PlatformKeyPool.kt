@@ -6,7 +6,6 @@ import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
 import com.genflowly.observability.Metrics
-import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.SystemApiKeysRepository
 import com.genflowly.repository.SystemKeyTransition
@@ -69,11 +68,10 @@ enum class KeyFailure {
     }
 }
 
-/** A platform key picked for one call. [apiKey] is the plaintext: never log, store or return it. */
+/** A platform key picked for one call, by id: the retrieval server reads the key itself (UA-508). */
 class PoolSelection(
     val keyId: String,
     val aiVendor: String,
-    val apiKey: String,
     /** The key's locked model when it has one, else the model the caller asked for. */
     val model: String?,
     val tier: SystemKeyTier,
@@ -83,13 +81,12 @@ class PoolSelection(
 
 /**
  * Every row of SystemApiKeys, held in this process so that picking a
- * platform key costs no DynamoDB and no KMS call.
+ * platform key costs no DynamoDB call. The pool holds rows, never a key: it
+ * picks by id, and the retrieval server reads the key it runs on (UA-508).
  *
  * Loads with one kindIndex Query per kind at boot, again every
  * [refreshInterval], and as soon as the SYSTEM_KEYS cache version moves
- * (checked every [versionPollInterval], one GetItem). ACTIVE and RETIRING
- * keys are decrypted as they load, once per ciphertext: a reload reuses the
- * plaintext of a row whose ciphertext didn't change. A write this process
+ * (checked every [versionPollInterval], one GetItem). A write this process
  * makes is applied at once through [upsert] and survives a reload that reads
  * the index before the write reaches it.
  *
@@ -98,7 +95,6 @@ class PoolSelection(
  */
 class PlatformKeyPool(
     private val repository: SystemApiKeysRepository,
-    private val kmsProvider: KMSProvider,
     private val appScope: AppScope,
     private val cacheVersionService: CacheVersionService? = null,
     private val clock: Clock = Clock.systemUTC(),
@@ -108,7 +104,7 @@ class PlatformKeyPool(
     private val coolDown: Duration = Duration.ofSeconds(30),
     private val lastUsedWriteInterval: Duration = Duration.ofSeconds(60),
 ) {
-    private class Entry(val row: SystemApiKey, val plaintext: String?) {
+    private class Entry(val row: SystemApiKey) {
         val retireAt: Instant? = row.retireAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
         override fun toString(): String = "Entry(${row.keyId}, ${row.status})"
@@ -137,7 +133,7 @@ class PlatformKeyPool(
      */
     fun start(beforeFirstLoad: (suspend () -> Unit)? = null): Job = appScope.launch {
         Metrics.gauge("platform_key_pool_keys", this@PlatformKeyPool) { pool ->
-            pool.entries.values.count { it.plaintext != null }.toDouble()
+            pool.entries.values.count { it.row.status.selectable }.toDouble()
         }
         beforeFirstLoad?.let { step ->
             try {
@@ -177,10 +173,7 @@ class PlatformKeyPool(
         val rows = coroutineScope {
             SystemKeyKind.entries.map { kind -> async { repository.queryKind(kind) } }.awaitAll().flatten()
         }
-        val previous = entries
-        val loaded = coroutineScope {
-            rows.map { row -> async { row.keyId to Entry(row, plaintextFor(row, previous[row.keyId])) } }.awaitAll()
-        }.toMap(HashMap())
+        val loaded = rows.associateTo(HashMap()) { row -> row.keyId to Entry(row) }
         synchronized(writeLock) {
             mergeRecentWrites(loaded)
             entries = loaded
@@ -192,16 +185,10 @@ class PlatformKeyPool(
 
     /**
      * Applies a row this process just wrote, at once: the next reload may
-     * read kindIndex before the write reaches it. [plaintext], when the
-     * caller has it, spares a decrypt.
+     * read kindIndex before the write reaches it.
      */
-    suspend fun upsert(row: SystemApiKey, plaintext: String? = null) {
-        val text = when {
-            !row.status.selectable -> null
-            plaintext != null -> plaintext
-            else -> plaintextFor(row, entries[row.keyId])
-        }
-        val entry = Entry(row, text)
+    fun upsert(row: SystemApiKey) {
+        val entry = Entry(row)
         synchronized(writeLock) {
             recentWrites[row.keyId] = entry to nanoTime()
             entries = entries + (row.keyId to entry)
@@ -215,15 +202,6 @@ class PlatformKeyPool(
             .sortedWith(compareBy({ it.kind }, { it.aiVendor }, { it.label }, { it.keyId }))
 
     fun get(keyId: String): SystemApiKey? = entries[keyId]?.row
-
-    /**
-     * The plaintext of [row]: the pool's copy when it holds this ciphertext,
-     * else one decrypt through the secrets cache. For admin actions on keys
-     * the pool doesn't decrypt (STANDBY, INVALID).
-     */
-    suspend fun secretOf(row: SystemApiKey): String =
-        entries[row.keyId]?.takeIf { it.row.encryptedKey == row.encryptedKey }?.plaintext
-            ?: kmsProvider.decrypt(row.encryptedKey)
 
     /**
      * The vendors of [kind] with at least one key a customer on [tier] may
@@ -273,7 +251,7 @@ class PlatformKeyPool(
         }
         val row = picked.row
         noteUse(row.keyId, nowNanos)
-        return PoolSelection(row.keyId, row.aiVendor, picked.plaintext!!, row.lockedModel ?: model, row.tier)
+        return PoolSelection(row.keyId, row.aiVendor, row.lockedModel ?: model, row.tier)
     }
 
     /** [keyId] hit a rate limit (429): no pick in this process hands it out for the cool-down. */
@@ -310,7 +288,7 @@ class PlatformKeyPool(
             .filter { it.row.kind == kind && it.row.aiVendor == aiVendor && it.row.status == SystemKeyStatus.ACTIVE && it.usable(now) }
             .minByOrNull { it.row.keyId } ?: return null
         val row = entry.row
-        return PoolSelection(row.keyId, row.aiVendor, entry.plaintext!!, row.lockedModel, row.tier)
+        return PoolSelection(row.keyId, row.aiVendor, row.lockedModel, row.tier)
     }
 
     /**
@@ -348,7 +326,7 @@ class PlatformKeyPool(
     private fun markLocallyInvalid(keyId: String) {
         synchronized(writeLock) {
             val current = entries[keyId] ?: return
-            entries = entries + (keyId to Entry(current.row.copy(status = SystemKeyStatus.INVALID), null))
+            entries = entries + (keyId to Entry(current.row.copy(status = SystemKeyStatus.INVALID)))
         }
     }
 
@@ -381,26 +359,13 @@ class PlatformKeyPool(
     }
 
     private fun Entry.usable(now: Instant): Boolean =
-        plaintext != null && row.status.selectable &&
+        row.status.selectable &&
             !(row.status == SystemKeyStatus.RETIRING && retireAt != null && !retireAt.isAfter(now))
 
     private suspend fun versionMoved(): Boolean {
         val versions = cacheVersionService ?: return false
         val current = versions.systemVersion(CacheVersionRepository.Resource.SYSTEM_KEYS) ?: return false
         return current != loadedVersion
-    }
-
-    private suspend fun plaintextFor(row: SystemApiKey, previous: Entry?): String? {
-        if (!row.status.selectable) return null
-        previous?.plaintext?.takeIf { previous.row.encryptedKey == row.encryptedKey }?.let { return it }
-        return try {
-            kmsProvider.decrypt(row.encryptedKey)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.warn { "Platform key ${row.keyId} could not be decrypted (${e.javaClass.simpleName}); it is not used" }
-            null
-        }
     }
 
     private fun mergeRecentWrites(loaded: MutableMap<String, Entry>) {

@@ -56,7 +56,7 @@ class PaygoChatRoutesTest {
     private val profiles = mockk<CustomerProfileRepository>()
     private val conversationService = mockk<ConversationService>(relaxed = true)
     private val keysTable = mockk<SystemApiKeysRepository>()
-    private val pool = PlatformKeyPool(keysTable, mockk<KMSProvider>(), AppScope())
+    private val pool = PlatformKeyPool(keysTable, AppScope())
     private fun orchestrator(paygoEnabled: Boolean) = GenerationOrchestrator(
         credentials, mockk(relaxed = true), conversationService, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(),
@@ -65,7 +65,7 @@ class PaygoChatRoutesTest {
     )
 
     init {
-        coEvery { credentials.getCustomerApiKeyForVendor(any(), any()) } returns null
+        coEvery { credentials.hasCustomerApiKey(any(), any()) } returns false
         coEvery { profiles.getAccount(FREE) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
         coEvery { profiles.getAccount(BYOK) } returns CustomerAccount(AccountClass.BYOK, null)
         coEvery { keysTable.queryKind(any()) } returns emptyList()

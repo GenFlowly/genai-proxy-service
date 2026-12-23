@@ -64,7 +64,7 @@ class GenerationSpaceTest {
     init {
         coEvery { memoryService.getMemorySettings(cust) } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
-        coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any(), any()) } answers {
             asked += arg<Space>(5)
             throw Stop()

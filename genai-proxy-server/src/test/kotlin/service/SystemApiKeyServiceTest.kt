@@ -49,7 +49,7 @@ class SystemApiKeyServiceTest {
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val clock = Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC)
-    private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions, clock)
+    private val pool = PlatformKeyPool(table.repository, AppScope(), versions, clock)
     private var nextId = 0
     private val service = SystemApiKeyService(
         kms, table.repository, pool, retrieval, versions, clock,
@@ -112,7 +112,7 @@ class SystemApiKeyServiceTest {
         assertEquals("2026-12-16T10:00:00Z", view.validatedAt)
         assertEquals("CU-ADMIN", view.createdBy)
         assertFalse("sk-good-0001" in view.toString())
-        assertEquals("sk-good-0001", pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.FREE, null)?.apiKey)
+        assertEquals(view.keyId, pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.FREE, null)?.keyId)
         coVerify(exactly = 1) { versions.bumpSystem(CacheVersionRepository.Resource.SYSTEM_KEYS) }
         assertEquals("openai-free-02", create(apiKey = "sk-good-0002").label)
     }
@@ -252,8 +252,8 @@ class SystemApiKeyServiceTest {
         table.rows["SAK00000000000b"] = stored("SAK00000000000b", SystemKeyStatus.ACTIVE, vendor = "anthropic")
         pool.refresh()
 
-        assertNull(service.getSystemApiKeyForVendor(AIVendor.OPENAI))
-        assertNotNull(service.getSystemApiKeyForVendor(AIVendor.CLAUDE))
+        assertFalse(service.hasSystemApiKeyForVendor(AIVendor.OPENAI))
+        assertTrue(service.hasSystemApiKeyForVendor(AIVendor.CLAUDE))
     }
 
     @Test
@@ -283,7 +283,7 @@ class SystemApiKeyServiceTest {
         assertEquals(SystemKeyStatus.RETIRING, rotated.previous.status)
         assertEquals("2026-12-23T10:00:00Z", rotated.previous.retireAt)
         assertEquals(SystemKeyStatus.RETIRING, table.rows.getValue(old.keyId).status)
-        assertEquals("sk-good-rotated", pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.PAID, null)?.apiKey)
+        assertEquals(rotated.key.keyId, pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.PAID, null)?.keyId)
         assertEquals(
             old.keyId,
             pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.PAID, null, exclude = setOf(rotated.key.keyId))?.keyId

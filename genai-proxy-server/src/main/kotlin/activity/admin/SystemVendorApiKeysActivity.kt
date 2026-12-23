@@ -180,16 +180,13 @@ fun Route.registerSystemVendorApiKeysRoutes(
                     )
 
                 val aiVendor = com.genflowly.models.AIVendor.valueOf(vendorParam)
-                val apiKey = systemApiKeyService.getSystemApiKeyForVendor(aiVendor)
-                    ?: return@get call.respondMessage(
+                if (!systemApiKeyService.hasSystemApiKeyForVendor(aiVendor)) {
+                    return@get call.respondMessage(
                         HttpStatusCode.NotFound, AdminMessage.ADMIN_SYSTEM_API_KEY_NOT_FOUND, "vendor" to vendorParam
                     )
-
-                val modelList = try {
-                    aiModelsService.getModelsWithApiKey(aiVendor, apiKey)
-                } catch (e: Exception) {
-                    throw e.redacting(apiKey)
                 }
+
+                val modelList = aiModelsService.getModelsForVendor(aiVendor)
                 call.respond(
                     SystemVendorModelsResponse(
                         aiVendor = aiVendor,

@@ -22,6 +22,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
 
 /**
@@ -48,7 +49,7 @@ class GenerationAgentExecutorTest {
     private val kms = mockk<com.genflowly.providers.KMSProvider> {
         coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
-    private val pool = PlatformKeyPool(keyTable.repository, kms, com.genflowly.di.AppScope())
+    private val pool = PlatformKeyPool(keyTable.repository, com.genflowly.di.AppScope())
     private val keyUsage = mockk<PlatformKeyUsageRecorder>(relaxed = true)
     private val profiles = mockk<CustomerProfileRepository> {
         coEvery { getAccount(any()) } returns null
@@ -75,21 +76,20 @@ class GenerationAgentExecutorTest {
         text = text, inputTokens = 1, outputTokens = 2, totalTokens = 3, tokensReadFromCache = null
     )
 
-    private fun primary(vendor: AIVendor, key: String = "key-p", chatModel: String? = "chat-model") {
-        coEvery { credentials.getPrimaryProvider("CU1") } returns PrimaryAIProvider(vendor, key, chatModel)
+    private fun primary(vendor: AIVendor, chatModel: String? = "chat-model") {
+        coEvery { credentials.getPrimaryProvider("CU1") } returns PrimaryAIProvider(vendor, chatModel)
     }
 
     private suspend fun MockKMatcherScope.graphCalls() = retrievalClient.executeAgentGraph(
-        any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
+        any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
     )
 
     @Test
     fun `runs on the primary provider's small model with its own key, whatever the agent prefers`() = runTest {
-        primary(AIVendor.CLAUDE, key = "key-c", chatModel = "claude-opus-4-1")
+        primary(AIVendor.CLAUDE, chatModel = "claude-opus-4-1")
         coEvery {
             retrievalClient.executeAgentGraph(
                 graphId = "GRP1", customerId = "CU1", variables = any(),
-                llmCredentials = mapOf("anthropic_api_key" to "key-c"),
                 llmProvider = "anthropic", llmModel = "claude-haiku-4-5", llmMaxTokens = 2000,
                 modelType = any(), modelName = any(), responseSchema = any(),
                 requestSource = "note_title", durable = true
@@ -154,8 +154,7 @@ class GenerationAgentExecutorTest {
         primary(AIVendor.CLAUDE)
         coEvery {
             retrievalClient.executeAgentGraph(
-                graphId = any(), customerId = any(), variables = any(), llmCredentials = any(),
-                llmProvider = "anthropic", llmModel = "claude-sonnet-4-5", llmMaxTokens = any(),
+                graphId = any(), customerId = any(), variables = any(), llmProvider = "anthropic", llmModel = "claude-sonnet-4-5", llmMaxTokens = any(),
                 modelType = any(), modelName = any(), responseSchema = any(),
                 requestSource = any(), durable = any()
             )
@@ -174,8 +173,7 @@ class GenerationAgentExecutorTest {
         primary(AIVendor.CLAUDE)
         coEvery {
             retrievalClient.executeAgentGraph(
-                graphId = any(), customerId = any(), variables = any(), llmCredentials = any(),
-                llmProvider = "anthropic", llmModel = "claude-haiku-4-5", llmMaxTokens = any(),
+                graphId = any(), customerId = any(), variables = any(), llmProvider = "anthropic", llmModel = "claude-haiku-4-5", llmMaxTokens = any(),
                 modelType = any(), modelName = any(), responseSchema = any(),
                 requestSource = any(), durable = any()
             )
@@ -195,7 +193,6 @@ class GenerationAgentExecutorTest {
         coEvery {
             retrievalClient.executeAgentGraph(
                 graphId = any(), customerId = any(), variables = any(),
-                llmCredentials = mapOf("groq_api_key" to "key-p"),
                 llmProvider = "groq", llmModel = "llama-3.3-70b-versatile", llmMaxTokens = any(),
                 modelType = any(), modelName = any(), responseSchema = any(),
                 requestSource = any(), durable = any()
@@ -211,11 +208,10 @@ class GenerationAgentExecutorTest {
 
     @Test
     fun `an action on the customer's own model setting, left unset, runs on the primary vendor's low-cost model`() = runTest {
-        primary(AIVendor.OPENAI, key = "key-o", chatModel = "gpt-5.6-sol")
+        primary(AIVendor.OPENAI, chatModel = "gpt-5.6-sol")
         coEvery {
             retrievalClient.executeAgentGraph(
                 graphId = any(), customerId = any(), variables = any(),
-                llmCredentials = mapOf("openai_api_key" to "key-o"),
                 llmProvider = "openai", llmModel = "gpt-5.4-nano", llmMaxTokens = 900,
                 modelType = any(), modelName = any(), responseSchema = any(),
                 requestSource = any(), durable = any()
@@ -234,11 +230,10 @@ class GenerationAgentExecutorTest {
     @Test
     fun `an action on the customer's own model setting runs on the chosen model with that vendor's key`() = runTest {
         primary(AIVendor.OPENAI)
-        coEvery { credentials.getCustomerApiKeyForVendor(AIVendor.GEMINI, "CU1") } returns "key-g"
+        coEvery { credentials.hasCustomerApiKey(AIVendor.GEMINI, "CU1") } returns true
         coEvery {
             retrievalClient.executeAgentGraph(
                 graphId = any(), customerId = any(), variables = any(),
-                llmCredentials = mapOf("gemini_api_key" to "key-g"),
                 llmProvider = "gemini", llmModel = "gemini-2.5-flash", llmMaxTokens = any(),
                 modelType = any(), modelName = any(), responseSchema = any(),
                 requestSource = any(), durable = any()
@@ -275,10 +270,11 @@ class GenerationAgentExecutorTest {
         text = null, inputTokens = null, outputTokens = null, totalTokens = null, tokensReadFromCache = null, failure = failure
     )
 
+    /** The platform key the last run was on, by id; null for the customer's own key. No key travels (UA-508). */
     private suspend fun keyUsed(): String? {
-        val credentials = mutableListOf<Map<String, String>>()
-        coVerify { retrievalClient.executeAgentGraph(any(), any(), any(), capture(credentials), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
-        return credentials.lastOrNull()?.values?.single()
+        val keyIds = mutableListOf<String?>()
+        coVerify { retrievalClient.executeAgentGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(keyIds)) }
+        return keyIds.lastOrNull()
     }
 
     private suspend fun platformKey(
@@ -314,7 +310,7 @@ class GenerationAgentExecutorTest {
         coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(null, null, adminPanel = true)
         coEvery {
             retrievalClient.executeAgentGraph(
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
             )
         } returns graphResult("system ok")
 
@@ -325,8 +321,8 @@ class GenerationAgentExecutorTest {
         assertEquals("system ok", out.text)
         coVerify {
             retrievalClient.executeAgentGraph(
-                any(), any(), any(), llmCredentials = mapOf("openai_api_key" to "SAK1-key"),
-                any(), llmModel = "gpt-5.6-sol", any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
+                any(), any(), any(), any(), llmModel = "gpt-5.6-sol",
+                any(), any(), any(), any(), any(), durable = false, platformKeyId = "SAK1"
             )
         }
     }
@@ -340,7 +336,7 @@ class GenerationAgentExecutorTest {
         coEvery { graphCalls() } returns graphResult("")
         coEvery {
             retrievalClient.executeAgentGraph(
-                any(), any(), any(), any(), llmProvider = "anthropic", llmModel = "claude-haiku-4-5",
+                any(), any(), any(), llmProvider = "anthropic", llmModel = "claude-haiku-4-5",
                 any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
             )
         } returns graphResult("from claude")
@@ -352,8 +348,8 @@ class GenerationAgentExecutorTest {
         assertEquals("from claude", out.text)
         coVerify {
             retrievalClient.executeAgentGraph(
-                any(), any(), any(), mapOf("openai_api_key" to "SAK1-key"), "openai", "gpt-5-nano",
-                any(), any(), any(), any(), any(), durable = false, platformKeyId = any()
+                any(), any(), any(), "openai", "gpt-5-nano",
+                any(), any(), any(), any(), any(), durable = false, platformKeyId = "SAK1"
             )
         }
     }
@@ -366,15 +362,15 @@ class GenerationAgentExecutorTest {
 
         paygo("CU-FREE", "FREE")
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
-        assertEquals("SAKF-key", keyUsed())
+        assertEquals("SAKF", keyUsed())
 
         paygo("CU-PAID", "PAID")
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU-PAID", "conv")
-        assertEquals("SAKP-key", keyUsed())
+        assertEquals("SAKP", keyUsed())
 
         paygo("CU-NOTIER", null)
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU-NOTIER", "conv")
-        assertEquals("SAKF-key", keyUsed())
+        assertEquals("SAKF", keyUsed())
 
         coVerify { keyUsage.record("SAKF", AIVendor.OPENAI, "gpt-5.6-sol", 1, 2, null, null) }
         coVerify { keyUsage.record("SAKP", AIVendor.OPENAI, "gpt-5.6-sol", 1, 2, null, null) }
@@ -391,7 +387,7 @@ class GenerationAgentExecutorTest {
 
         coVerify(exactly = 1) { profiles.getAccount("CU-FREE") }
         coVerify(exactly = 0) { profiles.getCustomerProfileByCustomerId(any()) }
-        assertEquals("SAKF-key", keyUsed())
+        assertEquals("SAKF", keyUsed())
     }
 
     @Test
@@ -403,13 +399,13 @@ class GenerationAgentExecutorTest {
         accounts.remember("CU-SIGNED-IN", CustomerAccount(AccountClass.PAYGO, AccountTier.FREE))
 
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU-SIGNED-IN", "conv")
-        assertEquals("SAKF-key", keyUsed())
+        assertEquals("SAKF", keyUsed())
         coVerify(exactly = 0) { profiles.getAccount(any()) }
 
         coEvery { profiles.getAccount("CU-SIGNED-IN") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID)
         accounts.forget("CU-SIGNED-IN")
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU-SIGNED-IN", "conv")
-        assertEquals("SAKP-key", keyUsed())
+        assertEquals("SAKP", keyUsed())
         coVerify(exactly = 1) { profiles.getAccount("CU-SIGNED-IN") }
     }
 
@@ -444,7 +440,7 @@ class GenerationAgentExecutorTest {
         coEvery { credentials.getPrimaryProvider("ADM1") } returns null
         coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID, adminPanel = true)
         assertEquals("ok", off.executeWithCustomerKey(agent(), emptyMap(), "ADM1", "conv").text)
-        assertEquals("SAKA-key", keyUsed())
+        assertEquals("SAKA", keyUsed())
     }
 
     @Test
@@ -462,13 +458,13 @@ class GenerationAgentExecutorTest {
     @Test
     fun `a PAYGO customer's own key still wins`() = runTest {
         platformKey("SAK1")
-        primary(AIVendor.OPENAI, key = "own-key")
+        primary(AIVendor.OPENAI)
         coEvery { profiles.getAccount("CU1") } returns CustomerAccount(AccountClass.PAYGO, null)
         coEvery { graphCalls() } returns graphResult("ok")
 
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv")
 
-        assertEquals("own-key", keyUsed())
+        assertNull(keyUsed())
         coVerify(exactly = 0) { keyUsage.record(any(), any(), any(), any(), any(), any(), any()) }
     }
 
@@ -479,7 +475,7 @@ class GenerationAgentExecutorTest {
         paygo("CU1", "FREE")
         coEvery { graphCalls() } returns graphFailure("500 Graph error: AuthenticationError: Error code: 401 - invalid api key")
         coEvery {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), "SAKB")
         } returns graphResult("from B")
 
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
@@ -496,16 +492,16 @@ class GenerationAgentExecutorTest {
         platformKey("SAKB")
         paygo("CU1", "PAID")
         coEvery {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), "SAKA")
         } returns graphFailure("RateLimitError: Error code: 429")
         coEvery {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), "SAKB")
         } returns graphResult("from B")
 
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
         assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
         coVerify(exactly = 1) {
-            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            retrievalClient.executeAgentGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), "SAKA")
         }
         assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKA").status)
 

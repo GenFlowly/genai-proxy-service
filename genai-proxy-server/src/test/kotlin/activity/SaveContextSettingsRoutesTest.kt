@@ -56,7 +56,7 @@ class SaveContextSettingsRoutesTest {
     @Test
     fun `context settings in range are saved`() = testApplication {
         app()
-        coEvery { credentials.getCustomerApiKeyForVendor(AIVendor.OPENAI, "CU-1") } returns "sk-test"
+        coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, "CU-1") } returns true
 
         val response = save(
             """{"aiConfigPreferences":{"contextSnapshotsEnabled":false,"contextSummarizeAtPercent":50,""" +
@@ -96,7 +96,7 @@ class SaveContextSettingsRoutesTest {
     @Test
     fun `a snapshot model from a vendor without a key is refused`() = testApplication {
         app()
-        coEvery { credentials.getCustomerApiKeyForVendor(AIVendor.CLAUDE, "CU-1") } returns null
+        coEvery { credentials.hasCustomerApiKey(AIVendor.CLAUDE, "CU-1") } returns false
 
         val response = save("""{"aiConfigPreferences":{"contextSnapshotModel":{"aiVendor":"CLAUDE","model":"claude-haiku-4-5"}}}""")
 
@@ -112,7 +112,7 @@ class SaveContextSettingsRoutesTest {
         val response = save("""{"aiConfigPreferences":{"contextSnapshotModel":{"aiVendor":"OPENAI","model":""}}}""")
 
         assertEquals(HttpStatusCode.OK, response.status)
-        coVerify(exactly = 0) { credentials.getCustomerApiKeyForVendor(any(), any()) }
+        coVerify(exactly = 0) { credentials.hasCustomerApiKey(any(), any()) }
         coVerify {
             profiles.savePreferences(
                 "CU-1", null, null, null, null, null, null, null, null, null, null,
