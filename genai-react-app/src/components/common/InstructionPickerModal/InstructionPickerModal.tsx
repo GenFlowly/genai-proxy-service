@@ -16,12 +16,15 @@ interface InstructionPickerModalProps {
     isOpen: boolean
     onClose: () => void
     onSelect: (instruction: InstructionResponse) => void
+    /** The modal's title, when the host's flow names it; "Choose Instruction" otherwise. */
+    title?: string
 }
 
 export default function InstructionPickerModal({
     isOpen,
     onClose,
     onSelect,
+    title,
 }: InstructionPickerModalProps) {
     const { t } = useTranslation()
     const { getAccessTokenSilently, customerId, isAuthenticated, isSignedOut } = useAuth()
@@ -113,7 +116,7 @@ export default function InstructionPickerModal({
         <Modal
             isOpen={isOpen}
             onClose={onClose}
-            title={t('conversation.instructionPicker.title')}
+            title={title ?? t('conversation.instructionPicker.title')}
             maxWidth="48rem"
         >
             <div className={styles.picker}>

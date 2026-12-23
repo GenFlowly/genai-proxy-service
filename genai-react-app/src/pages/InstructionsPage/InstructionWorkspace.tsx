@@ -261,9 +261,12 @@ export default function InstructionWorkspace({
         valid: !!instructionId && !isBlankSnapshot(snapshot) && !waitingParts && !stale,
         committing: draft.committing,
         onCommit: canEdit ? onCommit : undefined,
-        labels: waitingParts
-            ? { commitHint: t('instructionsPage.sheet.newPartEmpty') }
-            : committed ? undefined : { commitHint: t('instructionsPage.sheet.commitHintFirst') },
+        labels: {
+            draftNew: t('versionDraft.draftNew'),
+            ...(waitingParts
+                ? { commitHint: t('instructionsPage.sheet.newPartEmpty') }
+                : committed ? {} : { commitHint: t('instructionsPage.sheet.commitHintFirst', { version: 1 }) }),
+        },
         'data-testid': 'instruction',
     }
 

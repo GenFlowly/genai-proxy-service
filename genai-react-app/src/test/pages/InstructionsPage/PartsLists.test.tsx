@@ -24,7 +24,11 @@ jest.mock('@genflowly/component-library', () => {
 })
 jest.mock('../../../components/common/InstructionPickerModal/InstructionPickerModal', () => function MockPicker(props: any) {
     if (!props.isOpen) return null
-    return <button data-testid="pick-gpa" onClick={() => props.onSelect({ id: 'INS-GPA', version: 2, name: 'General Purpose Assistant', instruction: 'x' })}>General Purpose Assistant</button>
+    return (
+        <div role="dialog" aria-label={props.title}>
+            <button data-testid="pick-gpa" onClick={() => props.onSelect({ id: 'INS-GPA', version: 2, name: 'General Purpose Assistant', instruction: 'x' })}>General Purpose Assistant</button>
+        </div>
+    )
 })
 
 const MINE = [
@@ -104,6 +108,7 @@ describe('the Library', () => {
         expect(await within(list).findByTestId('part-row-PRT-LIB')).toHaveTextContent("Cite or say you can'tby jlee · in the Library · v3")
         expect(within(list).getByTestId('part-row-PRT-ASK')).toBeInTheDocument()
         expect(screen.getByTestId('parts-row-library')).toHaveAttribute('aria-current', 'page')
+        expect(screen.queryByTestId('parts-library-adding-to')).not.toBeInTheDocument()
 
         await userEvent.type(screen.getByTestId('library-search'), 'cite')
         await waitFor(() => expect(within(list).queryByTestId('part-row-PRT-ASK')).not.toBeInTheDocument())
@@ -124,6 +129,7 @@ describe('the Library', () => {
     test('Use in an instruction lands the part pinned to the version shown', async () => {
         renderAt('/instructions/parts/library')
         await userEvent.click(await screen.findByTestId('part-row-PRT-LIB-use'))
+        expect(screen.getByRole('dialog', { name: 'Choose an instruction' })).toBeInTheDocument()
         await userEvent.click(screen.getByTestId('pick-gpa'))
         await waitFor(() => expect(sheetBlocks()).toEqual([
             { type: 'text', text: GPA.instruction },
@@ -134,6 +140,7 @@ describe('the Library', () => {
 
     test('arriving from a sheet, Add to this instruction goes back to it with the part', async () => {
         const { unmount } = renderAt('/instructions/parts/library?addTo=INS-GPA')
+        expect(await screen.findByTestId('parts-library-adding-to')).toHaveTextContent('Pick a part to add to General Purpose Assistant.')
         await userEvent.click(await screen.findByTestId('part-row-PRT-ASK-add'))
         await waitFor(() => expect(sheetBlocks()).toEqual([
             { type: 'text', text: GPA.instruction },
@@ -142,6 +149,7 @@ describe('the Library', () => {
         unmount()
 
         renderAt('/instructions/parts/library?addTo=new')
+        expect(await screen.findByTestId('parts-library-adding-to')).toHaveTextContent('Pick a part to add to New instruction.')
         await userEvent.click(await screen.findByTestId('part-row-PRT-ASK-add'))
         await waitFor(() => expect(sheetBlocks()).toEqual([{ type: 'part', partId: 'PRT-ASK', version: 2 }]))
     })

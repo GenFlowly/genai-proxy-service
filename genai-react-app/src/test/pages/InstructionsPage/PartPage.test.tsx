@@ -122,6 +122,7 @@ describe('the part page', () => {
         expect(within(usedIn).getByTestId('part-follower-INS-GPA')).toHaveTextContent('General Purpose Assistantpinned to v3')
         expect(within(usedIn).getByTestId('part-followers-hidden')).toHaveTextContent("and 2 you can't see")
         expect(within(usedIn).getByTestId('part-followers-failed')).toHaveTextContent("Couldn't update 1 instruction: Tutor")
+        expect(within(usedIn).getByTestId('part-used-in-intro')).toHaveTextContent('The instructions you can see that use this part, and how each one places it.')
         await userEvent.click(within(usedIn).getByTestId('part-follower-INS-GPA'))
         expect(location()).toBe('/instructions/INS-GPA')
     })
@@ -150,6 +151,13 @@ describe('the part page', () => {
         renderAt('/instructions/parts/PRT-CIT')
         await userEvent.click(await screen.findByTestId('part-publish'))
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(expect.stringMatching(/content rules|filter|allowed/i)))
+    })
+
+    test('a publish that fails for another reason says the part\'s words', async () => {
+        ;(partService.sharePart as jest.Mock).mockRejectedValue(new Error('network'))
+        renderAt('/instructions/parts/PRT-CIT')
+        await userEvent.click(await screen.findByTestId('part-publish'))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("Couldn't change who can use the part."))
     })
 
     test('Manage sharing shares and unshares through the part routes; a forbidden share says why', async () => {

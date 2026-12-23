@@ -11,6 +11,7 @@ import type {
     BoxBlock,
     NewPartBlock,
     PartBlock,
+    PartBoxLabels,
     PartPickerGroupKey,
     PartPickerItem,
     PartPickerProps,
@@ -29,6 +30,7 @@ import { createPart, getPart } from '../../services/partService'
 import { commitDraft, saveDraft } from '../../services/versioningService'
 import { ServerMessageError } from '../../utils/serverMessage'
 import { InstructionSnapshot, emptyNewParts, isBlankSnapshot, nameFromText, partBlockCount } from './instructionModel'
+import { partBoxLabels, partPickerLabels } from './instructionLabels'
 import { LIBRARY_PATH, partPath } from './instructionPaths'
 import { boxPart, pickerItem } from './partInfo'
 import { KnownParts, savedTextOf, useSheetParts } from './useSheetParts'
@@ -83,6 +85,7 @@ export interface InstructionSheetProps {
 
 interface SheetContextValue {
     known: KnownParts
+    boxLabels: Partial<PartBoxLabels>
     /** The owner line of a box whose part is gone. */
     goneLabel: string
     editable: boolean
@@ -112,6 +115,7 @@ function SheetPartBox({ block, index, api }: { block: BoxBlock; index: number; a
             return (
                 <PartBox
                     part={{ id: '', name: naming.value, creatorName: '', visibility: 'yours', latestVersion: 1 }}
+                    labels={sheet.boxLabels}
                     savedText={block.text}
                     editable={false}
                     highlight
@@ -122,6 +126,7 @@ function SheetPartBox({ block, index, api }: { block: BoxBlock; index: number; a
         }
         return (
             <PartBox
+                labels={sheet.boxLabels}
                 newPart={{
                     name: block.name,
                     text: block.text,
@@ -144,7 +149,7 @@ function SheetPartBox({ block, index, api }: { block: BoxBlock; index: number; a
         return (
             <PartBox
                 part={{ ...summary, unavailable: false, visibility: 'yours', latestVersion: null }}
-                labels={{ yours: sheet.goneLabel }}
+                labels={{ ...sheet.boxLabels, yours: sheet.goneLabel }}
                 mode={{ version: block.version }}
                 savedText={savedText}
                 onRemove={() => api.replaceWithText(savedText)}
@@ -157,6 +162,7 @@ function SheetPartBox({ block, index, api }: { block: BoxBlock; index: number; a
     return (
         <PartBox
             part={summary}
+            labels={sheet.boxLabels}
             mode={{ version: block.version }}
             savedText={savedText}
             onModeChange={mode => api.update({ ...block, version: mode.version })}
@@ -475,8 +481,11 @@ export default function InstructionSheet({
     // ── The sheet ───────────────────────────────────────────────────────────
 
     const goneLabel = t('instructionsPage.sheet.partUnavailable')
+    const boxLabels = useMemo(() => partBoxLabels(t), [t])
+    const pickerLabels = useMemo(() => partPickerLabels(t), [t])
     const context = useMemo<SheetContextValue>(() => ({
         known,
+        boxLabels,
         goneLabel,
         editable,
         record,
@@ -486,7 +495,7 @@ export default function InstructionSheet({
         finishNaming,
         openPart: partId => navigate(partPath(partId)),
         createNewPart,
-    }), [known, goneLabel, editable, record, highlighted, naming, setNamingValue, finishNaming, navigate, createNewPart])
+    }), [known, boxLabels, goneLabel, editable, record, highlighted, naming, setNamingValue, finishNaming, navigate, createNewPart])
 
     const blank = isBlankSnapshot(snapshot)
     const boxes = partBlockCount(snapshot.blocks)
@@ -607,6 +616,7 @@ export default function InstructionSheet({
                         onBrowse={accountHint ? undefined : () => navigate(`${LIBRARY_PATH}?addTo=${encodeURIComponent(instructionId ?? 'new')}`)}
                         onNew={newPart}
                         onClose={closePicker}
+                        labels={pickerLabels}
                         data-testid="part-picker"
                     />
                 )}
@@ -624,8 +634,8 @@ export default function InstructionSheet({
                             setStarterQuery('')
                         }}
                         labels={starterMenu.kind === 'templates'
-                            ? { menu: t('instructionsPage.sheet.templates'), library: t('instructionsPage.sheet.templates'), searchPlaceholder: t('instructionsPage.sheet.searchTemplates'), emptyLibrary: t('instructionsPage.sheet.noTemplates') }
-                            : { menu: t('instructionsPage.sheet.yourInstructions'), mine: t('instructionsPage.sheet.yourInstructions'), searchPlaceholder: t('instructionsPage.sheet.searchInstructions'), emptyMine: t('instructionsPage.sheet.noInstructionsToCopy') }}
+                            ? { ...pickerLabels, menu: t('instructionsPage.sheet.templates'), library: t('instructionsPage.sheet.templates'), searchPlaceholder: t('instructionsPage.sheet.searchTemplates'), emptyLibrary: t('instructionsPage.sheet.noTemplates') }
+                            : { ...pickerLabels, menu: t('instructionsPage.sheet.yourInstructions'), mine: t('instructionsPage.sheet.yourInstructions'), searchPlaceholder: t('instructionsPage.sheet.searchInstructions'), emptyMine: t('instructionsPage.sheet.noInstructionsToCopy') }}
                         data-testid={starterMenu.kind === 'templates' ? 'template-picker' : 'copy-picker'}
                     />
                 )}

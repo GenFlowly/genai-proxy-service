@@ -77,6 +77,7 @@ function UseInInstruction({ part, pinned }: { part: PartResponse; pinned: boolea
             />
             <InstructionPickerModal
                 isOpen={open}
+                title={t('instructionsPage.partPage.chooseInstruction')}
                 onClose={() => setOpen(false)}
                 onSelect={instruction => {
                     setOpen(false)
@@ -195,9 +196,12 @@ export function PartsListView({ scope }: { scope: 'mine' | 'shared' }): React.Re
  */
 export function LibraryView({ addTo }: { addTo: string | null }): React.ReactElement {
     const { t } = useTranslation()
-    const { getAccessTokenSilently, isAuthenticated, customerId, cacheVersions } = useAuth()
+    const { getAccessTokenSilently, isAuthenticated, customerId, cacheVersions, customerInstructions } = useAuth()
     const { hint, local } = useAccountHint()
     const [query, setQuery] = useState('')
+    const addingTo = !addTo ? null
+        : addTo === 'new' ? t('instructionsPage.newInstruction')
+            : customerInstructions.find(instruction => instruction.id === addTo)?.name || t('instructionsPage.untitled')
     const [debounced, setDebounced] = useState('')
     useEffect(() => {
         const timer = setTimeout(() => setDebounced(query.trim()), SEARCH_DEBOUNCE_MS)
@@ -234,6 +238,7 @@ export function LibraryView({ addTo }: { addTo: string | null }): React.ReactEle
                 <h2 className={styles.listTitle}>{t('instructionsPage.lists.libraryTitle')}</h2>
             </div>
             <p className={pageStyles.panelIntro}>{t('instructionsPage.lists.libraryIntro')}</p>
+            {addingTo && <p className={pageStyles.panelIntro} data-testid="parts-library-adding-to">{t('instructionsPage.partsList.addingTo', { name: addingTo })}</p>}
             {hint ? <AccountHint hint={hint} local={local} /> : (
                 <>
                     <div className={styles.search}>

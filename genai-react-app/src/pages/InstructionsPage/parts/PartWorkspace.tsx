@@ -158,8 +158,9 @@ function UsedInCard({ followers, failed, loading, touch }: {
                 errorText: t('instructionsPage.part.usedInFailed'),
                 emptyText: hidden > 0 ? '' : t('instructionsPage.part.notUsed'),
                 listAriaLabel: t('instructionsPage.part.usedIn'),
-                footer: (hidden > 0 || refused.length > 0) ? (
+                footer: (
                     <div className={styles.cardNotes}>
+                        <p className={styles.cardNote} data-testid="part-used-in-intro">{t('instructionsPage.partPage.usedInIntro')}</p>
                         {hidden > 0 && <p className={styles.cardNote} data-testid="part-followers-hidden">{t('instructionsPage.part.hidden', { count: hidden })}</p>}
                         {refused.length > 0 && (
                             <p className={styles.cardWarning} data-testid="part-followers-failed">
@@ -167,7 +168,7 @@ function UsedInCard({ followers, failed, loading, touch }: {
                             </p>
                         )}
                     </div>
-                ) : undefined,
+                ),
                 'data-testid': 'part-used-in-list',
             }}
         />
@@ -278,7 +279,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         console.error('Failed to change who can use the part', error)
         showToast(error instanceof ModerationError
             ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
-            : error instanceof ServerMessageError ? error.message : t('instructionsPage.sharing.failed'))
+            : error instanceof ServerMessageError ? error.message : t('instructionsPage.partPage.publishFailed'))
     }
 
     const saveShares = async (_mode: VisibilityMode, users: SearchUserResponse[], removed: SearchUserResponse[]) => {
@@ -339,7 +340,10 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         valid: !!partId && !!snapshot.name.trim() && !!snapshot.text.trim() && !stale,
         committing: draft.committing,
         onCommit: canEdit ? onCommit : undefined,
-        labels: committed ? undefined : { commitHint: t('instructionsPage.sheet.commitHintFirst') },
+        labels: {
+            draftNew: t('versionDraft.draftNew'),
+            ...(committed ? {} : { commitHint: t('instructionsPage.sheet.commitHintFirst', { version: 1 }) }),
+        },
         'data-testid': 'part',
     }
 

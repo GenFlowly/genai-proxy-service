@@ -1,11 +1,51 @@
 import type { TFunction } from 'i18next'
 import { parseServerDate } from '@genflowly/component-library'
+import type { PartBoxLabels, PartPickerLabels } from '@genflowly/component-library'
 import { Agent } from '../../models/agents.models'
 import { InstructionResponse, InstructionUsageResponse } from '../../models/instruction.models'
 import { SearchUserResponse } from '../../models/user.models'
 import { formatServerDateOnly } from '../../utils/timeUtils'
 
 export type InstructionRole = 'OWNER' | 'EDIT' | 'VIEW'
+
+/** A part box's words: its row, its menu and a new part's fields. */
+export function partBoxLabels(t: TFunction): Partial<PartBoxLabels> {
+    return {
+        part: t('instructionsPage.partBox.part'),
+        yours: t('instructionsPage.partBox.yours'),
+        byCreator: name => t('instructionsPage.partBox.byCreator', { name }),
+        shared: t('instructionsPage.partBox.shared'),
+        public: t('instructionsPage.partBox.public'),
+        notShared: t('instructionsPage.partBox.notShared'),
+        actions: t('instructionsPage.partBox.actions'),
+        updateToLatest: t('instructionsPage.partBox.updateToLatest'),
+        openPart: t('instructionsPage.partBox.openPart'),
+        removePart: t('instructionsPage.partBox.removePart'),
+        pinnedTo: version => t('instructionsPage.partBox.pinnedTo', { version }),
+        name: t('instructionsPage.partBox.name'),
+        namePlaceholder: t('instructionsPage.partBox.namePlaceholder'),
+        text: t('instructionsPage.partBox.text'),
+        textPlaceholder: t('instructionsPage.partBox.textPlaceholder'),
+    }
+}
+
+/** The part picker's words: its search, its three groups and New part. */
+export function partPickerLabels(t: TFunction): Partial<PartPickerLabels> {
+    return {
+        searchPlaceholder: t('instructionsPage.picker.searchPlaceholder'),
+        mine: t('instructionsPage.picker.mine'),
+        shared: t('instructionsPage.picker.shared'),
+        library: t('instructionsPage.picker.library'),
+        emptyMine: t('instructionsPage.picker.emptyMine'),
+        emptyShared: t('instructionsPage.picker.emptyShared'),
+        emptyLibrary: t('instructionsPage.picker.emptyLibrary'),
+        noMatches: t('instructionsPage.picker.noMatches'),
+        browseLibrary: t('instructionsPage.picker.browseLibrary'),
+        newPart: t('instructionsPage.picker.newPart'),
+        newPartNamed: name => t('instructionsPage.picker.newPartNamed', { name }),
+        byCreator: name => t('instructionsPage.partBox.byCreator', { name }),
+    }
+}
 
 /** How many of the customer's agents run each instruction. */
 export function agentCountsByInstruction(agents: readonly Agent[] | undefined): Map<string, number> {

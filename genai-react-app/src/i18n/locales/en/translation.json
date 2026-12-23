@@ -1067,6 +1067,44 @@
         }
     },
     "instructionsPage": {
+        "partBox": {
+            "part": "Part",
+            "yours": "yours",
+            "byCreator": "by {{name}}",
+            "shared": "shared",
+            "public": "public",
+            "notShared": "not shared with you",
+            "actions": "Part actions",
+            "updateToLatest": "Update to latest",
+            "openPart": "Open the part",
+            "removePart": "Remove the part",
+            "pinnedTo": "Pinned to v{{version}}",
+            "name": "Part name",
+            "namePlaceholder": "Name this part",
+            "text": "Part text",
+            "textPlaceholder": "What this part says"
+        },
+        "picker": {
+            "searchPlaceholder": "Search parts",
+            "mine": "Mine",
+            "shared": "Shared with me",
+            "library": "Library",
+            "emptyMine": "No parts of yours yet",
+            "emptyShared": "Nothing shared with you yet",
+            "emptyLibrary": "Nothing in the Library yet",
+            "noMatches": "No matches",
+            "browseLibrary": "Browse the whole library",
+            "newPart": "New part",
+            "newPartNamed": "New part named “{{name}}”"
+        },
+        "partsList": {
+            "addingTo": "Pick a part to add to {{name}}."
+        },
+        "partPage": {
+            "usedInIntro": "The instructions you can see that use this part, and how each one places it.",
+            "publishFailed": "Couldn't change who can use the part.",
+            "chooseInstruction": "Choose an instruction"
+        },
         "title": "Instructions",
         "newInstruction": "New instruction",
         "search": "Search instructions",
@@ -1266,7 +1304,7 @@
             "partsFailed": "Couldn't load the parts.",
             "newPartEmpty": "Give the new part a name and some text before you commit.",
             "useInNewChat": "Use in a new chat",
-            "commitHintFirst": "Commit makes your draft v{version}, ready for chats.",
+            "commitHintFirst": "Commit makes your draft v{{version}}, ready for chats.",
             "olderBanner": "This is v{{version}}. Chats use the latest, v{{latest}}.",
             "restore": "Restore v{{version}} into your draft",
             "backToLatest": "Back to the latest",
@@ -3903,6 +3941,7 @@
         }
     },
     "versionDraft": {
+        "draftNew": "Draft · not committed yet",
         "loading": "Loading…",
         "committed": "Committed as v{{version}}",
         "close": "Close editor",
