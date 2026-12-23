@@ -34,6 +34,24 @@ describe('Navbar Component', () => {
         jest.clearAllMocks();
     });
 
+    test('is gone inside the Mac app, whose native menu bar carries its pages, settings and account (UA-521)', () => {
+        mockUseAuth.mockReturnValue({ ...defaultAuthValues, isAuthenticated: true, user: { name: 'Test User' } });
+        const userAgent = jest.spyOn(window.navigator, 'userAgent', 'get')
+            .mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.2.9 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f');
+        try {
+            const { container } = render(
+                <MemoryRouter initialEntries={['/chat']}>
+                    <LayoutProvider><Navbar /></LayoutProvider>
+                </MemoryRouter>
+            );
+            expect(container).toBeEmptyDOMElement();
+            expect(screen.queryByTestId('navbar-menu')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('user-avatar-button')).not.toBeInTheDocument();
+        } finally {
+            userAgent.mockRestore();
+        }
+    });
+
     test('renders login button when not authenticated', () => {
         mockUseAuth.mockReturnValue(defaultAuthValues);
 

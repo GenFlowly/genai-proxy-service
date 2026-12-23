@@ -38,6 +38,33 @@ describe('ThemeContext', () => {
         window.matchMedia = matchMediaMock;
     });
 
+    test('inside the Mac app the page follows the system, whatever theme is stored, and keeps following it (UA-521)', () => {
+        localStorage.setItem('theme', 'dark');
+        const userAgent = jest.spyOn(window.navigator, 'userAgent', 'get')
+            .mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.2.9 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f');
+        try {
+            render(
+                <ThemeProvider>
+                    <TestComponent />
+                </ThemeProvider>
+            );
+            expect(screen.getByTestId('theme')).toHaveTextContent('light');
+            expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+            // The system's change reaches the page as the media query, as View › Appearance makes it.
+            expect(addEventListenerMock).toHaveBeenCalledWith('change', expect.any(Function));
+            act(() => addEventListenerMock.mock.calls[0][1]({ matches: true }));
+            expect(screen.getByTestId('theme')).toHaveTextContent('dark');
+            // The page's own toggles change nothing there: the appearance is the app's.
+            fireEvent.click(screen.getByTestId('toggle'));
+            expect(screen.getByTestId('theme')).toHaveTextContent('dark');
+            expect(localStorage.getItem('theme')).toBe('dark');
+            fireEvent.click(screen.getByTestId('set-dark'));
+            expect(addEventListenerMock).toHaveBeenCalledTimes(1);
+        } finally {
+            userAgent.mockRestore();
+        }
+    });
+
     test('initializes with default light theme if no preference', () => {
         render(
             <ThemeProvider>

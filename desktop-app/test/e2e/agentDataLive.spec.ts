@@ -44,7 +44,7 @@ test.describe('Agent data pages, live mode', () => {
     if (process.env.E2E_AGENT_SOURCES_HOME) env.GENFLOWLY_AGENT_SOURCES_HOME = process.env.E2E_AGENT_SOURCES_HOME;
     launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR, env });
     const { window } = launched;
-    await expect(window.getByTestId('navbar-menu').getByRole('link', { name: 'Agents', exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(window.getByTestId('chat-sidebar').or(window.getByTestId('chat-sidebar-rail'))).toBeVisible({ timeout: 60_000 });
 
     await window.goto(`${WEB}/settings/mac-app/agent-data`);
     await expect(window.getByTestId('agent-data-sources')).toBeVisible({ timeout: 60_000 });
@@ -123,7 +123,7 @@ test.describe('Portable context pages, live mode', () => {
     test.setTimeout(10 * 60_000);
     launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR, env: { GENFLOWLY_API_ORIGIN: API } });
     const { window } = launched;
-    await expect(window.getByTestId('navbar-menu').getByRole('link', { name: 'Agents', exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(window.getByTestId('chat-sidebar').or(window.getByTestId('chat-sidebar-rail'))).toBeVisible({ timeout: 60_000 });
 
     await window.goto(`${WEB}/settings/mac-app/conversations`);
     await expect(window.getByTestId('imported-list')).toBeVisible({ timeout: 60_000 });

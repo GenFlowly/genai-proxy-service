@@ -1,5 +1,5 @@
 import { loadErrorPage } from './loadError';
-import { buildMenuTemplate, GO_PAGES, SETTINGS_PATH, SUPPORT_URL } from './menu';
+import { appearanceMenuItems, buildMenuTemplate, GO_PAGES, isGoPageOpen, SETTINGS_PATH, SUPPORT_URL, viewMenu } from './menu';
 import type { UpdateState } from './updater';
 
 const V = { currentVersion: '0.1.0' };
@@ -50,6 +50,39 @@ describe('buildMenuTemplate', () => {
     for (const item of items) item.click();
     expect(openPage.mock.calls).toEqual([['/chat'], ['/build'], ['/memory'], ['/agents'], ['/instructions']]);
     expect(GO_PAGES.map((page) => page.path)).toEqual(['/chat', '/build', '/memory', '/agents', '/instructions']);
+  });
+
+  it('ticks the Go page that is open, and a page under it (UA-521)', () => {
+    const go = (path: string | null) => buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path })[3].submenu as (Item & { checked?: boolean })[];
+    expect(go('/build/abc').map((i) => [i.id, i.type, i.checked])).toEqual([
+      ['go-chat', 'checkbox', false], ['go-build', 'checkbox', true], ['go-memory', 'checkbox', false], ['go-agents', 'checkbox', false], ['go-instructions', 'checkbox', false],
+    ]);
+    expect(go('/settings').every((i) => i.checked === false)).toBe(true);
+    expect(go(null).every((i) => i.checked === false)).toBe(true);
+    // Without the page, as the tray and the tests before this one build it, the items carry no tick.
+    const plain = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn())[3].submenu as (Item & { checked?: boolean })[];
+    expect(plain.every((i) => i.type === undefined && i.checked === undefined)).toBe(true);
+    expect(isGoPageOpen('/chat', '/chat')).toBe(true);
+    expect(isGoPageOpen('/chat/C1', '/chat')).toBe(true);
+    expect(isGoPageOpen('/chatter', '/chat')).toBe(false);
+    expect(isGoPageOpen(undefined, '/chat')).toBe(false);
+  });
+
+  it('offers Appearance first in View, the choice in effect ticked, and the standard View without it (UA-521)', () => {
+    expect(viewMenu()).toEqual({ role: 'viewMenu' });
+    const set = jest.fn();
+    const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path: '/chat', appearance: { current: 'dark', set } });
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'View', 'Go', 'windowMenu', 'help']);
+    const view = menu[2].submenu as Item[];
+    expect(view.map((i) => i.role ?? i.label ?? i.type)).toEqual(['Appearance', 'separator', 'reload', 'forceReload', 'toggleDevTools', 'separator', 'resetZoom', 'zoomIn', 'zoomOut', 'separator', 'togglefullscreen']);
+    const choices = (view[0] as { submenu: (Item & { checked?: boolean })[] }).submenu;
+    expect(choices.map((i) => [i.id, i.label, i.type, i.checked])).toEqual([
+      ['appearance-light', 'Light', 'radio', false], ['appearance-dark', 'Dark', 'radio', true], ['appearance-system', 'System', 'radio', false],
+    ]);
+    choices[0].click!();
+    choices[2].click!();
+    expect(set.mock.calls).toEqual([['light'], ['system']]);
+    expect(appearanceMenuItems({ current: 'system', set }).map((i) => i.checked)).toEqual([false, false, true]);
   });
 
   it('puts Check for Updates… right after About, and nothing more while there is no update', () => {
