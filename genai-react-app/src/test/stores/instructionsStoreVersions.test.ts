@@ -77,4 +77,20 @@ describe('instructionsStore holds the latest version of each instruction', () =>
         expect(getInstructions().map(i => [i.id, i.version])).toEqual([['I1', 2], ['I2', 1]]);
         expect(getInstructionsStamp().version).toBeNull();
     });
+
+    test('after a reload, /onboard leaves the stamped list and its usage counts', () => {
+        replaceInstructions('C1', [version(3, { usageCount: 12 }), other], '7.2');
+        setInstructionsCustomer(null);
+        setInstructionsCustomer('C1');
+        seedInstructions('C1', [version(3), other]);
+        expect(getInstructions()[0].usageCount).toBe(12);
+        expect(getInstructionsStamp()).toEqual({ customerId: 'C1', version: '7.2' });
+    });
+
+    test('a list /onboard seeds carries no stamp, so the list route is fetched for its counts', () => {
+        replaceInstructions('C1', [version(3, { usageCount: 12 })], '7.2');
+        seedInstructions('C2', [version(1)]);
+        expect(getInstructionsStamp()).toEqual({ customerId: 'C2', version: null });
+    });
 });
+

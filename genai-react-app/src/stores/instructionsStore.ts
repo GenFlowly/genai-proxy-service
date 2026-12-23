@@ -96,6 +96,8 @@ export function setInstructionsCustomer(customerId: string | null): void {
             // Corrupt cache — start empty; /onboard refills
         }
     }
+    // A stamped copy came from the list route: /onboard's list, without its counts, mustn't replace it.
+    hasFullList = listVersion != null
     emit()
 }
 
@@ -125,6 +127,8 @@ export function replaceInstructions(customerId: string | null, next: Instruction
 export function seedInstructions(customerId: string | null, next: InstructionResponse[]): void {
     if (customerId && customerId !== activeCustomerId) hasFullList = false
     if (hasFullList) return
+    // Not the list route's: the next cache version check fetches it.
+    listVersion = null
     write(customerId, next)
 }
 
