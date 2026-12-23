@@ -35,7 +35,7 @@ from typing import Optional, Tuple
 import boto3
 
 from encoding_library.utils import paygo
-from encoding_library.utils.secrets_cache import kms_decrypt
+from encoding_library.utils.secrets_cache import customer_key_context, kms_decrypt
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ def _get_decrypted_key(customer_id: str, vendor: str) -> Optional[str]:
     encrypted = (response.get("Item") or {}).get("apiKey")
     if not encrypted:
         return None
-    return kms_decrypt(encrypted, kms) or None
+    return kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, vendor)) or None
 
 
 def get_customer_embedding_key(customer_id: str, model_type: Optional[str]) -> Optional[str]:

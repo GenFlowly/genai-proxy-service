@@ -40,7 +40,7 @@ class ClusterCheckTest(unittest.TestCase):
         for patcher in (
             patch.object(clusters, "_row", side_effect=lambda key_id: self.rows.get(key_id)),
             patch.object(clusters, "_live_cluster_rows", side_effect=lambda: self.others),
-            patch.object(clusters, "_decrypt", side_effect=lambda c: c.removeprefix("cipher:")),
+            patch.object(clusters, "_decrypt", side_effect=lambda c, key_id: c.removeprefix("cipher:")),
             patch.object(clusters, "_client", side_effect=self._client),
         ):
             patcher.start()

@@ -44,7 +44,7 @@ class PlatformKeyCredentialsTest(unittest.TestCase):
         ddb = MagicMock()
         ddb.Table.return_value = self.table
         self.kms = MagicMock()
-        self.kms.decrypt.side_effect = lambda CiphertextBlob: {"Plaintext": CiphertextBlob}
+        self.kms.decrypt.side_effect = lambda CiphertextBlob, EncryptionContext=None: {"Plaintext": CiphertextBlob}
         patcher = patch.object(credentials, "_shared_clients", return_value=(ddb, self.kms))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -55,6 +55,8 @@ class PlatformKeyCredentialsTest(unittest.TestCase):
         kwargs = self.table.get_item.call_args.kwargs
         self.assertEqual(kwargs["Key"], {"keyId": "K1"})
         self.assertIn("ProjectionExpression", kwargs)
+        # read under its row's EncryptionContext (UA-510)
+        self.assertEqual(self.kms.decrypt.call_args.kwargs["EncryptionContext"], {"keyId": "K1"})
 
     def test_the_row_and_the_decrypt_are_reused_across_calls(self):
         for _ in range(3):

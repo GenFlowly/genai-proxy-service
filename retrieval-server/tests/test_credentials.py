@@ -35,7 +35,7 @@ def _fake_clients(stored_plaintext_by_key: dict[tuple[str, str], str]):
     ddb.Table.return_value = table
 
     kms = MagicMock()
-    kms.decrypt.side_effect = lambda CiphertextBlob: {"Plaintext": CiphertextBlob}  # b64decode already reversed it
+    kms.decrypt.side_effect = lambda CiphertextBlob, EncryptionContext=None: {"Plaintext": CiphertextBlob}  # b64decode already reversed it
     return ddb, kms, table
 
 
@@ -72,6 +72,8 @@ class CredentialResolverTest(unittest.TestCase):
         # KMS got the base64-decoded ciphertext, not the raw stored string
         (_, kwargs) = kms.decrypt.call_args
         self.assertEqual(kwargs["CiphertextBlob"], b"sk-ant-real")
+        # read under its row's EncryptionContext (UA-510)
+        self.assertEqual(kwargs["EncryptionContext"], {"customerId": "cust-1", "vendor": "CLAUDE"})
 
     def test_byok_provider_uses_lowercase_sk_and_key(self):
         ddb, kms, table = _fake_clients({("cust-1", "groq"): "gsk-real"})
