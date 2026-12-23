@@ -3579,7 +3579,8 @@
         "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
         "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
         "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
-        "OFFLINE": "You're offline, and {{feature}} needs the server."
+        "OFFLINE": "You're offline, and {{feature}} needs the server.",
+        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet."
     },
     "serverMessageParams": {
         "feature": {
