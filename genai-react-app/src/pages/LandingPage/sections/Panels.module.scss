@@ -46,6 +46,16 @@ $font-family-reading: 'Source Serif 4', Georgia, 'Times New Roman', serif;
 .primary { color: $color-primary; }
 .fuchsia { color: var(--color-accent-fuchsia); }
 
+// The 12px labels in these colours sit on the dark surface at 3.8–4.3:1 with the library's dark
+// accents (Lighthouse, 2026-12-22); a quarter of white takes each past 4.5:1 without changing the hue.
+:global([data-theme='dark']) {
+    .teal { color: color-mix(in srgb, #{$color-accent-teal} 75%, white); }
+    .indigo { color: color-mix(in srgb, var(--color-accent-indigo) 75%, white); }
+    .violet { color: color-mix(in srgb, #{$color-accent-violet} 75%, white); }
+    .amber { color: color-mix(in srgb, #{$color-accent-amber} 75%, white); }
+    .fuchsia { color: color-mix(in srgb, var(--color-accent-fuchsia) 75%, white); }
+}
+
 .body {
     color: $color-text-primary;
 }
