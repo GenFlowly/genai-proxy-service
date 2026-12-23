@@ -7,6 +7,7 @@ import { EcrStack } from '../lib/ecr-stack';
 import { S3Stack } from '../lib/s3-stack';
 import { SqsStack } from '../lib/sqs-stack';
 import { LambdaStack } from '../lib/lambda-stack';
+import { ApiGatewayStack } from '../lib/apigateway-stack';
 
 const ACCOUNT = '111111111111';
 const REGION = 'us-east-1';
@@ -18,34 +19,43 @@ const stage = STAGES.PROD;
 const ecr = new EcrStack(app, 'Ecr', { stage });
 const s3 = new S3Stack(app, 'S3', { stage });
 const sqs = new SqsStack(app, 'Sqs', { stage });
-const template = Template.fromStack(
-  new LambdaStack(app, 'Lambda', {
+const lambdaStack = new LambdaStack(app, 'Lambda', {
+  stage,
+  ingestionQueue: sqs.ingestionQueue,
+  rawEmailBucket: s3.rawEmailBucket,
+  customerDocumentsBucket: s3.customerDocumentsBucket,
+  ingestionRepo: ecr.ingestionRepo,
+  parseAndChunkRepo: ecr.parseAndChunkRepo,
+  storeEmbeddingsRepo: ecr.storeEmbeddingsRepo,
+  createAndStoreRepo: ecr.createAndStoreRepo,
+  createCollectionsRepo: ecr.createCollectionsRepo,
+  customerProfileTableName: 'CustomerProfile',
+  customerVectorDBConfigTableName: 'CustomerVectorDBConfig',
+  customerNotesTableName: 'CustomerNotes',
+  instructionsTableName: 'Instructions',
+  partsTableName: 'Parts',
+  messageTableName: 'Message',
+  conversationTableName: 'Conversation',
+  customerMemoryTableName: 'CustomerMemory',
+  vectorSyncPendingTableName: 'VectorSyncPending',
+  customerApiKeyTableName: 'CustomerVendorApiKeys',
+  customerApiUsageTableName: 'CustomerAIUsage',
+  aiModelCatalogTableName: 'AIModelCatalog',
+  systemApiKeysTableName: 'SystemApiKeys',
+  systemApiKeyUsageTableName: 'SystemApiKeyUsage',
+  customerPreferencesTableName: 'CustomerPreferences',
+});
+const apiTemplate = Template.fromStack(
+  new ApiGatewayStack(app, 'Api', {
     stage,
-    ingestionQueue: sqs.ingestionQueue,
-    rawEmailBucket: s3.rawEmailBucket,
-    customerDocumentsBucket: s3.customerDocumentsBucket,
-    ingestionRepo: ecr.ingestionRepo,
-    parseAndChunkRepo: ecr.parseAndChunkRepo,
-    storeEmbeddingsRepo: ecr.storeEmbeddingsRepo,
-    createAndStoreRepo: ecr.createAndStoreRepo,
-    createCollectionsRepo: ecr.createCollectionsRepo,
-    customerProfileTableName: 'CustomerProfile',
-    customerVectorDBConfigTableName: 'CustomerVectorDBConfig',
-    customerNotesTableName: 'CustomerNotes',
-    instructionsTableName: 'Instructions',
-    partsTableName: 'Parts',
-    messageTableName: 'Message',
-    conversationTableName: 'Conversation',
-    customerMemoryTableName: 'CustomerMemory',
-    vectorSyncPendingTableName: 'VectorSyncPending',
-    customerApiKeyTableName: 'CustomerVendorApiKeys',
-    customerApiUsageTableName: 'CustomerAIUsage',
-    aiModelCatalogTableName: 'AIModelCatalog',
-    systemApiKeysTableName: 'SystemApiKeys',
-    systemApiKeyUsageTableName: 'SystemApiKeyUsage',
-    customerPreferencesTableName: 'CustomerPreferences',
+    ingestEmailLambda: lambdaStack.ingestEmailLambda,
+    ingestNotesLambda: lambdaStack.ingestNotesLambda,
+    createCollectionsLambda: lambdaStack.createCollectionsLambda,
+    purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
+    auth0Domain: 'example.auth0.com',
   })
 ).toJSON();
+const template = Template.fromStack(lambdaStack).toJSON();
 
 // Resolves the pseudo-parameter refs and joins a fromTableName ARN carries.
 function resolve(value: unknown): unknown {
@@ -160,4 +170,16 @@ test('create-and-store may read and stamp Parts rows as it does Instructions row
     parts,
     tableActions('create-and-store', tableArn('Instructions')).sort()
   );
+});
+
+test('POST /encode-parts reaches the ingest handler that takes instructions, behind the JWT authorizer', () => {
+  const routes = Object.values(apiTemplate.Resources as Record<string, { Type: string; Properties: Record<string, unknown> }>)
+    .filter((r) => r.Type === 'AWS::ApiGatewayV2::Route')
+    .map((r) => r.Properties);
+  const route = (key: string) => routes.find((r) => r.RouteKey === key);
+  const parts = route('POST /encode-parts');
+  assert.ok(parts, routes.map((r) => r.RouteKey).join(', '));
+  assert.equal(parts.AuthorizationType, 'JWT');
+  assert.deepEqual(parts.Target, route('POST /encode-instructions')?.Target);
+  assert.deepEqual(parts.AuthorizerId, route('POST /encode-instructions')?.AuthorizerId);
 });

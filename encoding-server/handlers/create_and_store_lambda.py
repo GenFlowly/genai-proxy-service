@@ -22,6 +22,7 @@ from encoding_library.utils.vector_db import (
     get_milvus_client,
 )
 
+from handlers.keyed_items import delete_prior_chunks, mark_synced
 from handlers.vector_sync_pending import clear_pending
 from services.content_logging import default_log_level
 from services.content_source import content_sha256, load_raw_data
@@ -206,25 +207,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         if ensure_collection(milvus_client, collection_name, schema, index_params):
             logger.info(f"Created missing collection '{collection_name}' (dim={dim})")
 
-        if memory_request_internal_state.data_type == "INSTRUCTION":
-            # Only the latest version is indexed. Chunk ids are {id}_{i}, so a
-            # re-encode with fewer chunks would strand stale tail chunks (and
-            # Milvus insert does not upsert on duplicate PKs) — drop all prior
-            # chunks for this instruction before inserting. Scoped to the
-            # customer's rows: the collection is shared across tenants.
-            raw_data = memory_request_internal_state.raw_data or {}
-            instruction_key = raw_data.get("instruction_id") or raw_data.get("instructionId")
-            if instruction_key:
-                try:
-                    milvus_client.delete(
-                        collection_name=collection_name,
-                        filter=customer_filter(
-                            customer_id,
-                            f'instruction_key == "{escape_filter_value(instruction_key)}"',
-                        ),
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to delete prior chunks for instruction {instruction_key}: {str(e)}")
+        delete_prior_chunks(milvus_client, collection_name, memory_request_internal_state)
 
         # Replace, don't append: delete this batch's ids first so a DLQ
         # redrive or sweep resend overwrites rows instead of duplicating them.
@@ -296,38 +279,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
                 logger.error(f"Failed to update DDB for NOTE: {str(e)}")
 
-        if memory_request_internal_state.data_type == "INSTRUCTION":
-            try:
-                import boto3
-                dynamodb = boto3.client('dynamodb', region_name=os.getenv('AWS_REGION', 'us-east-1'))
-                raw_data = memory_request_internal_state.raw_data or {}
-                instruction_id = raw_data.get("instruction_id") or raw_data.get("instructionId")
-                version = raw_data.get("version")
-
-                if instruction_id and version is not None:
-                    table_name = os.getenv('INSTRUCTIONS_TABLE', 'Instructions')
-                    # Embedding-sync bookkeeping on the exact (id, version) row
-                    # that was indexed — same shape as the NOTE writeback above.
-                    # Instruction rows are content-immutable; these attributes
-                    # are sync metadata and are never read by the content caches.
-                    dynamodb.update_item(
-                        TableName=table_name,
-                        Key={
-                            'instructionId': {'S': instruction_id},
-                            'version': {'N': str(int(version))}
-                        },
-                        UpdateExpression="SET is_synced_with_milvus = :val, milvus_ids = :ids",
-                        ExpressionAttributeValues={
-                            ':val': {'BOOL': True},
-                            ':ids': {'L': [{'S': str(mid)} for mid in milvus_ids]}
-                        }
-                    )
-                    logger.info(f"Updated DDB for instruction {instruction_id} v{version} with {len(milvus_ids)} milvus_ids")
-                else:
-                    logger.warning("instruction_id/version missing in raw_data, skipping DDB update")
-            except Exception as e:
-                count("vector_store_ddb_writeback_failure_total", data_type="INSTRUCTION")
-                logger.error(f"Failed to update DDB for INSTRUCTION: {str(e)}")
+        mark_synced(memory_request_internal_state, milvus_ids)
 
         return _summary(
             memory_request_internal_state,

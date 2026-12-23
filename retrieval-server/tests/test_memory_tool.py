@@ -210,6 +210,7 @@ class KnowledgeDiscoveryExclusionTests(unittest.TestCase):
             "conversation_voyage_4_large",   # included: past-chat grounding (2026-10-20)
             "memory_voyage_4_large",         # excluded: consent-gated read paths own it
             "instructions_voyage_4_large",   # excluded: instruction search only
+            "parts_voyage_4_large",          # excluded: part search only
             "cust-1_notes_voyage",           # legacy per-customer: not a read path anymore
             "cust-1",                        # legacy unprefixed
         ]

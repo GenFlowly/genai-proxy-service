@@ -36,7 +36,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     Receives a MemoryRequestInternalState, chunks the text, and returns
     a { "batches": [...] } payload for the downstream Map state.
 
-    For source-backed types (notes, conversations, instructions, memories)
+    For source-backed types (notes, conversations, instructions, parts, memories)
     the input is a pointer: the text is loaded from its source table and the
     batches carry only the chunk plan (offset, count, total and a hash of the
     chunked text), never the chunks. create-and-store reloads and re-chunks.

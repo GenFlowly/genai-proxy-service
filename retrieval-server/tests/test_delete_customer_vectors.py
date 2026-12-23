@@ -8,7 +8,12 @@ from fastapi import HTTPException
 
 import routes.notes as notes_module
 from encoding_library.utils.vector_db import TenantGuardedClient, VectorDBNotConfigured
-from routes.notes import DeleteCustomerVectorsRequest, delete_customer_vectors
+from routes.notes import (
+    DeleteCustomerVectorsRequest,
+    DeletePartVectorsRequest,
+    delete_customer_vectors,
+    delete_part_vectors,
+)
 
 
 class _FakeMilvus:
@@ -138,6 +143,45 @@ class PlatformClusterDeleteTests(unittest.TestCase):
             delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(raised.exception.status_code, 500)
+
+
+class DeletePartVectorsTests(unittest.TestCase):
+    """/delete-part-vectors: a deleted part's chunks go from the parts
+    collections, only the customer's rows, on each cluster they may be on."""
+
+    def _run(self, clients, part_key="PRT-1"):
+        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
+            return delete_part_vectors(DeletePartVectorsRequest(customer_id="CU1", part_key=part_key))
+
+    def test_only_the_parts_collections_lose_the_parts_rows(self):
+        own = _FakeMilvus(["parts_voyage_4_large", "instructions_voyage_4_large", "notes_voyage_4_large"])
+        platform = _FakeMilvus(["parts_voyage_4_large"])
+
+        result = self._run([own, TenantGuardedClient(platform, "CU1", "SAKcluster000001")])
+
+        expected = ("parts_voyage_4_large", 'customer_id == "CU1" and (part_key == "PRT-1")')
+        self.assertEqual(own.deletes, [expected])
+        self.assertEqual(platform.deletes, [expected])
+        self.assertEqual(result, {"status": "success", "deleted": {"parts_voyage_4_large": 6}})
+
+    def test_the_key_is_escaped(self):
+        own = _FakeMilvus(["parts_voyage_4_large"])
+        self._run([own], part_key='PRT-"x')
+        self.assertEqual(own.deletes[0][1], 'customer_id == "CU1" and (part_key == "PRT-\\"x")')
+
+    def test_a_part_key_is_required_and_no_vector_db_has_nothing_to_delete(self):
+        with self.assertRaises(HTTPException) as raised:
+            delete_part_vectors(DeletePartVectorsRequest(customer_id="CU1", part_key=""))
+        self.assertEqual(raised.exception.status_code, 400)
+        with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
+            result = delete_part_vectors(DeletePartVectorsRequest(customer_id="CU1", part_key="PRT-1"))
+        self.assertEqual(result, {"status": "success", "deleted": {}})
+
+    def test_the_account_purge_takes_the_parts_collections_too(self):
+        own = _FakeMilvus(["parts_voyage_4_large"])
+        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[own]):
+            delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+        self.assertEqual(own.deletes, [("parts_voyage_4_large", 'customer_id == "CU1"')])
 
 
 if __name__ == "__main__":

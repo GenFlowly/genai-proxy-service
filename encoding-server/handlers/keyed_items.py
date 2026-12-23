@@ -1,0 +1,106 @@
+"""
+Instructions and parts: types whose vectors hold only an item's latest
+version. Their chunks are grouped by a key field, and the (id, version) row
+in the item's source table is stamped once its vectors are stored, so the
+proxy's search keyword-matches only the versions that aren't.
+"""
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+from botocore.exceptions import ClientError
+
+from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
+from encoding_library.observability import count
+from encoding_library.utils.vector_db import customer_filter, escape_filter_value
+
+logger = logging.getLogger()
+
+
+@dataclass(frozen=True)
+class KeyedType:
+    vector_key: str
+    id_fields: tuple
+    table_env: str
+    table_default: str
+    table_key: str
+
+
+KEYED_TYPES = {
+    "INSTRUCTION": KeyedType("instruction_key", ("instruction_id", "instructionId"),
+                             "INSTRUCTIONS_TABLE", "Instructions", "instructionId"),
+    "PART": KeyedType("part_key", ("part_id", "partId"), "PARTS_TABLE", "Parts", "partId"),
+}
+
+
+def _keyed(state: MemoryRequestInternalState):
+    """(type, item id, version) of a keyed item, or None for other types."""
+    keyed = KEYED_TYPES.get((state.data_type or "").upper())
+    if keyed is None:
+        return None
+    raw_data = state.raw_data or {}
+    item_id = next((raw_data.get(f) for f in keyed.id_fields if raw_data.get(f)), None)
+    version = raw_data.get("version")
+    return keyed, item_id, int(version) if version not in (None, "") else None
+
+
+def delete_prior_chunks(milvus_client, collection_name: str, state: MemoryRequestInternalState) -> None:
+    """Deletes the customer's chunks of the item's earlier versions. Chunk ids
+    are {id}_{i}, so a version with fewer chunks would strand the old tail,
+    and Milvus insert does not upsert. Rows of this version are kept: the
+    other batches of the same encode write them concurrently. Without a
+    version every prior chunk of the item goes."""
+    keyed = _keyed(state)
+    if keyed is None:
+        return
+    kind, item_id, version = keyed
+    if not item_id:
+        return
+    match = f'{kind.vector_key} == "{escape_filter_value(item_id)}"'
+    if version is not None:
+        match = f"{match} and version < {version}"
+    try:
+        milvus_client.delete(collection_name=collection_name, filter=customer_filter(state.customer_id, match))
+    except Exception as e:
+        logger.warning(f"Failed to delete prior chunks of {state.data_type} {item_id}: {str(e)}")
+
+
+def mark_synced(state: MemoryRequestInternalState, milvus_ids: Iterable[Any], dynamodb=None) -> None:
+    """Stamps is_synced_with_milvus and milvus_ids on the exact (id, version)
+    row that was indexed. The row's text never changes; these are sync
+    metadata. A row deleted meanwhile stays deleted. Never raises: the
+    vectors are stored either way."""
+    keyed = _keyed(state)
+    if keyed is None:
+        return
+    kind, item_id, version = keyed
+    if not item_id or version is None:
+        logger.warning(f"{state.data_type} id/version missing in raw_data, skipping DDB update")
+        return
+    try:
+        if dynamodb is None:
+            import boto3
+            dynamodb = boto3.client("dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"))
+        ids = [str(mid) for mid in milvus_ids]
+        dynamodb.update_item(
+            TableName=_table(kind),
+            Key={kind.table_key: {"S": item_id}, "version": {"N": str(version)}},
+            UpdateExpression="SET is_synced_with_milvus = :val, milvus_ids = :ids",
+            ExpressionAttributeValues={":val": {"BOOL": True}, ":ids": {"L": [{"S": mid} for mid in ids]}},
+            ConditionExpression=f"attribute_exists({kind.table_key})",
+        )
+        logger.info(f"Updated DDB for {state.data_type} {item_id} v{version} with {len(ids)} milvus_ids")
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            logger.info(f"{state.data_type} {item_id} v{version} was deleted while it was being stored")
+        else:
+            count("vector_store_ddb_writeback_failure_total", data_type=state.data_type)
+            logger.error(f"Failed to update DDB for {state.data_type}: {str(e)}")
+    except Exception as e:
+        count("vector_store_ddb_writeback_failure_total", data_type=state.data_type)
+        logger.error(f"Failed to update DDB for {state.data_type}: {str(e)}")
+
+
+def _table(kind: KeyedType) -> str:
+    return os.getenv(kind.table_env) or kind.table_default

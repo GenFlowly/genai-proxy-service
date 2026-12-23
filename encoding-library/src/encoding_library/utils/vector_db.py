@@ -302,9 +302,10 @@ def is_platform_client(client) -> bool:
 #     (string literals skipped, the group closing at the very end), so the
 #     customer term is AND-ed with everything else. `ids`, `expr`,
 #     `partition_names` are refused. search also takes a key allow-list on
-#     the instructions collections (`instruction_key in ["…", …]`): the
-#     unified search's shared-instruction lookup, whose keys the proxy has
-#     already checked the caller may read.
+#     the instructions and parts collections (`instruction_key in ["…", …]`,
+#     `part_key in ["…", …]`): the unified search's lookup of shared
+#     instructions and parts, whose keys the proxy has already checked the
+#     caller may read.
 #   * insert, upsert: every row must carry customer_id == cid.
 #   * create_collection: only a shared '{type}_{model}' name, with a schema
 #     whose customer_id field is the partition key.
@@ -315,9 +316,10 @@ _GUARD_METADATA_CALLS = frozenset({"list_collections", "has_collection", "descri
 _GUARD_LOCAL_CALLS = frozenset({"create_schema", "create_field_schema", "prepare_index_params"})
 _REFUSED_KWARGS = ("ids", "pks", "expr", "partition_names", "partition_name")
 _MAX_FILTER_LENGTH = 65_536
-_KEYED_INSTRUCTIONS_FILTER = re.compile(
-    r'instruction_key in \["(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*\]'
-)
+_KEYED_FILTERS = {
+    data_type: re.compile(field + r' in \["(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*\]')
+    for data_type, field in (("instructions", "instruction_key"), ("parts", "part_key"))
+}
 
 
 def _group_closes_at_end(text: str, open_index: int) -> bool:
@@ -407,9 +409,9 @@ class TenantGuardedClient:
     def _check_filter(self, op: str, text, collection_name=None, keyed: bool = False) -> None:
         if self._scoped(text):
             return
-        if (keyed and isinstance(text, str) and len(text) <= _MAX_FILTER_LENGTH
-                and collection_data_type(str(collection_name)) == "instructions"
-                and _KEYED_INSTRUCTIONS_FILTER.fullmatch(text)):
+        keyed_filter = _KEYED_FILTERS.get(collection_data_type(str(collection_name))) if keyed else None
+        if (keyed_filter is not None and isinstance(text, str) and len(text) <= _MAX_FILTER_LENGTH
+                and keyed_filter.fullmatch(text)):
             return
         self._refuse(op, "the filter is not scoped to the customer")
 
@@ -473,7 +475,7 @@ CUSTOMER_ID_FIELD = "customer_id"
 CUSTOMER_ID_MAX_LENGTH = 64
 
 # First '_'-segment of a shared collection name → the data type it holds.
-KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions")
+KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
 
 
 def shared_collection_name(type_token: str, model_name: str = None) -> str:

@@ -4,6 +4,7 @@ from encoding_library.processors.email_processor import EmailProcessor
 from encoding_library.processors.instruction_processor import InstructionProcessor
 from encoding_library.processors.memory_processor import MemoryProcessor
 from encoding_library.processors.note_processor import NoteProcessor
+from encoding_library.processors.part_processor import PartProcessor
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
 from encoding_library.models.data_type import DataType
 
@@ -34,6 +35,8 @@ class ProcessorFactory:
                     return ConversationProcessor()
                 elif data_type_enum == DataType.INSTRUCTION:
                     return InstructionProcessor()
+                elif data_type_enum == DataType.PART:
+                    return PartProcessor()
 
             except ValueError:
                 pass

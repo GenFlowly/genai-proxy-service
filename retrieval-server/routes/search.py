@@ -37,6 +37,7 @@ _GROUP_FIELD_BY_TYPE = {
     "notes": "note_key",
     "memory": "memory_key",
     "instructions": "instruction_key",
+    "parts": "part_key",
     # "email": rows are one-per-email already (id = message_id)
 }
 
@@ -46,7 +47,7 @@ _GROUP_FIELD_BY_TYPE = {
 _OUTPUT_FIELDS = [
     "note_value", "title", "subject", "client", "created_at", "date",
     "conversation_key", "message_key", "note_key", "memory_key",
-    "instruction_key", "version", "category",
+    "instruction_key", "part_key", "version", "category",
     "from_email", "folder",
 ]
 
@@ -59,12 +60,12 @@ class SearchRequest(BaseModel):
     types: list[str] | None = None
     similarity_threshold: float = 0.0
     # Per-type allow-list of group-key values, e.g.
-    # {"instructions": ["INS-1", "INS-2"]}. A listed type is matched by group
-    # key INSTEAD of by the caller's customer_id — the caller owns access
-    # control there, and the rows may live under other customers' partitions
-    # (shared items are indexed once, under their creator). An empty list means
-    # the caller can access nothing of that type. Unlisted types keep the
-    # customer_id scope.
+    # {"instructions": ["INS-1", "INS-2"], "parts": ["PRT-1"]}. A listed type
+    # is matched by group key INSTEAD of by the caller's customer_id — the
+    # caller owns access control there, and the rows may live under other
+    # customers' partitions (shared items are indexed once, under their
+    # creator). An empty list means the caller can access nothing of that
+    # type. Unlisted types keep the customer_id scope.
     allowed_keys: dict[str, list[str]] | None = None
 
 
