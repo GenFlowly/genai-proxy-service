@@ -101,6 +101,7 @@ Nothing in it is any one CLI's.
   - Each permission level sets `--tools`, which decides which tools exist at all, and states the level in words. It never uses bypassPermissions.
   - Output it doesn't know fails the run as an unsupported version; it never guesses.
 - **Finding the CLI:** the adapter reads the login shell's PATH once, because an app opened from the Dock doesn't get it.
+- **MCP servers:** each server a job may use (a connector through our server, a local server with its secrets, and the app's own `unbiase` server with the ask tools) listens on a Unix socket in the run's folder (`src/runner/mcp-bridge/host.ts`). The CLI reaches a socket through `/usr/bin/nc -U`, which every Mac has; the packaged app can't relay as Node itself, because its RunAsNode fuse is off (`scripts/package.js`).
 - **Stop:** the CLI runs in a process group of its own, so stopping it ends everything it started within 2 s. When a run ends, anything it left running goes too.
 - **Tests:**
   - Every adapter passes `test/adapters/conformance.ts`, which runs against its CLI's recorded fixtures in `test/fake-cli/fixtures/<agent>/`.
