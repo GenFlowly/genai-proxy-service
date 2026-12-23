@@ -5,6 +5,17 @@ import { useToast } from '../../../../context/ToastContext'
 import { MacAttachOffer, syncBridge } from '../../../../utils/macBridge'
 import styles from './MacAppPages.module.scss'
 
+type T = ReturnType<typeof useTranslation>['t']
+const KINDS = ['conversations', 'agents', 'instructions', 'parts'] as const
+
+/** "3 conversations, 1 agent and 2 instructions": what the offer holds, leaving out what it has none of. */
+export function attachItems(t: T, offer: Pick<MacAttachOffer, typeof KINDS[number]>): string {
+    const kinds = KINDS.filter(kind => (offer[kind] ?? 0) > 0)
+    const named = (kinds.length > 0 ? kinds : [KINDS[0]]).map(kind => t(`settingsPage.macAccount.attachDialog.${kind}`, { count: offer[kind] ?? 0 }))
+    if (named.length === 1) return named[0]
+    return t('settingsPage.macAccount.attachDialog.list', { items: named.slice(0, -1).join(', '), last: named[named.length - 1] })
+}
+
 /**
  * After the first sign-in on a Mac with Build data of its own (UA-459): "Attach the N
  * conversations and M agents on this Mac to <account>?" Driven by the Mac app's bridge alone: the
@@ -67,11 +78,7 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
         <Modal isOpen onClose={() => !busy && void keepApart()} title={t('settingsPage.macAccount.attachDialog.title')} maxWidth="30rem">
             <div data-testid="attach-local-data-dialog">
                 <p className={styles.dialogText}>
-                    {t('settingsPage.macAccount.attachDialog.text', {
-                        conversations: t('settingsPage.macAccount.attachDialog.conversations', { count: offer.conversations }),
-                        agents: t('settingsPage.macAccount.attachDialog.agents', { count: offer.agents }),
-                        account: offer.account.name,
-                    })}
+                    {t('settingsPage.macAccount.attachDialog.text', { items: attachItems(t, offer), account: offer.account.name })}
                 </p>
                 <p className={styles.dialogText}>{t('settingsPage.macAccount.attachDialog.detail')}</p>
                 <div className={styles.dialogActions}>

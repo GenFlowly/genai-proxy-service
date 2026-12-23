@@ -42,12 +42,30 @@ class CacheVersionService(private val cacheVersionRepository: CacheVersionReposi
             agents = (c[Resource.AGENTS] ?: 0) + (s[Resource.AGENTS] ?: 0),
             requestAgents = (c[Resource.REQUEST_AGENTS] ?: 0) + (s[Resource.REQUEST_AGENTS] ?: 0),
             projects = (c[Resource.PROJECTS] ?: 0),
+            instructions = (c[Resource.INSTRUCTIONS] ?: 0) + (s[Resource.INSTRUCTIONS] ?: 0),
+            parts = (c[Resource.PARTS] ?: 0) + (s[Resource.PARTS] ?: 0),
         )
+    }
+
+    /**
+     * Bumps [resource] for [owner] and everyone in [sharedWith], the PUBLIC
+     * pseudo-customer and the System owner as the System counter every
+     * customer's value folds in.
+     */
+    suspend fun bumpFor(resource: Resource, owner: String?, sharedWith: Collection<String>) {
+        val everyone = (listOfNotNull(owner) + sharedWith).distinct()
+        if (everyone.any { it == PUBLIC_CUSTOMER_ID || it == SYSTEM_OWNER }) bumpSystem(resource)
+        everyone.filter { it != PUBLIC_CUSTOMER_ID && it != SYSTEM_OWNER }.forEach { bumpCustomer(it, resource) }
     }
 
     /** The System-owned counter of [resource] alone; null when its read fails. */
     suspend fun systemVersion(resource: Resource): Long? =
         safeGetVersions(CacheVersionRepository.SYSTEM_VERSIONS_ITEM_ID)?.let { it[resource] ?: 0 }
+
+    private companion object {
+        const val PUBLIC_CUSTOMER_ID = "PUBLIC"
+        const val SYSTEM_OWNER = com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+    }
 
     private suspend fun safeBump(ownerId: String, resource: Resource) {
         try {

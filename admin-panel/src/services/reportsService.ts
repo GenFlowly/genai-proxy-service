@@ -6,7 +6,7 @@ export type ReportAction = 'DISMISS' | 'MAKE_PRIVATE' | 'RESOLVE'
 
 export interface ContentReport {
     entityId: string
-    entityType: 'CONVERSATION' | 'INSTRUCTION'
+    entityType: 'CONVERSATION' | 'INSTRUCTION' | 'PART'
     messageId?: string | null
     title?: string | null
     ownerCustomerId?: string | null

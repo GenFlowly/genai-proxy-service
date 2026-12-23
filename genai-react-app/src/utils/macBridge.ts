@@ -540,6 +540,8 @@ export interface MacAttachOffer {
     conversations: number
     agents: number
     jobs: number
+    instructions: number
+    parts: number
 }
 
 export interface MacSyncStatus {
@@ -554,7 +556,7 @@ export interface MacSyncStatus {
     lastError: string | null
     nextRetryAt: string | null
     /** What this Mac holds that belongs to no account yet. */
-    local: { conversations: number; agents: number; jobs: number }
+    local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number }
     offer: MacAttachOffer | null
     /** The account is gone from the server; its data on this Mac stays until removed. */
     detached: boolean
@@ -566,7 +568,7 @@ export interface MacPartition {
     displayName: string | null
     attachedAt: string | null
     current: boolean
-    counts: { conversations: number; messages: number; agents: number; localAgents: number; jobs: number }
+    counts: { conversations: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number }
 }
 
 /** The Mac app's bridge with the sync calls (UA-461), within version 3; feature-detected. */

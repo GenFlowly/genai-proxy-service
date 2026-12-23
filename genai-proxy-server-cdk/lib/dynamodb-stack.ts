@@ -412,6 +412,77 @@ export class DynamoDBStack extends cdk.Stack {
             ],
         };
 
+        // Parts: named, versioned pieces of prompt text placed in instructions.
+        // Shaped like Instructions: immutable (partId, version) rows, the
+        // creator's parts through creatorIndex.
+        const partsTableProps: CreateTableProps = {
+            tableName: 'Parts',
+            partitionKey: {
+                name: 'partId',
+                type: dynamodb.AttributeType.STRING
+            },
+            sortKey: { name: 'version', type: dynamodb.AttributeType.NUMBER },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'creatorIndex',
+                    partitionKey: {
+                        name: 'creator',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    sortKey: {
+                        name: 'version',
+                        type: dynamodb.AttributeType.NUMBER
+                    },
+                    projectionType: dynamodb.ProjectionType.ALL,
+                },
+            ],
+        };
+
+        // Which instructions place which part, and how (follow latest or
+        // pinned), kept with each instruction version: PK partId, SK
+        // instructionId. instructionIdIndex answers the instruction side
+        // (its parts, and the rows to delete with it); the sparse
+        // pendingIndex holds only the re-renders still to land
+        // (pendingFlag "1", by when they were marked), for the proxy's sweep.
+        const partFollowersTableProps: CreateTableProps = {
+            tableName: 'PartFollowers',
+            partitionKey: {
+                name: 'partId',
+                type: dynamodb.AttributeType.STRING
+            },
+            sortKey: {
+                name: 'instructionId',
+                type: dynamodb.AttributeType.STRING
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'instructionIdIndex',
+                    partitionKey: {
+                        name: 'instructionId',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    sortKey: {
+                        name: 'partId',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    projectionType: dynamodb.ProjectionType.ALL,
+                },
+                {
+                    indexName: 'pendingIndex',
+                    partitionKey: {
+                        name: 'pendingFlag',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    sortKey: {
+                        name: 'pendingAt',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    projectionType: dynamodb.ProjectionType.INCLUDE,
+                    nonKeyAttributes: ['pendingRender', 'pendingBy', 'failedCode', 'mode'],
+                },
+            ],
+        };
+
         // Versioned graph nodes. PK=nodeId, SK=version (Number).
         // version=0 is always the current/live item and includes customerId for GSI indexing.
         // version=1,2,... are immutable history snapshots and omit customerId (sparse GSI).
@@ -1151,6 +1222,8 @@ export class DynamoDBStack extends cdk.Stack {
         const systemApiKeyUsageTable = createDefaultDynamoDbTable(this, systemApiKeyUsageTableProps);
         const adminAuditLogTable = createDefaultDynamoDbTable(this, adminAuditLogTableProps);
         const contextSnapshotsTable = createDefaultDynamoDbTable(this, contextSnapshotsTableProps);
+        const partsTable = createDefaultDynamoDbTable(this, partsTableProps);
+        const partFollowersTable = createDefaultDynamoDbTable(this, partFollowersTableProps);
         (adminAuditLogTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
             attributeName: 'expiresAt',
             enabled: true,
@@ -1172,7 +1245,8 @@ export class DynamoDBStack extends cdk.Stack {
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
             codingJobsTable, codingJobEventsTable, localMcpServersTable,
-            systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable, contextSnapshotsTable
+            systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable, contextSnapshotsTable,
+            partsTable, partFollowersTable
         );
     }
 }

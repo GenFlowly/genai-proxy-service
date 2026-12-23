@@ -3,10 +3,26 @@ import SwiftUI
 // MARK: - Labels (VersionHistory.tsx, VersionDraftFrame.tsx)
 
 enum VersionLabels {
-    /// Why a version of a `type` item ("agents", "instructions", "memories") was made, as its title.
-    static func reason(_ summary: VersionSummary, type: String) -> String {
+    /// What a version's reason needs to know of the item: the names of the parts it places, and the
+    /// reader (a re-render someone else's part commit made names them).
+    struct ReasonContext {
+        var partName: (String) -> String? = { _ in nil }
+        var selfId: String?
+    }
+
+    /// Why a version of a `type` item ("agents", "instructions", "memories") was made, as its title:
+    /// "Created", "Restored v3", or for an instruction the server re-rendered, "Citations v5 · automatic".
+    static func reason(_ summary: VersionSummary, type: String, context: ReasonContext = ReasonContext()) -> String {
         let details = summary.details ?? [:]
+        let part = { details["partId"].flatMap(context.partName) ?? L("instructionsPage.reason.aPart") }
         switch summary.reason {
+        case "PART_UPDATED":
+            let version = details["to"] ?? "?"
+            if let author = summary.authorName, let selfId = context.selfId, summary.authorId != selfId {
+                return L("instructionsPage.reason.partUpdatedBy", ["name": part(), "version": version, "author": author])
+            }
+            return L("instructionsPage.reason.partUpdated", ["name": part(), "version": version])
+        case "PART_REMOVED": return L("instructionsPage.reason.partRemoved", ["name": part()])
         case "BASELINE": return L("versionHistory.reason.baseline")
         case "CREATED": return L("versionHistory.reason.created")
         case "RESTORED": return L("versionHistory.reason.restored", ["version": details["restoredFrom"] ?? "?"])
@@ -26,7 +42,8 @@ enum VersionLabels {
 
     /// The version you're on, or that your draft changes it, counted from the version it started from.
     static func draftStatus(changed: Bool, draftBase: Int?, published: Int) -> String {
-        changed
+        if published == 0 { return L("versionDraft.draftNew") }
+        return changed
             ? L("versionDraft.changesSince", ["version": draftBase ?? published])
             : L("versionDraft.current", ["version": published])
     }
@@ -40,9 +57,10 @@ enum VersionLabels {
         }
     }
 
-    /// A draft from before the latest commit can't be committed: restore or discard it.
-    static func staleWarning(draftBase: Int?, published: Int) -> String? {
-        guard let draftBase, draftBase < published else { return nil }
+    /// A draft from before the latest commit can't be committed: restore or discard it. One that is
+    /// behind only by parts re-rendered since (`rebaseable`) commits onto the latest.
+    static func staleWarning(draftBase: Int?, published: Int, rebaseable: Bool = false) -> String? {
+        guard !rebaseable, let draftBase, draftBase < published else { return nil }
         return L("serverMessages.VERSION_CHANGED_SINCE_DRAFT", ["base": draftBase, "current": published])
     }
 }
@@ -116,6 +134,7 @@ struct VersionHistoryView: View {
     /// Shows a version on its own; adds a View link to each older one.
     var onView: ((Int) -> Void)?
     var describe: ((VersionSummary) -> VersionParts)?
+    var reasonContext = VersionLabels.ReasonContext()
     /// How a linked chat reads when it has no title, or is gone.
     var conversationLabels: (untitled: String, deleted: String) = ("", "")
     var onOpenConversation: (String) -> Void = { _ in }
@@ -227,7 +246,7 @@ struct VersionHistoryView: View {
         }
         var item = TimelineEntryItem(
             id: "v\(summary.version)",
-            title: described.title ?? VersionLabels.reason(summary, type: type),
+            title: described.title ?? VersionLabels.reason(summary, type: type, context: reasonContext),
             badge: current ? L("versionHistory.publishedBadge", ["version": summary.version]) : "v\(summary.version)",
             current: current,
             date: MemoryLabels.date(summary.createdAt),

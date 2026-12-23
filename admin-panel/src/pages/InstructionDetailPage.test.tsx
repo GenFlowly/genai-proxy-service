@@ -1,9 +1,37 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { clearEtagCache } from '../api/client'
 import { adminRoutes } from '../test/fixtures'
 import { callsTo, failure, mockApi, MockRoute, pending } from '../test/fetchMock'
 import { renderApp } from '../test/renderApp'
+
+const partBlocks = [
+    { type: 'text', text: 'Be brief.' },
+    { type: 'part', partId: 'PRT-1', version: null },
+    { type: 'part', partId: 'PRT-2', version: 1 },
+]
+
+const withParts: Record<string, MockRoute> = {
+    'GET /api/v1/instructions': {
+        body: {
+            instructions: [{
+                id: 'INS9',
+                name: 'Analyst',
+                version: 4,
+                instruction: 'Be brief.\n\nCite every source.\n\nUse bullet points.',
+                role: 'OWNER',
+                blocks: partBlocks,
+                parts: [
+                    { partId: 'PRT-1', name: 'Citations', creatorName: 'maria', version: null, renderedVersion: 3, latestVersion: 3, text: 'Cite every source.' },
+                    { partId: 'PRT-2', name: 'Output format', creatorName: 'sam', version: 1, renderedVersion: 1, latestVersion: 2, text: 'Use bullet points.' },
+                ],
+            }],
+        },
+    },
+    'GET /api/v1/versioning/instructions/INS9/versions': {
+        body: { publishedVersion: 4, versions: [{ version: 4, createdAt: '2026-12-22T10:00:00Z', authorId: 'CUADMIN', reason: 'PART_UPDATED' }] },
+    },
+}
 
 function routes(overrides: Record<string, MockRoute> = {}): Record<string, MockRoute> {
     return {
@@ -27,9 +55,80 @@ describe('the instruction editor', () => {
         expect(screen.getByTestId('instruction-sub-bar')).toHaveTextContent('Public')
         expect(screen.getByTestId('instruction-version-badge')).toHaveTextContent('v2 · latest')
 
-        await user.click(screen.getByTestId('instruction-editor-version-1'))
-        expect(screen.getByTestId('instruction-version-badge')).toHaveTextContent('v1 of 2')
+        await user.click(await screen.findByTestId('instruction-editor-version-1'))
+        await waitFor(() => expect(screen.getByTestId('instruction-version-badge')).toHaveTextContent('v1 of 2'))
         expect(screen.queryByTestId('instruction-discard')).not.toBeInTheDocument()
+    })
+
+    it('opens an instruction with parts block by block, each part a read-only box, and saves its blocks', async () => {
+        const fetchMock = mockApi(routes(withParts))
+        const { user } = renderApp('/instructions/INS9')
+
+        expect(await screen.findByTestId('instruction-blocks-editor')).toBeInTheDocument()
+        expect(screen.getByTestId('instruction-blocks-name')).toHaveValue('Analyst')
+        const following = screen.getByTestId('instruction-part-PRT-1')
+        expect(following).toHaveTextContent('Citations')
+        expect(following).toHaveTextContent('@maria')
+        expect(within(following).getByTestId('instruction-part-placement-PRT-1')).toHaveTextContent('Follows latest · v3')
+        expect(within(following).getByTestId('instruction-part-text-PRT-1')).toHaveTextContent('Cite every source.')
+        expect(within(following).queryByRole('textbox')).not.toBeInTheDocument()
+        expect(screen.getByTestId('instruction-part-placement-PRT-2')).toHaveTextContent('Pinned to v1')
+
+        await user.click(screen.getByTestId('instruction-blocks-save'))
+
+        await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/instruction')).toHaveLength(1))
+        expect(callsTo(fetchMock, 'POST', '/api/v1/instruction')[0].body).toEqual({
+            instructionName: 'Analyst',
+            existingInstructionId: 'INS9',
+            blocks: partBlocks,
+        })
+        await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/instruction/share')).toHaveLength(1))
+    })
+
+    it('says when a part is not shared with this account, naming its owner, and when it no longer exists', async () => {
+        mockApi(routes({
+            ...withParts,
+            'GET /api/v1/instructions': {
+                body: {
+                    instructions: [{
+                        id: 'INS9',
+                        name: 'Analyst',
+                        version: 4,
+                        instruction: 'Be brief.\n\nCite every source.\n\nUse bullet points.',
+                        role: 'OWNER',
+                        blocks: partBlocks,
+                        parts: [
+                            { partId: 'PRT-1', name: 'Citations', creatorName: 'sam', version: null, renderedVersion: 3, unavailable: true, text: 'Cite every source.' },
+                            { partId: 'PRT-2', name: 'Output format', version: 1, renderedVersion: 1, unavailable: true, deleted: true, text: 'Use bullet points.' },
+                        ],
+                    }],
+                },
+            },
+        }))
+        renderApp('/instructions/INS9')
+
+        expect(await screen.findByTestId('instruction-part-owner-PRT-1')).toHaveTextContent('@sam · not shared with this account')
+        expect(screen.getByTestId('instruction-part-owner-PRT-2')).toHaveTextContent('No longer available')
+        expect(screen.getByTestId('instruction-part-PRT-2')).not.toHaveTextContent('@')
+        expect(screen.getByTestId('instruction-part-PRT-2')).toHaveTextContent('Output format')
+        expect(screen.getByTestId('instruction-part-text-PRT-2')).toHaveTextContent('Use bullet points.')
+    })
+
+    it('turns a removed part into a text block holding the text it had', async () => {
+        const fetchMock = mockApi(routes(withParts))
+        const { user } = renderApp('/instructions/INS9')
+
+        await user.click(await screen.findByTestId('instruction-part-remove-PRT-2'))
+        expect(screen.queryByTestId('instruction-part-PRT-2')).not.toBeInTheDocument()
+        expect(screen.getByTestId('instruction-discard')).toBeInTheDocument()
+        await user.click(screen.getByTestId('instruction-blocks-save'))
+
+        await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/instruction')).toHaveLength(1))
+        expect(callsTo(fetchMock, 'POST', '/api/v1/instruction')[0].body).toEqual({
+            instructionName: 'Analyst',
+            existingInstructionId: 'INS9',
+            blocks: [partBlocks[0], partBlocks[1], { type: 'text', text: 'Use bullet points.' }],
+        })
     })
 
     it('saves an edit as a new public version and says which', async () => {

@@ -19,6 +19,7 @@ import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
+import { serverGet } from '../facade/forward';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
 import { LocalOrchestrator } from '../facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../facade/registry';
@@ -573,6 +574,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     jobs: localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     pullBeforeTurn: (conversationId) => sync.pullBeforeTurn(conversationId),
+    server: serverGet({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     log: (event, fields) => log.write(event, fields ?? {}),
   });
   const backend = updateBackend();

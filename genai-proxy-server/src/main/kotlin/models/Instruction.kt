@@ -18,5 +18,14 @@ data class Instruction(
     val createdAt: String? = null,
     val updatedAt: String? = null,
     /** This version's text is in the vector DB (stamped by the encoding-server store step). */
-    @Transient val syncedWithVectorDb: Boolean = false
-)
+    @Transient val syncedWithVectorDb: Boolean = false,
+    /** What [instructions] was rendered from; null when it is one text block holding [instructions]. */
+    val blocks: List<InstructionBlock>? = null,
+    /** The part text each part block rendered with, by part id. */
+    val frozen: Map<String, FrozenPart> = emptyMap(),
+    /** The Mac app's own id of an instruction it made offline; kept on v1 only. */
+    val syncClientId: String? = null,
+) {
+    /** The blocks, one text block holding [instructions] when it has no others. */
+    val content: List<InstructionBlock> get() = blocks ?: listOf(TextBlock(instructions))
+}

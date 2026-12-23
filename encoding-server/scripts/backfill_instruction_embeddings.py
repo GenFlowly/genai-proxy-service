@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
 """
-Backfill the vector index for existing instructions.
+Backfill the vector index for existing instructions, or with --type parts
+for existing parts.
 
-Scans the Instructions table, picks the LATEST version of every instruction,
-and pushes it into the embedding pipeline by sending a MemoryRequestInternalState
-message straight to the ingestion SQS queue (the same queue /encode-instructions
-feeds). Sending directly avoids needing a per-creator bearer token — the
-pipeline stamps each row with its creator's customer_id (the partition key of
-the shared instructions collection).
+Scans the Instructions (or Parts) table, picks the LATEST version of every
+item, and pushes it into the embedding pipeline by sending a
+MemoryRequestInternalState message straight to the ingestion SQS queue (the
+same queue /encode-instructions and /encode-parts feed). Sending directly
+avoids needing a per-creator bearer token — the pipeline stamps each row with
+its creator's customer_id (the partition key of the shared collection). A
+message carries the row's keys only; the pipeline reads the text from the
+table, as it does for every source-backed type.
 
-SYSTEM / PUBLIC instructions are included: their rows land under the
+SYSTEM / PUBLIC items are included: their rows land under the
 "SYSTEM"/"PUBLIC" partition and search finds them via the query-time
-instruction_key allow-list filter, which doesn't care who created a row.
+instruction_key / part_key allow-list filter, which doesn't care who created
+a row.
 
 Skipped rows:
   - rows with no creator
   - latest versions already stamped is_synced_with_milvus=true (re-runnable)
+  - latest versions with no text
 
 Usage:
     python scripts/backfill_instruction_embeddings.py \
         --queue-url https://sqs.us-east-1.amazonaws.com/<acct>/<ingestion-queue> \
-        [--table Instructions] [--region us-east-1] [--dry-run]
+        [--type instructions|parts] [--table Instructions] [--region us-east-1] [--dry-run]
 """
 import argparse
 import json
+from dataclasses import dataclass
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
@@ -32,8 +38,23 @@ MODEL_TYPE = "voyage"
 MODEL_NAME = "voyage-4-large"
 
 
-def scan_latest_instructions(client, table_name: str) -> dict[str, dict]:
-    """Full scan → {instructionId: highest-version row (deserialized)}."""
+@dataclass(frozen=True)
+class Kind:
+    table: str
+    id_attribute: str
+    text_attribute: str
+    data_type: str
+    id_field: str
+
+
+KINDS = {
+    "instructions": Kind("Instructions", "instructionId", "instructions", "INSTRUCTION", "instruction_id"),
+    "parts": Kind("Parts", "partId", "text", "PART", "part_id"),
+}
+
+
+def scan_latest(client, table_name: str, id_attribute: str) -> dict[str, dict]:
+    """Full scan → {item id: highest-version row (deserialized)}."""
     deserializer = TypeDeserializer()
     latest: dict[str, dict] = {}
     kwargs = {"TableName": table_name}
@@ -41,30 +62,26 @@ def scan_latest_instructions(client, table_name: str) -> dict[str, dict]:
         page = client.scan(**kwargs)
         for raw in page.get("Items", []):
             item = {k: deserializer.deserialize(v) for k, v in raw.items()}
-            iid = item.get("instructionId")
-            if not iid:
+            item_id = item.get(id_attribute)
+            if not item_id:
                 continue
             version = int(item.get("version", 0))
-            if iid not in latest or version > int(latest[iid].get("version", 0)):
-                latest[iid] = item
+            if item_id not in latest or version > int(latest[item_id].get("version", 0)):
+                latest[item_id] = item
         if "LastEvaluatedKey" not in page:
             break
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
     return latest
 
 
-def to_pipeline_message(item: dict) -> dict:
+def to_pipeline_message(kind: Kind, item: dict) -> dict:
     return {
-        "data_type": "INSTRUCTION",
+        "data_type": kind.data_type,
         "customer_id": item["creator"],
         "client": "backfill",
         "raw_data": {
-            "instruction_id": item["instructionId"],
+            kind.id_field: item[kind.id_attribute],
             "version": int(item["version"]),
-            "name": item.get("name", ""),
-            "instructions": item.get("instructions", ""),
-            "category": item.get("category"),
-            "tags": list(item["tags"]) if item.get("tags") else None,
             "created_at": item.get("createdAt", ""),
         },
         "model_type": MODEL_TYPE,
@@ -72,35 +89,43 @@ def to_pipeline_message(item: dict) -> dict:
     }
 
 
+def pending_messages(kind: Kind, latest: dict[str, dict]):
+    """(item id, message) for every latest row the index lacks, and the skip counts."""
+    skipped = {"creator": 0, "synced": 0, "empty": 0}
+    messages = []
+    for item_id, item in sorted(latest.items()):
+        if not item.get("creator"):
+            skipped["creator"] += 1
+        elif item.get("is_synced_with_milvus"):
+            skipped["synced"] += 1
+        elif not item.get(kind.text_attribute):
+            skipped["empty"] += 1
+        else:
+            messages.append((item_id, to_pipeline_message(kind, item)))
+    return messages, skipped
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--queue-url", required=True)
-    parser.add_argument("--table", default="Instructions")
+    parser.add_argument("--type", choices=sorted(KINDS), default="instructions")
+    parser.add_argument("--table", help="the source table (default: Instructions, or Parts with --type parts)")
     parser.add_argument("--region", default="us-east-1")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    kind = KINDS[args.type]
 
     dynamodb = boto3.client("dynamodb", region_name=args.region)
     sqs = boto3.client("sqs", region_name=args.region)
 
-    latest = scan_latest_instructions(dynamodb, args.table)
-    sent = skipped_creator = skipped_synced = skipped_empty = 0
+    latest = scan_latest(dynamodb, args.table or kind.table, kind.id_attribute)
+    messages, skipped = pending_messages(kind, latest)
 
-    for iid, item in sorted(latest.items()):
-        creator = item.get("creator", "")
-        if not creator:
-            skipped_creator += 1
-            continue
-        if item.get("is_synced_with_milvus"):
-            skipped_synced += 1
-            continue
-        if not item.get("instructions"):
-            skipped_empty += 1
-            continue
-
-        message = to_pipeline_message(item)
+    for item_id, message in messages:
+        creator = message["customer_id"]
+        version = message["raw_data"]["version"]
         if args.dry_run:
-            print(f"DRY RUN would send {iid} v{message['raw_data']['version']} (creator={creator})")
+            print(f"DRY RUN would send {item_id} v{version} (creator={creator})")
         else:
             sqs.send_message(
                 QueueUrl=args.queue_url,
@@ -109,13 +134,12 @@ def main() -> None:
                     "customerId": {"StringValue": creator, "DataType": "String"}
                 },
             )
-            print(f"Sent {iid} v{message['raw_data']['version']} (creator={creator})")
-        sent += 1
+            print(f"Sent {item_id} v{version} (creator={creator})")
 
     print(
-        f"\nDone: {sent} sent, {skipped_synced} already synced, "
-        f"{skipped_creator} creator-less skipped, {skipped_empty} empty skipped "
-        f"({len(latest)} instructions total)"
+        f"\nDone: {len(messages)} sent, {skipped['synced']} already synced, "
+        f"{skipped['creator']} creator-less skipped, {skipped['empty']} empty skipped "
+        f"({len(latest)} {args.type} total)"
     )
 
 

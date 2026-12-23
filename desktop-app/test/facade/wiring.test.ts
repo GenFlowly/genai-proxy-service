@@ -213,7 +213,7 @@ describe('wireBuildHandlers', () => {
     expect(await refused.json()).toMatchObject({ code: 'NOT_IMPLEMENTED_LOCALLY' });
   });
 
-  it("answers an agent's draft and version routes, and refuses another kind of item's as This Mac", async () => {
+  it("answers an agent's draft and version routes, and refuses a kind of item this Mac doesn't keep as This Mac", async () => {
     const agent = (await send({ method: 'POST', path: '/v1/agents/graph', body: CREATE_BODY })).body as AgentBody;
     const at = `/v1/versioning/agents/${agent.graphId}`;
     expect(await send({ path: `${at}/draft` })).toMatchObject({ handlerName: 'versioning.draftGet', status: 200, body: { publishedVersion: 1, draft: null, snapshot: null } });
@@ -227,9 +227,63 @@ describe('wireBuildHandlers', () => {
     expect(await send({ path: `${at}/versions` })).toMatchObject({ body: { publishedVersion: 2, versions: [{ version: 2, reason: 'RESTORED', message: 'Back to the first' }, { version: 1 }], draft: null } });
     expect(await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 2, rev: null, snapshot } })).toMatchObject({ status: 200, body: { draft: { rev: 1 } } });
     expect(await send({ method: 'DELETE', path: `${at}/draft`, query: { rev: '1' } })).toMatchObject({ handlerName: 'versioning.draftDelete', status: 200, body: { publishedVersion: 2, draft: null } });
-    expect(await send({ path: '/v1/versioning/instructions/i1/draft' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'LOGIN_REQUIRED', params: { feature: 'account' } } });
+    expect(await send({ path: '/v1/versioning/memories/m1/draft' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'LOGIN_REQUIRED', params: { feature: 'account' } } });
     const cached: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
-    expect(await send({ path: '/v1/versioning/instructions/i1/draft', identity: cached, partition: 'cus_1' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'OFFLINE' } });
+    expect(await send({ path: '/v1/versioning/memories/m1/draft', identity: cached, partition: 'cus_1' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'OFFLINE' } });
+    expect(await send({ path: '/v1/versioning/instructions/i1/draft' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 404, body: { code: 'VERSION_ITEM_NOT_FOUND' } });
+  });
+});
+
+describe('wireBuildHandlers: instructions and parts (UA-545)', () => {
+  let t: ReturnType<typeof tempStore>;
+  let registry: HandlerRegistry;
+  let routes: Route[];
+
+  beforeEach(() => {
+    t = tempStore();
+    registry = new HandlerRegistry();
+    const runs = localRuns(t.store);
+    wireBuildHandlers(registry, t.store, { catalog: runs.catalog, orchestrator: runs.orchestrator });
+    routes = buildRoutes(knownIdsFrom(t.store, runs.orchestrator));
+  });
+  afterEach(() => t.cleanup());
+
+  /** The route's class and handler for the request, and the handler's answer when it is local. */
+  async function send(init: FakeRequestInit): Promise<{ route: string; status: number; body: Record<string, unknown> | null }> {
+    const request = fakeRequest(init);
+    const matched = await matchRoute(routes, request);
+    if (!matched || matched.route.class !== 'local') return { route: matched ? matched.route.class : 'none', status: 0, body: null };
+    const response = await registry.get(matched.route.handlerName!)!(request, matched.params);
+    const text = await response.text();
+    return { route: matched.route.handlerName!, status: response.status, body: text ? JSON.parse(text) : null };
+  }
+
+  it('versions all three kinds as This Mac through the route table, and as a signed-in account the items the store holds', async () => {
+    const part = await send({ method: 'POST', path: '/v1/part', body: { name: 'Citations', text: 'Cite sources.' } });
+    expect(part).toMatchObject({ route: 'parts.create', status: 200, body: { version: 1 } });
+    const partId = part.body!.id as string;
+    const started = await send({ method: 'POST', path: '/v1/instruction/draft', body: { name: 'Analyst', blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId, version: null }] } });
+    const instructionId = started.body!.id as string;
+    expect(await send({ method: 'POST', path: `/v1/versioning/instructions/${instructionId}/commit`, body: { rev: 1 } })).toMatchObject({ route: 'versioning.commit', status: 200, body: { version: 1 } });
+    expect(await send({ method: 'PUT', path: `/v1/versioning/parts/${partId}/draft`, body: { baseVersion: 1, rev: null, snapshot: { name: 'Citations', text: 'Cite every source.' } } }))
+      .toMatchObject({ route: 'versioning.draftPut', status: 200, body: { draft: { rev: 1 } } });
+    expect(await send({ method: 'POST', path: `/v1/versioning/parts/${partId}/commit`, body: { rev: 1 } })).toMatchObject({ route: 'versioning.commit', status: 200, body: { version: 2 } });
+    expect(await send({ path: '/v1/instruction/version', query: { instructionId, version: '2' } })).toMatchObject({ route: 'instructions.version', status: 200, body: { instruction: 'Intro.\n\nCite every source.' } });
+    expect(await send({ path: `/v1/versioning/instructions/${instructionId}/versions` })).toMatchObject({ route: 'versioning.versions', body: { publishedVersion: 2 } });
+    expect(await send({ path: `/v1/parts/${partId}/followers` })).toMatchObject({ route: 'parts.followers', body: { followers: [{ instructionId, mode: 'latest' }] } });
+    expect(await send({ path: '/v1/instructions' })).toMatchObject({ route: 'instructions.list', body: { instructions: [{ id: instructionId, version: 2 }] } });
+    expect(await send({ path: '/v1/parts', query: { scope: 'library' } })).toMatchObject({ route: 'forward' });
+
+    t.store.attachPartition('local', 'cus_1');
+    const signedIn = { identity: SIGNED_IN, partition: 'cus_1' };
+    expect(await send({ ...signedIn, path: `/v1/versioning/instructions/${instructionId}/versions` })).toMatchObject({ route: 'versioning.versions', body: { publishedVersion: 2 } });
+    expect(await send({ ...signedIn, path: `/v1/parts/${partId}` })).toMatchObject({ route: 'parts.get', body: { version: 2 } });
+    expect(await send({ ...signedIn, path: '/v1/parts/PRT-server' })).toMatchObject({ route: 'forward' });
+    expect(await send({ ...signedIn, path: '/v1/instructions' })).toMatchObject({ route: 'forward' });
+    expect(await send({ ...signedIn, method: 'POST', path: '/v1/instruction/draft', body: {} })).toMatchObject({ route: 'forward' });
+    expect(await send({ ...signedIn, method: 'POST', path: '/v1/instruction', body: { existingInstructionId: instructionId, instructionName: 'Analyst', blocks: [{ type: 'text', text: 'Changed.' }, { type: 'part', partId, version: null }] } }))
+      .toMatchObject({ route: 'instructions.create', status: 200, body: { version: 3 } });
+    expect(t.store.pendingInstructions('cus_1').map((i) => [i.id, i.version])).toEqual([[instructionId, 3]]);
   });
 });
 
@@ -259,6 +313,17 @@ describe('knownIdsFrom', () => {
     expect(await known.agent('bundled:claude-code', theirs)).toBe(true);
     expect(await known.run('r1', mine)).toBe(false);
     expect(await known.responseMessage('m1', mine)).toBe(false);
+  });
+
+  it("knows the request partition's live instructions (UA-547)", async () => {
+    const known = knownIdsFrom(t.store);
+    const mine = fakeRequest({ identity: SIGNED_IN, partition: 'cus_1' });
+    const theirs = fakeRequest({ identity: { mode: 'signedIn', user: { id: 'cus_2', name: 'Other' } }, partition: 'cus_2' });
+    t.store.putInstruction('cus_1', { id: 'i1', snapshot: { id: 'i1', version: 1, name: 'I', instruction: 't' }, origin: 'local' });
+    expect(await known.instruction('i1', mine)).toBe(true);
+    expect(await known.instruction('i1', theirs)).toBe(false);
+    t.store.deleteInstruction('cus_1', 'i1');
+    expect(await known.instruction('i1', mine)).toBe(false);
   });
 
   it('knows a run and its response message while the orchestrator runs it, so a signed-in reattach, resume or cancel stays here', async () => {

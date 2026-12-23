@@ -10,8 +10,10 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.VersionMessage
 import com.genflowly.models.CustomerProfile
+import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.Instruction
 import com.genflowly.models.ShareRole
 import com.genflowly.models.VersionReason
@@ -25,17 +27,20 @@ import com.genflowly.repository.InstructionRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * Instructions in the versioning system: existing versions keep their
  * numbers, drafts commit as the next row in Instructions, people it's shared
- * with to edit keep their own drafts, and apps without drafts still commit.
+ * with to edit keep their own drafts, apps without drafts still commit, a new
+ * one is a draft alone until its first commit, and the persona comes after.
  */
 class InstructionVersionsTest {
 
@@ -67,6 +72,7 @@ class InstructionVersionsTest {
         }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
+        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
     }
@@ -80,9 +86,10 @@ class InstructionVersionsTest {
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true).also {
         coEvery { it.getAIConfigPreferences(any()) } returns null
     }
+    private val executor = mockk<GenerationAgentExecutor>(relaxed = true)
     private val service = InstructionService(
         instructionRepo, mockk(relaxed = true), profiles, resolver, mockk(relaxed = true),
-        mockk(relaxed = true), encoding, mockk(relaxed = true), AppScope(),
+        executor, encoding, mockk(relaxed = true), AppScope(),
         entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service)))
@@ -200,5 +207,74 @@ class InstructionVersionsTest {
         service.deleteInstruction(owner, ins)
 
         coVerify { store.repo.deleteItem(VersionedType.INSTRUCTION, ins) }
+    }
+
+    @Test
+    fun `a new instruction is its author's draft alone until its first commit makes v1`() = runTest {
+        val id = service.newId()
+        versioning.startDraft(owner, VersionedType.INSTRUCTION, id, draft("One line.", name = ""))
+
+        val before = versioning.history(owner, VersionedType.INSTRUCTION, id, null, 10)
+        assertEquals(0 to emptyList(), before.publishedVersion to before.versions)
+        assertEquals(0, before.draft!!.baseVersion)
+        assertFailsWith<NotFoundException> { versioning.draft(editor, VersionedType.INSTRUCTION, id) }
+        assertNull(service.getInstructionVersion(owner, id, 0))
+        assertTrue(rows.keys.none { it.first == id })
+
+        val saved = versioning.draft(owner, VersionedType.INSTRUCTION, id)
+        val committed = versioning.commit(owner, VersionedType.INSTRUCTION, id, CommitRequest(saved.draft!!.rev))
+
+        assertEquals(1, committed.version)
+        val v1 = rows.getValue(id to 1)
+        assertEquals(Triple(owner, "One line.", "One line."), Triple(v1.creator, v1.instructions, v1.name))
+        val history = versioning.history(owner, VersionedType.INSTRUCTION, id, null, 10)
+        assertEquals(listOf(1 to "CREATED"), history.versions.map { it.version to it.reason })
+        assertNull(history.draft)
+    }
+
+    @Test
+    fun `discarding a new instruction's draft deletes it`() = runTest {
+        val id = service.newId()
+        val started = versioning.startDraft(owner, VersionedType.INSTRUCTION, id, draft("One line."))
+
+        versioning.discardDraft(owner, VersionedType.INSTRUCTION, id, started.draft!!.rev)
+
+        assertFailsWith<NotFoundException> { versioning.history(owner, VersionedType.INSTRUCTION, id, null, 10) }
+    }
+
+    @Test
+    fun `the list shows its owner a new instruction as version 0 with its draft, and nobody else`() = runTest {
+        seed("one")
+        val id = service.newId()
+        versioning.startDraft(owner, VersionedType.INSTRUCTION, id, draft("One line.", name = "Analyst"))
+        versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("two")))
+
+        val listed = service.listInstructions(owner).instructions
+
+        val new = listed.single { it.id == id }
+        assertEquals(Triple(0, "Analyst", 0), Triple(new.version, new.name, new.draft!!.baseVersion))
+        assertEquals(listOf(id, ins), listed.map { it.id })
+        assertEquals(1, listed.single { it.id == ins }.draft!!.baseVersion)
+        assertTrue(service.getCustomerInstructions(owner).instructions.none { it.id == id })
+        assertTrue(service.listInstructions(editor).instructions.none { it.id == id })
+        assertTrue(service.searchInstructions(owner, "").instructions.none { it.id == id })
+    }
+
+    @Test
+    fun `a commit answers before the persona is generated, which then fills in the row`() = runTest {
+        seed("one")
+        val gate = CompletableDeferred<Unit>()
+        val persona = GeneratedPersona("Ignored", "chart", "#123456", "Analysis", listOf("vc"))
+        coEvery {
+            executor.executeWithCustomerFailover<GeneratedPersona>(any(), any(), any(), any(), any(), any(), any())
+        } coAnswers { gate.await(); persona }
+        val saved = versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("two")))
+
+        assertEquals(2, versioning.commit(owner, VersionedType.INSTRUCTION, ins, CommitRequest(saved.draft!!.rev)).version)
+
+        assertEquals("Helper", rows.getValue(ins to 2).name)
+        coVerify(exactly = 0) { instructionRepo.updatePersona(any(), any(), any()) }
+        gate.complete(Unit)
+        coVerify(timeout = 5_000) { instructionRepo.updatePersona(ins, 2, persona) }
     }
 }

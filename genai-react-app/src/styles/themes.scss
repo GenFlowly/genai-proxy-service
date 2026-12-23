@@ -169,6 +169,9 @@ $white: #ffffff;
 $breakpoint-tablet: 1024px;
 $breakpoint-mobile: 768px;
 
+// The reading typeface the library sets prose in (its themes.scss); loaded with its main.css
+$font-family-reading: 'Source Serif 4', Georgia, 'Times New Roman', serif;
+
 // Mobile content sizing (see :root definitions above)
 $mobile-content-inset: var(--mobile-content-inset);
 $mobile-content-width: var(--mobile-content-width);

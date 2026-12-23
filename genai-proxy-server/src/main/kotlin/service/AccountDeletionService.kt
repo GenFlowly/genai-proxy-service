@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.models.InstructionBlocksJson
+import com.genflowly.models.PartBlock
 import com.genflowly.models.VersionedType
 import com.genflowly.DynamoDBConstants
 import com.genflowly.config.AppConfig
@@ -183,13 +185,20 @@ class AccountDeletionService(
         val kept = instructions.intersect(instructionsUsedBySystemAgents())
         if (kept.isNotEmpty()) warn(job, "instructions_kept: ${kept.size} instruction(s) are used by System agents")
         (instructions - kept).forEach { purge.deleteInstruction(it) }
+        val parts = purge.partIdsByCreator(customerId)
+        val keptParts = parts.intersect(partsUsedBySystemInstructions(kept))
+        if (keptParts.isNotEmpty()) warn(job, "parts_kept: ${keptParts.size} part(s) are used by System instructions")
+        (parts - keptParts).forEach { purge.deletePart(it) }
         purge.ownedGraphIds(customerId).forEach { purge.deleteGraph(it) }
         purge.ownedNodeIds(customerId).forEach { purge.deleteNode(it) }
         purge.deleteRequestAgentOverrides(customerId)
         purge.deleteDeveloperApiKeys(customerId)
         purge.deleteProviderStats(customerId)
-        // A kept instruction keeps its history; every other version and draft goes.
-        entityVersions?.deleteAllOf(customerId, keep = kept.map { "${VersionedType.INSTRUCTION.name}#$it" }.toSet())
+        // A kept instruction or part keeps its history; every other version and draft goes.
+        entityVersions?.deleteAllOf(
+            customerId,
+            keep = kept.map { "${VersionedType.INSTRUCTION.name}#$it" }.toSet() + keptParts.map { "${VersionedType.PART.name}#$it" },
+        )
         codingAudit?.deleteAll(customerId)
         codingJobs?.deleteCustomer(customerId)
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
@@ -265,6 +274,18 @@ class AccountDeletionService(
                 emptyList()
             }
         }.toSet()
+
+    /**
+     * Part ids the System's instructions place, and the instructions kept
+     * because System agents use them ([keptInstructions]): deleting those
+     * parts would leave those instructions unable to render again.
+     */
+    private suspend fun partsUsedBySystemInstructions(keptInstructions: Set<String>): Set<String> =
+        (purge.instructionBlocksByCreator(DynamoDBConstants.SYSTEM_GRAPH_OWNER) + keptInstructions.flatMap { purge.instructionBlocksOf(it) })
+            .flatMap { InstructionBlocksJson.decodeBlocks(it).orEmpty() }
+            .filterIsInstance<PartBlock>()
+            .map { it.partId }
+            .toSet()
 
     private suspend fun warn(job: PurgeJob, warning: String) {
         logger.warn("Account deletion for customer {}: {}", job.customerId, warning)

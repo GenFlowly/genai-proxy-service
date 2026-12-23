@@ -66,6 +66,9 @@ export interface Message {
   forkedFromMessageId: string | null;
   /** How the turn failed, when it did: the proxy's `error` on a message ({error, code, params}), as JSON. */
   errorJson: string | null;
+  /** The instruction the turn ran with and its version (the proxy's Message.instructionId and instructionVersion). */
+  instructionId: string | null;
+  instructionVersion: string | null;
   createdAt: string;
 }
 
@@ -80,6 +83,8 @@ export interface NewMessage {
   aiVendor?: string | null;
   model?: string | null;
   forkedFromMessageId?: string | null;
+  instructionId?: string | null;
+  instructionVersion?: string | null;
   createdAt?: string;
 }
 
@@ -130,6 +135,9 @@ export interface Job {
   errorCode: string | null;
   errorParams: unknown | null;
   testRun: boolean;
+  /** The instruction the run was handed and its version (design rule 30). */
+  instructionId: string | null;
+  instructionVersion: string | null;
   claimedAt: string | null;
   startedAt: string | null;
   endedAt: string | null;
@@ -224,6 +232,64 @@ export interface AgentVersion {
   createdAt: string;
 }
 
+/** An instruction or a part (design rule 27). */
+export interface StoredItem {
+  id: string;
+  accountId: Partition;
+  name: string;
+  /** The item as the proxy serves it: InstructionResponse with `blocks` and `parts`, or PartResponse. */
+  snapshot: unknown;
+  origin: 'local' | 'account';
+  /** The caller's share role on it: OWNER, EDIT or VIEW. */
+  role: string;
+  /** The published version; 0 while only a draft exists, and such an item is never pushed (rule 37). */
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export type StoredInstruction = StoredItem;
+export type StoredPart = StoredItem;
+
+export interface NewItem {
+  id?: string;
+  /** The snapshot's `name` when not given. */
+  name?: string;
+  snapshot: unknown;
+  origin: StoredItem['origin'];
+  /** The snapshot's `role` when not given, else OWNER. */
+  role?: string;
+  /** The snapshot's `version` when not given, else 0. */
+  version?: number;
+  updatedAt?: string;
+  /** Pending when not given and the item is local; never while its version is 0. */
+  pendingSync?: boolean;
+}
+
+/** A version of an instruction or a part: what the facade records for it, whole. */
+export interface ItemVersion {
+  itemId: string;
+  version: number;
+  record: unknown;
+  createdAt: string;
+}
+
+/** A conversation an instruction was used in, and when first (InstructionUsageSeen). */
+export interface InstructionUse {
+  conversationId: string;
+  title: string | null;
+  firstUsedAt: string;
+}
+
+/** An instruction holding a part (the followers index, kept on every instruction put). */
+export interface PartFollower {
+  instructionId: string;
+  name: string;
+  mode: 'latest' | 'pinned';
+  pinnedVersion: number | null;
+}
+
 export interface SyncState {
   accountId: Partition;
   cursor: string | null;
@@ -240,13 +306,19 @@ export interface PartitionCounts {
   agents: number;
   localAgents: number;
   jobs: number;
+  instructions: number;
+  parts: number;
 }
 
 /** The tables the server's sync routes take, in push order; preferences and local servers stay on this Mac. */
-export const PUSHED_TABLES: readonly SyncedTable[] = ['build_agents', 'build_projects', 'build_conversations', 'build_messages', 'build_jobs', 'build_job_events', 'build_job_diffs'];
+export const PUSHED_TABLES: readonly SyncedTable[] = [
+  'build_parts', 'build_instructions', 'build_agents', 'build_projects', 'build_conversations', 'build_messages', 'build_jobs', 'build_job_events', 'build_job_diffs',
+];
 
-/** The server's table names in a push reply, mapped to the store's. */
-export const SYNC_TABLE_NAMES: Record<string, SyncedTable> = {
+/** The server's table names in a push reply, mapped to the store's. Read it through `syncTableOf`: the names come from the server. */
+export const SYNC_TABLE_NAMES: Readonly<Record<string, SyncedTable>> = {
+  parts: 'build_parts',
+  instructions: 'build_instructions',
   agents: 'build_agents',
   projects: 'build_projects',
   conversations: 'build_conversations',
@@ -254,6 +326,11 @@ export const SYNC_TABLE_NAMES: Record<string, SyncedTable> = {
   messages: 'build_messages',
   jobs: 'build_jobs',
 };
+
+/** The store's table for a table name the server sent, or null: only the map's own names count, never one of an object's built-in keys. */
+export function syncTableOf(name: unknown): SyncedTable | null {
+  return typeof name === 'string' && Object.prototype.hasOwnProperty.call(SYNC_TABLE_NAMES, name) ? SYNC_TABLE_NAMES[name] : null;
+}
 
 /** The conversation `client` this Mac writes; a pulled conversation from any other client was run on the server. */
 export const MAC_CLIENT = 'MAC_APP';
@@ -264,9 +341,30 @@ export interface PullBatch {
   messages?: PulledMessage[];
   projects?: PulledProject[];
   pins?: { id: string; pinnedAt: string | null; updatedAt: string }[];
-  tombstones?: { table: 'conversations' | 'projects' | 'agents'; id: string; deletedAt: string }[];
+  tombstones?: { table: 'conversations' | 'projects' | 'agents' | 'instructions' | 'parts'; id: string; deletedAt: string }[];
   agents?: { id: string; updatedAt: string; spec: unknown }[];
+  parts?: PulledItem[];
+  instructions?: PulledItem[];
 }
+
+/** An account's instruction or part, latest version (design rule 34). Name, role and version default to the snapshot's. */
+export interface PulledItem {
+  id: string;
+  updatedAt: string;
+  snapshot: unknown;
+  name?: string;
+  role?: string;
+  version?: number;
+  /** The Mac id the server made it from: that local row is this item under its server id (rewritten before the write). */
+  clientId?: string | null;
+  /** A part's creator and who else can see it (PartResponse's), kept on the row for the part boxes. */
+  creatorId?: string;
+  creatorName?: string | null;
+  visibility?: string;
+}
+
+/** The fields of a pulled row kept on the stored snapshot, beside what the snapshot itself carries. */
+const PULLED_META = ['version', 'role', 'creatorId', 'creatorName', 'visibility'] as const;
 
 export interface PulledConversation {
   id: string;
@@ -292,6 +390,8 @@ export interface PulledMessage {
   createdAt: string;
   aiConfig?: { aiVendor?: string | null; model?: string | null }[] | null;
   activityJson?: string | null;
+  instructionId?: string | null;
+  instructionVersion?: string | number | null;
 }
 
 export interface PulledProject {
@@ -308,7 +408,19 @@ export interface PullApplied {
   pins: number;
   tombstones: number;
   agents: number;
+  parts: number;
+  instructions: number;
 }
+
+/** The kinds whose ids the server maps on their first push (design rule 33), in the order they are pushed and their maps applied. */
+export const ID_MAPPED_KINDS = ['part', 'instruction', 'agent'] as const;
+
+export type IdKind = typeof ID_MAPPED_KINDS[number];
+
+/** Where a push reply carries each kind's id map. */
+export const ID_MAP_REPLY_KEYS = { part: 'partIds', instruction: 'instructionIds', agent: 'agentIds' } as const satisfies Record<IdKind, string>;
+
+export type IdMaps = Partial<Record<typeof ID_MAP_REPLY_KEYS[IdKind], Record<string, string>>>;
 
 /** A pushed row's key, for clearing its mark once the server took it. */
 export interface PushedKey {
@@ -427,6 +539,8 @@ function messageFrom(row: Row): Message {
     model: str(row.model),
     forkedFromMessageId: str(row.forked_from_message_id),
     errorJson: str(row.error_json),
+    instructionId: str(row.instruction_id),
+    instructionVersion: str(row.instruction_version),
     createdAt: String(row.created_at),
   };
 }
@@ -480,6 +594,8 @@ function jobFrom(row: Row): Job {
     errorCode: str(row.error_code),
     errorParams: json(row.error_params_json),
     testRun: Number(row.test_run) === 1,
+    instructionId: str(row.instruction_id),
+    instructionVersion: str(row.instruction_version),
     claimedAt: str(row.claimed_at),
     startedAt: str(row.started_at),
     endedAt: str(row.ended_at),
@@ -523,6 +639,8 @@ const JOB_COLUMNS: Record<keyof JobPatch, { column: string; toSql: (value: unkno
   errorCode: { column: 'error_code', toSql: (v) => (v as string | null) ?? null },
   errorParams: { column: 'error_params_json', toSql: toJson },
   testRun: { column: 'test_run', toSql: (v) => (v ? 1 : 0) },
+  instructionId: { column: 'instruction_id', toSql: (v) => (v as string | null) ?? null },
+  instructionVersion: { column: 'instruction_version', toSql: (v) => (v as string | null) ?? null },
   claimedAt: { column: 'claimed_at', toSql: (v) => (v as string | null) ?? null },
   startedAt: { column: 'started_at', toSql: (v) => (v as string | null) ?? null },
   endedAt: { column: 'ended_at', toSql: (v) => (v as string | null) ?? null },
@@ -582,6 +700,142 @@ function agentFrom(row: Row): StoredAgent {
     updatedAt: String(row.updated_at),
     deletedAt: str(row.deleted_at),
   };
+}
+
+function itemFrom(row: Row): StoredItem {
+  return {
+    id: String(row.id),
+    accountId: String(row.account_id),
+    name: String(row.name),
+    snapshot: json(row.snapshot_json),
+    origin: String(row.origin) as StoredItem['origin'],
+    role: String(row.role),
+    version: Number(row.version),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    deletedAt: str(row.deleted_at),
+  };
+}
+
+type ItemKind = Exclude<IdKind, 'agent'>;
+
+/** The tables of instructions and parts, and the column their drafts and versions name the item by. */
+const ITEM_TABLES = {
+  part: { items: 'build_parts', drafts: 'build_part_drafts', versions: 'build_part_versions', idColumn: 'part_id' },
+  instruction: { items: 'build_instructions', drafts: 'build_instruction_drafts', versions: 'build_instruction_versions', idColumn: 'instruction_id' },
+} as const satisfies Record<ItemKind, { items: SyncedTable; drafts: string; versions: string; idColumn: string }>;
+
+/** The store's table for each kind of tombstone the server sends. */
+const TOMBSTONE_TABLES = new Map<string, SyncedTable>([
+  ['conversations', 'build_conversations'], ['projects', 'build_projects'], ['agents', 'build_agents'], ['instructions', 'build_instructions'], ['parts', 'build_parts'],
+]);
+
+/** Who may edit an item the server sent without saying: nobody (design rule 34: referenced Library parts are read-only). */
+const PULLED_ROLE_DEFAULT = 'VIEW';
+
+/** A column that names an item by its id; `where` narrows the table to the rows that do. */
+interface IdColumn {
+  table: string;
+  column: string;
+  where?: string;
+}
+
+/**
+ * Where an item's id is written, for `rewriteIds`: its own row and the copy of the id inside the
+ * row's JSON; the rows that are the item's own (drafts, versions), renamed with the row or dropped
+ * with a local copy; the columns elsewhere that name it; and JSON documents that name it inside them.
+ */
+interface IdPlaces {
+  table: SyncedTable;
+  self: { column: string; path: string };
+  owned: IdColumn[];
+  references: IdColumn[];
+  embedded: { table: string; column: string; rename: (doc: unknown, from: string, to: string) => boolean }[];
+}
+
+/** The local usage rows' instruction column: rewritten with the messages' and the jobs'. */
+const INSTRUCTION_USAGE_REFERENCES: IdColumn[] = [{ table: 'build_instruction_usage', column: 'instruction_id' }];
+
+const ID_PLACES: Record<IdKind, IdPlaces> = {
+  agent: {
+    table: 'build_agents',
+    self: { column: 'spec_json', path: '$.graphId' },
+    owned: [
+      { table: 'build_agent_versions', column: 'agent_id' },
+      { table: 'build_agent_drafts', column: 'agent_id' },
+      { table: 'build_coding_preferences', column: 'id', where: `scope = 'agent'` },
+    ],
+    references: [{ table: 'build_conversations', column: 'agent_id' }, { table: 'build_jobs', column: 'agent_id' }],
+    embedded: [],
+  },
+  part: {
+    table: 'build_parts',
+    self: { column: 'snapshot_json', path: '$.id' },
+    owned: [{ table: 'build_part_versions', column: 'part_id' }, { table: 'build_part_drafts', column: 'part_id' }],
+    references: [{ table: 'build_part_followers', column: 'part_id' }],
+    embedded: [
+      { table: 'build_instructions', column: 'snapshot_json', rename: renamePart },
+      { table: 'build_instruction_drafts', column: 'draft_json', rename: renamePart },
+      { table: 'build_instruction_versions', column: 'record_json', rename: renamePart },
+    ],
+  },
+  instruction: {
+    table: 'build_instructions',
+    self: { column: 'snapshot_json', path: '$.id' },
+    owned: [
+      { table: 'build_instruction_versions', column: 'instruction_id' },
+      { table: 'build_instruction_drafts', column: 'instruction_id' },
+      { table: 'build_part_followers', column: 'instruction_id' },
+    ],
+    references: [{ table: 'build_messages', column: 'instruction_id' }, { table: 'build_jobs', column: 'instruction_id' }, ...INSTRUCTION_USAGE_REFERENCES],
+    embedded: [],
+  },
+};
+
+/**
+ * Renames a part inside an instruction's JSON, at any depth: every `partId` that names it (blocks,
+ * the response's `parts`), and its key in a `frozen` map (the published snapshot's). Whether anything changed.
+ */
+function renamePart(doc: unknown, from: string, to: string): boolean {
+  if (Array.isArray(doc)) return doc.reduce((changed: boolean, item) => renamePart(item, from, to) || changed, false);
+  if (!doc || typeof doc !== 'object') return false;
+  const record = doc as Record<string, unknown>;
+  let changed = false;
+  if (record.partId === from) {
+    record.partId = to;
+    changed = true;
+  }
+  const frozen = record.frozen;
+  if (frozen && typeof frozen === 'object' && !Array.isArray(frozen) && Object.prototype.hasOwnProperty.call(frozen, from)) {
+    record.frozen = Object.fromEntries(Object.entries(frozen as Record<string, unknown>).map(([key, value]) => [key === from ? to : key, value]));
+    changed = true;
+  }
+  for (const value of Object.values(record)) changed = renamePart(value, from, to) || changed;
+  return changed;
+}
+
+/** The part blocks of an instruction's snapshot, once per part (design rule 4), with how each follows it. */
+function partBlocksOf(snapshot: unknown): { partId: string; mode: PartFollower['mode']; pinnedVersion: number | null }[] {
+  const blocks = snapshot && typeof snapshot === 'object' ? (snapshot as { blocks?: unknown }).blocks : null;
+  if (!Array.isArray(blocks)) return [];
+  const seen = new Set<string>();
+  const out: { partId: string; mode: PartFollower['mode']; pinnedVersion: number | null }[] = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    const { type, partId, version } = block as { type?: unknown; partId?: unknown; version?: unknown };
+    if (type !== 'part' || typeof partId !== 'string' || !partId || seen.has(partId)) continue;
+    seen.add(partId);
+    const pinned = typeof version === 'number' && Number.isInteger(version);
+    out.push({ partId, mode: pinned ? 'pinned' : 'latest', pinnedVersion: pinned ? version : null });
+  }
+  return out;
+}
+
+/** A field of a snapshot object, when it has the given type. */
+function fieldOf<T extends 'string' | 'number'>(snapshot: unknown, key: string, type: T): (T extends 'string' ? string : number) | undefined {
+  if (!snapshot || typeof snapshot !== 'object') return undefined;
+  const value = (snapshot as Record<string, unknown>)[key];
+  return typeof value === type ? (value as T extends 'string' ? string : number) : undefined;
 }
 
 function syncStateFrom(row: Row): SyncState {
@@ -664,6 +918,32 @@ export class BuildStore {
       }
       throw error;
     }
+  }
+
+  /** Runs the work as one transaction, or as a savepoint of the one running: a facade write that spans items, such as a part's commit and its followers' (design rule 29). */
+  atomically<T>(work: () => T): T {
+    return this.transaction(work);
+  }
+
+  private readonly released = new Map<Partition, number>();
+
+  /** Runs the work in one transaction with the partition's releasable append-only guards stood aside (schema.ts, `build_guard_release`). */
+  private withRelease<T>(partition: Partition, work: () => T): T {
+    return this.transaction(() => {
+      const depth = this.released.get(partition) ?? 0;
+      if (!depth) this.db.prepare('insert or ignore into build_guard_release (account_id) values (?)').run(partition);
+      this.released.set(partition, depth + 1);
+      try {
+        return work();
+      } finally {
+        if (depth) {
+          this.released.set(partition, depth);
+        } else {
+          this.released.delete(partition);
+          this.db.prepare('delete from build_guard_release where account_id = ?').run(partition);
+        }
+      }
+    });
   }
 
   /** Hears every partition a local write marked for sync, once the write is committed. Returns the unsubscribe. */
@@ -749,7 +1029,8 @@ export class BuildStore {
   /**
    * Attaches the `from` partition to the `to` account (design rule 2): every row's `account_id`
    * is rewritten in one transaction, nothing else changes, and the rows are marked for sync.
-   * Row ids stay what they were. Preferences and sync state that `to` already has win over `from`'s.
+   * Row ids stay what they were. Preferences, drafts and sync state that `to` already has win over
+   * `from`'s. An instruction or a part with no version yet stays unmarked: it is never pushed.
    */
   attachPartition(from: Partition, to: Partition): { rows: number } {
     if (from === to) return { rows: 0 };
@@ -758,10 +1039,14 @@ export class BuildStore {
       let rows = 0;
       this.db.prepare(`delete from build_coding_preferences where account_id = ? and (scope, id) in (select scope, id from build_coding_preferences where account_id = ?)`).run(from, to);
       this.db.prepare('delete from build_agent_drafts where account_id = ? and agent_id in (select agent_id from build_agent_drafts where account_id = ?)').run(from, to);
+      for (const { drafts, idColumn } of Object.values(ITEM_TABLES)) {
+        this.db.prepare(`delete from ${drafts} where account_id = ? and ${idColumn} in (select ${idColumn} from ${drafts} where account_id = ?)`).run(from, to);
+      }
       this.db.prepare('delete from build_sync_state where account_id = ? and exists (select 1 from build_sync_state where account_id = ?)').run(from, to);
+      const itemTables: string[] = Object.values(ITEM_TABLES).map((t) => t.items);
       for (const table of PARTITIONED_TABLES) {
-        const synced = table in SYNCED_TABLES;
-        const result = this.db.prepare(`update ${table} set account_id = ?${synced ? ', pending_sync = 1' : ''} where account_id = ?`).run(to, from);
+        const mark = !(table in SYNCED_TABLES) ? '' : itemTables.includes(table) ? ', pending_sync = (version > 0)' : ', pending_sync = 1';
+        const result = this.db.prepare(`update ${table} set account_id = ?${mark} where account_id = ?`).run(to, from);
         rows += Number(result.changes);
       }
       this.db.prepare('update build_accounts set attached_at = ?, updated_at = ? where id = ?').run(now, now, from);
@@ -774,7 +1059,7 @@ export class BuildStore {
 
   /** Removes every row of a partition (the Account page's "Remove this account's data from this Mac"). */
   removePartition(partition: Partition): void {
-    this.transaction(() => {
+    this.withRelease(partition, () => {
       for (const table of PARTITIONED_TABLES) this.db.prepare(`delete from ${table} where account_id = ?`).run(partition);
       this.db.prepare('delete from build_accounts where id = ?').run(partition);
     });
@@ -857,12 +1142,16 @@ export class BuildStore {
     return Number(result.changes) > 0;
   }
 
-  /** Tombstones a conversation; its messages stay for the sync engine. False when it isn't the partition's. */
+  /** Tombstones a conversation and forgets the instructions used in it; its messages stay for the sync engine. False when it isn't the partition's. */
   deleteConversation(partition: Partition, id: string): boolean {
-    const now = this.stamp();
-    const result = this.db.prepare('update build_conversations set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
-    if (Number(result.changes) > 0) this.touched(partition);
-    return Number(result.changes) > 0;
+    return this.transaction(() => {
+      const now = this.stamp();
+      const result = this.db.prepare('update build_conversations set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
+      if (Number(result.changes) === 0) return false;
+      this.db.prepare('delete from build_instruction_usage where account_id = ? and conversation_id = ?').run(partition, id);
+      this.touched(partition);
+      return true;
+    });
   }
 
   // Messages
@@ -880,9 +1169,11 @@ export class BuildStore {
       const createdAt = input.createdAt ?? now;
       const id = input.id ?? this.newId();
       const next = Number(this.db.prepare('select coalesce(max(sequence), 0) + 1 as n from build_messages where conversation_id = ?').get(input.conversationId)!.n);
-      this.db.prepare(`insert into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, forked_from_message_id, error_json, created_at)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, partition, input.conversationId, input.role, input.content, input.previousMessageId ?? null, next, input.activityJson ?? null, input.aiVendor ?? null, input.model ?? null, input.forkedFromMessageId ?? null, input.errorJson ?? null, createdAt);
+      this.db.prepare(`insert into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, forked_from_message_id, error_json,
+          instruction_id, instruction_version, created_at)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, partition, input.conversationId, input.role, input.content, input.previousMessageId ?? null, next, input.activityJson ?? null, input.aiVendor ?? null, input.model ?? null,
+          input.forkedFromMessageId ?? null, input.errorJson ?? null, input.instructionId ?? null, input.instructionVersion ?? null, createdAt);
       const patch: ConversationPatch = input.role === 'assistant' ? { lastReplyAt: createdAt } : { lastReadAt: createdAt };
       if (input.role === 'assistant' && input.aiVendor) {
         const vendors = new Set(conversation.vendors ?? []);
@@ -941,6 +1232,8 @@ export class BuildStore {
           aiVendor: message.aiVendor,
           model: message.model,
           forkedFromMessageId: message.id,
+          instructionId: message.instructionId,
+          instructionVersion: message.instructionVersion,
           createdAt: message.createdAt,
         });
       }
@@ -1298,6 +1591,269 @@ export class BuildStore {
       .map((row) => ({ agentId: String(row.agent_id), version: Number(row.version), spec: json(row.spec_json), createdAt: String(row.created_at) }));
   }
 
+  // Instructions and parts (design rules 27, 29, 37): made here as This Mac, or the account's cached by sync
+
+  /**
+   * Puts an instruction in, replacing it whole, and indexes the parts it holds (its followers
+   * rows). A local one is marked for sync once it has a version; one with version 0 never is.
+   */
+  putInstruction(partition: Partition, input: NewItem): StoredInstruction {
+    return this.putItem('instruction', partition, input);
+  }
+
+  instruction(partition: Partition, id: string): StoredInstruction | null {
+    return this.item('instruction', partition, id);
+  }
+
+  /** The partition's live instructions, most recently updated first. */
+  instructions(partition: Partition, origin?: StoredItem['origin']): StoredInstruction[] {
+    return this.items('instruction', partition, origin);
+  }
+
+  /** Tombstones an instruction; its drafts and followers rows go, its versions stay. */
+  deleteInstruction(partition: Partition, id: string): boolean {
+    return this.deleteItem('instruction', partition, id);
+  }
+
+  saveInstructionDraft(partition: Partition, instructionId: string, draft: unknown): void {
+    this.saveItemDraft('instruction', partition, instructionId, draft);
+  }
+
+  instructionDraft(partition: Partition, instructionId: string): { draft: unknown; updatedAt: string } | null {
+    return this.itemDraft('instruction', partition, instructionId);
+  }
+
+  deleteInstructionDraft(partition: Partition, instructionId: string): boolean {
+    return this.deleteItemDraft('instruction', partition, instructionId);
+  }
+
+  /** Records the instruction's next version, one past the last kept here; the number it got. */
+  addInstructionVersion(partition: Partition, instructionId: string, record: unknown): number {
+    return this.addItemVersion('instruction', partition, instructionId, record);
+  }
+
+  instructionVersions(partition: Partition, instructionId: string): ItemVersion[] {
+    return this.itemVersions('instruction', partition, instructionId);
+  }
+
+  /** Keeps an instruction's version under its own number (a commit's, or the server's for a fetched one); false when that number is already kept. */
+  keepInstructionVersion(partition: Partition, instructionId: string, version: number, record: unknown): boolean {
+    return this.keepItemVersion('instruction', partition, instructionId, version, record);
+  }
+
+  /** Puts a part in, replacing it whole. A local one is marked for sync once it has a version; one with version 0 never is. */
+  putPart(partition: Partition, input: NewItem): StoredPart {
+    return this.putItem('part', partition, input);
+  }
+
+  part(partition: Partition, id: string): StoredPart | null {
+    return this.item('part', partition, id);
+  }
+
+  /** The partition's live parts, most recently updated first. */
+  parts(partition: Partition, origin?: StoredItem['origin']): StoredPart[] {
+    return this.items('part', partition, origin);
+  }
+
+  /** Tombstones a part; its drafts go, its versions stay, and the instructions holding it keep their blocks. */
+  deletePart(partition: Partition, id: string): boolean {
+    return this.deleteItem('part', partition, id);
+  }
+
+  savePartDraft(partition: Partition, partId: string, draft: unknown): void {
+    this.saveItemDraft('part', partition, partId, draft);
+  }
+
+  partDraft(partition: Partition, partId: string): { draft: unknown; updatedAt: string } | null {
+    return this.itemDraft('part', partition, partId);
+  }
+
+  deletePartDraft(partition: Partition, partId: string): boolean {
+    return this.deleteItemDraft('part', partition, partId);
+  }
+
+  /** Records the part's next version, one past the last kept here; the number it got. */
+  addPartVersion(partition: Partition, partId: string, record: unknown): number {
+    return this.addItemVersion('part', partition, partId, record);
+  }
+
+  partVersions(partition: Partition, partId: string): ItemVersion[] {
+    return this.itemVersions('part', partition, partId);
+  }
+
+  /** Keeps a part's version under the number its commit gave it; false when that number is already kept. */
+  keepPartVersion(partition: Partition, partId: string, version: number, record: unknown): boolean {
+    return this.keepItemVersion('part', partition, partId, version, record);
+  }
+
+  /** The live instructions holding a part, oldest first (the order a re-render goes in, design rule 7), with how each follows it. */
+  followersOf(partition: Partition, partId: string): PartFollower[] {
+    return this.db.prepare(`select f.instruction_id, f.mode, f.pinned_version, i.name from build_part_followers f
+      join build_instructions i on i.account_id = f.account_id and i.id = f.instruction_id
+      where f.account_id = ? and f.part_id = ? and i.deleted_at is null order by i.created_at, i.id`).all(partition, partId)
+      .map((row) => ({ instructionId: String(row.instruction_id), name: String(row.name), mode: String(row.mode) as PartFollower['mode'], pinnedVersion: num(row.pinned_version) }));
+  }
+
+  /** Notes that a conversation used an instruction, on its first turn with it; whether this was the first. */
+  noteInstructionUse(partition: Partition, instructionId: string, conversationId: string): boolean {
+    const result = this.db.prepare('insert or ignore into build_instruction_usage (account_id, instruction_id, conversation_id, first_used_at) values (?, ?, ?, ?)')
+      .run(partition, instructionId, conversationId, this.stamp());
+    return Number(result.changes) > 0;
+  }
+
+  /** The live conversations an instruction was used in, most recently first used first, with their titles. */
+  instructionUses(partition: Partition, instructionId: string): InstructionUse[] {
+    return this.db.prepare(`select u.conversation_id, u.first_used_at, c.title from build_instruction_usage u
+      join build_conversations c on c.account_id = u.account_id and c.id = u.conversation_id
+      where u.account_id = ? and u.instruction_id = ? and c.deleted_at is null order by u.first_used_at desc, u.conversation_id`).all(partition, instructionId)
+      .map((row) => ({ conversationId: String(row.conversation_id), title: str(row.title), firstUsedAt: String(row.first_used_at) }));
+  }
+
+  /** Per instruction, how many live conversations used it and when one last did (the list's usageCount and lastUsedAt). */
+  instructionUsageTotals(partition: Partition): Map<string, { count: number; lastUsedAt: string }> {
+    const rows = this.db.prepare(`select u.instruction_id, count(*) as n, max(u.first_used_at) as last from build_instruction_usage u
+      join build_conversations c on c.account_id = u.account_id and c.id = u.conversation_id
+      where u.account_id = ? and c.deleted_at is null group by u.instruction_id`).all(partition);
+    return new Map(rows.map((row) => [String(row.instruction_id), { count: Number(row.n), lastUsedAt: String(row.last) }]));
+  }
+
+  /** The instructions most recently used in a new conversation, most recent first (InstructionRepository.getRecentlyUsedInstructionIds). */
+  recentInstructionIds(partition: Partition, limit: number): string[] {
+    return this.db.prepare(`select instruction_id, max(first_used_at) as last from build_instruction_usage where account_id = ?
+      group by instruction_id order by last desc, instruction_id limit ?`).all(partition, Math.max(1, limit)).map((row) => String(row.instruction_id));
+  }
+
+  private putItem(kind: ItemKind, partition: Partition, input: NewItem): StoredItem {
+    const { items } = ITEM_TABLES[kind];
+    return this.transaction(() => {
+      const now = this.stamp();
+      const id = input.id ?? this.newId();
+      const given = input.version ?? fieldOf(input.snapshot, 'version', 'number') ?? 0;
+      const version = Number.isInteger(given) && given > 0 ? given : 0;
+      const pending = version > 0 && (input.pendingSync ?? input.origin === 'local') ? 1 : 0;
+      const name = input.name ?? fieldOf(input.snapshot, 'name', 'string') ?? '';
+      const role = input.role ?? fieldOf(input.snapshot, 'role', 'string') ?? 'OWNER';
+      this.db.prepare(`insert into ${items} (id, account_id, name, snapshot_json, origin, role, version, created_at, updated_at, deleted_at, pending_sync)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, ?)
+        on conflict(account_id, id) do update set name = excluded.name, snapshot_json = excluded.snapshot_json, origin = excluded.origin, role = excluded.role,
+          version = excluded.version, updated_at = excluded.updated_at, deleted_at = null, pending_sync = excluded.pending_sync`)
+        .run(id, partition, name, JSON.stringify(input.snapshot ?? null), input.origin, role, version, now, input.updatedAt ?? now, pending);
+      if (kind === 'instruction') this.indexFollowers(partition, id, input.snapshot, now);
+      if (pending) this.touched(partition);
+      return this.item(kind, partition, id)!;
+    });
+  }
+
+  /** The instruction's followers rows, from the part blocks of what was just put (the server's Followers index). */
+  private indexFollowers(partition: Partition, instructionId: string, snapshot: unknown, now: string): void {
+    this.db.prepare('delete from build_part_followers where account_id = ? and instruction_id = ?').run(partition, instructionId);
+    const insert = this.db.prepare('insert into build_part_followers (account_id, part_id, instruction_id, mode, pinned_version, updated_at) values (?, ?, ?, ?, ?, ?)');
+    for (const block of partBlocksOf(snapshot)) insert.run(partition, block.partId, instructionId, block.mode, block.pinnedVersion, now);
+  }
+
+  private item(kind: ItemKind, partition: Partition, id: string): StoredItem | null {
+    const row = this.db.prepare(`select * from ${ITEM_TABLES[kind].items} where account_id = ? and id = ? and deleted_at is null`).get(partition, id);
+    return row ? itemFrom(row) : null;
+  }
+
+  private items(kind: ItemKind, partition: Partition, origin?: StoredItem['origin']): StoredItem[] {
+    const { items } = ITEM_TABLES[kind];
+    const rows = origin
+      ? this.db.prepare(`select * from ${items} where account_id = ? and origin = ? and deleted_at is null order by updated_at desc, id`).all(partition, origin)
+      : this.db.prepare(`select * from ${items} where account_id = ? and deleted_at is null order by updated_at desc, id`).all(partition);
+    return rows.map(itemFrom);
+  }
+
+  private deleteItem(kind: ItemKind, partition: Partition, id: string): boolean {
+    return this.transaction(() => {
+      const existing = this.item(kind, partition, id);
+      if (!existing) return false;
+      const now = this.stamp();
+      this.db.prepare(`update ${ITEM_TABLES[kind].items} set deleted_at = ?, updated_at = ?, pending_sync = (version > 0) where account_id = ? and id = ?`).run(now, now, partition, id);
+      this.forgetItemWork(kind, partition, id);
+      if (existing.version > 0) this.touched(partition);
+      return true;
+    });
+  }
+
+  /** What a deleted item leaves no use for: its drafts, and an instruction's followers rows. */
+  private forgetItemWork(kind: ItemKind, partition: Partition, id: string): void {
+    const { drafts, idColumn } = ITEM_TABLES[kind];
+    this.db.prepare(`delete from ${drafts} where account_id = ? and ${idColumn} = ?`).run(partition, id);
+    if (kind === 'instruction') this.db.prepare('delete from build_part_followers where account_id = ? and instruction_id = ?').run(partition, id);
+  }
+
+  private saveItemDraft(kind: ItemKind, partition: Partition, id: string, draft: unknown): void {
+    const { drafts, idColumn } = ITEM_TABLES[kind];
+    this.db.prepare(`insert into ${drafts} (${idColumn}, account_id, draft_json, updated_at) values (?, ?, ?, ?)
+      on conflict(account_id, ${idColumn}) do update set draft_json = excluded.draft_json, updated_at = excluded.updated_at`)
+      .run(id, partition, JSON.stringify(draft), this.stamp());
+  }
+
+  private itemDraft(kind: ItemKind, partition: Partition, id: string): { draft: unknown; updatedAt: string } | null {
+    const { drafts, idColumn } = ITEM_TABLES[kind];
+    const row = this.db.prepare(`select * from ${drafts} where account_id = ? and ${idColumn} = ?`).get(partition, id);
+    return row ? { draft: json(row.draft_json), updatedAt: String(row.updated_at) } : null;
+  }
+
+  private deleteItemDraft(kind: ItemKind, partition: Partition, id: string): boolean {
+    const { drafts, idColumn } = ITEM_TABLES[kind];
+    return Number(this.db.prepare(`delete from ${drafts} where account_id = ? and ${idColumn} = ?`).run(partition, id).changes) > 0;
+  }
+
+  private addItemVersion(kind: ItemKind, partition: Partition, id: string, record: unknown): number {
+    const { versions, idColumn } = ITEM_TABLES[kind];
+    return this.transaction(() => {
+      if (!this.item(kind, partition, id)) throw new Error(`${kind} ${id} is not in partition ${partition}`);
+      const version = Number(this.db.prepare(`select coalesce(max(version), 0) + 1 as n from ${versions} where account_id = ? and ${idColumn} = ?`).get(partition, id)!.n);
+      this.db.prepare(`insert into ${versions} (${idColumn}, version, account_id, record_json, created_at) values (?, ?, ?, ?, ?)`).run(id, version, partition, JSON.stringify(record), this.stamp());
+      return version;
+    });
+  }
+
+  /**
+   * After a sync the server's numbering is the truth: commits this Mac made offline went up as one
+   * IMPORTED version, so the history kept here under higher numbers goes, and the server's latest
+   * stands under its own number (this Mac's own record of it is kept when it holds the same content).
+   * The next commit here then takes the number after the server's. An item with no history here is
+   * left as it is.
+   */
+  private takeServerNumbering(kind: ItemKind, partition: Partition, id: string, version: unknown, snapshot: unknown): void {
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || !snapshot || typeof snapshot !== 'object') return;
+    const { versions, idColumn } = ITEM_TABLES[kind];
+    if (!this.db.prepare(`select 1 from ${versions} where account_id = ? and ${idColumn} = ? limit 1`).get(partition, id)) return;
+    const s = snapshot as Record<string, unknown>;
+    const content = kind === 'part'
+      ? { name: s.name, text: s.text }
+      : { name: s.name, instruction: s.instruction, blocks: s.blocks, frozen: s.frozen ?? {} };
+    const same = (record: unknown) => {
+      const kept = (record as { snapshot?: Record<string, unknown> } | null)?.snapshot;
+      if (!kept) return false;
+      return kind === 'part' ? kept.name === s.name && kept.text === s.text : kept.name === s.name && JSON.stringify(kept.blocks ?? null) === JSON.stringify(s.blocks ?? null);
+    };
+    this.withRelease(partition, () => {
+      this.db.prepare(`delete from ${versions} where account_id = ? and ${idColumn} = ? and version > ?`).run(partition, id, version);
+      const kept = this.db.prepare(`select record_json from ${versions} where account_id = ? and ${idColumn} = ? and version = ?`).get(partition, id, version);
+      if (kept && same(json(kept.record_json))) return;
+      if (kept) this.db.prepare(`delete from ${versions} where account_id = ? and ${idColumn} = ? and version = ?`).run(partition, id, version);
+      this.keepItemVersion(kind, partition, id, version, { snapshot: content, reason: 'IMPORTED', message: null, details: {}, authorId: '', authorName: null });
+    });
+  }
+
+  private keepItemVersion(kind: ItemKind, partition: Partition, id: string, version: number, record: unknown): boolean {
+    const { versions, idColumn } = ITEM_TABLES[kind];
+    if (!this.item(kind, partition, id) || !Number.isInteger(version) || version < 1) return false;
+    const result = this.db.prepare(`insert or ignore into ${versions} (${idColumn}, version, account_id, record_json, created_at) values (?, ?, ?, ?, ?)`)
+      .run(id, version, partition, JSON.stringify(record), this.stamp());
+    return Number(result.changes) > 0;
+  }
+
+  private itemVersions(kind: ItemKind, partition: Partition, id: string): ItemVersion[] {
+    const { versions, idColumn } = ITEM_TABLES[kind];
+    return this.db.prepare(`select * from ${versions} where account_id = ? and ${idColumn} = ? order by version`).all(partition, id)
+      .map((row) => ({ itemId: String(row[idColumn]), version: Number(row.version), record: json(row.record_json), createdAt: String(row.created_at) }));
+  }
+
   // Sync
 
   syncState(partition: Partition): SyncState | null {
@@ -1332,7 +1888,7 @@ export class BuildStore {
     return total;
   }
 
-  /** How much a partition holds: its live conversations, messages, agents (and the local ones among them) and jobs. */
+  /** How much a partition holds: its live conversations, messages, agents (and the local ones among them), jobs, instructions and parts. */
   counts(partition: Partition): PartitionCounts {
     const count = (sql: string) => Number(this.db.prepare(sql).get(partition)!.n);
     return {
@@ -1341,10 +1897,22 @@ export class BuildStore {
       agents: count('select count(*) as n from build_agents where account_id = ? and deleted_at is null'),
       localAgents: count(`select count(*) as n from build_agents where account_id = ? and deleted_at is null and origin = 'local'`),
       jobs: count('select count(*) as n from build_jobs where account_id = ?'),
+      instructions: count('select count(*) as n from build_instructions where account_id = ? and deleted_at is null'),
+      parts: count('select count(*) as n from build_parts where account_id = ? and deleted_at is null'),
     };
   }
 
-  // Pending rows, whole, for the sync engine's push (in the server's order: agents, projects, conversations, messages, jobs)
+  // Pending rows, whole, for the sync engine's push (in the server's order: parts, instructions, agents, projects, conversations, messages, jobs)
+
+  /** Pending parts, tombstoned ones included; never one without a version. */
+  pendingParts(partition: Partition): StoredPart[] {
+    return this.db.prepare('select * from build_parts where account_id = ? and pending_sync = 1 and version > 0 order by updated_at, id').all(partition).map(itemFrom);
+  }
+
+  /** Pending instructions, tombstoned ones included; never one without a version. */
+  pendingInstructions(partition: Partition): StoredInstruction[] {
+    return this.db.prepare('select * from build_instructions where account_id = ? and pending_sync = 1 and version > 0 order by updated_at, id').all(partition).map(itemFrom);
+  }
 
   pendingAgents(partition: Partition): StoredAgent[] {
     return this.db.prepare('select * from build_agents where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition).map(agentFrom);
@@ -1389,65 +1957,139 @@ export class BuildStore {
   }
 
   /**
-   * The server took a push: in one transaction the pushed rows' marks are cleared, the agents
-   * it gave server ids are rewritten everywhere they are named, the timestamps it clamped are
-   * taken, and the sync state records the push and its cursor.
+   * The server took a push: in one transaction the pushed rows' marks are cleared, the parts,
+   * instructions and agents it gave server ids are rewritten everywhere they are named (in that
+   * order), the timestamps it clamped are taken, and the sync state records the push and its cursor.
    */
-  markPushed(partition: Partition, pushed: PushedKey[], reply: { agentIds?: Record<string, string>; clamped?: { table: string; id: string; updatedAt: string }[]; cursor?: string | null }): void {
+  markPushed(partition: Partition, pushed: PushedKey[], reply: IdMaps & { clamped?: { table: string; id: string; updatedAt: string; snapshot?: unknown }[]; cursor?: string | null }): void {
     this.transaction(() => {
       const byTable = new Map<SyncedTable, Record<string, string | number>[]>();
       for (const { table, key } of pushed) byTable.set(table, [...(byTable.get(table) ?? []), key]);
       for (const [table, keys] of byTable) this.clearPending(partition, table, keys);
-      if (reply.agentIds) this.rewriteAgentIds(partition, reply.agentIds);
-      for (const clamp of reply.clamped ?? []) this.applyClamped(partition, clamp.table, clamp.id, clamp.updatedAt);
+      for (const kind of ID_MAPPED_KINDS) {
+        const map = reply[ID_MAP_REPLY_KEYS[kind]];
+        if (map) this.rewriteIds(partition, kind, map);
+      }
+      const maps: Record<string, Record<string, string> | undefined> = { parts: reply.partIds, instructions: reply.instructionIds, agents: reply.agentIds };
+      for (const clamp of reply.clamped ?? []) {
+        const map = Object.prototype.hasOwnProperty.call(maps, clamp.table) ? maps[clamp.table] : undefined;
+        const id = map && Object.prototype.hasOwnProperty.call(map, clamp.id) ? map[clamp.id] : clamp.id;
+        this.applyClamped(partition, clamp.table, id, clamp.updatedAt, clamp.snapshot);
+      }
       this.setSyncState(partition, { lastPushAt: this.stamp(), ...(reply.cursor !== undefined && { cursor: reply.cursor }) });
     });
   }
 
   /**
-   * The server named these agents by other ids: each agent row, its versions, drafts and
-   * preference, and every conversation and job that named it, take the server's id, atomically.
-   * An agent the server id already names here (pulled earlier) wins over the local copy.
+   * The server named these items by other ids (design rule 33), atomically: each row and the copy
+   * of its id in its JSON, its own rows (drafts, versions; an agent's preference; an instruction's
+   * followers rows), every column that names it (an agent's conversations and jobs; an
+   * instruction's messages and jobs; a part's followers rows) and every JSON document that names it
+   * inside (a part's blocks in instructions, their drafts and versions) take the server's id. An
+   * item the server id already names here (pulled earlier) wins over the local copy, whose own rows go.
    */
-  rewriteAgentIds(partition: Partition, map: Record<string, string>): void {
-    this.transaction(() => {
+  rewriteIds(partition: Partition, kind: IdKind, map: Record<string, string>): void {
+    const places = ID_PLACES[kind];
+    const narrowed = (column: IdColumn) => (column.where ? ` and ${column.where}` : '');
+    this.withRelease(partition, () => {
       for (const [from, to] of Object.entries(map)) {
         if (!from || !to || from === to) continue;
-        const exists = !!this.db.prepare('select 1 from build_agents where account_id = ? and id = ?').get(partition, to);
+        const exists = !!this.db.prepare(`select 1 from ${places.table} where account_id = ? and id = ?`).get(partition, to);
         if (exists) {
-          this.db.prepare('delete from build_agents where account_id = ? and id = ?').run(partition, from);
-          this.db.prepare('delete from build_agent_versions where account_id = ? and agent_id = ?').run(partition, from);
-          this.db.prepare('delete from build_agent_drafts where account_id = ? and agent_id = ?').run(partition, from);
-          this.db.prepare(`delete from build_coding_preferences where account_id = ? and scope = 'agent' and id = ?`).run(partition, from);
+          this.db.prepare(`delete from ${places.table} where account_id = ? and id = ?`).run(partition, from);
+          for (const owned of places.owned) this.db.prepare(`delete from ${owned.table} where account_id = ? and ${owned.column} = ?${narrowed(owned)}`).run(partition, from);
         } else {
-          this.db.prepare(`update build_agents set id = ?, spec_json = json_set(spec_json, '$.graphId', ?), pending_sync = 0 where account_id = ? and id = ?`).run(to, to, partition, from);
-          this.db.prepare('update build_agent_versions set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
-          this.db.prepare('update build_agent_drafts set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
-          this.db.prepare(`update build_coding_preferences set id = ? where account_id = ? and scope = 'agent' and id = ?`).run(to, partition, from);
+          const { column, path } = places.self;
+          this.db.prepare(`update ${places.table} set id = ?, ${column} = json_set(${column}, '${path}', ?), pending_sync = 0 where account_id = ? and id = ?`).run(to, to, partition, from);
+          for (const owned of places.owned) this.db.prepare(`update ${owned.table} set ${owned.column} = ? where account_id = ? and ${owned.column} = ?${narrowed(owned)}`).run(to, partition, from);
         }
-        this.db.prepare('update build_conversations set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
-        this.db.prepare('update build_jobs set agent_id = ? where account_id = ? and agent_id = ?').run(to, partition, from);
+        for (const ref of places.references) this.db.prepare(`update or replace ${ref.table} set ${ref.column} = ? where account_id = ? and ${ref.column} = ?${narrowed(ref)}`).run(to, partition, from);
+        for (const place of places.embedded) {
+          const update = this.db.prepare(`update ${place.table} set ${place.column} = ? where rowid = ?`);
+          for (const row of this.db.prepare(`select rowid as rid, ${place.column} as doc from ${place.table} where account_id = ? and instr(${place.column}, ?) > 0`).all(partition, from)) {
+            const doc = json(row.doc);
+            if (doc !== null && place.rename(doc, from, to)) update.run(JSON.stringify(doc), row.rid as SQLInputValue);
+          }
+        }
       }
     });
   }
 
-  /** The server clamped a row's `updatedAt` (a clock too far ahead): the row takes the server's. */
-  applyClamped(partition: Partition, table: string, id: string, updatedAt: string): void {
-    const target = SYNC_TABLE_NAMES[table];
+  /**
+   * The server refused a tombstone (the item is someone else's, or a part someone else's instruction
+   * places): the account still has it, so this Mac does too. The row is live again and not pending;
+   * an instruction's followers rows come back with it.
+   */
+  restoreDeleted(partition: Partition, kind: 'part' | 'instruction', id: string): boolean {
+    const { items } = ITEM_TABLES[kind];
+    const row = this.db.prepare(`select * from ${items} where account_id = ? and id = ? and deleted_at is not null`).get(partition, id);
+    if (!row) return false;
+    const item = itemFrom(row);
+    this.putItem(kind, partition, { id, name: item.name, snapshot: item.snapshot, origin: item.origin, role: item.role, version: item.version, updatedAt: item.updatedAt, pendingSync: false });
+    return true;
+  }
+
+  /**
+   * The server took a row with a value of its own: its `updatedAt` (a clock too far ahead), and for
+   * a part or an instruction the snapshot it kept (a part block pinned past the part's latest is
+   * pinned to the latest). The row takes the server's and isn't pending any more.
+   */
+  applyClamped(partition: Partition, table: string, id: string, updatedAt: string, snapshot?: unknown): void {
+    const target = syncTableOf(table);
     if (!target || target === 'build_messages') return;
-    this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(updatedAt, partition, id);
+    const kind = target === 'build_parts' ? 'part' : target === 'build_instructions' ? 'instruction' : null;
+    if (kind && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
+      // The server kept a value of its own, as the version it made in this push (in the same millisecond at the earliest): the next pull must win.
+      const at = Date.parse(updatedAt);
+      const before = Number.isFinite(at) ? new Date(at - 1).toISOString() : updatedAt;
+      this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(before, partition, id);
+      return;
+    }
+    if (!kind || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+      this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(updatedAt, partition, id);
+      return;
+    }
+    const row = this.db.prepare(`select * from ${target} where account_id = ? and id = ? and deleted_at is null`).get(partition, id);
+    if (!row) return;
+    const current = itemFrom(row);
+    const kept = snapshot as Record<string, unknown>;
+    const fields = kind === 'part' ? ['name', 'text'] : ['name', 'instruction', 'blocks', 'frozen'];
+    const merged = { ...(current.snapshot && typeof current.snapshot === 'object' ? current.snapshot as Record<string, unknown> : {}), ...Object.fromEntries(fields.filter((f) => kept[f] !== undefined).map((f) => [f, kept[f]])) };
+    this.putItem(kind, partition, {
+      id, name: typeof kept.name === 'string' ? kept.name : current.name, snapshot: merged, origin: current.origin, role: current.role, version: current.version, updatedAt, pendingSync: false,
+    });
   }
 
   /**
    * One page of the server's pull, applied with the server's own rules in one transaction:
-   * last writer wins by `updatedAt` on conversations, pins, projects and agents (a local row at
-   * least as new stays, pending or not), messages are insert-only, tombstones win over edits.
-   * Nothing written here is marked pending: it came from the server. A conversation from any
-   * client but this Mac's is `origin: 'server'`.
+   * last writer wins by `updatedAt` on conversations, pins, projects, agents, parts and
+   * instructions (a local row at least as new stays, pending or not; a locally deleted one ignores
+   * the edit), messages are insert-only, tombstones win over edits. Nothing written here is marked
+   * pending: it came from the server. A conversation from any client but this Mac's is
+   * `origin: 'server'`; a part or instruction is `origin: 'account'`, with the role the server
+   * gave it, else VIEW.
    */
   applyPull(partition: Partition, batch: PullBatch): PullApplied {
     return this.transaction(() => {
-      const applied: PullApplied = { conversations: 0, messages: 0, projects: 0, pins: 0, tombstones: 0, agents: 0 };
+      const applied: PullApplied = { conversations: 0, messages: 0, projects: 0, pins: 0, tombstones: 0, agents: 0, parts: 0, instructions: 0 };
+      for (const [kind, rows, count] of [['part', batch.parts, 'parts'], ['instruction', batch.instructions, 'instructions']] as const) {
+        for (const pulled of rows ?? []) {
+          if (!pulled || typeof pulled.id !== 'string' || !pulled.id || typeof pulled.updatedAt !== 'string') continue;
+          // A lost push reply leaves the item here under the Mac's id: it takes the server's before anything is compared.
+          if (typeof pulled.clientId === 'string' && pulled.clientId && pulled.clientId !== pulled.id
+            && this.db.prepare(`select 1 from ${ITEM_TABLES[kind].items} where account_id = ? and id = ?`).get(partition, pulled.clientId)) {
+            this.rewriteIds(partition, kind, { [pulled.clientId]: pulled.id });
+          }
+          const local = this.db.prepare(`select updated_at, deleted_at from ${ITEM_TABLES[kind].items} where account_id = ? and id = ?`).get(partition, pulled.id);
+          if (local && (!isAfter(pulled.updatedAt, String(local.updated_at)) || local.deleted_at)) continue;
+          const role = pulled.role ?? fieldOf(pulled.snapshot, 'role', 'string') ?? PULLED_ROLE_DEFAULT;
+          const meta = Object.fromEntries(PULLED_META.filter((key) => pulled[key] !== undefined).map((key) => [key, pulled[key]]));
+          const snapshot = pulled.snapshot && typeof pulled.snapshot === 'object' && !Array.isArray(pulled.snapshot) ? { ...pulled.snapshot, id: pulled.id, ...meta, role } : pulled.snapshot;
+          this.putItem(kind, partition, { id: pulled.id, snapshot, name: pulled.name, version: pulled.version, origin: 'account', updatedAt: pulled.updatedAt, pendingSync: false, role });
+          this.takeServerNumbering(kind, partition, pulled.id, pulled.version, snapshot);
+          applied[count]++;
+        }
+      }
       for (const agent of batch.agents ?? []) {
         const local = this.db.prepare('select updated_at, deleted_at from build_agents where account_id = ? and id = ?').get(partition, agent.id);
         if (local && (!isAfter(agent.updatedAt, String(local.updated_at)) || local.deleted_at)) continue;
@@ -1485,22 +2127,28 @@ export class BuildStore {
         this.db.prepare('update build_conversations set pinned_at = ? where account_id = ? and id = ?').run(pin.pinnedAt ?? null, partition, pin.id);
         applied.pins++;
       }
-      const insertMessage = this.db.prepare(`insert or ignore into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, created_at, pending_sync)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
+      const insertMessage = this.db.prepare(`insert or ignore into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model,
+          instruction_id, instruction_version, created_at, pending_sync)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
       for (const m of batch.messages ?? []) {
         const sequence = m.sequence ?? Number(this.db.prepare('select coalesce(max(sequence), 0) + 1 as n from build_messages where conversation_id = ?').get(m.conversationId)!.n);
         const config = m.aiConfig?.[0];
-        const result = insertMessage.run(m.id, partition, m.conversationId, m.role, m.text, m.previousMessageId ?? null, sequence, m.activityJson ?? null, config?.aiVendor ?? null, config?.model ?? null, m.createdAt);
+        const instructionVersion = m.instructionVersion === null || m.instructionVersion === undefined ? null : String(m.instructionVersion);
+        const result = insertMessage.run(m.id, partition, m.conversationId, m.role, m.text, m.previousMessageId ?? null, sequence, m.activityJson ?? null, config?.aiVendor ?? null, config?.model ?? null,
+          m.instructionId || null, instructionVersion, m.createdAt);
         applied.messages += Number(result.changes);
         if (Number(result.changes)) this.wrote(this.message(partition, m.id));
       }
       for (const tombstone of batch.tombstones ?? []) {
-        const table = tombstone.table === 'conversations' ? 'build_conversations' : tombstone.table === 'projects' ? 'build_projects' : tombstone.table === 'agents' ? 'build_agents' : null;
+        const table = TOMBSTONE_TABLES.get(tombstone.table);
         if (!table) continue;
         const local = this.db.prepare(`select updated_at from ${table} where account_id = ? and id = ? and deleted_at is null`).get(partition, tombstone.id);
         if (!local) continue;
         const updatedAt = isAfter(tombstone.deletedAt, String(local.updated_at)) ? tombstone.deletedAt : String(local.updated_at);
         this.db.prepare(`update ${table} set deleted_at = ?, updated_at = ?, pending_sync = 0 where account_id = ? and id = ?`).run(tombstone.deletedAt, updatedAt, partition, tombstone.id);
+        if (tombstone.table === 'conversations') this.db.prepare('delete from build_instruction_usage where account_id = ? and conversation_id = ?').run(partition, tombstone.id);
+        if (tombstone.table === 'instructions') this.forgetItemWork('instruction', partition, tombstone.id);
+        if (tombstone.table === 'parts') this.forgetItemWork('part', partition, tombstone.id);
         applied.tombstones++;
       }
       return applied;

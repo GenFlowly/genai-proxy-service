@@ -4,13 +4,13 @@ SQS bodies, Step Functions inputs and outputs, and dead-letter messages carry
 only the keys of the item being indexed (to_pointer_state). The lambdas that
 need the text read it from the table that owns it (load_raw_data) and keep it
 in memory, so queues, workflow history and execution logs never hold chat,
-note, instruction or memory text. EMAIL has no source table, so its payload
+note, instruction, part or memory text. EMAIL has no source table, so its payload
 still travels whole.
 
 The keys in a message come from the authenticated caller's request, so every
 lookup is scoped to that customer: notes and memories by their partition key,
-instructions by creator, conversations by message author or conversation
-owner. A key that resolves to someone else's data loads nothing.
+instructions and parts by creator, conversations by message author or
+conversation owner. A key that resolves to someone else's data loads nothing.
 """
 import hashlib
 import logging
@@ -35,6 +35,7 @@ _POINTER_FIELDS = {
         "conversation_key", "conversationKey", "message_key", "messageKey", "created_at", "createdAt",
     ),
     "INSTRUCTION": ("instruction_id", "instructionId", "version", "created_at", "createdAt"),
+    "PART": ("part_id", "partId", "version", "created_at", "createdAt"),
     "MEMORY": ("memory_key", "memoryKey", "created_at", "createdAt"),
 }
 
@@ -101,6 +102,8 @@ def load_raw_data(state: MemoryRequestInternalState) -> Optional[Dict[str, Any]]
         return _load_conversation(customer_id, raw_data)
     if data_type == "INSTRUCTION":
         return _load_instruction(customer_id, raw_data)
+    if data_type == "PART":
+        return _load_part(customer_id, raw_data)
     if data_type == "MEMORY":
         return _load_memory(customer_id, raw_data)
     raise ValueError(f"data_type '{state.data_type}' has no source table")
@@ -195,6 +198,27 @@ def _load_instruction(customer_id: str, raw_data: Dict[str, Any]) -> Optional[Di
         "instructions": item.get("instructions") or "",
         "category": item.get("category"),
         "tags": list(tags) if tags else None,
+        "created_at": _first(raw_data, "created_at", "createdAt") or item.get("createdAt") or "",
+    }
+
+
+def _load_part(customer_id: str, raw_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    part_id = _first(raw_data, "part_id", "partId")
+    if not part_id:
+        raise ValueError("part_id is missing from the payload")
+    version = int(raw_data.get("version") or 1)
+    item = _get_item(_table_name("PARTS_TABLE", "Parts"), {"partId": part_id, "version": version})
+    if not item:
+        logger.info("Part %s v%s is gone; not indexing", part_id, version)
+        return None
+    if item.get("creator") != customer_id:
+        logger.warning("Part %s was not created by customer %s; not indexing", part_id, customer_id)
+        return None
+    return {
+        "part_id": part_id,
+        "version": version,
+        "name": item.get("name"),
+        "text": item.get("text") or "",
         "created_at": _first(raw_data, "created_at", "createdAt") or item.get("createdAt") or "",
     }
 

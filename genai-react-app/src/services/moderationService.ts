@@ -3,7 +3,7 @@ import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, serverMessageText } from '../utils/serverMessage'
 
-export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION'
+export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION' | 'PART'
 
 export const REPORT_REASONS = ['SPAM', 'HARASSMENT', 'HATE', 'SEXUAL', 'VIOLENCE', 'ILLEGAL', 'OTHER'] as const
 export type ReportReason = typeof REPORT_REASONS[number]

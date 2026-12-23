@@ -23,11 +23,7 @@ import NewMemoryPage from './pages/MemoryPage/NewMemoryPage'
 import AgentsPage from './pages/AgentsPage/AgentsPage'
 import GraphAgentEditorPage from './pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage'
 import AgentHistoryPage from './pages/AgentsPage/AgentHistoryPage'
-import InstructionsPage from './pages/InstructionsPage/InstructionsPage'
-import InstructionDetailPage from './pages/InstructionDetailPage/InstructionDetailPage'
-import InstructionEditPage from './pages/InstructionDetailPage/InstructionEditPage'
-import InstructionHistoryPage from './pages/InstructionDetailPage/InstructionHistoryPage'
-import InstructionUsedInPage from './pages/InstructionDetailPage/InstructionUsedInPage'
+import InstructionsPage, { InstructionEditRedirect } from './pages/InstructionsPage/InstructionsPage'
 import ContentRulesPage from './pages/ContentRulesPage/ContentRulesPage'
 import PrivacyPolicyPage from './pages/PrivacyPolicyPage/PrivacyPolicyPage'
 import SupportPage from './pages/SupportPage/SupportPage'
@@ -156,12 +152,17 @@ export default function AppContent(): React.ReactElement | null {
                                 <Route path="/agents/new" element={<ProtectedRoute><GraphAgentEditorPage /></ProtectedRoute>} />
                                 <Route path="/agents/:graphId" element={<ProtectedRoute><GraphAgentEditorPage /></ProtectedRoute>} />
                                 <Route path="/agents/:graphId/history" element={<ProtectedRoute><AgentHistoryPage /></ProtectedRoute>} />
-                                <Route path="/instructions" element={<InstructionsPage />} />
-                                <Route path="/instructions/new" element={<InstructionEditPage isNew />} />
-                                <Route path="/instructions/:instructionId" element={<InstructionDetailPage />} />
-                                <Route path="/instructions/:instructionId/edit" element={<InstructionEditPage />} />
-                                <Route path="/instructions/:instructionId/history" element={<InstructionHistoryPage />} />
-                                <Route path="/instructions/:instructionId/usage" element={<InstructionUsedInPage />} />
+                                <Route path="/instructions" element={<InstructionsPage view="root" />} />
+                                <Route path="/instructions/new" element={<InstructionsPage view="new" />} />
+                                <Route path="/instructions/parts" element={<InstructionsPage view="parts" />} />
+                                <Route path="/instructions/parts/library" element={<InstructionsPage view="library" />} />
+                                <Route path="/instructions/parts/new" element={<InstructionsPage view="newPart" />} />
+                                <Route path="/instructions/parts/:partId" element={<InstructionsPage view="part" />} />
+                                <Route path="/instructions/parts/:partId/history" element={<InstructionsPage view="partHistory" />} />
+                                <Route path="/instructions/:instructionId" element={<InstructionsPage view="sheet" />} />
+                                <Route path="/instructions/:instructionId/edit" element={<InstructionEditRedirect />} />
+                                <Route path="/instructions/:instructionId/history" element={<InstructionsPage view="history" />} />
+                                <Route path="/instructions/:instructionId/usage" element={<InstructionsPage view="usage" />} />
                                 <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
                                 <Route path="/support" element={<SupportPage />} />
                                 <Route path="/content-rules" element={<ContentRulesPage />} />

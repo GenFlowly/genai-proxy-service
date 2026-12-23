@@ -63,6 +63,9 @@ class VersioningServiceTest {
 
         override suspend fun render(customerId: String, snapshot: JsonElement) =
             (snapshot.jsonObject.getValue("text") as JsonPrimitive).content
+
+        override suspend fun publishedForSystem(id: String): Published? =
+            if (id != this@VersioningServiceTest.id) null else Published(owner, publishedVersion, text(publishedText), editable = false)
     }
 
     // ── The store ───────────────────────────────────────────────────────────
@@ -222,5 +225,27 @@ class VersioningServiceTest {
         assertFailsWith<ForbiddenException> { service.restore("CU2", type, id, RestoreRequest(3)) }
         assertFailsWith<NotFoundException> { service.history("STRANGER", type, id, null, 10) }
         coVerify(exactly = 0) { repo.commitVersion(any(), any(), any(), any(), any(), anyNullable()) }
+    }
+
+    @Test
+    fun `a system commit skips whose item it is and nothing else`() = runTest {
+        versions[3] = VersionRow(3, owner, owner, "t", "BASELINE", snapshot = text("v3 text").toString())
+
+        assertFailsWith<ForbiddenException> {
+            service.commitSnapshot("READER", type, id, text("theirs"), com.genflowly.models.VersionReason.COMMITTED)
+        }
+        val version = service.commitSystem("STRANGER", type, id, text("re-rendered"), com.genflowly.models.VersionReason.PART_UPDATED, mapOf("partId" to "PRT-1"))
+
+        assertEquals(4, version)
+        assertEquals(Triple("PART_UPDATED", "STRANGER", owner), versions.getValue(4).let { Triple(it.reason, it.authorId, it.ownerId) })
+        assertEquals(mapOf("partId" to "PRT-1"), versions.getValue(4).details)
+        assertEquals(listOf("re-rendered"), published)
+        assertEquals(4, service.commitSystem("STRANGER", type, id, text("re-rendered"), com.genflowly.models.VersionReason.PART_UPDATED))
+        assertFailsWith<InvalidInputException> {
+            service.commitSystem("STRANGER", type, id, JsonObject(emptyMap()), com.genflowly.models.VersionReason.PART_UPDATED)
+        }
+        refuseCommit = true
+        assertFailsWith<ConflictException> { service.commitSystem("STRANGER", type, id, text("again"), com.genflowly.models.VersionReason.PART_UPDATED) }
+        assertFailsWith<NotFoundException> { service.commitSystem("STRANGER", type, "OTHER", text("x"), com.genflowly.models.VersionReason.PART_UPDATED) }
     }
 }

@@ -126,8 +126,10 @@ struct AiDataConsentResponse: Codable {
 
 struct InstructionResponse: Codable, Identifiable, Equatable, Hashable {
     var id: String
+    /// 0: only its owner's draft exists, nothing is committed yet.
     var version: Int
     var name: String
+    /// The text every reader uses: `blocks` rendered.
     var instruction: String
     var icon: String?
     var color: String?
@@ -136,6 +138,183 @@ struct InstructionResponse: Codable, Identifiable, Equatable, Hashable {
     var role: String?            // OWNER | EDIT | VIEW
     /// When this version was saved; nil for versions saved before that was kept.
     var createdAt: String?
+    /// The content; nil from a server older than blocks, read as one text block.
+    var blocks: [InstructionBlock]?
+    /// One per part block, as the caller sees that part.
+    var parts: [InstructionPartRef]?
+    /// On the list: the caller's draft of it.
+    var draft: DraftInfo?
+    /// On the list: how many of the caller's chats used it.
+    var usageCount: Int?
+    var lastUsedAt: String?
+
+    init(
+        id: String, version: Int, name: String, instruction: String, icon: String? = nil, color: String? = nil,
+        category: String? = nil, tags: [String]? = nil, role: String? = nil, createdAt: String? = nil,
+        blocks: [InstructionBlock]? = nil, parts: [InstructionPartRef]? = nil, draft: DraftInfo? = nil,
+        usageCount: Int? = nil, lastUsedAt: String? = nil
+    ) {
+        self.id = id
+        self.version = version
+        self.name = name
+        self.instruction = instruction
+        self.icon = icon
+        self.color = color
+        self.category = category
+        self.tags = tags
+        self.role = role
+        self.createdAt = createdAt
+        self.blocks = blocks
+        self.parts = parts
+        self.draft = draft
+        self.usageCount = usageCount
+        self.lastUsedAt = lastUsedAt
+    }
+
+    /// The blocks, one text block holding `instruction` when the response has none.
+    var content: [InstructionBlock] {
+        if let blocks, !blocks.isEmpty { return blocks }
+        return version == 0 && instruction.isEmpty ? [] : [.text(instruction)]
+    }
+
+    /// What the response says of a part one of its boxes names.
+    func part(_ partId: String) -> InstructionPartRef? {
+        parts?.first { $0.partId == partId }
+    }
+}
+
+/// One piece of an instruction's content (InstructionBlock.kt), discriminated in JSON by `type`.
+nonisolated enum InstructionBlock: Codable, Equatable, Hashable {
+    case text(String)
+    /// A part placed by id: pinned to `version`, or following its latest when nil.
+    case part(partId: String, version: Int?)
+    /// A part written in a draft that doesn't exist yet; the commit makes it a part following it.
+    case newPart(name: String, text: String)
+
+    private enum CodingKeys: String, CodingKey { case type, text, partId, version, name }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try container.decode(String.self, forKey: .type)
+        switch type {
+        case "text":
+            self = .text(try container.decodeIfPresent(String.self, forKey: .text) ?? "")
+        case "part":
+            self = .part(partId: try container.decode(String.self, forKey: .partId), version: try container.decodeIfPresent(Int.self, forKey: .version))
+        case "newpart":
+            self = .newPart(
+                name: try container.decodeIfPresent(String.self, forKey: .name) ?? "",
+                text: try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+            )
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown block type \(type)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try container.encode("text", forKey: .type)
+            try container.encode(text, forKey: .text)
+        case .part(let partId, let version):
+            try container.encode("part", forKey: .type)
+            try container.encode(partId, forKey: .partId)
+            if let version { try container.encode(version, forKey: .version) } else { try container.encodeNil(forKey: .version) }
+        case .newPart(let name, let text):
+            try container.encode("newpart", forKey: .type)
+            try container.encode(name, forKey: .name)
+            try container.encode(text, forKey: .text)
+        }
+    }
+
+    var partId: String? {
+        if case .part(let partId, _) = self { return partId }
+        return nil
+    }
+
+    var isText: Bool {
+        if case .text = self { return true }
+        return false
+    }
+}
+
+/// Who can see a part besides its creator.
+nonisolated enum PartVisibility: String, Codable, Equatable, Hashable {
+    case `private`, shared, `public`
+}
+
+/// A part box as the reader sees it (InstructionPartResponse), so the box draws without asking for
+/// the part.
+nonisolated struct InstructionPartRef: Codable, Equatable, Hashable {
+    var partId: String
+    /// The part's name; the name it rendered with when the reader can't see it.
+    var name: String
+    var creatorName: String?
+    var visibility: PartVisibility?
+    var role: String?
+    /// The block's: the version it is pinned to, or nil when it follows the latest.
+    var version: Int?
+    /// The part version this instruction version rendered with.
+    var renderedVersion: Int?
+    var latestVersion: Int?
+    /// The reader can't see the part (not shared with them, or deleted): `text` is what it rendered with.
+    var unavailable: Bool?
+    /// The part no longer exists; nil from a server that doesn't say.
+    var deleted: Bool?
+    /// The part text this instruction version rendered with.
+    var text: String?
+
+    init(partId: String, name: String, creatorName: String? = nil, visibility: PartVisibility? = nil, role: String? = nil,
+         version: Int? = nil, renderedVersion: Int? = nil, latestVersion: Int? = nil, unavailable: Bool? = nil, deleted: Bool? = nil, text: String? = nil) {
+        self.partId = partId
+        self.name = name
+        self.creatorName = creatorName
+        self.visibility = visibility
+        self.role = role
+        self.version = version
+        self.renderedVersion = renderedVersion
+        self.latestVersion = latestVersion
+        self.unavailable = unavailable
+        self.deleted = deleted
+        self.text = text
+    }
+}
+
+/// The part text a published part block rendered with (FrozenPart.kt).
+nonisolated struct FrozenPart: Codable, Equatable, Hashable {
+    var name: String
+    var version: Int
+    var text: String
+
+    init(name: String = "", version: Int = 0, text: String = "") {
+        self.name = name
+        self.version = version
+        self.text = text
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 0
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+}
+
+/// That the caller has a draft of a listed item: what it started from (0: nothing committed yet).
+nonisolated struct DraftInfo: Codable, Equatable, Hashable {
+    var baseVersion: Int
+    var updatedAt: String?
+}
+
+/// A new item's id, its author's draft started (POST /instruction/draft, /part/draft).
+struct CreatedDraftResponse: Codable, Equatable {
+    var id: String
+}
+
+struct CreateInstructionDraftRequest: Codable, Equatable {
+    var name: String?
+    var blocks: [InstructionBlock]?
 }
 
 /// The caller's own use of an instruction (GET /instruction/{id}/usage).
@@ -160,6 +339,93 @@ struct CreateInstructionRequest: Codable {
     var instruction: String
     var instructionName: String?
     var existingInstructionId: String?
+    /// The content; an instruction that has part blocks is refused (INSTRUCTION_HAS_PARTS) without it.
+    var blocks: [InstructionBlock]?
+}
+
+// MARK: - Parts (src/models/part.models.ts)
+
+/// One version of a part: a named, versioned piece of prompt text placed in instructions.
+struct PartResponse: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    /// 0: only its creator's draft exists.
+    var version: Int
+    var name: String
+    var text: String
+    var role: String
+    var creatorId: String
+    var creatorName: String?
+    var visibility: PartVisibility
+    var createdAt: String?
+    var updatedAt: String?
+    /// On the list: the caller's draft of it.
+    var draft: DraftInfo?
+}
+
+struct PartListResponse: Codable, Equatable {
+    var parts: [PartResponse]
+    /// Pass as `cursor` for the next page; nil on the last one.
+    var nextCursor: String?
+}
+
+/// What `GET /parts` lists.
+nonisolated enum PartScope: String, CaseIterable {
+    case mine, shared, library, all
+}
+
+/// A part as a version keeps it.
+nonisolated struct PartSnapshot: Codable, Equatable {
+    var name: String
+    var text: String
+
+    init(name: String, text: String) {
+        self.name = name
+        self.text = text
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+}
+
+struct CreatePartRequest: Codable, Equatable {
+    var name: String
+    var text: String
+    /// The instruction its text was selected in (Make this a part).
+    var fromInstructionId: String?
+}
+
+struct CreatePartDraftRequest: Codable, Equatable {
+    var name: String?
+    var text: String?
+}
+
+/// An instruction that places a part, as the caller sees it.
+struct PartFollower: Codable, Equatable, Identifiable {
+    var instructionId: String
+    var name: String
+    /// "latest" or "pinned".
+    var mode: String
+    var pinnedVersion: Int?
+    var id: String { instructionId }
+    var pinned: Bool { mode == "pinned" }
+}
+
+/// One whose re-render to the part's latest was refused, with the refusal's code.
+struct PartFollowerFailure: Codable, Equatable, Identifiable {
+    var instructionId: String
+    var name: String
+    var code: String
+    var id: String { instructionId }
+}
+
+struct PartFollowersResponse: Codable, Equatable {
+    var followers: [PartFollower]
+    /// How many the caller can't see.
+    var hidden: Int
+    var failed: [PartFollowerFailure]
 }
 
 // MARK: - Versioning (src/services/versioningService.ts)
@@ -207,6 +473,15 @@ struct DraftState<Snapshot: Codable>: Codable {
     /// None when you have no changes: you edit the published version.
     var draft: DraftSummary?
     var snapshot: Snapshot?
+    /// The draft started before `publishedVersion`, but only parts re-rendered since: it commits onto it.
+    var rebaseable: Bool?
+
+    init(publishedVersion: Int, draft: DraftSummary? = nil, snapshot: Snapshot? = nil, rebaseable: Bool? = nil) {
+        self.publishedVersion = publishedVersion
+        self.draft = draft
+        self.snapshot = snapshot
+        self.rebaseable = rebaseable
+    }
 }
 
 /// A snapshot read only for what comes with it (a version's text, the draft a restore left).
@@ -216,10 +491,39 @@ struct AnySnapshot: Codable, Equatable {
     func encode(to encoder: Encoder) throws {}
 }
 
-/// An instruction as a version keeps it.
-struct InstructionSnapshot: Codable, Equatable {
+/// An instruction as its draft keeps it: `{name, blocks}`. A snapshot stored before blocks
+/// (`{name, instruction}`) reads as one text block.
+nonisolated struct InstructionSnapshot: Codable, Equatable {
     var name: String
-    var instruction: String
+    var blocks: [InstructionBlock]
+
+    init(name: String, blocks: [InstructionBlock]) {
+        self.name = name
+        self.blocks = blocks
+    }
+
+    /// One text block holding `instruction`.
+    init(name: String, instruction: String) {
+        self.init(name: name, blocks: [.text(instruction)])
+    }
+
+    private enum CodingKeys: String, CodingKey { case name, blocks, instruction }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        if let blocks = try container.decodeIfPresent([InstructionBlock].self, forKey: .blocks) {
+            self.blocks = blocks
+        } else {
+            blocks = [.text(try container.decodeIfPresent(String.self, forKey: .instruction) ?? "")]
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(name, forKey: .name)
+        try container.encode(blocks, forKey: .blocks)
+    }
 }
 
 /// A new agent (CreateGraphAgentRequest in agents.models.ts): its steps keep the editor's temp

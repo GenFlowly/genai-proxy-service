@@ -5,6 +5,8 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.DELETED_AT_KEY
+import com.genflowly.DynamoDBConstants.ENTITY_KEY
+import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
@@ -12,15 +14,16 @@ import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.EntityVersionRepository.DraftRow
 import com.genflowly.repository.EntityVersionRepository.VersionRow
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 /**
- * The versioning store for tests: a commit applies its writes to [graphs]
- * (by graphId) and [nodes] (by owner), hands puts to other tables to
- * [onPut], and keeps its version, as DynamoDB would, without checking their
- * conditions.
+ * The versioning store for tests: a commit or a transaction applies its
+ * writes to [graphs] (by graphId), [nodes] (by owner) and [versions], hands
+ * puts to other tables to [onPut], and keeps its version, as DynamoDB would,
+ * without checking their conditions.
  */
 class FakeVersionStore(
     private val graphs: MutableMap<String, Map<String, AttributeValue>> = mutableMapOf(),
@@ -28,7 +31,11 @@ class FakeVersionStore(
     private val onCommit: () -> Unit = {},
     private val onPut: (table: String, item: Map<String, AttributeValue>) -> Unit = { _, _ -> },
     private val onUpdate: (update: software.amazon.awssdk.services.dynamodb.model.Update) -> Unit = {},
+    private val onDelete: (delete: software.amazon.awssdk.services.dynamodb.model.Delete) -> Unit = {},
 ) {
+    /** Commits of the items this says yes to ("INSTRUCTION#<id>") are refused, as a failed condition would be. */
+    var refuseCommits: (String) -> Boolean = { false }
+
     /** Every version committed, with its item's key ("AGENT#<graphId>"). */
     val versions = mutableListOf<Pair<String, VersionRow>>()
 
@@ -38,7 +45,21 @@ class FakeVersionStore(
 
     private fun key(type: VersionedType, id: String) = "${type.name}#$id"
 
+    private val builder = EntityVersionRepository(mockk(relaxed = true), mockk(relaxed = true))
+
     val repo: EntityVersionRepository = mockk<EntityVersionRepository>(relaxed = true).also { repo ->
+        every { repo.versionPut(any(), any(), any()) } answers { builder.versionPut(firstArg(), secondArg(), thirdArg()) }
+        coEvery { repo.transact(any(), any()) } answers {
+            firstArg<List<TransactWriteItem>>().forEach(::apply)
+            true
+        }
+        coEvery { repo.deleteItem(any(), any()) } answers {
+            val key = key(firstArg(), secondArg())
+            val gone = versions.count { it.first == key } + drafts.keys.count { it.startsWith("$key/") }
+            versions.removeAll { it.first == key }
+            drafts.keys.removeAll { it.startsWith("$key/") }
+            gone
+        }
         coEvery { repo.hasVersion(any(), any(), any()) } answers {
             versions.any { it.first == key(firstArg(), secondArg()) && it.second.version == thirdArg<Int>() }
         }
@@ -56,6 +77,15 @@ class FakeVersionStore(
                 .filter { before == null || it.version < before }.sortedByDescending { it.version }.take(arg(3))
         }
         coEvery { repo.getDraft(any(), any(), any()) } answers { drafts[key(firstArg(), secondArg()) + "/" + thirdArg<String>()] }
+        coEvery { repo.getDrafts(any(), any(), any()) } answers {
+            val prefix = "${firstArg<VersionedType>().name}#"
+            secondArg<Collection<String>>().mapNotNull { id -> drafts["$prefix$id/${thirdArg<String>()}"]?.let { id to it } }.toMap()
+        }
+        coEvery { repo.draftIdsOf(any(), any()) } answers {
+            val prefix = "${secondArg<VersionedType>().name}#"
+            drafts.keys.filter { it.startsWith(prefix) && it.endsWith("/" + firstArg<String>()) }
+                .map { it.removePrefix(prefix).substringBeforeLast("/") }
+        }
         coEvery { repo.saveDraft(any(), any(), any(), any(), any(), anyNullable(), anyNullable()) } answers {
             val at = key(firstArg(), secondArg()) + "/" + thirdArg<String>()
             val expected = arg<Long?>(5)
@@ -71,9 +101,13 @@ class FakeVersionStore(
             TransactWriteItem.builder().build()
         }
         coEvery { repo.commitVersion(any(), any(), any(), any(), any(), anyNullable()) } answers {
+            val key = "${firstArg<VersionedType>().name}#${secondArg<String>()}"
+            if (refuseCommits(key)) {
+                pendingDraftDeletes.clear()
+                return@answers false
+            }
             pendingDraftDeletes.forEach { drafts.remove(it) }
             pendingDraftDeletes.clear()
-            val key = "${firstArg<VersionedType>().name}#${secondArg<String>()}"
             (arg<List<TransactWriteItem>>(3) + arg<List<TransactWriteItem>>(4)).forEach(::apply)
             arg<VersionRow?>(5)?.let { baseline ->
                 if (versions.none { it.first == key && it.second.version == baseline.version }) versions += key to baseline
@@ -103,6 +137,7 @@ class FakeVersionStore(
         item.put()?.let { put ->
             val row = put.item()
             when (put.tableName()) {
+                ENTITY_VERSIONS_TABLE -> versions += row.getValue(ENTITY_KEY).s() to versionRowOf(row)
                 CUSTOMER_GRAPHS_TABLE -> graphs[row.getValue(GRAPH_ID_KEY).s()] = row
                 CUSTOMER_GRAPH_NODES_TABLE -> {
                     val id = row.getValue(NODE_ID_KEY).s()
@@ -112,6 +147,7 @@ class FakeVersionStore(
                 else -> onPut(put.tableName(), row)
             }
         }
+        item.delete()?.let(onDelete)
         // An agent's commit updates only to soft-delete a step it no longer has.
         item.update()?.let { update ->
             if (update.tableName() != CUSTOMER_GRAPH_NODES_TABLE) return@let onUpdate(update)
@@ -119,4 +155,15 @@ class FakeVersionStore(
             nodes.values.forEach { list -> list.removeAll { it[NODE_ID_KEY]?.s() == id } }
         }
     }
+
+    private fun versionRowOf(item: Map<String, AttributeValue>) = VersionRow(
+        version = item.getValue(EntityVersionRepository.VERSION).n().toInt(),
+        ownerId = item.getValue(CUSTOMER_ID_KEY).s(),
+        authorId = item.getValue(EntityVersionRepository.AUTHOR_ID).s(),
+        createdAt = item.getValue(EntityVersionRepository.CREATED_AT).s(),
+        reason = item.getValue(EntityVersionRepository.REASON).s(),
+        message = item[EntityVersionRepository.MESSAGE]?.s(),
+        details = item[EntityVersionRepository.DETAILS]?.m()?.mapValues { it.value.s() }.orEmpty(),
+        snapshot = item[EntityVersionRepository.SNAPSHOT]?.s(),
+    )
 }

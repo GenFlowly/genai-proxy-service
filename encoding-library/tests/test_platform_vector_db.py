@@ -158,6 +158,21 @@ class TenantGuardTests(unittest.TestCase):
         client.search(collection_name="instructions_m", data=[[0.1]], filter=keyed)
         self.assertEqual(len(inner.calls), 1)
 
+    def test_part_key_allow_list_only_on_part_searches(self):
+        client, inner = guarded()
+        keyed = 'part_key in ["PRT-1", "PRT-\\"2"]'
+        self.assert_refused(lambda: client.search(collection_name="instructions_m", data=[[0.1]], filter=keyed), inner)
+        self.assert_refused(lambda: client.query(collection_name="parts_m", filter=keyed), inner)
+        self.assert_refused(lambda: client.delete(collection_name="parts_m", filter=keyed), inner)
+        self.assert_refused(
+            lambda: client.search(collection_name="parts_m", data=[[0.1]],
+                                  filter='instruction_key in ["INS-1"]'), inner)
+        self.assert_refused(
+            lambda: client.search(collection_name="parts_m", data=[[0.1]],
+                                  filter='part_key in ["PRT-1"] or true'), inner)
+        client.search(collection_name="parts_m", data=[[0.1]], filter=keyed)
+        self.assertEqual(len(inner.calls), 1)
+
     def test_the_guard_needs_a_generated_customer_id(self):
         for bad in ("", "CU1\" or \"", "a" * 65):
             with self.subTest(bad=bad), self.assertRaises(TenantIsolationError):

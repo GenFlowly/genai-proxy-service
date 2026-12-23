@@ -20,6 +20,7 @@ class FakeTables:
         "Message": ("conversationId", "messageId"),
         "Conversation": ("customerId", "conversationId"),
         "Instructions": ("instructionId", "version"),
+        "Parts": ("partId", "version"),
         "CustomerMemory": ("customerId", "memoryId"),
     }
 
@@ -67,6 +68,7 @@ class PointerStateTest(unittest.TestCase):
             "INSTRUCTION": {"instruction_id": "i", "version": 2, "name": "Coach", "instructions": "Be kind",
                             "category": "Health", "tags": ["x"]},
             "MEMORY": {"memory_key": "MEM#1", "memory_value": "Lives in Pune", "title": "[memory] home"},
+            "PART": {"part_id": "PRT-1", "version": 3, "name": "Citations", "text": "Cite every claim"},
         }
         for data_type, raw_data in cases.items():
             with self.subTest(data_type):
@@ -160,6 +162,28 @@ class LoadRawDataTest(unittest.TestCase):
         self.assertIsNone(content_source.load_raw_data(
             state("INSTRUCTION", {"instruction_id": "ins-1", "version": 2}, customer_id="CU2")
         ))
+
+    def test_part_loads_its_version_only_for_its_creator(self):
+        self.tables.put("Parts", {"partId": "PRT-1", "version": 2, "creator": "CU1", "name": "Citations",
+                                  "text": "Cite every claim", "createdAt": "t2"})
+        self.tables.put("Parts", {"partId": "PRT-1", "version": 3, "creator": "CU1", "name": "Citations",
+                                  "text": "Cite every claim, with a link", "createdAt": "t3"})
+
+        loaded = content_source.load_raw_data(state("PART", {"part_id": "PRT-1", "version": "2"}))
+
+        self.assertEqual(loaded, {"part_id": "PRT-1", "version": 2, "name": "Citations",
+                                  "text": "Cite every claim", "created_at": "t2"})
+        self.assertEqual(content_source.load_raw_data(state("PART", {"partId": "PRT-1", "version": 3}))["text"],
+                         "Cite every claim, with a link")
+
+    def test_someone_elses_or_a_missing_part_loads_nothing(self):
+        self.tables.put("Parts", {"partId": "PRT-1", "version": 1, "creator": "CU2", "name": "Theirs", "text": "x"})
+        self.assertIsNone(content_source.load_raw_data(state("PART", {"part_id": "PRT-1", "version": 1})))
+        self.assertEqual(content_source.load_raw_data(state("PART", {"part_id": "PRT-1", "version": 1},
+                                                            customer_id="CU2"))["name"], "Theirs")
+        self.assertIsNone(content_source.load_raw_data(state("PART", {"part_id": "PRT-9", "version": 1})))
+        with self.assertRaises(ValueError):
+            content_source.load_raw_data(state("PART", {"version": 1}))
 
     def test_memory_reloads_text_with_the_proxys_title(self):
         self.tables.put("CustomerMemory", {"customerId": "CU1", "memoryId": "MEM#1", "text": "Lives in Pune",

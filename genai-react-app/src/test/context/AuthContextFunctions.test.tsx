@@ -93,11 +93,11 @@ describe('AuthContext Functions', () => {
         });
         expect(screen.getByTestId('inst-count')).toHaveTextContent('1');
 
-        // Add different version (prepend)
+        // A newer version replaces it: the list holds the latest of each
         await act(async () => {
             screen.getByTestId('upd-inst-1-v2').click();
         });
-        expect(screen.getByTestId('inst-count')).toHaveTextContent('2');
+        expect(screen.getByTestId('inst-count')).toHaveTextContent('1');
     }, 15000);
 
     test('vendor and vdb status updaters', async () => {

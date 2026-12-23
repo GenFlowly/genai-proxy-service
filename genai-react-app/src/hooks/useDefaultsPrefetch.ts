@@ -1,4 +1,5 @@
 import { useCustomerAgents } from './queries/useCustomerAgents'
+import { useInstructionsList } from './queries/useInstructionsList'
 import { useProviderCatalog } from './queries/useProviderCatalog'
 import { useRequestAgents } from './queries/useRequestAgents'
 
@@ -14,4 +15,5 @@ export function useDefaultsPrefetch(): void {
     useProviderCatalog()
     useRequestAgents()
     useCustomerAgents()
+    useInstructionsList()
 }

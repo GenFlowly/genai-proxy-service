@@ -19,4 +19,12 @@ export interface LayoutContextType {
     isAiDockExpanded: boolean
     setAiDockExpanded: (expanded: boolean) => void
     toggleAiDock: () => void
+    /** The Instructions page's sidebar shows its cards (false: the rail). Remembered per browser. */
+    isInstructionsSidebarExpanded: boolean
+    setInstructionsSidebarExpanded: (expanded: boolean) => void
+    toggleInstructionsSidebar: () => void
+    /** The Instructions page's dock shows its cards (false: the rail). Remembered per browser. */
+    isInstructionsDockExpanded: boolean
+    setInstructionsDockExpanded: (expanded: boolean) => void
+    toggleInstructionsDock: () => void
 }

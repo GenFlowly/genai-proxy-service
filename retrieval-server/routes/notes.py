@@ -93,6 +93,11 @@ class DeleteInstructionVectorsRequest(BaseModel):
     instruction_key: str
 
 
+class DeletePartVectorsRequest(BaseModel):
+    customer_id: str
+    part_key: str
+
+
 class DeleteConversationVectorsRequest(BaseModel):
     customer_id: str
     conversation_key: str
@@ -496,6 +501,40 @@ def delete_instruction_vectors(req: DeleteInstructionVectorsRequest):
         logger.error("Failed to delete instruction vectors for customer=%s instruction_key=%s: %s",
                      req.customer_id, req.instruction_key, e, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to delete instruction vectors")
+
+
+@router.post("/delete-part-vectors")
+def delete_part_vectors(req: DeletePartVectorsRequest):
+    """
+    Hard-delete every vector chunk of a part from the shared 'parts_{model}'
+    collections, scoped to the customer's rows, on the customer's own cluster
+    and on their platform cluster.
+    """
+    if not req.customer_id or not req.part_key:
+        raise HTTPException(status_code=400, detail="customer_id and part_key are required")
+
+    logger.info("Deleting part vectors — customer=%s part_key=%s", req.customer_id, req.part_key)
+
+    try:
+        part_filter = f'part_key == "{_escape_filter_value(req.part_key)}"'
+        deleted_counts = _delete_item_vectors(req.customer_id, "parts", part_filter)
+        for collection_name, delete_count in deleted_counts.items():
+            logger.info(
+                "Deleted %s vectors for part_key=%s from collection '%s'",
+                delete_count, req.part_key, collection_name,
+            )
+
+        if not deleted_counts:
+            logger.info("No part collections found for customer %s; nothing to delete", req.customer_id)
+
+        return {"status": "success", "deleted": deleted_counts}
+    except VectorDBNotConfigured:
+        logger.info("No vector DB configured for customer %s; nothing to delete", req.customer_id)
+        return {"status": "success", "deleted": {}}
+    except Exception as e:
+        logger.error("Failed to delete part vectors for customer=%s part_key=%s: %s",
+                     req.customer_id, req.part_key, e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to delete part vectors")
 
 
 @router.post("/delete-conversation-vectors")

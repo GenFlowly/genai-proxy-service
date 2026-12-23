@@ -140,8 +140,37 @@ describe('the route table', () => {
     ['GET', '/v1/attachments/url?attachmentId=a', 'forward:attachments', 'forward:attachments'],
     ['GET', '/v1/desktop/releases', 'public', 'public'],
     ['GET', '/v1/desktop/releases/download', 'public', 'public'],
-    ['GET', '/v1/instructions', 'forward:instructions', 'forward:instructions'],
-    ['DELETE', '/v1/instruction/i1', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/instructions', 'local:instructions.list', 'forward:instructions'],
+    ['GET', '/v1/instructions?all=true', 'local:instructions.list', 'forward:instructions'],
+    ['GET', '/v1/instructions/templates', 'local:instructions.templates', 'forward:instructions'],
+    ['GET', '/v1/instructions/recent?limit=3', 'local:instructions.recent', 'forward:instructions'],
+    ['GET', '/v1/instructions/search?q=x', 'forward:instructions', 'forward:instructions'],
+    ['POST', '/v1/instruction', 'local:instructions.create', 'forward:instructions'],
+    ['POST', '/v1/instruction/draft', 'local:instructions.draft', 'forward:instructions'],
+    ['GET', '/v1/instruction/version?instructionId=i1&version=2', 'local:instructions.version', 'forward:instructions'],
+    ['DELETE', '/v1/instruction/i1', 'local:instructions.delete', 'forward:instructions'],
+    ['GET', '/v1/instruction/i1/usage', 'local:instructions.usage', 'forward:instructions'],
+    ['POST', '/v1/instruction/share', 'forward:instructions', 'forward:instructions'],
+    ['DELETE', '/v1/instruction/share?instructionId=i1&targetCustomerId=c', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/instruction/shared?instructionId=i1', 'forward:instructions', 'forward:instructions'],
+    ['POST', '/v1/part', 'local:parts.create', 'forward:instructions'],
+    ['POST', '/v1/part/draft', 'local:parts.draft', 'forward:instructions'],
+    ['GET', '/v1/parts', 'local:parts.list', 'forward:instructions'],
+    ['GET', '/v1/parts?scope=mine&limit=50', 'local:parts.list', 'forward:instructions'],
+    ['GET', '/v1/parts?scope=library', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/parts?scope=shared', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/parts?scope=all', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/parts?scope=nonsense', 'local:parts.list', 'forward:instructions'],
+    ['GET', '/v1/parts/search?q=x&scope=library', 'forward:instructions', 'forward:instructions'],
+    ['POST', '/v1/parts/share', 'forward:instructions', 'forward:instructions'],
+    ['DELETE', '/v1/parts/share?partId=p1&targetCustomerId=c', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/parts/shared?partId=p1', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/parts/p1', 'local:parts.get', 'forward:instructions'],
+    ['GET', '/v1/parts/p1/version?version=2', 'local:parts.version', 'forward:instructions'],
+    ['GET', '/v1/parts/p1/followers', 'local:parts.followers', 'forward:instructions'],
+    ['DELETE', '/v1/parts/p1?freezeOwn=true', 'local:parts.delete', 'forward:instructions'],
+    ['GET', '/v1/versioning/parts/p1/draft', 'local:versioning.draftGet', 'forward:agents'],
+    ['POST', '/v1/versioning/instructions/i1/commit', 'local:versioning.commit', 'forward:agents'],
     ['POST', '/v1/store-api-key', 'forward:account', 'forward:account'],
     ['GET', '/v1/memories', 'forward:memory', 'forward:memory'],
     ['POST', '/v1/memories/MEM%231/move', 'forward:memory', 'forward:memory'],
@@ -180,6 +209,8 @@ describe('the route table', () => {
       conversation: async (id) => id === 'c-local',
       project: async (id) => id === 'p-local',
       agent: async (id) => id === 'g-local',
+      instruction: async (id) => id === 'i-local',
+      part: async (id) => id === 'p-local',
       run: async (id) => id === 'r-local',
       responseMessage: async (id) => id === 'm-local',
     };
@@ -202,6 +233,21 @@ describe('the route table', () => {
     expect(await classOf('POST', '/v1/agents/g-local/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('local:agents.testRun');
     expect(await classOf('POST', '/v1/agents/g-server/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('forward:agents');
     expect(await classOf('GET', '/v1/message/usage?conversationId=c-local&messageId=m', SIGNED_IN, undefined, table)).toBe('local:empties.aiUsage');
+    expect(await classOf('GET', '/v1/instruction/i-local/usage', SIGNED_IN, undefined, table)).toBe('forward:instructions');
+    expect(await classOf('GET', '/v1/instruction/i-server/usage', SIGNED_IN, undefined, table)).toBe('forward:instructions');
+    expect(await classOf('GET', '/v1/instruction/version?instructionId=i-local&version=1', SIGNED_IN, undefined, table)).toBe('local:instructions.version');
+    expect(await classOf('GET', '/v1/instruction/version?instructionId=i-server&version=1', SIGNED_IN, undefined, table)).toBe('forward:instructions');
+    expect(await classOf('POST', '/v1/instruction', SIGNED_IN, { existingInstructionId: 'i-local', instruction: 'x' }, table)).toBe('local:instructions.create');
+    expect(await classOf('POST', '/v1/instruction', SIGNED_IN, { instruction: 'x' }, table)).toBe('forward:instructions');
+    expect(await classOf('DELETE', '/v1/instruction/i-local', SIGNED_IN, undefined, table)).toBe('local:instructions.delete');
+    expect(await classOf('DELETE', '/v1/instruction/i-server', SIGNED_IN, undefined, table)).toBe('forward:instructions');
+    expect(await classOf('GET', '/v1/parts/p-local', SIGNED_IN, undefined, table)).toBe('local:parts.get');
+    expect(await classOf('GET', '/v1/parts/p-local/followers', SIGNED_IN, undefined, table)).toBe('local:parts.followers');
+    expect(await classOf('DELETE', '/v1/parts/p-server', SIGNED_IN, undefined, table)).toBe('forward:instructions');
+    expect(await classOf('GET', '/v1/versioning/instructions/i-local/versions', SIGNED_IN, undefined, table)).toBe('local:versioning.versions');
+    expect(await classOf('PUT', '/v1/versioning/parts/p-local/draft', SIGNED_IN, {}, table)).toBe('local:versioning.draftPut');
+    expect(await classOf('PUT', '/v1/versioning/parts/p-server/draft', SIGNED_IN, {}, table)).toBe('forward:agents');
+    expect(await classOf('GET', '/v1/versioning/memories/m-local/draft', SIGNED_IN, undefined, table)).toBe('forward:agents');
   });
 
   it('names what a forwarded route is about', () => {

@@ -190,7 +190,16 @@ struct ContentView: View {
             MobileMenu(onClose: close) {
                 AgentsMenuContent(onClose: close)
             }
-        case .editAgent, .agentHistory, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support:
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts, .partDetail, .partHistory, .partFollowers:
+            MobileMenu(
+                action: MobileMenuAction(label: L("instructionsPage.newInstruction"), icon: "compose") {
+                    router.startNewInstruction()
+                },
+                onClose: close
+            ) {
+                InstructionsMenuContent(onClose: close)
+            }
+        case .editAgent, .agentHistory, .newAgent, .privacyPolicy, .support:
             // These pages have no L2 Menu; their hamburger opens the L1 Menu.
             EmptyView()
         }
@@ -233,12 +242,22 @@ struct ContentView: View {
             InstructionDetailView(instructionId: id, version: version)
                 .id("\(id)#\(version ?? 0)")
         case .instructionEdit(let id, let version):
-            InstructionEditView(instructionId: id, version: version)
-                .id("\(id ?? "new")#\(version ?? 0)")
+            InstructionDetailView(instructionId: id, restoreFrom: version)
+                .id(id.map { "\($0)#restore\(version ?? 0)" } ?? "new#\(router.newInstructionSession)")
         case .instructionHistory(let id):
             InstructionHistoryView(instructionId: id)
         case .instructionUsage(let id):
             InstructionUsedInView(instructionId: id)
+        case .parts(let scope):
+            PartsListView(scope: scope)
+                .id(scope.rawValue)
+        case .partDetail(let id):
+            PartDetailView(partId: id)
+                .id(id ?? "new-part#\(router.newInstructionSession)")
+        case .partHistory(let id):
+            PartHistoryView(partId: id)
+        case .partFollowers(let id):
+            PartFollowersView(partId: id)
         case .settings(let section):
             SettingsSectionPageView(section: section)
         case .privacyPolicy:

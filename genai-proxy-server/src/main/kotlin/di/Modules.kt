@@ -180,6 +180,7 @@ fun appModule(): Module = module {
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
     single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get()) }
+    single { com.genflowly.repository.SyncChangeRepository(get(), get(), get()) }
     single { ConversationRepository(get(), get(), get(), syncSequence = get()) }
     single { CustomerProfileRepository(get(), get()) }
     single { com.genflowly.service.ProfileEmailLowerBackfill(get(), get()) }
@@ -244,6 +245,23 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
     single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get()) }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
+    single { com.genflowly.repository.PartRepository(get(), get()) }
+    single { com.genflowly.repository.PartFollowerRepository(get()) }
+    single {
+        com.genflowly.service.PartService(
+            get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(), sharedUsers = get(), syncChanges = get(),
+            users = object : com.genflowly.service.PartUsers {
+                override suspend fun of(customerId: String, instructionId: String) =
+                    get<InstructionService>().latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
+
+                override suspend fun freeze(customerId: String, instructionId: String, partId: String) =
+                    get<com.genflowly.service.PartRenderCascade>().freeze(customerId, instructionId, partId)
+            },
+            encoding = get(), retrieval = get(), entitlements = get(), appScope = get(),
+        )
+    }
+    single { com.genflowly.service.PartRenderCascade(get(), get(), get()) }
+    single { com.genflowly.service.PartRenderSweep(get(), get()) }
     single {
         com.genflowly.service.VersioningService(
             get(), get(),
@@ -251,6 +269,7 @@ fun appModule(): Module = module {
                 com.genflowly.service.AgentVersionAdapter(get(), get()),
                 com.genflowly.service.InstructionVersionAdapter(get()),
                 com.genflowly.service.MemoryVersionAdapter(get(), get()),
+                com.genflowly.service.PartVersionAdapter(get(), cascade = { get<com.genflowly.service.PartRenderCascade>() }),
             ),
         )
     }
@@ -275,14 +294,25 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PaygoCapService(get(), get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get()) }
     single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get()) }
-    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single {
+        InstructionService(
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
+            cacheVersions = get(), syncChanges = get(),
+            healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
+        )
+    }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get()) }
+    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.BuildSyncService(get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get()) }
+    single {
+        com.genflowly.service.BuildSyncService(
+            get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get(),
+            parts = get(), instructions = get(), versioning = get(), syncChanges = get(),
+        )
+    }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }

@@ -1,10 +1,10 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
-import { serverMessageText } from '../utils/serverMessage'
+import { ServerMessageError, serverMessageText } from '../utils/serverMessage'
 
 /** The kinds of item the versioning system keeps, as its API names them. */
-export type VersionedType = 'agents' | 'instructions' | 'memories'
+export type VersionedType = 'agents' | 'instructions' | 'memories' | 'parts'
 
 /** One version, without its contents. */
 export interface VersionSummary {
@@ -12,7 +12,7 @@ export interface VersionSummary {
     createdAt: string
     authorId: string
     authorName?: string | null
-    /** BASELINE, CREATED, COMMITTED, RESTORED, FORKED, IMPORTED, ADMIN, SYSTEM or LEARNED. */
+    /** BASELINE, CREATED, COMMITTED, RESTORED, FORKED, IMPORTED, ADMIN, SYSTEM, LEARNED, PART_UPDATED or PART_REMOVED. */
     reason: string
     message?: string | null
     details?: Record<string, string>
@@ -50,12 +50,18 @@ export interface DraftState<T = unknown> {
     /** None when you have no changes: you edit the published version. */
     draft?: DraftSummary | null
     snapshot?: T | null
+    /**
+     * The draft is behind the published version only by versions the server
+     * made on its own (a part it follows changed): its commit goes on top of
+     * the current version instead of being refused.
+     */
+    rebaseable?: boolean
 }
 
 /** A refused versioning request, with the server's code: 409s say something changed since you read it. */
-export class VersioningError extends Error {
-    constructor(message: string, readonly status: number, readonly code?: string) {
-        super(message)
+export class VersioningError extends ServerMessageError {
+    constructor(message: string, status: number, code?: string, params?: Record<string, string>) {
+        super(message, status, code, params)
         this.name = 'VersioningError'
     }
 }
@@ -74,6 +80,7 @@ async function call<T>(token: string, url: string, init: RequestInit, what: stri
             serverMessageText(body, `${what} failed: ${response.status} ${response.statusText}`),
             response.status,
             typeof body?.code === 'string' ? body.code : undefined,
+            body?.params ?? undefined,
         )
     }
     return (await response.json()) as T

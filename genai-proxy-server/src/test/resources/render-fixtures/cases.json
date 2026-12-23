@@ -1,0 +1,349 @@
+[
+  {
+    "name": "a single text block renders as it is, leading spaces and trailing newline kept",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "  Be brief and kind.\n"
+      }
+    ],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": "  Be brief and kind.\n"
+  },
+  {
+    "name": "a single text block of only whitespace renders as it is",
+    "blocks": [
+      {
+        "type": "text",
+        "text": " \n"
+      }
+    ],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": " \n"
+  },
+  {
+    "name": "two text blocks are trimmed and joined by one blank line",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "You are a VC analyst.\n"
+      },
+      {
+        "type": "text",
+        "text": "\n  Answer in short paragraphs. "
+      }
+    ],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": "You are a VC analyst.\n\nAnswer in short paragraphs."
+  },
+  {
+    "name": "a part that follows latest renders its latest version",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "You are a VC analyst."
+      },
+      {
+        "type": "part",
+        "partId": "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b",
+        "version": null
+      }
+    ],
+    "parts": {
+      "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b": {
+        "latest": 2,
+        "versions": {
+          "1": "Cite sources.",
+          "2": "Cite every source with a link."
+        }
+      }
+    },
+    "unreadable": [],
+    "frozen": {},
+    "expected": "You are a VC analyst.\n\nCite every source with a link."
+  },
+  {
+    "name": "a pinned part renders the version it names",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "You are a VC analyst."
+      },
+      {
+        "type": "part",
+        "partId": "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b",
+        "version": 1
+      }
+    ],
+    "parts": {
+      "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b": {
+        "latest": 2,
+        "versions": {
+          "1": "Cite sources.",
+          "2": "Cite every source with a link."
+        }
+      }
+    },
+    "unreadable": [],
+    "frozen": {},
+    "expected": "You are a VC analyst.\n\nCite sources."
+  },
+  {
+    "name": "a part the reader can't read renders its frozen text",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Intro."
+      },
+      {
+        "type": "part",
+        "partId": "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b",
+        "version": null
+      }
+    ],
+    "parts": {
+      "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b": {
+        "latest": 4,
+        "versions": {
+          "4": "This text is not shared with the reader."
+        }
+      }
+    },
+    "unreadable": [
+      "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b"
+    ],
+    "frozen": {
+      "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b": {
+        "name": "Output format",
+        "version": 3,
+        "text": "Use bullet points."
+      }
+    },
+    "expected": "Intro.\n\nUse bullet points."
+  },
+  {
+    "name": "an unreadable part with no frozen text gives no segment",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "One."
+      },
+      {
+        "type": "part",
+        "partId": "PRT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "version": null
+      }
+    ],
+    "parts": {},
+    "unreadable": [
+      "PRT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+    ],
+    "frozen": {},
+    "expected": "One."
+  },
+  {
+    "name": "empty segments are dropped",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "One."
+      },
+      {
+        "type": "text",
+        "text": ""
+      },
+      {
+        "type": "text",
+        "text": "Two."
+      }
+    ],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": "One.\n\nTwo."
+  },
+  {
+    "name": "a text block of only spaces, tabs, CR and LF is dropped",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "One."
+      },
+      {
+        "type": "text",
+        "text": " \t\r\n "
+      },
+      {
+        "type": "text",
+        "text": "Two."
+      }
+    ],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": "One.\n\nTwo."
+  },
+  {
+    "name": "a part's surrounding blank lines and spaces are trimmed",
+    "blocks": [
+      {
+        "type": "part",
+        "partId": "PRT-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d",
+        "version": null
+      },
+      {
+        "type": "text",
+        "text": "Then answer."
+      }
+    ],
+    "parts": {
+      "PRT-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d": {
+        "latest": 1,
+        "versions": {
+          "1": "\n\n  Keep it short.\n\n"
+        }
+      }
+    },
+    "unreadable": [],
+    "frozen": {},
+    "expected": "Keep it short.\n\nThen answer."
+  },
+  {
+    "name": "a non-breaking space, an em space and an emoji are not trimmed",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "\u00a0Hello \ud83d\udc4b\u00a0"
+      },
+      {
+        "type": "text",
+        "text": "\u2003Second\u2003"
+      }
+    ],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": "\u00a0Hello \ud83d\udc4b\u00a0\n\n\u2003Second\u2003"
+  },
+  {
+    "name": "CRLF at a segment's ends is trimmed and CRLF inside it is kept",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "\r\nLine one.\r\nLine two.\r\n\r\n"
+      },
+      {
+        "type": "part",
+        "partId": "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b",
+        "version": null
+      }
+    ],
+    "parts": {
+      "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b": {
+        "latest": 2,
+        "versions": {
+          "1": "Cite sources.",
+          "2": "Cite every source with a link."
+        }
+      }
+    },
+    "unreadable": [],
+    "frozen": {},
+    "expected": "Line one.\r\nLine two.\n\nCite every source with a link."
+  },
+  {
+    "name": "a single part block is trimmed like any segment",
+    "blocks": [
+      {
+        "type": "part",
+        "partId": "PRT-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d",
+        "version": null
+      }
+    ],
+    "parts": {
+      "PRT-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d": {
+        "latest": 1,
+        "versions": {
+          "1": "\n\n  Keep it short.\n\n"
+        }
+      }
+    },
+    "unreadable": [],
+    "frozen": {},
+    "expected": "Keep it short."
+  },
+  {
+    "name": "text and parts, pinned and following, keep their order",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Role: analyst."
+      },
+      {
+        "type": "part",
+        "partId": "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b",
+        "version": 1
+      },
+      {
+        "type": "text",
+        "text": "Format:"
+      },
+      {
+        "type": "part",
+        "partId": "PRT-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d",
+        "version": null
+      },
+      {
+        "type": "part",
+        "partId": "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b",
+        "version": null
+      }
+    ],
+    "parts": {
+      "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b": {
+        "latest": 2,
+        "versions": {
+          "1": "Cite sources.",
+          "2": "Cite every source with a link."
+        }
+      },
+      "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b": {
+        "latest": 4,
+        "versions": {
+          "4": "This text is not shared with the reader."
+        }
+      },
+      "PRT-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d": {
+        "latest": 1,
+        "versions": {
+          "1": "\n\n  Keep it short.\n\n"
+        }
+      }
+    },
+    "unreadable": [
+      "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b"
+    ],
+    "frozen": {
+      "PRT-1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b": {
+        "name": "Output format",
+        "version": 3,
+        "text": "Use bullet points."
+      }
+    },
+    "expected": "Role: analyst.\n\nCite sources.\n\nFormat:\n\nKeep it short.\n\nUse bullet points."
+  },
+  {
+    "name": "no blocks render as nothing",
+    "blocks": [],
+    "parts": {},
+    "unreadable": [],
+    "frozen": {},
+    "expected": ""
+  }
+]

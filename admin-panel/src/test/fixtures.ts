@@ -280,8 +280,23 @@ export function adminRoutes(): Record<string, MockRoute> {
             body: {
                 instructions: [
                     { id: 'INS1', name: 'Persona creator', version: 2, instruction: 'You are a persona designer.', role: 'OWNER' },
-                    { id: 'INS1', name: 'Persona creator', version: 1, instruction: 'First draft.', role: 'OWNER' },
                 ],
+            },
+        },
+        'GET /api/v1/versioning/instructions/INS1/versions': {
+            body: {
+                publishedVersion: 2,
+                versions: [
+                    { version: 2, createdAt: '2026-12-12T10:00:00Z', authorId: 'CUADMIN', reason: 'COMMITTED' },
+                    { version: 1, createdAt: '2026-12-11T10:00:00Z', authorId: 'CUADMIN', reason: 'CREATED' },
+                ],
+            },
+        },
+        'GET /api/v1/versioning/instructions/INS1/versions/1': {
+            body: {
+                summary: { version: 1, createdAt: '2026-12-11T10:00:00Z', authorId: 'CUADMIN', reason: 'CREATED' },
+                snapshot: { name: 'Persona creator', instruction: 'First draft.', blocks: [{ type: 'text', text: 'First draft.' }], frozen: {} },
+                text: 'Persona creator\n\nFirst draft.',
             },
         },
         'GET /api/v1/agents': { body: { agents: [titleAgent] } },

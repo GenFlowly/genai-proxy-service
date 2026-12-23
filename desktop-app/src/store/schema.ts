@@ -23,6 +23,68 @@ function appendOnlyGuard(table: string, columns: string[]): string[] {
   ];
 }
 
+/**
+ * An append-only guard the store itself stands aside from for one partition, inside one of its
+ * transactions, while that partition's id is in `build_guard_release`: removing the partition, and
+ * giving its rows the ids the server mapped. Every other change or delete is refused.
+ */
+function releasableAppendOnlyGuard(table: string, columns: string[]): string[] {
+  const held = 'not exists (select 1 from build_guard_release where account_id = old.account_id)';
+  return [
+    `create trigger if not exists ${table}_no_update before update of ${columns.join(', ')} on ${table} when ${held}
+      begin select raise(abort, '${table} is append-only'); end`,
+    `create trigger if not exists ${table}_no_delete before delete on ${table} when ${held}
+      begin select raise(abort, '${table} is append-only'); end`,
+  ];
+}
+
+/**
+ * An instruction or a part (design rule 27): the proxy's response shape whole in `snapshot_json`
+ * (InstructionResponse with `blocks` and `parts`; PartResponse), and `version` 0 while only a
+ * draft exists (rule 37).
+ */
+function itemTable(table: string): string[] {
+  return [
+    `create table ${table} (
+      id text not null,
+      account_id text not null,
+      name text not null,
+      snapshot_json text not null,
+      origin text not null,
+      role text not null,
+      version integer not null default 0,
+      created_at text not null,
+      updated_at text not null,
+      deleted_at text,
+      pending_sync integer not null default 1,
+      primary key (account_id, id)
+    )`,
+    `create index ${table}_updated on ${table}(account_id, updated_at desc)`,
+  ];
+}
+
+/** An item's drafts, one per partition, and its versions, append-only. */
+function itemHistoryTables(prefix: string, idColumn: string): string[] {
+  return [
+    `create table ${prefix}_drafts (
+      ${idColumn} text not null,
+      account_id text not null,
+      draft_json text not null,
+      updated_at text not null,
+      primary key (account_id, ${idColumn})
+    )`,
+    `create table ${prefix}_versions (
+      ${idColumn} text not null,
+      version integer not null,
+      account_id text not null,
+      record_json text not null,
+      created_at text not null,
+      primary key (account_id, ${idColumn}, version)
+    )`,
+    ...releasableAppendOnlyGuard(`${prefix}_versions`, [idColumn, 'version', 'record_json', 'created_at']),
+  ];
+}
+
 export const MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -238,12 +300,53 @@ export const MIGRATIONS: Migration[] = [
       ...appendOnlyGuard('build_messages', ['id', 'conversation_id', 'role', 'content', 'previous_message_id', 'sequence', 'activity_json', 'ai_vendor', 'model', 'forked_from_message_id', 'created_at', 'error_json']),
     ],
   },
+  {
+    // Instructions and parts as This Mac (design rules 27, 29, 33, 37), and the instruction a turn and its job ran with (rule 30).
+    version: 3,
+    statements: [
+      `create table build_guard_release (account_id text primary key)`,
+      ...itemTable('build_parts'),
+      ...itemHistoryTables('build_part', 'part_id'),
+      ...itemTable('build_instructions'),
+      ...itemHistoryTables('build_instruction', 'instruction_id'),
+      `create table build_part_followers (
+        account_id text not null,
+        part_id text not null,
+        instruction_id text not null,
+        mode text not null,
+        pinned_version integer,
+        updated_at text not null,
+        primary key (account_id, part_id, instruction_id)
+      )`,
+      `create index build_part_followers_instruction on build_part_followers(account_id, instruction_id)`,
+      // One row per conversation an instruction was used in, written on its first turn with it (InstructionUsageSeen).
+      `create table build_instruction_usage (
+        account_id text not null,
+        instruction_id text not null,
+        conversation_id text not null,
+        first_used_at text not null,
+        primary key (account_id, instruction_id, conversation_id)
+      )`,
+      `create index build_instruction_usage_conversation on build_instruction_usage(account_id, conversation_id)`,
+      `alter table build_messages add column instruction_id text`,
+      `alter table build_messages add column instruction_version text`,
+      `alter table build_jobs add column instruction_id text`,
+      `alter table build_jobs add column instruction_version text`,
+      // Removing a partition deletes its messages, events and diff chunks, which v1's guards refused.
+      ...['build_messages', 'build_job_events', 'build_job_diffs'].flatMap((table) => [`drop trigger if exists ${table}_no_update`, `drop trigger if exists ${table}_no_delete`]),
+      ...releasableAppendOnlyGuard('build_messages', ['id', 'conversation_id', 'role', 'content', 'previous_message_id', 'sequence', 'activity_json', 'ai_vendor', 'model', 'forked_from_message_id', 'created_at', 'error_json', 'instruction_id', 'instruction_version']),
+      ...releasableAppendOnlyGuard('build_job_events', ['job_id', 'seq', 'event_json', 'created_at']),
+      ...releasableAppendOnlyGuard('build_job_diffs', ['job_id', 'chunk', 'text', 'created_at']),
+    ],
+  },
 ];
 
 export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 
 /** The tables whose rows sync pushes, with their id column(s), in the order a push sends them. */
 export const SYNCED_TABLES = {
+  build_parts: ['id'],
+  build_instructions: ['id'],
   build_agents: ['id'],
   build_projects: ['id'],
   build_conversations: ['id'],
@@ -271,5 +374,13 @@ export const PARTITIONED_TABLES = [
   'build_agents',
   'build_agent_drafts',
   'build_agent_versions',
+  'build_parts',
+  'build_part_drafts',
+  'build_part_versions',
+  'build_instructions',
+  'build_instruction_drafts',
+  'build_instruction_versions',
+  'build_part_followers',
+  'build_instruction_usage',
   'build_sync_state',
 ] as const;

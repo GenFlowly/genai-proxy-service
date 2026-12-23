@@ -325,28 +325,6 @@
     gap: 4px;
 }
 
-.stickyActions {
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    margin: 0 -16px -40px;
-    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
-    border-top: 1px solid $color-border;
-    background: $color-background;
-    display: flex;
-    gap: 12px;
-
-    > * {
-        flex: 1;
-    }
-}
-
-.desktopActions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 10px;
-}
-
 // ── Rows (phone) ─────────────────────────────────────────────────────────────
 
 .rows {

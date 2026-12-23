@@ -28,13 +28,35 @@ struct MenuSearchField: View {
     @Binding var text: String
     let placeholder: String
     @FocusState private var isFocused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// The pill's corners: a capsule at its one-line height, kept as larger text adds lines.
+    private static let corner: CGFloat = 22
+    /// Lines a search may take above the default text size.
+    private static let largeTextLines = 4
+
+    /// One line at the default text size; above it, a field that wraps, so a placeholder that no
+    /// longer fits on one line takes another instead of being cut. Return still ends the search.
+    @ViewBuilder
+    private var field: some View {
+        let prompt = Text(placeholder).foregroundStyle(AppTheme.textMuted)
+        if dynamicTypeSize.isLargerThanDefault {
+            TextField(text: $text, axis: .vertical) { prompt }
+                .lineLimit(Self.largeTextLines)
+                .onChange(of: text) { _, value in
+                    guard value.contains("\n") else { return }
+                    text = value.replacingOccurrences(of: "\n", with: "")
+                    isFocused = false
+                }
+        } else {
+            TextField(text: $text) { prompt }
+        }
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             WebIcon(name: "search", size: 18, color: AppTheme.textMuted)
-            TextField(text: $text) {
-                Text(placeholder).foregroundStyle(AppTheme.textMuted)
-            }
+            field
             .webText(arial: 16)
             .foregroundStyle(AppTheme.textPrimary)
             .tint(AppTheme.primary)
@@ -59,10 +81,10 @@ struct MenuSearchField: View {
         .padding(.trailing, text.isEmpty ? 14 : 0)
         .frame(minHeight: 44)
         .background(AppTheme.overlayHover)
-        .clipShape(Capsule())
+        .clipShape(RoundedRectangle(cornerRadius: Self.corner))
         .overlay {
             if isFocused {
-                Capsule().strokeBorder(AppTheme.primary, lineWidth: 2)
+                RoundedRectangle(cornerRadius: Self.corner).strokeBorder(AppTheme.primary, lineWidth: 2)
             }
         }
     }

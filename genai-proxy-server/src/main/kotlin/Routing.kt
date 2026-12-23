@@ -61,6 +61,7 @@ import com.genflowly.activity.instruction.registerGetRecentInstructionsRoutes
 import com.genflowly.activity.instruction.registerGetInstructionSharedUsersRoutes
 import com.genflowly.activity.instruction.registerGetInstructionUsageRoutes
 import com.genflowly.activity.instruction.registerGetInstructionVersionRoutes
+import com.genflowly.activity.part.registerPartRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
 import com.genflowly.activity.admin.registerAdminAuditRoutes
 import com.genflowly.activity.admin.registerCustomerAccountRoutes
@@ -164,14 +165,25 @@ object Routes {
     const val GET_CONVERSATION = "$API_V1/chat"
     const val GET_CONVERSATION_META = "$API_V1/chat/meta"
     const val CREATE_INSTRUCTION = "$API_V1/instruction"
+    const val CREATE_INSTRUCTION_DRAFT = "$API_V1/instruction/draft"
     const val CREATE_INSTRUCTION_SHARE = "$API_V1/instruction/share"
     const val GET_INSTRUCTION_SHARED_USERS = "$API_V1/instruction/shared"
     const val DELETE_INSTRUCTION = "$API_V1/instruction/{instructionId}"
     const val GET_CUSTOMER_INSTRUCTIONS = "$API_V1/instructions"
+    const val INSTRUCTION_TEMPLATES = "$API_V1/instructions/templates"
     const val SEARCH_INSTRUCTIONS = "$API_V1/instructions/search"
     const val GET_RECENT_INSTRUCTIONS = "$API_V1/instructions/recent"
     const val GET_CUSTOMER_INSTRUCTION_VERSION = "$API_V1/instruction/version"
     const val INSTRUCTION_USAGE = "$API_V1/instruction/{instructionId}/usage"
+    const val CREATE_PART = "$API_V1/part"
+    const val CREATE_PART_DRAFT = "$API_V1/part/draft"
+    const val PARTS = "$API_V1/parts"
+    const val SEARCH_PARTS = "$API_V1/parts/search"
+    const val PART = "$API_V1/parts/{partId}"
+    const val PART_VERSION = "$API_V1/parts/{partId}/version"
+    const val PART_FOLLOWERS = "$API_V1/parts/{partId}/followers"
+    const val PART_SHARE = "$API_V1/parts/share"
+    const val PART_SHARED_USERS = "$API_V1/parts/shared"
     const val CREATE_CONVERSATION_TITLE = "$API_V1/conversation/title"
     const val CREATE_CONVERSATION_SHARE = "$API_V1/conversation/share"
     const val GET_CONVERSATION_SHARED_USERS = "$API_V1/conversation/shared"
@@ -360,6 +372,7 @@ fun Application.configureRouting(
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
+    partService: com.genflowly.service.PartService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -423,6 +436,7 @@ fun Application.configureRouting(
         registerGetInstructionVersionRoutes(instructionService, customerProfileService)
         registerGetInstructionSharedUsersRoutes(instructionService, customerProfileService)
         registerGetInstructionUsageRoutes(instructionUsageService, customerProfileService)
+        partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService) }
         registerCreateConversationTitleRoutes(
             conversationManagementService, customerProfileService,
             logContent = !appConfig.isProduction

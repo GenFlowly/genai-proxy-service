@@ -406,11 +406,13 @@ struct MemoryMenuContent: View {
                 WebIcon(name: icon, size: 18, color: AppTheme.textMuted)
                 WebTruncatedLine(label)
                     .sidebarRowText(.directoryMemory, active: active)
+                    .webTextAccessibilityFrame()
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if count > 0 {
                     Text("\(count)")
                         .webText(arial: 12)
                         .foregroundStyle(AppTheme.textMuted)
+                        .webTextAccessibilityFrame()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 1.6)
                         .background(AppTheme.surfaceInset)

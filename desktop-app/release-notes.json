@@ -1,4 +1,7 @@
 {
+  "0.5.0": {
+    "notes": "Instructions work on this Mac without an account. Build an instruction from reusable parts, keep its versions, and pick it for a coding run. Instructions and parts sync to your account when you sign in."
+  },
   "0.4.0": {
     "notes": "Build works on this Mac without an account: conversations, projects, coding runs and Code agents are kept here and sync to your account when you sign in. Search finds past work with a model that runs on this Mac, and a run can look it up with search_memory and read_memory."
   },

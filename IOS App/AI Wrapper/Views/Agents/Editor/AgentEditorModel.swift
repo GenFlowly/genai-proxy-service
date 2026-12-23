@@ -85,7 +85,7 @@ nonisolated struct InstructionOption: Equatable, Identifiable {
     let name: String
     let latestVersion: Int
     let text: String
-    let versionTexts: [Int: String]
+    var versionTexts: [Int: String]
 
     static func options(_ list: [InstructionResponse]) -> [InstructionOption] {
         var latest: [String: InstructionResponse] = [:]
@@ -314,7 +314,25 @@ final class AgentEditorModel: ObservableObject {
 
     func loadInstructions() async {
         guard let token = try? await getToken(), let list = try? await InstructionService.getCustomerInstructions(token: token) else { return }
-        instructions = InstructionOption.options(list.instructions)
+        // A new instruction that is only its owner's draft has no version a step can run.
+        let known = instructions
+        instructions = InstructionOption.options(list.instructions.filter { $0.version > 0 }).map { option in
+            var option = option
+            for (version, text) in known.first(where: { $0.id == option.id })?.versionTexts ?? [:] where option.versionTexts[version] == nil {
+                option.versionTexts[version] = text
+            }
+            return option
+        }
+    }
+
+    /// The text of an older version a step pins: the list holds only the latest of each.
+    func loadVersionText(instructionId: String, version: Int) async {
+        guard let index = instructions.firstIndex(where: { $0.id == instructionId }),
+              version != instructions[index].latestVersion, instructions[index].versionTexts[version] == nil,
+              let token = try? await getToken(),
+              let fetched = try? await InstructionService.getInstructionVersion(token: token, instructionId: instructionId, version: version),
+              let current = instructions.firstIndex(where: { $0.id == instructionId }) else { return }
+        instructions[current].versionTexts[version] = fetched.instruction
     }
 
     /// The account's own tools (GET /api/v1/tools), grouped by the connectors' labels; a

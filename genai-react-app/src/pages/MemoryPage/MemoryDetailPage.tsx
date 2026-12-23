@@ -137,7 +137,7 @@ export default function MemoryDetailPage(): React.ReactElement {
                     key={editorKey}
                     memory={memory}
                     restoreFrom={older ? shownVersion : undefined}
-                    narrow={false}
+                    onShowHistory={() => navigate(memorySubPath(memory.memoryId, '/history', scope))}
                     onClose={closeEditor}
                     onCommitted={committed}
                     onStale={() => { detailQuery.refetch() }}

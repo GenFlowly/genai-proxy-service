@@ -113,6 +113,32 @@ data class EncodingSaveInstructionRequest(
     val data: EncodingInstructionData
 )
 
+/**
+ * Wire format for a part version pushed into the embedding pipeline, in the
+ * same dual case as [EncodingInstructionData]. The encoding server reads the
+ * text from the Parts row and replaces the part's earlier chunks.
+ */
+@Serializable
+data class EncodingPartData(
+    val part_id: String,
+    val partId: String,
+    val version: Int,
+    val name: String,
+    val text: String,
+    val created_at: String,
+    val createdAt: String,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class EncodingSavePartRequest(
+    @EncodeDefault val dataType: String = "PART",
+    val client: String,
+    val modelType: String? = null,
+    val modelName: String? = null,
+    val data: EncodingPartData,
+)
+
 @Serializable
 data class EncodingSaveNoteRequest(
     val dataType: String,

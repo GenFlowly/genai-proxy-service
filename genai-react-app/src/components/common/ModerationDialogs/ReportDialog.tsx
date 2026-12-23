@@ -68,10 +68,10 @@ export function ReportDialog({
         }
     }
 
-    const isConversation = entityType === 'CONVERSATION'
+    const noun = entityType === 'CONVERSATION' ? 'Conversation' : entityType === 'PART' ? 'Part' : 'Instruction'
     const title = sent
         ? t('moderation.report.sentTitle')
-        : t(isConversation ? 'moderation.report.titleConversation' : 'moderation.report.titleInstruction')
+        : t(`moderation.report.title${noun}`)
     const rulesLink = <ContentRulesLink className={styles.link} />
 
     const form = (
@@ -140,7 +140,7 @@ export function ReportDialog({
                 <div className={styles.followUp}>
                     <div className={styles.followUpText}>
                         <strong>{t('moderation.report.removeTitle')}</strong>
-                        <span>{t(isConversation ? 'moderation.report.removeBodyConversation' : 'moderation.report.removeBodyInstruction')}</span>
+                        <span>{t(`moderation.report.removeBody${noun}`)}</span>
                     </div>
                     <button type="button" className={styles.plainPill} onClick={onRemove} data-testid="report-remove">
                         {t('moderation.report.removeButton')}

@@ -247,6 +247,44 @@ describe('the recall switch (UA-477)', () => {
   });
 });
 
+describe("the run's instructions (UA-547)", () => {
+  it('writes the picked instruction to the run\'s folder and hands it to the CLI ahead of the context pack, never logging its text; the review pass and a job without one get none', async () => {
+    const log = jest.fn();
+    const seen: { dir: string; file: string; text: string; onDisk: string; contextDir?: string }[] = [];
+    const text = 'Be brief.\n\nCite sources.';
+    const t = setup([job({ instructions: { id: 'ins-1', version: '3', text } }), job({ jobId: 'job_2' })], {}, {}, {
+      log,
+      contextPack: () => ({ text: '# Notes\n\nThe port is 3500.\n', description: 'Context.' }),
+      learned: { dir: () => path.join(os.tmpdir(), `learned-${Date.now()}`), instruction: () => 'Keep notes.', snapshot: () => null, check: () => null },
+      reviewRuns: () => true,
+    });
+    t.adapter.reviews = true;
+    const start = t.adapter.start.bind(t.adapter);
+    t.adapter.start = async (options) => {
+      if (options.instructions) seen.push({ ...options.instructions, onDisk: fs.readFileSync(options.instructions.file, 'utf8'), contextDir: options.context?.dir });
+      return start(options);
+    };
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 2 && t.starts.length === 4);
+      expect(seen).toEqual([{ dir: expect.any(String), file: expect.stringMatching(/instructions\.md$/), text, onDisk: text, contextDir: expect.any(String) }]);
+      expect(path.dirname(seen[0].file)).toBe(seen[0].contextDir);
+      expect(fs.existsSync(seen[0].dir)).toBe(false);
+      const [first, review, second, secondReview] = t.starts;
+      expect(first.instructions?.text).toBe(text);
+      expect(first.context?.text).toContain('The port is 3500.');
+      expect(review.review).toBe(true);
+      expect(review.instructions).toBeUndefined();
+      expect(second.instructions).toBeUndefined();
+      expect(secondReview.instructions).toBeUndefined();
+      expect(log).toHaveBeenCalledWith('instructions written', { jobId: 'job_1', instructionId: 'ins-1', version: '3', characters: text.length });
+      expect(JSON.stringify(log.mock.calls)).not.toContain('Cite sources');
+    } finally {
+      t.cleanup();
+    }
+  });
+});
+
 describe('the context pack (UA-391)', () => {
   it('gives the run its folder\'s notes in a folder of its own, says so first in the record, and cleans up after', async () => {
     const seen: { folder: string; budget: number | undefined }[] = [];

@@ -567,5 +567,141 @@
         "match": "string"
       }
     ]
+  },
+  "instruction": {
+    "$source": "models/api/InstructionResponse.kt InstructionResponse, InstructionPartResponse; models/InstructionBlock.kt; the proxy's sample of 2026-12-23 (UA-545)",
+    "id": "string",
+    "version": "number",
+    "name": "string",
+    "instruction": "string",
+    "icon": "string|null",
+    "color": "string|null",
+    "tags": "array|null",
+    "category": "string|null",
+    "role": "string",
+    "createdAt": "string|null",
+    "blocks": [],
+    "parts": [
+      {
+        "partId": "string",
+        "name": "string",
+        "creatorName": "string|null",
+        "visibility": "string|null",
+        "role": "string|null",
+        "version": "number|null",
+        "renderedVersion": "number|null",
+        "latestVersion": "number|null",
+        "unavailable": "boolean",
+        "text": "string"
+      }
+    ],
+    "draft": "object|null",
+    "usageCount": "number|null",
+    "lastUsedAt": "string|null"
+  },
+  "instructions": {
+    "$source": "models/api/GetCustomerInstructionListResponse.kt",
+    "instructions": [
+      {
+        "id": "string",
+        "version": "number",
+        "name": "string",
+        "instruction": "string",
+        "icon": "string|null",
+        "color": "string|null",
+        "tags": "array|null",
+        "category": "string|null",
+        "role": "string",
+        "createdAt": "string|null",
+        "blocks": [],
+        "parts": [
+          {
+            "partId": "string",
+            "name": "string",
+            "creatorName": "string|null",
+            "visibility": "string|null",
+            "role": "string|null",
+            "version": "number|null",
+            "renderedVersion": "number|null",
+            "latestVersion": "number|null",
+            "unavailable": "boolean",
+            "text": "string"
+          }
+        ],
+        "draft": "object|null",
+        "usageCount": "number|null",
+        "lastUsedAt": "string|null"
+      }
+    ]
+  },
+  "part": {
+    "$source": "models/api/PartModels.kt PartResponse",
+    "id": "string",
+    "version": "number",
+    "name": "string",
+    "text": "string",
+    "role": "string",
+    "creatorId": "string",
+    "creatorName": "string|null",
+    "visibility": "string",
+    "createdAt": "string|null",
+    "updatedAt": "string|null",
+    "draft": "object|null"
+  },
+  "parts": {
+    "$source": "models/api/PartModels.kt PartListResponse",
+    "parts": [
+      {
+        "id": "string",
+        "version": "number",
+        "name": "string",
+        "text": "string",
+        "role": "string",
+        "creatorId": "string",
+        "creatorName": "string|null",
+        "visibility": "string",
+        "createdAt": "string|null",
+        "updatedAt": "string|null",
+        "draft": "object|null"
+      }
+    ],
+    "nextCursor": "string|null"
+  },
+  "partFollowers": {
+    "$source": "models/api/InstructionResponse.kt PartFollowersResponse, PartFollowerEntry, PartFollowerFailure",
+    "followers": [
+      {
+        "instructionId": "string",
+        "name": "string",
+        "mode": "string",
+        "pinnedVersion": "number|null"
+      }
+    ],
+    "hidden": "number",
+    "failed": []
+  },
+  "itemDraft": {
+    "$source": "models/api/VersioningModels.kt DraftResponse with rebaseable (UA-524)",
+    "publishedVersion": "number",
+    "draft": "object|null",
+    "snapshot": "object|null",
+    "rebaseable": "boolean"
+  },
+  "createdDraft": {
+    "$source": "models/api/VersioningModels.kt CreatedDraftResponse",
+    "id": "string"
+  },
+  "instructionUsage": {
+    "$source": "models/api/InstructionUsageModels.kt InstructionUsageResponse, InstructionUsageConversation",
+    "usageCount": "number",
+    "lastUsedAt": "string|null",
+    "conversations": [
+      {
+        "conversationId": "string",
+        "title": "string|null",
+        "firstUsedAt": "string|null"
+      }
+    ],
+    "omitted": "number"
   }
 }

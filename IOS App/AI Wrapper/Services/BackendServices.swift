@@ -364,9 +364,19 @@ enum InstructionService {
         try await APIClient.requestJSON(Endpoints.recentInstructions(limit: limit), token: token.isEmpty ? nil : token, as: GetCustomerInstructionListResponse.self).instructions
     }
 
+    /// One version as the caller sees it: its blocks, its rendered text and its part boxes.
     static func getInstructionVersion(token: String, instructionId: String, version: Int) async throws -> InstructionResponse {
-        let url = AppConfig.backendBaseURL.appendingPathComponent("api/v1/instruction/\(instructionId)/\(version)")
-        return try await APIClient.requestJSON(url, token: token.isEmpty ? nil : token, as: InstructionResponse.self)
+        try await APIClient.requestJSON(Endpoints.instructionVersion(instructionId, version: version), token: token.isEmpty ? nil : token, as: InstructionResponse.self)
+    }
+
+    /// A new instruction as its author's draft alone (version 0) until its first commit makes v1.
+    static func createInstructionDraft(token: String, request: CreateInstructionDraftRequest) async throws -> CreatedDraftResponse {
+        try await APIClient.requestJSON(Endpoints.createInstructionDraft, method: .post, token: token, body: request, as: CreatedDraftResponse.self)
+    }
+
+    /// The System and public instructions offered as starting points, with their blocks.
+    static func templates(token: String) async throws -> [InstructionResponse] {
+        try await APIClient.requestJSON(Endpoints.instructionTemplates, token: token, as: GetCustomerInstructionListResponse.self).instructions
     }
 
     static func deleteInstruction(token: String, instructionId: String) async throws {
@@ -400,6 +410,70 @@ enum InstructionService {
     static func usage(token: String, instructionId: String) async throws -> InstructionUsageResponse {
         let url = AppConfig.backendBaseURL.appendingPathComponent("api/v1/instruction/\(instructionId)/usage")
         return try await APIClient.requestJSON(url, token: token, as: InstructionUsageResponse.self)
+    }
+}
+
+// MARK: - Parts (src/services/partService.ts)
+
+enum PartService {
+    /// How many parts one list asks for: the menu counts them, the picker shows them.
+    static let pageSize = 100
+    /// How many matches each of the picker's groups asks for.
+    static let searchLimit = 8
+
+    /// A new part's v1 at once: Make this a part, or a New part box with a name and text.
+    static func create(token: String, request: CreatePartRequest) async throws -> PartResponse {
+        try await APIClient.requestJSON(Endpoints.createPart, method: .post, token: token, body: request, as: PartResponse.self)
+    }
+
+    /// A new part as its creator's draft alone (version 0) until its first commit makes v1.
+    static func createDraft(token: String, request: CreatePartDraftRequest = CreatePartDraftRequest()) async throws -> CreatedDraftResponse {
+        try await APIClient.requestJSON(Endpoints.createPartDraft, method: .post, token: token, body: request, as: CreatedDraftResponse.self)
+    }
+
+    /// The latest version of each part in one list, newest first.
+    static func list(token: String, scope: PartScope, cursor: String? = nil, limit: Int? = pageSize) async throws -> PartListResponse {
+        try await APIClient.requestJSON(Endpoints.parts(scope: scope.rawValue, cursor: cursor, limit: limit), token: token, as: PartListResponse.self)
+    }
+
+    /// The parts in one list that match `query`.
+    static func search(token: String, query: String, scope: PartScope, limit: Int? = searchLimit) async throws -> [PartResponse] {
+        try await APIClient.requestJSON(Endpoints.searchParts(query, scope: scope.rawValue, limit: limit), token: token, as: PartListResponse.self).parts
+    }
+
+    /// A part's latest version.
+    static func get(token: String, partId: String) async throws -> PartResponse {
+        try await APIClient.requestJSON(Endpoints.part(partId), token: token, as: PartResponse.self)
+    }
+
+    static func version(token: String, partId: String, version: Int) async throws -> PartResponse {
+        try await APIClient.requestJSON(Endpoints.partVersion(partId, version: version), token: token, as: PartResponse.self)
+    }
+
+    /// The instructions the caller can see that place the part, how many they can't, and the
+    /// ones whose re-render was refused.
+    static func followers(token: String, partId: String) async throws -> PartFollowersResponse {
+        try await APIClient.requestJSON(Endpoints.partFollowers(partId), token: token, as: PartFollowersResponse.self)
+    }
+
+    /// Deletes a part; its creator's only. 409 PART_IN_USE while instructions place it, unless
+    /// `freezeOwn` and they are all the creator's to edit: their boxes become text first.
+    static func delete(token: String, partId: String, freezeOwn: Bool = false) async throws {
+        _ = try await APIClient.request(Endpoints.deletePart(partId, freezeOwn: freezeOwn), method: .delete, token: token, retries: 0)
+    }
+
+    /// Shares with a person, or with PUBLIC (the Library).
+    static func share(token: String, partId: String, targetCustomerId: String, role: String = "VIEW") async throws {
+        struct Body: Codable { var partId: String; var targetCustomerId: String; var role: String }
+        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role))
+    }
+
+    static func unshare(token: String, partId: String, targetCustomerId: String) async throws {
+        _ = try await APIClient.request(Endpoints.partUnshare(partId, targetCustomerId: targetCustomerId), method: .delete, token: token)
+    }
+
+    static func sharedUsers(token: String, partId: String) async throws -> [SearchUserResponse] {
+        try await APIClient.requestJSON(Endpoints.partSharedUsers(partId), token: token, as: [SearchUserResponse].self)
     }
 }
 

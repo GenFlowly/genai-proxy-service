@@ -1,4 +1,4 @@
-export { CodingTurnLog, codingEvent, errorFields, persistedActivity, MAX_PERSISTED_CHARS } from './activity';
+export { CodingTurnLog, codingEvent, errorFields, persistedActivity, shownActivity, MAX_PERSISTED_CHARS } from './activity';
 export type { ActivityEvent, CodingOutcome, CodingStepPlan } from './activity';
 export { RUNNER_CODES, TURN_MESSAGES, refusalError, turnError } from './messages';
 export type { TurnError } from './messages';

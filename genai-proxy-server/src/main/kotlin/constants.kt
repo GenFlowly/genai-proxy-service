@@ -82,6 +82,41 @@ object DynamoDBConstants {
     const val INSTRUCTION_TAGS_KEY = "tags"
     const val INSTRUCTION_CATEGORY_KEY = "category"
     const val INSTRUCTION_CREATOR_GSI_KEY = "creatorIndexV2"
+    // An instruction version's blocks and frozen part texts (JSON), kept only
+    // when it has more than one text block; readers use INSTRUCTION_CONTENT_KEY.
+    const val INSTRUCTION_BLOCKS_KEY = "blocks"
+    const val INSTRUCTION_FROZEN_KEY = "frozen"
+
+    // Parts: named, versioned pieces of prompt text placed in instructions.
+    // Immutable (partId, version) rows, as Instructions.
+    const val PART_TABLE = "Parts"
+    const val PART_ID_KEY = "partId"
+    const val PART_CREATOR_KEY = "creator"
+    const val PART_NAME_KEY = "name"
+    const val PART_TEXT_KEY = "text"
+    const val PART_VERSION_KEY = "version"
+    const val PART_CREATOR_GSI = "creatorIndex"
+
+    // Which instructions place which part: PK partId, SK instructionId; the
+    // instruction side through instructionIdIndex. [PART_FOLLOWER_MODE_KEY] is
+    // "latest" or "pinned"; [PART_FOLLOWER_PENDING_RENDER_KEY] is the part
+    // version a re-render of the instruction still waits for.
+    const val PART_FOLLOWERS_TABLE = "PartFollowers"
+    const val PART_FOLLOWER_INSTRUCTION_ID_KEY = "instructionId"
+    const val PART_FOLLOWER_MODE_KEY = "mode"
+    const val PART_FOLLOWER_PINNED_VERSION_KEY = "pinnedVersion"
+    const val PART_FOLLOWER_PENDING_RENDER_KEY = "pendingRender"
+    // Who committed the part version a re-render waits for, and the code a
+    // re-render was refused with (the content filter's), kept until one lands.
+    const val PART_FOLLOWER_PENDING_BY_KEY = "pendingBy"
+    const val PART_FOLLOWER_FAILED_CODE_KEY = "failedCode"
+    // A mark the sweep may finish: pendingFlag "1" (sparse) and when it was
+    // marked or last claimed, the keys of pendingIndex. A refused re-render
+    // drops out of it until the part's next commit marks it again.
+    const val PART_FOLLOWER_PENDING_FLAG_KEY = "pendingFlag"
+    const val PART_FOLLOWER_PENDING_AT_KEY = "pendingAt"
+    const val PART_FOLLOWERS_PENDING_GSI = "pendingIndex"
+    const val PART_FOLLOWERS_INSTRUCTION_GSI = "instructionIdIndex"
 
     const val CUSTOMER_GRAPH_NODES_TABLE = "CustomerGraphNodes"
     const val NODE_ID_KEY = "nodeId"
@@ -179,6 +214,8 @@ object DynamoDBConstants {
     // The Mac app's own id of a graph it created offline, kept on the live
     // graph row so a push that names it again finds the same agent.
     const val GRAPH_SYNC_CLIENT_ID_KEY = "syncClientId"
+    // The same for a part or an instruction the Mac made, kept on its v1 row.
+    const val ITEM_SYNC_CLIENT_ID_KEY = "syncClientId"
     // Conversation this one was forked from (POST /conversation/fork). Never
     // removed or updated after creation; the sidebar uses it to draw the fork
     // tree. A dangling value (parent archived/deleted) renders the fork flat.

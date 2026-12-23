@@ -62,7 +62,8 @@ describe('the local orchestrator (UA-453)', () => {
     await stream.until((frames) => codingEvents(frames).some((e) => e.phase === 'claimed'));
     expect(stream.frames[0]).toMatchObject({ t: 'run', v: job.runId, s: 0 });
     expect(stepTypes(stream.frames)).toEqual(['turn.start', 'step.start', 'step.coding']);
-    expect(stream.activity()[1]).toMatchObject({ type: 'step.start', id: 'code:1', kind: 'coding', node: 'code', name: 'Claude Code', node_type: 'CODING_AGENT', agent: 'claude-code', workspace: `chat:${conversationId}`, saves: 'coding_result' });
+    expect(stream.activity()[1]).toMatchObject({ type: 'step.start', id: 'code:1', kind: 'coding', node: 'code', name: 'Claude Code', node_type: 'CODING_AGENT', agent: 'claude-code', saves: 'coding_result' });
+    expect(stream.activity()[1]).not.toHaveProperty('workspace');
     expect(stream.activity()[0]).toMatchObject({ type: 'turn.start', steps: [{ node: 'code', name: 'Claude Code', kind: 'coding' }] });
 
     await runToTheEnd(t, job);
@@ -115,6 +116,48 @@ describe('the local orchestrator (UA-453)', () => {
     const gone = await t.generate({ agentId: CLAUDE, prompt: 'Third.', conversationId: 'not-mine' });
     expect(gone.status).toBe(403);
     expect(await gone.json()).toMatchObject({ code: 'ACCESS_DENIED' });
+  });
+
+  it('names a step as the server\'s recorder does: the workspace the agent names, never the key this Mac files a folder under (UA-555)', async () => {
+    const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    // The recorder's step start for a coding node (activity/recorder.py): agent, workspace and model from the step's config, as written.
+    const serverStart = (config: Record<string, unknown>) => Object.fromEntries(['agent', 'workspace', 'model'].filter((key) => typeof config[key] === 'string' && config[key]).map((key) => [key, config[key]]));
+    const labelled = (start: Record<string, unknown>) => ({ agent: start.agent, workspace: start.workspace, model: start.model });
+
+    // A bundled agent's placeholder: the job runs in the chat's folder, the step names the agent alone.
+    for (const workspace of [undefined, '/Users/me/site']) {
+      const response = await t.generate({ agentId: CLAUDE, prompt: `Go ${workspace ?? 'here'}.`, workspace });
+      const conversationId = response.headers.get('X-Conversation-Id')!;
+      const stream = readFrames(response);
+      const job = await t.take();
+      expect(job.settings.workspace).toBe(workspace ?? `chat:${conversationId}`);
+      await stream.until((frames) => stepTypes(frames).includes('step.start'));
+      const start = stream.activity().find((e) => e.type === 'step.start')!;
+      expect(labelled(start)).toEqual({ agent: 'claude-code', workspace: undefined, model: undefined });
+      expect(JSON.stringify([start, stream.activity()[0]])).not.toMatch(UUID);
+      expect(JSON.stringify(start)).not.toMatch(/chat:|agent:|\/Users\//);
+      await runToTheEnd(t, job);
+      await stream.done;
+      const saved = t.store.messages('local', conversationId).find((m) => m.role === 'assistant')!;
+      const savedStart = (JSON.parse(saved.activityJson!) as Record<string, unknown>[]).find((e) => e.type === 'step.start')!;
+      expect(savedStart).not.toHaveProperty('workspace');
+    }
+
+    // A step that names its workspace reads as the same step run on the server: the recorder's fields, value for value.
+    const config = { agent: 'claude-code', workspace: 'website', model: 'haiku', input_template: 'Carry out this plan:\n{original_query}', time_limit_minutes: 30, output_key: 'coding_result' };
+    const named = agentSpec('local-website', [{ nodeId: 'coder', name: 'Fix it on the Mac', config }]);
+    t.addAgent('local', named);
+    const response = await t.generate({ agentId: named.graphId, prompt: 'Fix it.' });
+    const stream = readFrames(response);
+    const job = await t.take();
+    expect(job.settings.workspace).toBe('website');
+    await stream.until((frames) => stepTypes(frames).includes('step.start'));
+    const start = stream.activity().find((e) => e.type === 'step.start')!;
+    expect(labelled(start)).toEqual({ model: undefined, ...serverStart(config) });
+    expect(start).toMatchObject({ name: 'Fix it on the Mac', agent: 'claude-code', workspace: 'website', model: 'haiku' });
+    expect(JSON.stringify(start)).not.toMatch(UUID);
+    await runToTheEnd(t, job);
+    await stream.done;
   });
 
   it('takes the composer\'s folder pick as the workspace, and puts a new chat in the project named', async () => {

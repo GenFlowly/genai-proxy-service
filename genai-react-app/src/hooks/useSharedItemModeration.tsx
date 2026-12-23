@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { deleteConversation } from '../services/conversationHistoryService'
 import { unshareInstruction } from '../services/instructionService'
+import { unsharePart } from '../services/partService'
 import { ReportedEntityType, blockUser, getSharedItemOwner } from '../services/moderationService'
 import { SHARED_ITEM_OWNER_QUERY_KEY } from './queries/queryKeys'
 
@@ -78,6 +79,7 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
         try {
             const token = await getAccessTokenSilently()
             if (entityType === 'CONVERSATION') await deleteConversation(token, entityId)
+            else if (entityType === 'PART') await unsharePart(token, entityId, customerId)
             else await unshareInstruction(token, entityId, customerId)
             showToast(t('moderation.report.removed'))
             setReportOpen(false)
@@ -91,11 +93,12 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
 
     const actions = useMemo<ModerationAction[]>(() => {
         if (!visibleOwner) return []
-        const prefix = entityType === 'CONVERSATION' ? 'conversation' : 'instruction'
+        const prefix = entityType === 'CONVERSATION' ? 'conversation' : entityType === 'PART' ? 'part' : 'instruction'
+        const noun = entityType === 'CONVERSATION' ? 'Conversation' : entityType === 'PART' ? 'Part' : 'Instruction'
         return [
             {
                 key: 'report',
-                label: t(entityType === 'CONVERSATION' ? 'moderation.report.menuConversation' : 'moderation.report.menuInstruction'),
+                label: t(`moderation.report.menu${noun}`),
                 onSelect: () => setReportOpen(true),
                 testId: `${prefix}-report`,
             },

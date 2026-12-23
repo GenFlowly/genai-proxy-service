@@ -49,8 +49,9 @@ _EXCLUDED_OVERFETCH_CAP = 40
 # conversation is included by product decision (2026-10-20): chat may ground
 # answers in the user's past exchanges, not only notes/email. The remaining
 # types stay deliberately excluded:
-#  - instructions: backs semantic instruction search only — instruction
-#    (persona) text is not knowledge and must not be injected into context.
+#  - instructions, parts: back the semantic instruction and part search
+#    only — instruction (persona) text and the parts it is made of are not
+#    knowledge and must not be injected into context.
 #  - memory: has its own consent-gated read paths (the MEMORY node's recall
 #    and the search_memories tool), both of which join hits back to DynamoDB —
 #    the source of truth. Surfacing raw memory chunks here would bypass

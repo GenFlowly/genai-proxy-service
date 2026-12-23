@@ -41,7 +41,10 @@
  * those commands from their own fixtures, for an adapter's check. Every argument it was started
  * with is printed first, on stderr, as {"argv": [...]}, so tests can check the command line an
  * adapter built. With FAKE_CLI_SAY_ON_STOP set, an onStop step prints {"onStop": true} on stderr once
- * SIGTERM does what it says, so a test can stop it then, not after a guessed time.
+ * SIGTERM does what it says, so a test can stop it then, not after a guessed time. With
+ * FAKE_CLI_RECORD_INPUT set to a file, every start appends a line to it: {"argv": [...],
+ * "appendSystemPrompt": <the --append-system-prompt-file's text, or null>}, so an end-to-end test can
+ * see what the CLI was given after its run's folder is gone.
  */
 const { Buffer } = require('buffer');
 const fs = require('fs');
@@ -162,8 +165,16 @@ function onServer(step) {
   });
 }
 
+/** What this start was given, for FAKE_CLI_RECORD_INPUT. */
+function recordInput() {
+  const file = flag('--append-system-prompt-file');
+  const appendSystemPrompt = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  fs.appendFileSync(process.env.FAKE_CLI_RECORD_INPUT, JSON.stringify({ argv, appendSystemPrompt }) + '\n');
+}
+
 async function main() {
   process.stderr.write(JSON.stringify({ argv: process.argv.slice(2) }) + '\n');
+  if (process.env.FAKE_CLI_RECORD_INPUT) recordInput();
   if (argv[0] === 'serve') return serve();
   const viaServer = flag('--server') !== undefined;
   const args = process.argv.slice(2).join(' ');

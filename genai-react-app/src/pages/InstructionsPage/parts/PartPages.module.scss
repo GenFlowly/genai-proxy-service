@@ -1,0 +1,149 @@
+@import '../../../styles/themes.scss';
+@import '../../../styles/mixins.scss';
+
+// ── Dock cards ──────────────────────────────────────────────────────────────
+
+.cardActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.cardNotes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.25rem 0.75rem 0.75rem;
+}
+
+.cardNote {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+}
+
+.cardWarning {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: $color-danger;
+}
+
+.phoneCard {
+    margin-top: 0.75rem;
+}
+
+// ── Delete dialog ───────────────────────────────────────────────────────────
+
+.dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.dialogText {
+    margin: 0;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    color: $color-text-primary;
+}
+
+.dialogError {
+    margin: 0;
+    font-size: 0.875rem;
+    color: $color-danger;
+}
+
+.dialogActions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+}
+
+// ── Lists ───────────────────────────────────────────────────────────────────
+
+.listHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.listTitle {
+    flex: 1 1 auto;
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: $color-text-primary;
+}
+
+.list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid $color-border;
+    border-radius: $radius-lg;
+    background: $color-surface;
+    overflow: hidden;
+}
+
+.item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+
+    & + & {
+        border-top: 1px solid $color-border-subtle;
+    }
+}
+
+.itemText {
+    flex: 1 1 18rem;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+}
+
+.itemName {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    color: $color-text-primary;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+        color: $color-primary;
+    }
+}
+
+.itemMeta {
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+}
+
+.itemPreview {
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+    @include ellipsis;
+}
+
+.itemActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.search {
+    width: 100%;
+    max-width: 28rem;
+}

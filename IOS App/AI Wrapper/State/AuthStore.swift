@@ -14,7 +14,15 @@ final class AuthStore: ObservableObject {
     @Published var aiVendorAPIKeyStatusList: [AIVendorAPIKeyStatus] = []
     @Published var vectorDBConfigStatusList: [VectorDBConfigStatus] = []
     @Published var aiConfigPreferences: AIConfigPreferences?
+    /// The latest version of each instruction the account can see; its new ones that are only a
+    /// draft as version 0.
     @Published var customerInstructions: [InstructionResponse] = []
+    /// The account's own parts and the ones shared with it by name, latest version each.
+    @Published var myParts: [PartResponse] = []
+    @Published var sharedParts: [PartResponse] = []
+    /// A list holds a page: more of the scope exist than it shows.
+    @Published var partsHaveMore: Set<PartScope> = []
+    @Published var isPartsLoaded = false
     @Published var customerName: String?
     @Published var customerPicture: String?
     @Published var isOnboarding = false
@@ -31,9 +39,13 @@ final class AuthStore: ObservableObject {
 
     private var onboardRetryTask: Task<Void, Never>?
     private var onboardFailed = false
-    /// `/instructions` holds every version and `/onboard` only the newest of each, and they can
-    /// land in either order. Once the first has, the second mustn't overwrite it.
-    private var hasAllInstructionVersions = false
+    /// `/instructions` carries each instruction's usage, draft and part boxes, `/onboard` only the
+    /// instruction, and they can land in either order. Once the first has, the second mustn't
+    /// overwrite it.
+    private var hasFetchedInstructions = false
+    /// The cache versions the lists in memory were fetched at.
+    private var instructionsStamp: InstructionListStamp?
+    private var partsStamp: Int?
 
     /// Lets the other stores drop what they hold in memory, before the wipe below.
     var onLogout: (() -> Void)?
@@ -103,7 +115,13 @@ final class AuthStore: ObservableObject {
         aiVendorAPIKeyStatusList = []
         aiConfigPreferences = nil
         customerInstructions = []
-        hasAllInstructionVersions = false
+        hasFetchedInstructions = false
+        instructionsStamp = nil
+        myParts = []
+        sharedParts = []
+        partsHaveMore = []
+        isPartsLoaded = false
+        partsStamp = nil
         vectorDBConfigStatusList = []
         cacheVersions = nil
         customerName = nil
@@ -150,7 +168,11 @@ final class AuthStore: ObservableObject {
             guard isAuth0Authenticated else { return }
 
             if let newCustomerId = data.customerId {
-                if newCustomerId != customerId { hasAllInstructionVersions = false }
+                if newCustomerId != customerId {
+                    hasFetchedInstructions = false
+                    instructionsStamp = nil
+                    partsStamp = nil
+                }
                 customerId = newCustomerId
                 CacheStore.shared.writeString(newCustomerId, key: StorageSuffix.customerIdGlobal)
             }
@@ -173,6 +195,12 @@ final class AuthStore: ObservableObject {
                 PaygoStore.shared.replace(customerId: customerId, accountClass: data.accountClass, tier: data.tier, usage: data.usage)
             }
             cacheVersions = data.cacheVersions ?? [:]
+            // A moved counter means the lists changed elsewhere (a commit, a part's re-render, a
+            // share): a new chat must send the current version.
+            Task { [weak self] in
+                await self?.refreshInstructions()
+                await self?.refreshParts()
+            }
             onboardingCompleted = data.onboardingCompleted ?? true
             aiDataConsentRequired = data.aiDataConsentRequired ?? false
             aiDataConsentAt = data.aiDataConsentAt
@@ -197,15 +225,33 @@ final class AuthStore: ObservableObject {
     /// Mirrors the web's `checkSession`: on coming back, a failed sync doesn't wait out its retry
     /// timer, and a session that ended while away shows as signed out straight away.
     func applyOnboardInstructions(_ instructions: [InstructionResponse]) {
-        guard !hasAllInstructionVersions else { return }
-        customerInstructions = instructions
-        writeCache(instructions, key: instructionsCacheKey)
+        guard !hasFetchedInstructions else { return }
+        customerInstructions = Self.latestOnly(instructions)
+        writeInstructionsCache()
     }
 
-    func applyFetchedInstructions(_ instructions: [InstructionResponse], signedIn: Bool) {
-        if signedIn { hasAllInstructionVersions = true }
-        customerInstructions = instructions
-        writeCache(instructions, key: instructionsCacheKey)
+    func applyFetchedInstructions(_ instructions: [InstructionResponse], signedIn: Bool, stamp: InstructionListStamp? = nil) {
+        if signedIn {
+            hasFetchedInstructions = true
+            instructionsStamp = stamp
+        }
+        customerInstructions = Self.latestOnly(instructions)
+        writeInstructionsCache()
+    }
+
+    /// The newest version of each instruction, in the order the list first names them.
+    static func latestOnly(_ list: [InstructionResponse]) -> [InstructionResponse] {
+        var index: [String: Int] = [:]
+        var order: [InstructionResponse] = []
+        for item in list {
+            if let at = index[item.id] {
+                if item.version > order[at].version { order[at] = item }
+            } else {
+                index[item.id] = order.count
+                order.append(item)
+            }
+        }
+        return order
     }
 
     func checkSessionOnReturn() async {
@@ -220,7 +266,21 @@ final class AuthStore: ObservableObject {
 
     // MARK: - Instructions
 
-    func refreshInstructions() async {
+    /// The current stamp of what the instructions list depends on: its own counter, and the parts'
+    /// (a part's commit changes the boxes of the instructions that pin it too).
+    private var currentInstructionsStamp: InstructionListStamp? {
+        guard let cacheVersions else { return nil }
+        return InstructionListStamp(instructions: cacheVersions["instructions"] ?? 0, parts: cacheVersions["parts"] ?? 0)
+    }
+
+    /// The list, fetched again only when the `/onboard` counters moved since it was (the gate the
+    /// agents list uses); `force` after a change made here.
+    func refreshInstructions(force: Bool = false) async {
+        let stamp = currentInstructionsStamp
+        if !force, hasFetchedInstructions, let stamp, stamp == instructionsStamp {
+            isInstructionsLoaded = true
+            return
+        }
         do {
             var token = ""
             if isAuth0Authenticated {
@@ -229,21 +289,81 @@ final class AuthStore: ObservableObject {
             let session = customerId
             let response = try await InstructionService.getCustomerInstructions(token: token)
             guard session == customerId else { return }
-            applyFetchedInstructions(response.instructions, signedIn: !token.isEmpty)
+            applyFetchedInstructions(response.instructions, signedIn: !token.isEmpty, stamp: stamp)
         } catch {
             // Keep cached data
         }
         isInstructionsLoaded = true
     }
 
-    /// Upsert by (id, version); new versions are prepended.
+    /// The instruction as it is now, its latest version; an older one isn't kept.
     func updateInstruction(_ instruction: InstructionResponse) {
-        if let index = customerInstructions.firstIndex(where: { $0.id == instruction.id && $0.version == instruction.version }) {
-            customerInstructions[index] = instruction
+        if let index = customerInstructions.firstIndex(where: { $0.id == instruction.id }) {
+            guard instruction.version >= customerInstructions[index].version else { return }
+            var next = instruction
+            if next.usageCount == nil { next.usageCount = customerInstructions[index].usageCount }
+            if next.lastUsedAt == nil { next.lastUsedAt = customerInstructions[index].lastUsedAt }
+            customerInstructions[index] = next
         } else {
             customerInstructions.insert(instruction, at: 0)
         }
-        writeCache(customerInstructions, key: instructionsCacheKey)
+        writeInstructionsCache()
+    }
+
+    func removeInstruction(_ instructionId: String) {
+        customerInstructions.removeAll { $0.id == instructionId }
+        writeInstructionsCache()
+    }
+
+    // MARK: - Parts
+
+    /// Mine and Shared with me, fetched again only when the `/onboard` parts counter moved.
+    func refreshParts(force: Bool = false) async {
+        guard isAuth0Authenticated else { return }
+        let stamp = cacheVersions?["parts"]
+        if !force, isPartsLoaded, let stamp, stamp == partsStamp { return }
+        guard let token = try? await getAccessTokenSilently() else { return }
+        let session = customerId
+        do {
+            async let mine = PartService.list(token: token, scope: .mine)
+            async let shared = PartService.list(token: token, scope: .shared)
+            let (own, others) = try await (mine, shared)
+            guard session == customerId else { return }
+            applyParts(mine: own, shared: others, stamp: stamp)
+        } catch {
+            // Keep cached data
+        }
+        isPartsLoaded = true
+    }
+
+    func applyParts(mine: PartListResponse, shared: PartListResponse, stamp: Int?) {
+        myParts = mine.parts
+        sharedParts = shared.parts
+        partsHaveMore = Set([mine.nextCursor != nil ? PartScope.mine : nil, shared.nextCursor != nil ? PartScope.shared : nil].compactMap { $0 })
+        partsStamp = stamp
+        writePartsCache()
+    }
+
+    private func writePartsCache() {
+        writeCache(PartListsCache(mine: myParts, shared: sharedParts, moreMine: partsHaveMore.contains(.mine), moreShared: partsHaveMore.contains(.shared), stamp: partsStamp), key: partsCacheKey)
+    }
+
+    /// A part as it is now, after a change made here.
+    func updatePart(_ part: PartResponse) {
+        if let index = myParts.firstIndex(where: { $0.id == part.id }) {
+            myParts[index] = part
+        } else if let index = sharedParts.firstIndex(where: { $0.id == part.id }) {
+            sharedParts[index] = part
+        } else if part.role == "OWNER" {
+            myParts.insert(part, at: 0)
+        }
+        writePartsCache()
+    }
+
+    func removePart(_ partId: String) {
+        myParts.removeAll { $0.id == partId }
+        sharedParts.removeAll { $0.id == partId }
+        writePartsCache()
     }
 
     /// Write-through for model preferences: mirrors a successful save locally so every
@@ -299,12 +419,27 @@ final class AuthStore: ObservableObject {
     // MARK: - Caches
 
     private var instructionsCacheKey: String? { customerId.map { StorageSuffix.customerKey($0, StorageSuffix.instructions) } }
+    private var partsCacheKey: String? { customerId.map { StorageSuffix.customerKey($0, StorageSuffix.parts) } }
+
+    private func writeInstructionsCache() {
+        writeCache(InstructionListCache(instructions: customerInstructions, stamp: instructionsStamp), key: instructionsCacheKey)
+    }
     private var preferencesCacheKey: String? { customerId.map { StorageSuffix.customerKey($0, StorageSuffix.aiPreferences) } }
 
     private func loadCaches(customerId: String) {
         // NOTE: vendor API-key STATUSES are deliberately NOT cached (credential-adjacent).
-        if let instructions: [InstructionResponse] = CacheStore.shared.read(key: StorageSuffix.customerKey(customerId, StorageSuffix.instructions)) {
-            customerInstructions = instructions
+        if let cached: InstructionListCache = CacheStore.shared.read(key: StorageSuffix.customerKey(customerId, StorageSuffix.instructions)) {
+            customerInstructions = cached.instructions
+            // A list fetched at known counters paints and stays until they move.
+            instructionsStamp = cached.stamp
+            hasFetchedInstructions = cached.stamp != nil
+        }
+        if let cached: PartListsCache = CacheStore.shared.read(key: StorageSuffix.customerKey(customerId, StorageSuffix.parts)) {
+            myParts = cached.mine
+            sharedParts = cached.shared
+            partsHaveMore = Set([cached.moreMine ? PartScope.mine : nil, cached.moreShared ? PartScope.shared : nil].compactMap { $0 })
+            partsStamp = cached.stamp
+            isPartsLoaded = cached.stamp != nil
         }
         if let prefs: AIConfigPreferences = CacheStore.shared.read(key: StorageSuffix.customerKey(customerId, StorageSuffix.aiPreferences)) {
             aiConfigPreferences = prefs
@@ -317,4 +452,25 @@ final class AuthStore: ObservableObject {
         guard let key else { return }
         CacheStore.shared.write(value, key: key)
     }
+}
+
+/// The `/onboard` counters an instructions list was fetched at.
+struct InstructionListStamp: Codable, Equatable {
+    var instructions: Int
+    var parts: Int
+}
+
+/// The instructions list as the device keeps it between launches.
+struct InstructionListCache: Codable {
+    var instructions: [InstructionResponse]
+    var stamp: InstructionListStamp?
+}
+
+/// Mine and Shared with me as the device keeps them between launches.
+struct PartListsCache: Codable {
+    var mine: [PartResponse]
+    var shared: [PartResponse]
+    var moreMine: Bool
+    var moreShared: Bool
+    var stamp: Int?
 }

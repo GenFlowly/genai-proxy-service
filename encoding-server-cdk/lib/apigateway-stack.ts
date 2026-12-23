@@ -130,6 +130,15 @@ export class ApiGatewayStack extends cdk.Stack {
             authorizer: authorizer,
         });
 
+        // Parts: the payload's dataType (PART) selects the processor and the
+        // parts collection downstream.
+        this.api.addRoutes({
+            path: '/encode-parts',
+            methods: [apigatewayv2.HttpMethod.POST],
+            integration: ingestNotesIntegration,
+            authorizer: authorizer,
+        });
+
         const createCollectionsIntegration = new HttpLambdaIntegration(
             'CreateCollectionsIntegration',
             props.createCollectionsLambda

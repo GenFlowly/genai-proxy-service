@@ -10,6 +10,8 @@ export interface KnownIds {
   conversation(id: string, request: FacadeRequest): Promise<boolean>;
   project(id: string, request: FacadeRequest): Promise<boolean>;
   agent(id: string, request: FacadeRequest): Promise<boolean>;
+  instruction(id: string, request: FacadeRequest): Promise<boolean>;
+  part(id: string, request: FacadeRequest): Promise<boolean>;
   run(id: string, request: FacadeRequest): Promise<boolean>;
   responseMessage(id: string, request: FacadeRequest): Promise<boolean>;
 }
@@ -18,6 +20,8 @@ export const NOTHING_KNOWN: KnownIds = {
   conversation: async () => false,
   project: async () => false,
   agent: async () => false,
+  instruction: async () => false,
+  part: async () => false,
   run: async () => false,
   responseMessage: async () => false,
 };
@@ -25,8 +29,11 @@ export const NOTHING_KNOWN: KnownIds = {
 /** This Mac, or a cached account: the store is the only place that answers. */
 export const hostOnly = (request: FacadeRequest): boolean => request.identity.mode !== 'signedIn';
 
-/** The versioning routes' `:type` for agents, the only kind this Mac versions. */
+/** The versioning routes' `:type` for the kinds this Mac versions. */
 export const VERSIONED_AGENTS = 'agents';
+const VERSIONED_ITEMS: Record<string, keyof KnownIds> = { instructions: 'instruction', parts: 'part' };
+/** GET /parts's scopes that are the server's: parts shared with the account, and the Library. */
+const SERVER_PART_SCOPES = ['shared', 'library', 'all'];
 
 const buildSpaceQuery = (request: FacadeRequest): boolean => request.query.get('space') === 'build';
 
@@ -156,12 +163,18 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
   const codeGraph: Route['when'] = async (request) =>
     hostOnly(request) || (await request.json<{ graph?: { category?: unknown } }>())?.graph?.category === 'CODE';
   /**
-   * A versioned item's drafts and versions: a Code agent this Mac holds is answered here; as This
-   * Mac or a cached account so is any other kind of item, whose handler refuses it, since it needs
-   * the account. Signed in, the rest is the server's.
+   * A versioned item's drafts and versions: a Code agent, an instruction or a part this Mac holds
+   * is answered here; as This Mac or a cached account so is any other kind of item, whose handler
+   * refuses it, since it needs the account. Signed in, the rest is the server's.
    */
-  const versionedLocally: Route['when'] = async (request, params) =>
-    params.type === VERSIONED_AGENTS ? hostOnly(request) || await known.agent(params.entityId, request) : hostOnly(request);
+  const versionedLocally: Route['when'] = async (request, params) => {
+    if (hostOnly(request)) return true;
+    if (params.type === VERSIONED_AGENTS) return known.agent(params.entityId, request);
+    const lookup = VERSIONED_ITEMS[params.type];
+    return lookup ? known[lookup](params.entityId, request) : false;
+  };
+  /** This partition's own parts, listed here as This Mac or cached; the shared and the Library lists are the server's. */
+  const ownParts: Route['when'] = async (request) => hostOnly(request) && !SERVER_PART_SCOPES.includes((request.query.get('scope') ?? '').trim().toLowerCase());
   const line = (l: Line & { class: Route['class'] }): Route => l;
   return [
     // Who the app is: locally for This Mac and a cached account, the server for an account.
@@ -307,10 +320,35 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/embedding-keys', 'account'),
     forward('*', '/v1/embedding-keys/:vendor', 'account'),
     forward('GET', '/v1/embedding-models', 'account'),
+    // Instructions and parts (UA-545): as This Mac and cached, here; signed in, the ones the store holds; sharing, search and the Library are the server's.
+    local('POST', '/v1/instruction/draft', 'instructions.draft', hostOnly),
+    local('POST', '/v1/instruction', 'instructions.create', ownedBody('instruction', 'existingInstructionId')),
+    local('GET', '/v1/instruction/version', 'instructions.version', ownedQuery('instruction', 'instructionId')),
+    local('GET', '/v1/instruction/:instructionId/usage', 'instructions.usage', hostOnly),
+    forward('*', '/v1/instruction/share', 'instructions'),
+    forward('GET', '/v1/instruction/shared', 'instructions'),
+    local('DELETE', '/v1/instruction/:instructionId', 'instructions.delete', ownedParam('instruction', 'instructionId')),
     forward('*', '/v1/instruction', 'instructions'),
     forward('*', '/v1/instruction/*', 'instructions'),
+    local('GET', '/v1/instructions', 'instructions.list', hostOnly),
+    local('GET', '/v1/instructions/templates', 'instructions.templates', hostOnly),
+    local('GET', '/v1/instructions/recent', 'instructions.recent', hostOnly),
     forward('*', '/v1/instructions', 'instructions'),
     forward('*', '/v1/instructions/*', 'instructions'),
+    local('POST', '/v1/part/draft', 'parts.draft', hostOnly),
+    local('POST', '/v1/part', 'parts.create', hostOnly),
+    forward('*', '/v1/part', 'instructions'),
+    forward('*', '/v1/part/*', 'instructions'),
+    local('GET', '/v1/parts', 'parts.list', ownParts),
+    forward('*', '/v1/parts', 'instructions'),
+    forward('*', '/v1/parts/search', 'instructions'),
+    forward('*', '/v1/parts/share', 'instructions'),
+    forward('GET', '/v1/parts/shared', 'instructions'),
+    local('GET', '/v1/parts/:partId/version', 'parts.version', ownedParam('part', 'partId')),
+    local('GET', '/v1/parts/:partId/followers', 'parts.followers', ownedParam('part', 'partId')),
+    local('GET', '/v1/parts/:partId', 'parts.get', ownedParam('part', 'partId')),
+    local('DELETE', '/v1/parts/:partId', 'parts.delete', ownedParam('part', 'partId')),
+    forward('*', '/v1/parts/*', 'instructions'),
     forward('*', '/v1/memories', 'memory'),
     forward('*', '/v1/memories/*', 'memory'),
     forward('*', '/v1/connectors', 'connectors'),

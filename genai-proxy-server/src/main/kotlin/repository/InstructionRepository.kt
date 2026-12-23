@@ -9,6 +9,9 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
+import com.genflowly.models.GeneratedPersona
+import com.genflowly.models.InstructionBlocksJson
+import com.genflowly.models.TextBlock
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,7 +30,11 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 /**
  * Data access for the Instructions, InstructionUsage and InstructionUsageSeen
  * tables. Instruction (id, version) rows are immutable, which is what makes
- * the read-through item cache here safe (no invalidation needed).
+ * the read-through item cache here safe (no invalidation needed). The one
+ * exception is the persona (icon, colour, category, tags), which
+ * [updatePersona] stores after the version was saved: another instance's
+ * cached copy may go without it until it restarts. The persona is display
+ * only; the text, name, blocks and frozen parts of a version never change.
  */
 class InstructionRepository(
     private val dynamoDbClient: DynamoDbClient,
@@ -135,7 +142,48 @@ class InstructionRepository(
         if (!instruction.tags.isNullOrEmpty()) {
             itemMap[DynamoDBConstants.INSTRUCTION_TAGS_KEY] = AttributeValue.builder().l(instruction.tags.map { AttributeValue.builder().s(it).build() }).build()
         }
+        instruction.blocks?.takeUnless { it.singleOrNull() is TextBlock }?.let {
+            itemMap[DynamoDBConstants.INSTRUCTION_BLOCKS_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeBlocks(it)).build()
+        }
+        if (instruction.frozen.isNotEmpty()) {
+            itemMap[DynamoDBConstants.INSTRUCTION_FROZEN_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeFrozen(instruction.frozen)).build()
+        }
+        instruction.syncClientId?.let { itemMap[DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY] = AttributeValue.builder().s(it).build() }
         return withTimestamps(itemMap)
+    }
+
+    /**
+     * Stores [persona]'s icon, colour, category and tags on [id] v[version],
+     * generated after the version was saved; its text is untouched.
+     */
+    suspend fun updatePersona(id: String, version: Int, persona: GeneratedPersona) = withContext(Dispatchers.IO) {
+        val values = buildMap {
+            put(DynamoDBConstants.INSTRUCTION_ICON_KEY, AttributeValue.builder().s(persona.icon).build())
+            put(DynamoDBConstants.INSTRUCTION_COLOR_KEY, AttributeValue.builder().s(persona.color).build())
+            put(DynamoDBConstants.INSTRUCTION_CATEGORY_KEY, AttributeValue.builder().s(persona.category).build())
+            if (persona.tags.isNotEmpty()) {
+                put(DynamoDBConstants.INSTRUCTION_TAGS_KEY, AttributeValue.builder().l(persona.tags.map { AttributeValue.builder().s(it).build() }).build())
+            }
+        }
+        val names = values.keys.mapIndexed { i, key -> "#a$i" to key }.toMap()
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(INSTRUCTION_TABLE)
+                    .key(mapOf(
+                        INSTRUCTION_ID_KEY to AttributeValue.builder().s(id).build(),
+                        INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(version.toString()).build()
+                    ))
+                    .updateExpression("SET " + names.keys.joinToString(", ") { "$it = :${it.drop(1)}" })
+                    .conditionExpression("attribute_exists(#id)")
+                    .expressionAttributeNames(names + ("#id" to INSTRUCTION_ID_KEY))
+                    .expressionAttributeValues(names.entries.associate { (alias, key) -> ":${alias.drop(1)}" to values.getValue(key) })
+                    .build()
+            )
+            instructionCache.remove("$id#$version")
+        } catch (e: ConditionalCheckFailedException) {
+            logger.info("Instruction $id v$version is gone; its persona isn't stored")
+        }
     }
 
     suspend fun saveInstruction(instruction: com.genflowly.models.Instruction) = withContext(Dispatchers.IO) {
@@ -221,7 +269,7 @@ class InstructionRepository(
         }
     }
 
-    private fun itemToInstruction(item: Map<String, AttributeValue>): com.genflowly.models.Instruction? {
+    internal fun itemToInstruction(item: Map<String, AttributeValue>): com.genflowly.models.Instruction? {
         return com.genflowly.models.Instruction(
             id = item[INSTRUCTION_ID_KEY]?.s() ?: return null,
             creator = item[INSTRUCTION_CREATOR_KEY]?.s() ?: return null,
@@ -234,7 +282,10 @@ class InstructionRepository(
             tags = item[DynamoDBConstants.INSTRUCTION_TAGS_KEY]?.l()?.mapNotNull { it.s() },
             createdAt = item["createdAt"]?.s(),
             updatedAt = item["updatedAt"]?.s(),
-            syncedWithVectorDb = item["is_synced_with_milvus"]?.bool() == true
+            syncedWithVectorDb = item["is_synced_with_milvus"]?.bool() == true,
+            blocks = item[DynamoDBConstants.INSTRUCTION_BLOCKS_KEY]?.s()?.let(InstructionBlocksJson::decodeBlocks),
+            frozen = item[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty(),
+            syncClientId = item[DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY]?.s(),
         )
     }
 
@@ -302,6 +353,25 @@ class InstructionRepository(
         )
         logger.info("Incremented usage count for instruction $instructionId / customer $customerId")
     }
+
+    /** The customer's own use of every instruction they used, by instruction id. */
+    suspend fun getInstructionUsages(customerId: String): Map<String, InstructionUsageCount> =
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.queryPaginator(
+                QueryRequest.builder()
+                    .tableName(DynamoDBConstants.INSTRUCTION_USAGE_TABLE)
+                    .keyConditionExpression("#pk = :cid")
+                    .expressionAttributeNames(mapOf("#pk" to CUSTOMER_ID_KEY))
+                    .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                    .build()
+            ).items().mapNotNull { item ->
+                val id = item[INSTRUCTION_ID_KEY]?.s() ?: return@mapNotNull null
+                id to InstructionUsageCount(
+                    count = item[DynamoDBConstants.INSTRUCTION_USAGE_COUNT_KEY]?.n()?.toIntOrNull() ?: 0,
+                    lastUsedAt = item[DynamoDBConstants.INSTRUCTION_LAST_USED_KEY]?.s()
+                )
+            }.toMap()
+        }
 
     /**
      * The customer's own use of the instruction: how many conversations used it

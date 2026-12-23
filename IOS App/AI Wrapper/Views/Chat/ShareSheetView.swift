@@ -7,6 +7,7 @@ struct ShareModal: View {
     enum Target {
         case conversation(String)
         case instruction(String)
+        case part(String)
     }
 
     enum VisibilityMode { case privateMode, publicMode, specific }
@@ -237,6 +238,8 @@ struct ShareModal: View {
             users = (try? await ConversationService.getSharedUsers(token: token, conversationId: id)) ?? []
         case .instruction(let id):
             users = (try? await InstructionService.getInstructionSharedUsers(token: token, instructionId: id)) ?? []
+        case .part(let id):
+            users = (try? await PartService.sharedUsers(token: token, partId: id)) ?? []
         }
         initialUsers = users
         if let publicUser = users.first(where: { $0.customerId == "PUBLIC" }) {
@@ -335,6 +338,7 @@ struct ShareModal: View {
         switch target {
         case .conversation(let id): try await ConversationService.shareConversation(token: token, conversationId: id, targetCustomerId: customerId, role: role)
         case .instruction(let id): try await InstructionService.shareInstruction(token: token, instructionId: id, targetCustomerId: customerId, role: role)
+        case .part(let id): try await PartService.share(token: token, partId: id, targetCustomerId: customerId, role: role)
         }
     }
 
@@ -342,6 +346,7 @@ struct ShareModal: View {
         switch target {
         case .conversation(let id): try await ConversationService.unshareConversation(token: token, conversationId: id, targetCustomerId: customerId)
         case .instruction(let id): try await InstructionService.unshareInstruction(token: token, instructionId: id, targetCustomerId: customerId)
+        case .part(let id): try await PartService.unshare(token: token, partId: id, targetCustomerId: customerId)
         }
     }
 }

@@ -61,6 +61,12 @@ struct AI_WrapperApp: App {
                         case "memory": router.navigate(.memory)
                         case "agents": router.navigate(.agents)
                         case "instructions": router.navigate(.instructions)
+                        case "instructionsmenu": router.openWithL2Menu(.instructions)
+                        case "memorymenu": router.openWithL2Menu(.memory)
+                        case "agentsmenu": router.openWithL2Menu(.agents)
+                        case "parts": router.navigate(.parts(.mine))
+                        case "sharedparts": router.navigate(.parts(.shared))
+                        case "library": router.navigate(.parts(.library))
                         case "settings", "account": router.navigate(.settings(.account))
                         case "privacysettings": router.navigate(.settings(.privacy))
                         case "blocked": router.navigate(.settings(.blocked))
@@ -96,6 +102,9 @@ struct AI_WrapperApp: App {
                         case "edit": router.navigate(.instructionEdit(insId))
                         default: router.navigate(.instructionDetail(insId))
                         }
+                    }
+                    if let partId = UserDefaults.standard.string(forKey: "partDetailId"), !partId.isEmpty {
+                        router.navigate(.partDetail(partId))
                     }
                     if let memId = UserDefaults.standard.string(forKey: "memoryDetailId"), !memId.isEmpty {
                         switch detailPage {

@@ -30,6 +30,9 @@ import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.GraphNodeTypes
+import com.genflowly.models.InstructionBlock
+import com.genflowly.models.PartBlock
+import com.genflowly.models.VersionedType
 import com.genflowly.models.Message
 import com.genflowly.models.VersionReason
 import com.genflowly.models.api.EditorGraph
@@ -76,15 +79,21 @@ private val logger = KotlinLogging.logger {}
  * [CLOCK_TOLERANCE] ahead of the server is clamped to now and the clamp goes back in the reply.
  * Messages are inserted once and never changed; a message takes the sequence after its parent,
  * and after anything newer in the conversation, as a fork's message does. Tombstones win over
- * the same push's edits. Agents go first, so a conversation may name an agent the same push
- * created; a Mac's agent id maps to the server's through [GRAPH_SYNC_CLIENT_ID_KEY] and the
- * reply's `agentIds`.
+ * the same push's edits. Parts go first, then instructions (whose blocks may place a part the
+ * same push created), then agents, so a conversation may name an agent the same push created.
+ * A Mac's id of one of those maps to the server's through the client id kept on the item
+ * ([SyncIdMapper]) and the reply's `partIds`, `instructionIds` and `agentIds`. Parts and
+ * instructions change for their creator or an EDIT sharee only, last-writer-wins on the whole
+ * snapshot, each win one IMPORTED version.
  *
  * The pull runs in two phases behind one opaque cursor: the first pull (no cursor) reads the
  * whole history page by page from the Build listing index, then the cursor switches to the
  * sync sequence ([BuildSyncSequenceRepository]) and every later pull answers the rows numbered
  * after it, in that order. Projects and Code agents ride along: all of them on the first
- * history page, then those numbered within each page's range.
+ * history page, then those numbered within each page's range. So do the parts and instructions
+ * the account owns or has shared with it, and every part those instructions place: all of them
+ * on the first page, then those the account's feed ([com.genflowly.repository.SyncChangeRepository])
+ * numbers within the range.
  */
 class BuildSyncService(
     private val conversations: ConversationRepository,
@@ -97,6 +106,10 @@ class BuildSyncService(
     private val sequence: BuildSyncSequenceRepository,
     private val codingAudit: CodingAuditRepository? = null,
     private val clock: () -> Instant = Instant::now,
+    private val parts: PartService? = null,
+    private val instructions: InstructionService? = null,
+    private val versioning: VersioningService? = null,
+    private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
 ) {
 
     /** A row the push didn't take, and why; the rest of the push applied. */
@@ -110,10 +123,14 @@ class BuildSyncService(
         val agentIds: Map<String, String>,
         val rejected: List<Rejected>,
         val clamped: List<Clamped>,
+        val partIds: Map<String, String> = emptyMap(),
+        val instructionIds: Map<String, String> = emptyMap(),
     ) {
         fun toJson(): JsonObject = buildJsonObject {
             put("cursor", cursor)
             put("agentIds", JsonObject(agentIds.mapValues { JsonPrimitive(it.value) }))
+            put("partIds", JsonObject(partIds.mapValues { JsonPrimitive(it.value) }))
+            put("instructionIds", JsonObject(instructionIds.mapValues { JsonPrimitive(it.value) }))
             put("rejected", buildJsonArray {
                 rejected.forEach { r ->
                     add(buildJsonObject {
@@ -133,6 +150,8 @@ class BuildSyncService(
     /** The push as parsed: each table's rows, missing tables empty. */
     private class Push(private val body: JsonObject) {
         fun rows(table: String): List<JsonObject> = (body[table] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+        val parts = rows(PARTS)
+        val instructions = rows(INSTRUCTIONS)
         val agents = rows(AGENTS)
         val conversations = rows(CONVERSATIONS)
         val messages = rows(MESSAGES)
@@ -143,11 +162,15 @@ class BuildSyncService(
     }
 
     /** One push's bookkeeping. */
-    private inner class PushContext(val customerId: String) {
+    private inner class PushContext(val customerId: String, val bearerToken: String?, graphRows: List<Map<String, AttributeValue>>) {
         val now: Instant = clock()
         val rejected = mutableListOf<Rejected>()
         val clamped = mutableListOf<Clamped>()
-        val agentIds = linkedMapOf<String, String>()
+        val agents = SyncIdMapper({ true }) { clientId ->
+            graphRows.firstOrNull { it[GRAPH_SYNC_CLIENT_ID_KEY]?.s() == clientId }?.get(GRAPH_ID_KEY)?.s()
+        }
+        val parts = SyncIdMapper({ UUID_V4.matches(it) }) { clientId -> this@BuildSyncService.parts?.idForClient(customerId, clientId) }
+        val instructions = SyncIdMapper({ UUID_V4.matches(it) }) { clientId -> this@BuildSyncService.instructions?.idForClient(customerId, clientId) }
 
         /** [value] as an instant no later than [CLOCK_TOLERANCE] after now; null when it isn't a time. */
         fun clampedTime(table: String, id: String, value: String?, report: Boolean): String? {
@@ -165,27 +188,36 @@ class BuildSyncService(
     // ─── Push ─────────────────────────────────────────────────────────────────
 
     /**
-     * Applies [body]'s rows for [customerId] and answers the cursor to pull from, the agent id
-     * map, the rows refused and the clocks clamped.
+     * Applies [body]'s rows for [customerId] and answers the cursor to pull from, the id maps,
+     * the rows refused and the clocks clamped. A part or an instruction a push creates is indexed
+     * for search on [bearerToken], the caller's, as any create is; a win over a known one isn't,
+     * as a re-render isn't.
      * @throws com.genflowly.messages.InvalidInputException SYNC_BAD_ID when a row's id isn't one the Mac makes; nothing is applied then.
      */
-    suspend fun push(customerId: String, body: JsonObject): PushResult {
+    suspend fun push(customerId: String, body: JsonObject, bearerToken: String? = null): PushResult {
         val push = Push(body)
         validateIds(push)
-        val context = PushContext(customerId)
-        val graphRows = graphRepository.listCustomerGraphRows(customerId).filterNot { it.containsKey(DELETED_AT_KEY) }.toMutableList()
+        val graphRows = graphRepository.listCustomerGraphRows(customerId).filterNot { it.containsKey(DELETED_AT_KEY) }
+        val context = PushContext(customerId, bearerToken, graphRows)
 
-        applyAgents(context, push.agents, graphRows)
+        val deletedParts = push.tombstones.filter { it.string("table") == PARTS }.mapNotNull { it.string("id") }.toSet()
+        val deletedInstructions = push.tombstones.filter { it.string("table") == INSTRUCTIONS }.mapNotNull { it.string("id") }.toSet()
+        applyParts(context, push.parts.filterNot { it.string("id") in deletedParts })
+        applyInstructions(context, push.instructions.filterNot { it.string("id") in deletedInstructions })
+        applyAgents(context, push.agents)
         val deletedConversations = push.tombstones.filter { it.string("table") == CONVERSATIONS }.mapNotNull { it.string("id") }.toSet()
         val deletedProjects = push.tombstones.filter { it.string("table") == PROJECTS }.mapNotNull { it.string("id") }.toSet()
         applyTombstones(context, push.tombstones)
         val knownProjects = applyProjects(context, push.projects.filterNot { it.string("id") in deletedProjects }, deletedProjects)
-        applyConversations(context, push.conversations.filterNot { it.string("id") in deletedConversations }, graphRows, knownProjects)
+        applyConversations(context, push.conversations.filterNot { it.string("id") in deletedConversations }, knownProjects)
         applyPins(context, push.pins.filterNot { it.string("id") in deletedConversations })
         applyMessages(context, push.messages)
         applyJobs(context, push.jobs)
 
-        return PushResult(encode(Cursor.Changes(sequence.current(customerId))), context.agentIds, context.rejected, context.clamped)
+        return PushResult(
+            encode(Cursor.Changes(sequence.current(customerId))), context.agents.ids, context.rejected, context.clamped,
+            partIds = context.parts.ids, instructionIds = context.instructions.ids,
+        )
     }
 
     private fun validateIds(push: Push) {
@@ -197,7 +229,9 @@ class BuildSyncService(
         push.conversations.forEach { check(CONVERSATIONS, it.string("id") ?: "") }
         push.pins.forEach { check(PINS, it.string("id") ?: "") }
         push.projects.forEach { check(PROJECTS, it.string("id") ?: "", SERVER_PROJECT_ID) }
-        push.tombstones.forEach { check(TOMBSTONES, it.string("id") ?: "", SERVER_PROJECT_ID) }
+        push.parts.forEach { check(PARTS, it.string("id") ?: "", SERVER_PART_ID) }
+        push.instructions.forEach { check(INSTRUCTIONS, it.string("id") ?: "", SERVER_INSTRUCTION_ID) }
+        push.tombstones.forEach { check(TOMBSTONES, it.string("id") ?: "", SERVER_ITEM_ID) }
         push.messages.forEach {
             check(MESSAGES, it.string("id") ?: "")
             check(MESSAGES, it.string("conversationId") ?: "")
@@ -205,7 +239,7 @@ class BuildSyncService(
         }
     }
 
-    private suspend fun applyAgents(context: PushContext, rows: List<JsonObject>, graphRows: MutableList<Map<String, AttributeValue>>) {
+    private suspend fun applyAgents(context: PushContext, rows: List<JsonObject>) {
         for (row in rows) {
             val id = row.string("id") ?: continue
             val updatedAt = context.clampedTime(AGENTS, id, row.string("updatedAt"), report = true)
@@ -227,39 +261,155 @@ class BuildSyncService(
             if (request.nodes.any { !GraphNodeTypes.isCoding(it.nodeType) }) {
                 context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_NOT_CODING); continue
             }
-            val existing = graphRows.firstOrNull { it[GRAPH_SYNC_CLIENT_ID_KEY]?.s() == id }
             try {
-                if (existing == null) {
-                    val created = graphService.createGraphAgent(context.customerId, request.copy(category = AgentCategory.CODE.name), reason = VersionReason.IMPORTED)
-                    graphRepository.setGraphSyncClientId(created.graphId, id)
-                    graphRows += mapOf(GRAPH_ID_KEY to av(created.graphId), GRAPH_SYNC_CLIENT_ID_KEY to av(id))
-                    context.agentIds[id] = created.graphId
-                    logger.info { "Build sync: created agent ${created.graphId} from the Mac's $id for ${context.customerId}" }
-                } else {
-                    val graphId = existing[GRAPH_ID_KEY]?.s() ?: continue
-                    context.agentIds[id] = graphId
-                    val published = graphService.publishedAgent(graphId) ?: continue
-                    val serverAt = published.updatedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
-                    if (serverAt != null && !Instant.parse(updatedAt).isAfter(serverAt)) continue
-                    val snapshot = EditorGraph(
-                        name = request.name,
-                        category = AgentCategory.CODE.name,
-                        maxIterations = request.maxIterations,
-                        inputName = request.inputName,
-                        entryPoint = request.entryPoint,
-                        edges = request.edges,
-                        nodes = request.nodes.map { EditorGraphNode(it.tempId, it.nodeType, it.name, it.config) },
-                    )
-                    val plan = graphService.planAgentCommit(
-                        context.customerId, graphId, published, snapshot, version = published.version + 1,
-                        isDefault = published.row[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
-                    )
-                    graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)
-                }
+                context.agents.apply(
+                    id,
+                    create = {
+                        val created = graphService.createGraphAgent(context.customerId, request.copy(category = AgentCategory.CODE.name), reason = VersionReason.IMPORTED)
+                        graphRepository.setGraphSyncClientId(created.graphId, id)
+                        logger.info { "Build sync: created agent ${created.graphId} from the Mac's $id for ${context.customerId}" }
+                        created.graphId
+                    },
+                    update = update@{ graphId ->
+                        val published = graphService.publishedAgent(graphId) ?: return@update
+                        val serverAt = published.updatedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+                        if (serverAt != null && !Instant.parse(updatedAt).isAfter(serverAt)) return@update
+                        val snapshot = EditorGraph(
+                            name = request.name,
+                            category = AgentCategory.CODE.name,
+                            maxIterations = request.maxIterations,
+                            inputName = request.inputName,
+                            entryPoint = request.entryPoint,
+                            edges = request.edges,
+                            nodes = request.nodes.map { EditorGraphNode(it.tempId, it.nodeType, it.name, it.config) },
+                        )
+                        val plan = graphService.planAgentCommit(
+                            context.customerId, graphId, published, snapshot, version = published.version + 1,
+                            isDefault = published.row[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
+                        )
+                        graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)
+                    },
+                )
             } catch (e: IllegalArgumentException) {
                 context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.message.orEmpty())
             }
         }
+    }
+
+    /** A row's `snapshot`: an object, or a string holding one; null otherwise. */
+    private fun snapshotOf(row: JsonObject): JsonObject? = when (val value = row["snapshot"]) {
+        is JsonObject -> value
+        is JsonPrimitive -> if (value.isString) runCatching { Json.parseToJsonElement(value.content) as? JsonObject }.getOrNull() else null
+        else -> null
+    }
+
+    /** Runs [block] for a pushed row, refusing the row with the code of a coded failure. */
+    private suspend fun refusing(context: PushContext, table: String, id: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e !is HasServerMessage) throw e
+            context.reject(table, id, e.serverMessage, *e.params.toList().toTypedArray())
+        }
+    }
+
+    /**
+     * The parts: a Mac id nothing was made from becomes a new part (v1
+     * CREATED), whose server id goes back in `partIds`; a known one changes
+     * only for its creator or an EDIT sharee (else SYNC_FORBIDDEN), and only
+     * when the push's `updatedAt` is later than its latest version: one
+     * IMPORTED version, re-rendered into the instructions that follow it.
+     */
+    private suspend fun applyParts(context: PushContext, rows: List<JsonObject>) {
+        val parts = parts ?: return
+        for (row in rows) {
+            val id = row.string("id") ?: continue
+            val updatedAt = context.clampedTime(PARTS, id, row.string("updatedAt"), report = true)
+            if (updatedAt == null) { context.reject(PARTS, id, SyncMessage.SYNC_BAD_ROW, "table" to PARTS, "field" to "updatedAt"); continue }
+            val draft = snapshotOf(row)?.let { runCatching { PartSnapshot.from(it) }.getOrNull() }
+            if (draft == null) { context.reject(PARTS, id, SyncMessage.SYNC_BAD_ROW, "table" to PARTS, "field" to "snapshot"); continue }
+            val name = row.string("name") ?: draft.name
+            refusing(context, PARTS, id) {
+                context.parts.apply(
+                    id,
+                    create = {
+                        parts.createPart(context.customerId, name, draft.text, bearerToken = context.bearerToken, syncClientId = id).id
+                            .also { logger.info { "Build sync: created part $it from the Mac's $id for ${context.customerId}" } }
+                    },
+                    update = update@{ partId ->
+                        val (latest, access) = parts.latestFor(context.customerId, partId)
+                            ?: return@update context.reject(PARTS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
+                        if (!access.role.canEdit) return@update context.reject(PARTS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
+                        if (!wins(updatedAt, latest.createdAt)) return@update
+                        versioning?.commitSystem(context.customerId, VersionedType.PART, partId, PartSnapshot(name, draft.text).toJson(), VersionReason.IMPORTED)
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * The instructions, after the parts: each part block's id translated
+     * through this push's `partIds` (SYNC_UNKNOWN_PART when it names a part
+     * the server doesn't have), a pin past the part's latest version pinned
+     * to it and the row answered in `clamped`. A Mac id nothing was made from
+     * becomes a new instruction rendered from its blocks (its persona after
+     * the reply), whose server id goes back in `instructionIds`; a known one
+     * changes as a part does, its blocks rendered into one IMPORTED version.
+     */
+    private suspend fun applyInstructions(context: PushContext, rows: List<JsonObject>) {
+        val instructions = instructions ?: return
+        val parts = parts ?: return
+        rows@ for (row in rows) {
+            val id = row.string("id") ?: continue
+            val updatedAt = context.clampedTime(INSTRUCTIONS, id, row.string("updatedAt"), report = true)
+            if (updatedAt == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "updatedAt"); continue }
+            val draft = snapshotOf(row)?.let { runCatching { InstructionSnapshot.from(it) }.getOrNull() }
+            if (draft == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "snapshot"); continue }
+            var pinClamped = false
+            val blocks = mutableListOf<InstructionBlock>()
+            for (block in draft.content) {
+                if (block !is PartBlock) { blocks += block; continue }
+                val partId = context.parts.serverId(block.partId)
+                val latest = partId?.let { parts.latest(it, consistent = true) }
+                if (partId == null || latest == null) {
+                    context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
+                    continue@rows
+                }
+                val pinned = block.version?.let { minOf(it, latest.version) }
+                if (pinned != block.version) pinClamped = true
+                blocks += PartBlock(partId, pinned)
+            }
+            val name = row.string("name") ?: draft.name
+            refusing(context, INSTRUCTIONS, id) {
+                context.instructions.apply(
+                    id,
+                    create = {
+                        instructions.createInstructionWithGeneratedPersona(
+                            context.customerId, name, "", null, bearerToken = context.bearerToken, blocks = blocks, syncClientId = id,
+                        ).id.also { logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" } }
+                    },
+                    update = update@{ instructionId ->
+                        val (latest, role) = instructions.latestFor(context.customerId, instructionId)
+                            ?: return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
+                        if (!role.canEdit) return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
+                        if (!wins(updatedAt, latest.createdAt)) return@update
+                        val pushed = InstructionSnapshot(name, blocks = blocks)
+                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) return@update
+                        versioning?.commitSystem(context.customerId, VersionedType.INSTRUCTION, instructionId, pushed.toJson(), VersionReason.IMPORTED)
+                    },
+                )
+                if (pinClamped) context.clamped += Clamped(INSTRUCTIONS, id, context.now.toString())
+            }
+        }
+    }
+
+    /** Whether a row pushed as changed at [pushedAt] wins over the server's copy, last changed at [serverAt]. */
+    private fun wins(pushedAt: String, serverAt: String?): Boolean {
+        val server = serverAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return true
+        return Instant.parse(pushedAt).isAfter(server)
     }
 
     private suspend fun applyTombstones(context: PushContext, rows: List<JsonObject>) {
@@ -274,6 +424,25 @@ class BuildSyncService(
                 PROJECTS -> try {
                     projectService.deleteProject(context.customerId, id)
                 } catch (_: ProjectNotFoundException) {
+                }
+                PARTS -> {
+                    val partId = context.parts.serverId(id) ?: continue
+                    try {
+                        parts?.deletePart(context.customerId, partId, freezeOwn = true)
+                    } catch (_: com.genflowly.messages.NotFoundException) {
+                    } catch (_: com.genflowly.messages.ForbiddenException) {
+                        context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
+                    } catch (e: com.genflowly.messages.ConflictException) {
+                        context.reject(TOMBSTONES, id, e.serverMessage, *e.params.toList().toTypedArray())
+                    }
+                }
+                INSTRUCTIONS -> {
+                    val instructionId = context.instructions.serverId(id) ?: continue
+                    try {
+                        instructions?.deleteInstruction(context.customerId, instructionId)
+                    } catch (_: SecurityException) {
+                        context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
+                    }
                 }
                 else -> context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "table")
             }
@@ -300,7 +469,6 @@ class BuildSyncService(
     private suspend fun applyConversations(
         context: PushContext,
         rows: List<JsonObject>,
-        graphRows: List<Map<String, AttributeValue>>,
         knownProjects: MutableSet<String>,
     ) {
         for (row in rows) {
@@ -311,7 +479,7 @@ class BuildSyncService(
             val agentId = row.string("agentId")?.let { ref ->
                 when {
                     ref.startsWith(BUNDLED_AGENT_PREFIX) -> ref
-                    UUID_V4.matches(ref) -> context.agentIds[ref] ?: graphRows.firstOrNull { it[GRAPH_SYNC_CLIENT_ID_KEY]?.s() == ref }?.get(GRAPH_ID_KEY)?.s()
+                    UUID_V4.matches(ref) -> context.agents.serverId(ref)
                         ?: run { context.reject(CONVERSATIONS, id, SyncMessage.SYNC_UNKNOWN_AGENT); return@let null }
                     else -> ref
                 }
@@ -391,6 +559,7 @@ class BuildSyncService(
                 if (conversations.insertBuildMessage(context.customerId, message)) {
                     thread.sequences[id] = message.sequence ?: 0
                     thread.latest = maxOf(thread.latest, message.sequence ?: 0)
+                    if (message.role == "user") message.instructionId?.let { instructions?.trackInstructionUsage(context.customerId, conversationId, it) }
                 } else {
                     thread.sequences[id] = thread.sequences[id] ?: (message.sequence ?: 0)
                 }
@@ -400,7 +569,7 @@ class BuildSyncService(
         pending.forEach { row -> row.string("id")?.let { context.reject(MESSAGES, it, SyncMessage.SYNC_UNKNOWN_PARENT) } }
     }
 
-    private fun messageOf(
+    private suspend fun messageOf(
         context: PushContext,
         row: JsonObject,
         id: String,
@@ -439,7 +608,15 @@ class BuildSyncService(
             totalTokens = row.int("totalTokens"),
             costUsd = (row["costUsd"] as? JsonPrimitive)?.doubleOrNull,
             createdAt = createdAt,
+            instructionId = instructionIdOf(context, row),
+            instructionVersion = (row["instructionVersion"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content,
         )
+    }
+
+    /** The instruction [row] names, as the server knows it: a Mac id through this push's `instructionIds`; null when it names none the server has. */
+    private suspend fun instructionIdOf(context: PushContext, row: JsonObject): String? {
+        val named = row.string("instructionId")?.takeIf { it.isNotBlank() } ?: return null
+        return context.instructions.serverId(named)
     }
 
     private suspend fun applyJobs(context: PushContext, rows: List<JsonObject>) {
@@ -461,7 +638,7 @@ class BuildSyncService(
                 context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENT_TOO_LARGE, "max" to MAX_EVENT_CHARS.toString()); continue
             }
             val chunks = (row["diffChunks"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            val created = audit.putLocalJob(context.customerId, record)
+            val created = audit.putLocalJob(context.customerId, withServerInstruction(context, record))
             if (!created) {
                 val existing = audit.getLocalJob(context.customerId, jobId)
                 if (existing == null) { context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId"); continue }
@@ -482,6 +659,13 @@ class BuildSyncService(
             }
             if (created && chunks.isNotEmpty()) audit.putLocalDiff(context.customerId, jobId, chunks)
         }
+    }
+
+    /** [record] naming its instruction as the server knows it, or none when the server has no such instruction. */
+    private suspend fun withServerInstruction(context: PushContext, record: JsonObject): JsonObject {
+        if (record.string("instructionId") == null) return record
+        val instructionId = instructionIdOf(context, record)
+        return JsonObject(if (instructionId == null) record - "instructionId" - "instructionVersion" else record + ("instructionId" to JsonPrimitive(instructionId)))
     }
 
     /** A Mac-run job's end as `recordEnd` reads a runner's result, the diff from its chunks. */
@@ -548,6 +732,7 @@ class BuildSyncService(
                 if (cursor.key == null) {
                     projects.listBuildProjectRows(customerId).forEach { out.project(it) }
                     codeAgents(customerId).forEach { out.agent(it) }
+                    everyItem(customerId, out)
                 }
                 val nextKey = page.nextKey?.mapValues { it.value.s() ?: it.value.n() ?: "" }
                 next = if (nextKey != null) Cursor.History(cursor.seq, nextKey) else Cursor.Changes(cursor.seq)
@@ -560,11 +745,45 @@ class BuildSyncService(
                 val bound = if (page.nextKey != null) page.rows.last().seq() ?: upper else upper
                 projects.listBuildProjectRows(customerId).filter { it.seq()?.let { s -> s > cursor.seq && s <= bound } == true }.forEach { out.project(it) }
                 codeAgents(customerId, since = cursor.seq, upper = bound).forEach { out.agent(it) }
+                changedItems(customerId, cursor.seq, bound, out)
                 next = Cursor.Changes(bound)
                 out.hasMore = page.nextKey != null
             }
         }
         return out.toJson(encode(next))
+    }
+
+    /** Every part and instruction the account's Mac keeps, and the parts those instructions place. */
+    private suspend fun everyItem(customerId: String, out: PullPage) {
+        parts?.syncedParts(customerId)?.forEach { (part, role) -> out.part(part, role) }
+        instructions?.syncedInstructions(customerId)?.forEach { (row, role) -> out.instruction(row, role) }
+        out.placedParts(customerId)
+    }
+
+    /**
+     * The parts and instructions numbered in ([since], [upper]] on the
+     * account's feed: each as it is now, or a tombstone when the account
+     * can no longer see it; and the parts those instructions place.
+     */
+    private suspend fun changedItems(customerId: String, since: Long, upper: Long, out: PullPage) {
+        val parts = parts ?: return
+        val instructions = instructions ?: return
+        for (change in syncChanges?.changes(customerId, since, upper).orEmpty()) {
+            when (change.table) {
+                PARTS -> {
+                    val latest = parts.latest(change.itemId, consistent = true)
+                    val access = latest?.let { parts.accessOf(customerId, it) }
+                    if (latest == null || access == null) out.tombstones += tombstone(PARTS, change.itemId, change.at)
+                    else out.part(latest, access.role)
+                }
+                INSTRUCTIONS -> {
+                    val seen = instructions.latestFor(customerId, change.itemId)
+                    if (seen == null) out.tombstones += tombstone(INSTRUCTIONS, change.itemId, change.at)
+                    else out.instruction(seen.first, seen.second)
+                }
+            }
+        }
+        out.placedParts(customerId)
     }
 
     /** A Code agent for the pull: its live row and spec, or the row of a deleted or no longer Code agent (a tombstone). */
@@ -604,7 +823,52 @@ class BuildSyncService(
         val pins = mutableListOf<JsonObject>()
         val tombstones = mutableListOf<JsonObject>()
         val agents = mutableListOf<JsonObject>()
+        val parts = linkedMapOf<String, JsonObject>()
+        val instructions = linkedMapOf<String, JsonObject>()
+        private val placed = mutableSetOf<String>()
+        private val names = mutableMapOf<String, String?>()
         var hasMore = false
+
+        /** A part as the account's Mac keeps it: its latest version, the account's role on it and who made it. */
+        suspend fun part(part: com.genflowly.models.Part, role: com.genflowly.models.ShareRole) {
+            if (part.id in parts) return
+            parts[part.id] = buildJsonObject {
+                put("id", part.id)
+                put("clientId", this@BuildSyncService.parts?.clientIdOf(part.id))
+                put("name", part.name)
+                put("version", part.version)
+                put("role", role.name)
+                put("creatorName", this@BuildSyncService.parts?.usernameOf(part.creator, names))
+                put("updatedAt", part.createdAt)
+                put("snapshot", PartSnapshot.of(part).toJson())
+            }
+        }
+
+        /** An instruction as the account's Mac keeps it: its latest version with its blocks and rendered text, the account's role on it and who made it. */
+        suspend fun instruction(row: com.genflowly.models.Instruction, role: com.genflowly.models.ShareRole) {
+            if (row.id in instructions) return
+            instructions[row.id] = buildJsonObject {
+                put("id", row.id)
+                put("clientId", this@BuildSyncService.instructions?.clientIdOf(row.id))
+                put("name", row.name)
+                put("version", row.version ?: 1)
+                put("role", role.name)
+                put("creatorName", this@BuildSyncService.parts?.usernameOf(row.creator, names))
+                put("updatedAt", row.createdAt)
+                put("snapshot", InstructionSnapshot.of(row).toJson())
+            }
+            placed += row.content.filterIsInstance<PartBlock>().map { it.partId }
+        }
+
+        /** Every part the instructions of this page place that the account can see, Library parts included, read-only. */
+        suspend fun placedParts(customerId: String) {
+            val service = this@BuildSyncService.parts ?: return
+            for (partId in placed - parts.keys) {
+                val latest = service.latest(partId) ?: continue
+                val access = service.accessOf(customerId, latest) ?: continue
+                part(latest, access.role)
+            }
+        }
 
         /** A conversation row and its messages: all of them, or those numbered after [messagesSince]. */
         suspend fun conversation(row: Map<String, AttributeValue>, messagesSince: Long?) {
@@ -670,6 +934,8 @@ class BuildSyncService(
             put(PINS, JsonArray(pins))
             put(TOMBSTONES, JsonArray(tombstones))
             put(AGENTS, JsonArray(agents))
+            put(PARTS, JsonArray(parts.values.toList()))
+            put(INSTRUCTIONS, JsonArray(instructions.values.toList()))
         }
     }
 
@@ -700,6 +966,8 @@ class BuildSyncService(
         message.totalTokens?.let { put("totalTokens", it) }
         message.costUsd?.let { put("costUsd", it) }
         message.forkedFromMessageId?.let { put("forkedFromMessageId", it) }
+        message.instructionId?.let { put("instructionId", it) }
+        message.instructionVersion?.let { put("instructionVersion", it) }
     }
 
     private fun Map<String, AttributeValue>.seq(): Long? = this[SYNC_SEQ_KEY]?.n()?.toLongOrNull()
@@ -715,7 +983,9 @@ class BuildSyncService(
         const val PINS = "pins"
         const val TOMBSTONES = "tombstones"
         const val JOBS = "jobs"
-        val TABLES = listOf(AGENTS, CONVERSATIONS, MESSAGES, PROJECTS, PINS, TOMBSTONES, JOBS)
+        const val PARTS = "parts"
+        const val INSTRUCTIONS = "instructions"
+        val TABLES = listOf(PARTS, INSTRUCTIONS, AGENTS, CONVERSATIONS, MESSAGES, PROJECTS, PINS, TOMBSTONES, JOBS)
 
         /** How far ahead of the server's clock a row's time may be before it is clamped. */
         val CLOCK_TOLERANCE: Duration = Duration.ofMinutes(5)
@@ -731,6 +1001,10 @@ class BuildSyncService(
         private val UUID_V4 = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
         /** A project the server made (generateProjectId), which a Mac may rename or delete. */
         private val SERVER_PROJECT_ID = Regex("PRJ[0-9A-F]{12}")
+        /** A part or an instruction the server made, which the Mac names once the push that made it answered. */
+        private val SERVER_PART_ID = Regex("PRT-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        private val SERVER_INSTRUCTION_ID = Regex("INS-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        private val SERVER_ITEM_ID = Regex("${SERVER_PROJECT_ID.pattern}|${SERVER_PART_ID.pattern}|${SERVER_INSTRUCTION_ID.pattern}")
         private val JOB_ID = Regex("[A-Za-z0-9_-]{1,128}")
         private val cursorSerializer = MapSerializer(String.serializer(), String.serializer())
     }

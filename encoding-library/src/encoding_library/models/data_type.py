@@ -6,3 +6,4 @@ class DataType(Enum):
     MEMORY = "MEMORY"
     CONVERSATION = "CONVERSATION"
     INSTRUCTION = "INSTRUCTION"
+    PART = "PART"

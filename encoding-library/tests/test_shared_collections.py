@@ -124,6 +124,7 @@ class ProcessorSharedSchemaTests(unittest.TestCase):
         "MEMORY": "memory_voyage_4_large",
         "CONVERSATION": "conversation_voyage_4_large",
         "INSTRUCTION": "instructions_voyage_4_large",
+        "PART": "parts_voyage_4_large",
     }
 
     def test_collection_names_are_shared_not_per_customer(self):
@@ -139,6 +140,43 @@ class ProcessorSharedSchemaTests(unittest.TestCase):
             field = next((f for f in schema.fields if f.name == "customer_id"), None)
             self.assertIsNotNone(field, f"{data_type} schema lacks customer_id")
             self.assertTrue(field.is_partition_key, f"{data_type} customer_id is not the partition key")
+
+
+class PartProcessorTests(unittest.TestCase):
+    RAW = {"part_id": "PRT-1", "version": 3, "name": "Citations", "text": "Cite every claim.", "created_at": "t1"}
+
+    def test_records_carry_the_part_key_version_and_customer(self):
+        state = _state("PART", self.RAW)
+        processor = ProcessorFactory.get_processor(state)
+        records = processor.prepare_for_vector_db(
+            state, [{"vector": [0.1], "text": "a"}, {"vector": [0.2], "text": "b"}]
+        )
+        self.assertEqual([r["id"] for r in records], ["PRT-1_0", "PRT-1_1"])
+        self.assertEqual({(r["part_key"], r["version"], r["customer_id"], r["title"]) for r in records},
+                         {("PRT-1", 3, "cust-1", "Citations")})
+
+    def test_the_name_is_encoded_with_the_text(self):
+        state = _state("PART", self.RAW)
+        self.assertEqual(ProcessorFactory.get_processor(state).get_text_to_encode(state),
+                         "Citations\n\nCite every claim.")
+
+    def test_a_part_needs_an_id_and_text(self):
+        processor = ProcessorFactory.get_processor(_state("PART"))
+        with self.assertRaises(ValueError):
+            processor.validate(_state("PART", {"text": "x"}))
+        with self.assertRaises(ValueError):
+            processor.validate(_state("PART", {"part_id": "PRT-1", "text": ""}))
+        self.assertTrue(processor.validate(_state("PART", self.RAW)))
+
+    def test_camel_case_keys_are_read_and_the_text_is_heavy(self):
+        processor = ProcessorFactory.get_processor(_state("PART"))
+        state = _state("PART", {"partId": "PRT-2", "version": "2", "name": "n", "text": "t", "createdAt": "t2"})
+        self.assertEqual(processor.prepare_for_vector_db(state, [{"vector": [0.1], "text": "t"}])[0]["part_key"], "PRT-2")
+        self.assertNotIn("text", processor.get_retained_raw_data(_state("PART", self.RAW)))
+
+    def test_the_schema_has_a_part_key_field(self):
+        schema, _index = ProcessorFactory.get_processor(_state("PART")).get_collection_schema(dim=4)
+        self.assertIn("part_key", [f.name for f in schema.fields])
 
 
 class ProcessorRecordStampingTests(unittest.TestCase):

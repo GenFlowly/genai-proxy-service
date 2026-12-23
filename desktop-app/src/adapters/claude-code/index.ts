@@ -203,17 +203,18 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
 /** Claude Code's own variables, which a person may set for it: their key, their config folder. */
 const OWN_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'];
 
-/** The file the level note and the context pack go in together, as one appended system prompt. */
+/** The file the level note, the run's instructions and the context pack go in together, as one appended system prompt. */
 export const SYSTEM_PROMPT_FILE = 'claude-code.system.md';
 
 /**
- * The appended system prompt: the level note alone as a flag, or, with a context pack, the note
- * and the pack in one file (the two flags are one setting).
+ * The appended system prompt: the level note alone as a flag, or, with the run's instructions or
+ * a context pack, the note, the instructions and the pack in one file (the two flags are one setting).
  */
 export function systemPromptArgs(start: StartOptions): string[] {
-  if (!start.context) return ['--append-system-prompt', noteFor(start)];
-  const file = path.join(start.context.dir, SYSTEM_PROMPT_FILE);
-  fs.writeFileSync(file, `${noteFor(start)}\n\n${start.context.text}`, { mode: 0o600 });
+  const dir = start.context?.dir ?? start.instructions?.dir;
+  if (!dir) return ['--append-system-prompt', noteFor(start)];
+  const file = path.join(dir, SYSTEM_PROMPT_FILE);
+  fs.writeFileSync(file, [noteFor(start), start.instructions?.text, start.context?.text].filter(Boolean).join('\n\n'), { mode: 0o600 });
   return ['--append-system-prompt-file', file];
 }
 

@@ -42,6 +42,7 @@ export const StorageSuffix = {
     conversationHistory: 'conversation_history_cache_v1',
     memories: 'memories_cache_v1',
     recentInstructions: 'recent_instructions_cache_v1',
+    lastInstruction: 'last_instruction',
     requestAgents: 'request_agents_cache',
     customerAgents: 'customer_agents_cache',
     embeddingModels: 'embedding_models_cache',

@@ -379,10 +379,12 @@ export class JobLoop {
       }
       if (context?.description) push({ type: 'message', text: context.description });
       if (skills) push({ type: 'message', text: `Skills from the agent data folder: ${skills.names.join(', ')}.` });
+      const instructions = this.instructionsInto(job, runDir);
       const run = await adapter.start({
         prompt: job.prompt, folder, model: settings.model ?? undefined, level,
         ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
         ...(mcp?.ask && { ask: mcp.ask }),
+        ...(instructions && { instructions }),
         ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
         ...(learnedDir && { learnedDir }),
         ...(skills && { skills }),
@@ -536,6 +538,20 @@ export class JobLoop {
       this.options.log('context pack failed', { jobId: job.jobId, message: (error as Error).message });
       return null;
     }
+  }
+
+  /**
+   * The instruction the job was picked with, written to the run's own folder for the adapter to
+   * hand over ahead of the context pack (design rule 30); null when it has none. A write that fails
+   * fails the job rather than run it without. Its text is never logged.
+   */
+  private instructionsInto(job: Job, dir: string): { dir: string; file: string; text: string } | null {
+    const text = job.instructions?.text;
+    if (!text || !text.trim()) return null;
+    const file = path.join(dir, 'instructions.md');
+    fs.writeFileSync(file, text, { mode: 0o600 });
+    this.options.log('instructions written', { jobId: job.jobId, instructionId: job.instructions!.id, version: job.instructions!.version, characters: text.length });
+    return { dir, file, text };
   }
 
   /** The run's skills, copied into the run folder in a plugin layout, so a run can't change the store's copy. */

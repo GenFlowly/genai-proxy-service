@@ -75,8 +75,7 @@ struct L1Menu: View {
             ("Chat", L("layout.navbarMenu.chat"), .chat, true),
             ("Memory", L("layout.navbarMenu.memory"), .memory, true),
             ("Agents", L("layout.navbarMenu.agents"), .agents, true),
-            // Instructions has no L2 Menu, so picking it goes straight to the screen.
-            ("Instructions", L("layout.navbarMenu.instructions"), .instructions, false)
+            ("Instructions", L("layout.navbarMenu.instructions"), .instructions, true)
         ]
     }
 

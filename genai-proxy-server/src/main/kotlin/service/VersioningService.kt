@@ -32,7 +32,11 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 private val logger = KotlinLogging.logger {}
 
-/** An item as published: what chats and the apps run, and whether the caller may change it. */
+/**
+ * An item as published: what chats and the apps run, and whether the caller
+ * may change it. [version] 0 is a new item only its author's draft holds:
+ * its first commit publishes v1.
+ */
 data class Published(
     val ownerId: String,
     val version: Int,
@@ -84,6 +88,29 @@ interface VersionedAdapter {
 
     /** The item as text for [customerId], for comparing versions. */
     suspend fun render(customerId: String, snapshot: JsonElement): String
+
+    /** What of [snapshot] a commit compares with the published copy to tell whether anything changed: all of it by default. */
+    fun comparable(snapshot: JsonElement): JsonElement = snapshot
+
+    /** [snapshot], an older version's, as Restore puts it into a draft: as it is by default. */
+    fun restorable(snapshot: JsonElement): JsonElement = snapshot
+
+    /** [customerId] started a draft of [id] or ended one without a commit. */
+    suspend fun draftChanged(customerId: String, id: String) {}
+
+    /**
+     * The item as published, whoever may see it, for a change the system
+     * makes on its owner's behalf ([VersioningService.commitSystem]); null
+     * when it's gone or of a kind the system doesn't change this way.
+     */
+    suspend fun publishedForSystem(id: String): Published? = null
+
+    /**
+     * [publish] as the system re-renders the item: nobody's visibility applies
+     * and nothing that follows a person's commit runs. As [publish] by default.
+     */
+    suspend fun republish(authorId: String, id: String, published: Published, snapshot: JsonElement, version: Int): Publication =
+        publish(authorId, id, published, snapshot, version)
 
     /** The versions it had before the versioning system kept them: by default, the published copy. */
     suspend fun legacyVersions(id: String, published: Published): List<VersionRow> = listOf(
@@ -150,13 +177,23 @@ class VersioningService(
     suspend fun draft(customerId: String, type: VersionedType, id: String, admin: Boolean = false): DraftResponse {
         val published = visible(adapter(type), customerId, id, admin)
         val draft = if (published.editable) repo.getDraft(type, id, customerId) else null
-        return draftResponse(published, draft)
+        return draftResponse(type, id, published, draft)
     }
 
     /** The snapshot [customerId] is editing: their draft, else the published one. */
     suspend fun workingSnapshot(customerId: String, type: VersionedType, id: String): Pair<Published, DraftRow?> {
         val published = editable(adapter(type), customerId, id)
         return published to repo.getDraft(type, id, customerId)
+    }
+
+    /** Starts [customerId]'s draft of a new item [id] with [snapshot]: version 0, which nobody else sees, until its first commit. */
+    suspend fun startDraft(customerId: String, type: VersionedType, id: String, snapshot: JsonElement): DraftResponse {
+        val text = adapter(type).normalize(snapshot).toString()
+        requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
+        val saved = repo.saveDraft(type, id, customerId, 0, text, expectedRev = null) ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        logger.info { "Started a draft of new ${type.name} $id for $customerId" }
+        adapter(type).draftChanged(customerId, id)
+        return DraftResponse(publishedVersion = 0, draft = draftSummary(saved), snapshot = parse(saved.snapshot))
     }
 
     suspend fun saveDraft(
@@ -170,13 +207,16 @@ class VersioningService(
         val current = repo.getDraft(type, id, customerId)
         val saved = repo.saveDraft(type, id, customerId, req.baseVersion, text, req.rev, current?.restoredFrom)
             ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
-        return draftResponse(published, saved)
+        if (current == null) adapter.draftChanged(customerId, id)
+        return draftResponse(type, id, published, saved)
     }
 
     suspend fun discardDraft(customerId: String, type: VersionedType, id: String, rev: Long?, admin: Boolean = false): DraftResponse {
-        val published = editable(adapter(type), customerId, id, admin)
+        val adapter = adapter(type)
+        val published = editable(adapter, customerId, id, admin)
         if (!repo.deleteDraft(type, id, customerId, rev)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
-        return draftResponse(published, null)
+        adapter.draftChanged(customerId, id)
+        return draftResponse(type, id, published, null)
     }
 
     suspend fun restore(customerId: String, type: VersionedType, id: String, req: RestoreRequest, admin: Boolean = false): DraftResponse {
@@ -184,9 +224,11 @@ class VersioningService(
         val published = editable(adapter, customerId, id, admin)
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, req.version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to req.version)
-        val saved = repo.saveDraft(type, id, customerId, published.version, row.snapshot ?: "null", req.rev, req.version)
+        val snapshot = row.snapshot?.let { adapter.restorable(parse(it)).toString() } ?: "null"
+        val saved = repo.saveDraft(type, id, customerId, published.version, snapshot, req.rev, req.version)
             ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
-        return draftResponse(published, saved)
+        if (req.rev == null) adapter.draftChanged(customerId, id)
+        return draftResponse(type, id, published, saved)
     }
 
     suspend fun commit(
@@ -204,11 +246,12 @@ class VersioningService(
         val draft = repo.getDraft(type, id, customerId)
             ?: invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
         if (draft.rev != req.rev) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
-        if (draft.baseVersion != published.version) {
+        if (draft.baseVersion != published.version && !rebaseable(type, id, draft.baseVersion, published.version)) {
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to published.version)
         }
         val snapshot = parse(draft.snapshot)
-        if (canonical(snapshot) == canonical(published.snapshot)) {
+        val created = published.version == 0
+        if (!created && canonical(adapter.comparable(snapshot)) == canonical(adapter.comparable(published.snapshot))) {
             repo.deleteDraft(type, id, customerId, draft.rev)
             invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
         }
@@ -217,6 +260,7 @@ class VersioningService(
         val publication = adapter.publish(customerId, id, published, snapshot, next, bearerToken)
         val reason = when {
             admin -> VersionReason.ADMIN
+            created -> VersionReason.CREATED
             draft.restoredFrom != null -> VersionReason.RESTORED
             else -> VersionReason.COMMITTED
         }
@@ -264,7 +308,7 @@ class VersioningService(
         val adapter = adapter(type)
         val published = editable(adapter, authorId, id)
         val normalized = adapter.normalize(snapshot)
-        if (canonical(normalized) == canonical(published.snapshot)) return published.version
+        if (canonical(adapter.comparable(normalized)) == canonical(adapter.comparable(published.snapshot))) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
         val publication = adapter.publish(authorId, id, published, normalized, next, bearerToken)
@@ -285,12 +329,60 @@ class VersioningService(
     }
 
     /**
+     * Commits [snapshot] as the system's change to an item on its owner's
+     * behalf, authored by [authorId] (a part re-rendered into the
+     * instructions that follow it): no one's editability or visibility is
+     * checked, and nothing else is skipped. A snapshot identical to the
+     * published one commits nothing; returns the version published afterwards.
+     */
+    suspend fun commitSystem(
+        authorId: String,
+        type: VersionedType,
+        id: String,
+        snapshot: JsonElement,
+        reason: VersionReason,
+        details: Map<String, String> = emptyMap(),
+    ): Int {
+        val adapter = adapter(type)
+        val published = adapter.publishedForSystem(id) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
+        val normalized = adapter.normalize(snapshot)
+        if (canonical(normalized) == canonical(published.snapshot)) return published.version
+        adopt(adapter, id, published)
+        val next = published.version + 1
+        val publication = adapter.republish(authorId, id, published, normalized, next)
+        val row = VersionRow(
+            version = next,
+            ownerId = published.ownerId,
+            authorId = authorId,
+            createdAt = Instant.now().toString(),
+            reason = reason.name,
+            details = details,
+            snapshot = publication.snapshot.toString(),
+        )
+        if (!repo.commitVersion(type, id, row, publication.items)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        logger.info { "Committed ${type.name} $id v$next by $authorId (${reason.name}, system)" }
+        publication.afterCommit()
+        return next
+    }
+
+    /**
+     * Whether a draft started from [base] still commits onto [current]: every
+     * version since was the system re-rendering a part, so the draft's own
+     * content publishes onto the current one.
+     */
+    private suspend fun rebaseable(type: VersionedType, id: String, base: Int, current: Int): Boolean {
+        if (base < 1 || base >= current) return false
+        val since = repo.listVersions(type, id, before = current + 1, limit = current - base)
+        return since.size == current - base && since.all { it.reason == VersionReason.PART_UPDATED.name }
+    }
+
+    /**
      * Records the versions an item had before this system kept them, the
      * first time it is touched: by default its published copy, numbered as
      * it is, so numbers only go up.
      */
     suspend fun adopt(adapter: VersionedAdapter, id: String, published: Published) {
-        if (repo.hasVersion(adapter.type, id, published.version)) return
+        if (published.version == 0 || repo.hasVersion(adapter.type, id, published.version)) return
         adapter.legacyVersions(id, published).forEach { repo.putVersionIfAbsent(adapter.type, id, it) }
     }
 
@@ -303,10 +395,11 @@ class VersioningService(
     private suspend fun editable(adapter: VersionedAdapter, customerId: String, id: String, admin: Boolean = false): Published =
         visible(adapter, customerId, id, admin).also { if (!it.editable) forbidden(VersionMessage.VERSION_NOT_EDITABLE) }
 
-    private fun draftResponse(published: Published, draft: DraftRow?) = DraftResponse(
+    private suspend fun draftResponse(type: VersionedType, id: String, published: Published, draft: DraftRow?) = DraftResponse(
         publishedVersion = published.version,
         draft = draft?.let(::draftSummary),
         snapshot = draft?.let { parse(it.snapshot) },
+        rebaseable = draft != null && rebaseable(type, id, draft.baseVersion, published.version),
     )
 
     private fun draftSummary(draft: DraftRow) = DraftSummary(draft.baseVersion, draft.rev, draft.updatedAt, draft.restoredFrom)

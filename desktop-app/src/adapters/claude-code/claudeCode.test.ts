@@ -80,6 +80,22 @@ describe('Claude Code: the command line', () => {
     }
   });
 
+  it('hands the run\'s instructions over in the same file, after the level note and ahead of the context pack (UA-547)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ins-'));
+    try {
+      const instructions = { dir, file: path.join(dir, 'instructions.md'), text: 'Be brief.\n\nCite sources.' };
+      const both = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', instructions, context: { dir, file: path.join(dir, 'context.md'), text: '# Notes\n\nThe port is 3500.\n' } });
+      const file = both[both.indexOf('--append-system-prompt-file') + 1];
+      expect(fs.readFileSync(file, 'utf8')).toBe(`${LEVEL_NOTES.edit}\n\nBe brief.\n\nCite sources.\n\n# Notes\n\nThe port is 3500.\n`);
+      const alone = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', instructions });
+      expect(alone).not.toContain('--append-system-prompt');
+      expect(alone[alone.indexOf('--append-system-prompt-file') + 1]).toBe(path.join(dir, 'claude-code.system.md'));
+      expect(fs.readFileSync(path.join(dir, 'claude-code.system.md'), 'utf8')).toBe(`${LEVEL_NOTES.read}\n\nBe brief.\n\nCite sources.`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('runs a review pass at Read only with edits allowed in the learned notes folder alone (UA-404)', () => {
     const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', review: true, learnedDir: learned });

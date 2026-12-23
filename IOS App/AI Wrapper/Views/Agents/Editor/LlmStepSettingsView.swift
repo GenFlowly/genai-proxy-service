@@ -218,22 +218,8 @@ struct LlmInstructionPane: View {
             }
 
             if !instructionId.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    WebRadio(isOn: version == nil, label: L("agentEditor.llm.followLatest")) {
-                        setConfig([("instruction_version", .null)])
-                    }
-                    .accessibilityIdentifier("agent-steps-llm-\(id)-follow-latest")
-                    HStack(spacing: 10) {
-                        WebRadio(isOn: version != nil, label: L("agentEditor.llm.pinToVersion")) {
-                            setConfig([("instruction_version", .num(selected?.latestVersion ?? 1))])
-                        }
-                        .accessibilityIdentifier("agent-steps-llm-\(id)-pin-version")
-                        if let version {
-                            EditorNumberField(value: Double(version), integer: true, width: 80, id: "agent-steps-llm-\(id)-version-input", accessibility: L("agentEditor.llm.pinToVersion")) { value in
-                                setConfig([("instruction_version", .num(max(1, Int(value ?? 1))))])
-                            }
-                        }
-                    }
+                VersionModeRadios(version: version, latestVersion: selected?.latestVersion, idPrefix: "agent-steps-llm-\(id)") { picked in
+                    setConfig([("instruction_version", picked.map { .num($0) } ?? .null)])
                 }
             }
 
@@ -263,6 +249,9 @@ struct LlmInstructionPane: View {
                     }
                 }
             }
+        }
+        .task(id: "\(instructionId)#\(version ?? 0)#\(selected != nil)") {
+            if let version, !instructionId.isEmpty { await model.loadVersionText(instructionId: instructionId, version: version) }
         }
     }
 

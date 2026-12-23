@@ -19,7 +19,13 @@ export const RESOLUTION_LABELS: Record<NonNullable<ContentReport['resolution']>,
 /** A report's identity: one report per item and reporter. */
 export const reportKey = (report: ContentReport) => `${report.entityId}/${report.reporterCustomerId}`
 
-export const typeLabel = (report: ContentReport) => (report.entityType === 'CONVERSATION' ? 'Conversation' : 'Instruction')
+const TYPE_LABELS: Record<ContentReport['entityType'], string> = {
+    CONVERSATION: 'Conversation',
+    INSTRUCTION: 'Instruction',
+    PART: 'Part',
+}
+
+export const typeLabel = (report: ContentReport) => TYPE_LABELS[report.entityType]
 
 /** "@username", else the customer id. */
 export const handle = (username?: string | null, id?: string | null) => (username ? `@${username}` : id ?? 'Unknown')

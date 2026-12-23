@@ -34,6 +34,7 @@ export interface LambdaStackProps extends cdk.StackProps {
     customerVectorDBConfigTableName: string;
     customerNotesTableName: string;
     instructionsTableName: string;
+    partsTableName: string;
     // Source tables the pipeline reads indexed text from: pipeline messages
     // carry ids only (encoding-server services/content_source.py).
     messageTableName: string;
@@ -91,6 +92,7 @@ export class LambdaStack extends cdk.Stack {
         });
         const NOTES_EMBEDDING_STATUS_INDEX = 'embedding-status-index';
         const instructionsTable = dynamodb.Table.fromTableName(this, 'InstructionsTable', props.instructionsTableName);
+        const partsTable = dynamodb.Table.fromTableName(this, 'PartsTable', props.partsTableName);
         const messageTable = dynamodb.Table.fromTableName(this, 'MessageTable', props.messageTableName);
         const conversationTable = dynamodb.Table.fromTableName(this, 'ConversationTable', props.conversationTableName);
         const customerMemoryTable = dynamodb.Table.fromTableName(this, 'CustomerMemoryTable', props.customerMemoryTableName);
@@ -99,9 +101,10 @@ export class LambdaStack extends cdk.Stack {
             MESSAGE_TABLE: props.messageTableName,
             CONVERSATION_TABLE: props.conversationTableName,
             INSTRUCTIONS_TABLE: props.instructionsTableName,
+            PARTS_TABLE: props.partsTableName,
             CUSTOMER_MEMORY_TABLE: props.customerMemoryTableName,
         };
-        const contentSourceTables = [customerNotesTable, messageTable, conversationTable, instructionsTable, customerMemoryTable];
+        const contentSourceTables = [customerNotesTable, messageTable, conversationTable, instructionsTable, partsTable, customerMemoryTable];
         const vectorSyncPendingTable = dynamodb.Table.fromTableName(this, 'VectorSyncPendingTable', props.vectorSyncPendingTableName);
         const vectorSyncPendingEnv = { VECTOR_SYNC_PENDING_TABLE: props.vectorSyncPendingTableName };
         const customerApiKeyTable = dynamodb.Table.fromTableName(this, 'CustomerVendorApiKeysTable', props.customerApiKeyTableName);
@@ -326,10 +329,11 @@ export class LambdaStack extends cdk.Stack {
         customerApiKeyTable.grantReadData(this.createAndStoreLambda);
         grantSystemApiKeys(this.createAndStoreLambda);
         grantPaygo(this.createAndStoreLambda);
-        // Store step marks NOTE rows synced and stamps INSTRUCTION rows with
-        // their milvus_ids after insertion.
+        // Store step marks NOTE rows synced and stamps INSTRUCTION and PART
+        // rows with their milvus_ids after insertion.
         customerNotesTable.grantReadWriteData(this.createAndStoreLambda);
         instructionsTable.grantReadWriteData(this.createAndStoreLambda);
+        partsTable.grantReadWriteData(this.createAndStoreLambda);
         vectorSyncPendingTable.grant(this.createAndStoreLambda, 'dynamodb:DeleteItem');
         // Cost and Usage: writes per-customer embedding usage after each
         // embed call, reads AIModelCatalog to price it.

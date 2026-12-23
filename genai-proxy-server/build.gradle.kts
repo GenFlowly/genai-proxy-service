@@ -95,12 +95,35 @@ dependencies {
     implementation("com.auth0:jwks-rsa:0.22.1")
 }
 
+// Several classes read these from the environment at construction time;
+// bridged here until config is injected via AppConfig.
+val testEnvironment = mapOf(
+    "RETRIEVAL_SERVER_URL" to "http://localhost:9999",
+    "KMS_KEY_ID" to "test-key",
+    "ATTACHMENTS_BUCKET" to "test-bucket",
+)
+
+// Tests that run only on request, never in `test`: "budget" times the
+// Instructions Page budgets on DynamoDB Local, "walkthrough" runs
+// scripts/instructions-walkthrough.py against the routes served locally.
+val onRequestTags = mapOf("budget" to "budgetTest", "walkthrough" to "walkthroughTest")
+
 tasks.test {
-    useJUnitPlatform()
-    // Several classes read these from the environment at construction time;
-    // bridged here until config is injected via AppConfig.
-    environment("RETRIEVAL_SERVER_URL", "http://localhost:9999")
-    environment("KMS_KEY_ID", "test-key")
-    environment("ATTACHMENTS_BUCKET", "test-bucket")
+    useJUnitPlatform { excludeTags(*onRequestTags.keys.toTypedArray()) }
+    environment(testEnvironment)
+}
+
+onRequestTags.forEach { (tag, taskName) ->
+    tasks.register<Test>(taskName) {
+        description = "Runs the tests tagged \"$tag\"."
+        group = "verification"
+        testClassesDirs = sourceSets["test"].output.classesDirs
+        classpath = sourceSets["test"].runtimeClasspath
+        useJUnitPlatform { includeTags(tag) }
+        environment(testEnvironment)
+        systemProperty("budget.ddbLatencyMs", providers.gradleProperty("ddbLatencyMs").getOrElse("0"))
+        testLogging { showStandardStreams = true }
+        outputs.upToDateWhen { false }
+    }
 }
 

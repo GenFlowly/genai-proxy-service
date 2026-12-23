@@ -2370,19 +2370,35 @@ struct InstructionListSourceTests {
         return store
     }
 
-    @Test func onboardLandingAfterTheFullListKeepsEveryVersion() {
-        let store = makeStore()
-        store.applyFetchedInstructions([version(3), version(2), version(1)], signedIn: true)
-        store.applyOnboardInstructions([version(3)])
-        #expect(store.customerInstructions.count == 3)
+    private func used(_ number: Int, chats: Int) -> InstructionResponse {
+        var instruction = version(number)
+        instruction.usageCount = chats
+        return instruction
     }
 
-    @Test func theFullListLandingAfterOnboardReplacesIt() {
+    @Test func onboardLandingAfterTheFetchedListKeepsItsUsage() {
+        let store = makeStore()
+        store.applyFetchedInstructions([used(3, chats: 44)], signedIn: true)
+        store.applyOnboardInstructions([version(3)])
+        #expect(store.customerInstructions.map(\.usageCount) == [44])
+    }
+
+    @Test func theFetchedListLandingAfterOnboardReplacesIt() {
         let store = makeStore()
         store.applyOnboardInstructions([version(3)])
         #expect(store.customerInstructions.count == 1)
+        store.applyFetchedInstructions([used(3, chats: 44)], signedIn: true)
+        #expect(store.customerInstructions.map(\.usageCount) == [44])
+    }
+
+    @Test func theStoreKeepsOnlyTheLatestVersion() {
+        let store = makeStore()
         store.applyFetchedInstructions([version(3), version(2), version(1)], signedIn: true)
-        #expect(store.customerInstructions.count == 3)
+        #expect(store.customerInstructions.map(\.version) == [3])
+        store.updateInstruction(version(2))
+        #expect(store.customerInstructions.map(\.version) == [3])
+        store.updateInstruction(version(4))
+        #expect(store.customerInstructions.map(\.version) == [4])
     }
 
     @Test func aListFetchedWithoutASessionDoesNotCount() {
@@ -2555,7 +2571,7 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
-    @Test(arguments: [AppRouter.Route.chat, .memory, .agents, .settings(.account)])
+    @Test(arguments: [AppRouter.Route.chat, .memory, .agents, .settings(.account), .instructions, .instructionDetail("id"), .parts(.library)])
     func hamburgerOpensTheL2MenuWherePagesHaveOne(route: AppRouter.Route) {
         let router = AppRouter()
         router.navigate(route)
@@ -2564,7 +2580,7 @@ struct MenuFlowTests {
         #expect(!router.isAppMenuOpen)
     }
 
-    @Test(arguments: [AppRouter.Route.instructions, .instructionDetail("id"), .newAgent])
+    @Test(arguments: [AppRouter.Route.newAgent, .privacyPolicy, .support])
     func hamburgerOpensTheL1MenuWherePagesHaveNoL2Menu(route: AppRouter.Route) {
         let router = AppRouter()
         router.navigate(route)
@@ -2614,7 +2630,7 @@ struct MenuFlowTests {
 
     @Test(arguments: [
         (AppRouter.Route.chat, MenuLayer.l2), (.memoryDetail("id"), .l2), (.settings(.tools), .l2),
-        (.instructions, .l1), (.instructionDetail("id"), .l1), (.newAgent, .l1), (.support, .l1),
+        (.instructions, .l2), (.instructionDetail("id"), .l2), (.newAgent, .l1), (.support, .l1),
     ])
     func anEdgeSwipeOnAPageOpensWhatItsHamburgerDoes(route: AppRouter.Route, menu: MenuLayer) {
         let router = AppRouter()

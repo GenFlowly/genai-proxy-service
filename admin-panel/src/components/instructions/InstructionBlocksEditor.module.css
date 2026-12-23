@@ -1,0 +1,72 @@
+.editor {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+    overflow: auto;
+}
+
+.head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: flex-end;
+}
+
+.head > :first-child {
+    flex: 1 1 280px;
+}
+
+.blocks {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* A part: read-only, framed apart from the text it sits between. */
+.part {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-inset);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.partHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.partTitle {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.partName {
+    color: var(--color-text-primary);
+    font-weight: 600;
+}
+
+.partMeta {
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+.partText {
+    color: var(--color-text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    font-size: 0.875rem;
+}
+
+.actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

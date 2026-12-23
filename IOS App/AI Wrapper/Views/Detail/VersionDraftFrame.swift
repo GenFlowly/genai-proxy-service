@@ -10,6 +10,10 @@ struct VersionDraftFields<Snapshot: Codable & Equatable, Fields: View>: View {
     @ObservedObject var draft: VersionedDraft<Snapshot>
     /// The prefix of the controls' accessibility ids ("instruction-draft").
     let testId: String
+    /// The line under the message, when it isn't the usual one (a first commit's).
+    var hint: String?
+    /// The draft was discarded.
+    var onDiscarded: () -> Void = {}
     @ViewBuilder var fields: Fields
 
     @State private var confirmingDiscard = false
@@ -30,7 +34,7 @@ struct VersionDraftFields<Snapshot: Codable & Equatable, Fields: View>: View {
             }
             InputTextWithHint(placeholder: L("versionDraft.message"), text: $draft.message)
                 .accessibilityIdentifier("\(testId)-message")
-            Text(L("versionDraft.hint", ["version": draft.publishedVersion + 1]))
+            Text(hint ?? L("versionDraft.hint", ["version": draft.publishedVersion + 1]))
                 .webText(12.5, lineHeight: 18).foregroundStyle(AppTheme.textMuted).padding(.horizontal, 4)
         }
     }
@@ -51,7 +55,12 @@ struct VersionDraftFields<Snapshot: Codable & Equatable, Fields: View>: View {
                     Text(L("versionDraft.discardConfirm")).webText(13.5).foregroundStyle(AppTheme.textPrimary)
                         .frame(minHeight: 36)
                     VersionTextButton(label: L("versionDraft.discardYes"), id: "\(testId)-discard-confirm") {
-                        Task { if await draft.discard() { confirmingDiscard = false } }
+                        Task {
+                            if await draft.discard() {
+                                confirmingDiscard = false
+                                onDiscarded()
+                            }
+                        }
                     }
                     VersionTextButton(label: L("versionDraft.cancel")) { confirmingDiscard = false }
                 } else {
@@ -72,12 +81,18 @@ struct VersionDraftActions<Snapshot: Codable & Equatable>: View {
     let testId: String
     /// The draft can't be committed as it is (blank or too long).
     var invalid = false
-    let onBack: () -> Void
+    /// The button beside Commit; none when nil.
+    var backLabel = L("versionDraft.back")
+    var backIcon: String?
+    let onBack: (() -> Void)?
     let onCommitted: (Int) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            PillButton(label: L("versionDraft.back"), style: .secondary, disabled: draft.committing, fullWidth: true, action: onBack)
+            if let onBack {
+                PillButton(label: backLabel, icon: backIcon, style: .secondary, disabled: draft.committing, fullWidth: true, action: onBack)
+                    .accessibilityIdentifier("\(testId)-back")
+            }
             PillButton(
                 label: draft.committing ? L("versionDraft.committing") : L("versionDraft.commit", ["version": draft.publishedVersion + 1]),
                 disabled: draft.committing || !draft.changed || invalid,

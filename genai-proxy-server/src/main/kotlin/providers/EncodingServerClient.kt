@@ -18,6 +18,7 @@ import com.genflowly.models.encoding.EncodingSaveConversationRequest
 import com.genflowly.models.encoding.EncodingSaveInstructionRequest
 import com.genflowly.models.encoding.EncodingSaveMemoryRequest
 import com.genflowly.models.encoding.EncodingSaveNoteRequest
+import com.genflowly.models.encoding.EncodingSavePartRequest
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -169,6 +170,37 @@ class EncodingServerClient(
             throw e
         } catch (e: Exception) {
             logger.error(e) { "Error sending instruction to encoding server" }
+        }
+    }
+
+    /**
+     * Pushes a part version into the realtime embedding pipeline
+     * (/encode-parts). Transport failures are logged, not thrown — indexing
+     * is best-effort; the Parts table is the source of truth.
+     */
+    suspend fun encodePart(request: EncodingSavePartRequest, bearerToken: String) {
+        val baseUrl = configuredUrl
+        if (baseUrl == null) {
+            Metrics.count("internal_client_total", 1.0, "operation" to "/encode-parts", "status" to "not_configured")
+            logger.warn { "ENCODING_SERVER_URL is not set. Skipping part encoding for ${request.data.partId}." }
+            return
+        }
+        try {
+            val response = httpClient.post("$baseUrl/encode-parts") {
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
+                setBody(request)
+            }
+            if (response.status.isSuccess()) {
+                logger.info { "Successfully sent part ${request.data.partId} v${request.data.version} to encoding server" }
+            } else {
+                val errorBody = response.bodyAsText()
+                logger.error { "Failed to send part to encoding server: ${response.status} $errorBody" }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.error(e) { "Error sending part to encoding server" }
         }
     }
 

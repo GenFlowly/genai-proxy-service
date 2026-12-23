@@ -2,6 +2,7 @@ package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
@@ -18,6 +19,7 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.InstructionForbiddenException
 import com.genflowly.service.InstructionService
 
 fun Route.registerCreateInstructionShareRoutes(
@@ -38,6 +40,10 @@ fun Route.registerCreateInstructionShareRoutes(
                 code(HttpStatusCode.OK) {
                     description = "Instruction shared"
                     body<StatusResponse>()
+                }
+                code(HttpStatusCode.Forbidden) {
+                    description = "Sharing needs the creator or EDIT (INSTRUCTION_SHARE_FORBIDDEN), or a block stands between them (BLOCKED)"
+                    body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
                     description = "Unexpected server error"
@@ -62,6 +68,8 @@ fun Route.registerCreateInstructionShareRoutes(
                 call.respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
             } catch (e: com.genflowly.service.UserBlockedException) {
                 call.respondError(HttpStatusCode.Forbidden, e, ModerationMessage.BLOCKED)
+            } catch (e: InstructionForbiddenException) {
+                call.respondError(HttpStatusCode.Forbidden, e, InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
             } catch (e: Exception) {
                 call.respondInternalError(e)
             }
@@ -87,6 +95,10 @@ fun Route.registerCreateInstructionShareRoutes(
                 }
                 code(HttpStatusCode.BadRequest) {
                     description = "Missing instructionId or targetCustomerId"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.Forbidden) {
+                    description = "Removing someone else needs the creator or EDIT (INSTRUCTION_SHARE_FORBIDDEN)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
@@ -116,6 +128,8 @@ fun Route.registerCreateInstructionShareRoutes(
 
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
 
+            } catch (e: InstructionForbiddenException) {
+                call.respondError(HttpStatusCode.Forbidden, e, InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
             } catch (e: Exception) {
                 call.respondInternalError(e)
             }

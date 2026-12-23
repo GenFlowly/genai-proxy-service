@@ -8,6 +8,8 @@ import { knownIdsFrom, wireBuildHandlers } from '../../src/facade/wiring';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import { SYNC_PATH, SyncClient } from '../../src/sync/syncClient';
+import { buildHandlers } from '../../src/facade/handlers';
+import { call } from '../facade/handlers/fakeRequest';
 import { plant, scan } from '../helpers/secretScan';
 import { Harness, harness, synced, USER } from '../sync/harness';
 
@@ -22,20 +24,26 @@ const SIGNED_IN = { mode: 'signedIn' as const, user: USER };
 
 /** The push body's schema (syncClient.ts PushBody): the keys each row may carry. */
 const PUSH_SCHEMA: Record<string, readonly string[]> = {
+  parts: ['id', 'updatedAt', 'name', 'snapshot'],
+  instructions: ['id', 'updatedAt', 'name', 'snapshot'],
   agents: ['id', 'updatedAt', 'spec', 'format'],
   projects: ['id', 'name', 'createdAt', 'updatedAt'],
   conversations: ['id', 'title', 'projectId', 'lastReadAt', 'agentId', 'client', 'createdAt', 'updatedAt'],
   pins: ['id', 'pinnedAt', 'updatedAt'],
-  messages: ['id', 'conversationId', 'role', 'text', 'previousMessageId', 'createdAt', 'aiConfig', 'activityJson'],
+  messages: ['id', 'conversationId', 'role', 'text', 'previousMessageId', 'createdAt', 'aiConfig', 'activityJson', 'instructionId', 'instructionVersion'],
   tombstones: ['table', 'id', 'deletedAt'],
   jobs: ['record', 'events', 'diffChunks'],
 };
+
+/** The keys of a pushed snapshot: an instruction's (InstructionSnapshot) and a part's (PartSnapshot). */
+const SNAPSHOT_SCHEMA: Record<string, readonly string[]> = { instructions: ['name', 'instruction', 'blocks', 'frozen'], parts: ['name', 'text'] };
 
 /** The audit record's fields (buildStore.ts Job), as the server keeps them; `id` goes as `jobId`, `accountId` never. */
 const JOB_RECORD_KEYS = [
   'jobId', 'runnerId', 'agent', 'agentId', 'agentName', 'agentVersion', 'model', 'workspace', 'folder', 'level', 'maxLevel', 'resolvedLevel', 'resolvedFrom',
   'approval', 'preferences', 'settings', 'prompt', 'conversationId', 'projectId', 'runId', 'nodeId', 'stepName', 'timeLimitMinutes', 'status', 'exitStatus',
-  'finalAnswer', 'filesChanged', 'diffBytes', 'diffTruncated', 'usage', 'git', 'errorCode', 'errorParams', 'testRun', 'claimedAt', 'startedAt', 'endedAt', 'createdAt', 'updatedAt',
+  'finalAnswer', 'filesChanged', 'diffBytes', 'diffTruncated', 'usage', 'git', 'errorCode', 'errorParams', 'testRun', 'instructionId', 'instructionVersion',
+  'claimedAt', 'startedAt', 'endedAt', 'createdAt', 'updatedAt',
 ];
 
 function outsideSchema(pushes: unknown[]): string[] {
@@ -50,6 +58,9 @@ function outsideSchema(pushes: unknown[]): string[] {
       }
       for (const row of rows) {
         for (const key of Object.keys(row as object)) if (!allowed.includes(key)) out.push(`push ${i + 1}: ${table}.${key}`);
+        if (SNAPSHOT_SCHEMA[table]) {
+          for (const key of Object.keys((row as { snapshot: object }).snapshot)) if (!SNAPSHOT_SCHEMA[table].includes(key)) out.push(`push ${i + 1}: ${table}.snapshot.${key}`);
+        }
         if (table === 'jobs') {
           const job = row as { record: Record<string, unknown>; events: Record<string, unknown>[] };
           for (const key of Object.keys(job.record)) if (!JOB_RECORD_KEYS.includes(key)) out.push(`push ${i + 1}: jobs.record.${key}`);
@@ -100,18 +111,34 @@ describe('what the sync pushes and logs (probe 6)', () => {
     h.store.appendMessage(P, { conversationId: conversation.id, role: 'assistant', content: 'a', previousMessageId: prompt.id, aiVendor: 'codex', activityJson: '[]' });
     const gone = h.store.createConversation(P, { title: 'Gone' });
     h.store.deleteConversation(P, gone.id);
-    const job = h.store.putJob(P, { status: 'running', agent: 'codex', workspace: 'site', prompt: 'do', conversationId: conversation.id, settings: { agent: 'codex' }, preferences: { level: 'edit' } });
+    const job = h.store.putJob(P, {
+      status: 'running', agent: 'codex', workspace: 'site', prompt: 'do', conversationId: conversation.id, settings: { agent: 'codex' }, preferences: { level: 'edit' },
+      instructionId: '33333333-3333-4333-8333-333333333333', instructionVersion: '2',
+    });
     h.store.appendJobEvents(P, job.id, [{ type: 'message', text: 'hi' }, { type: 'final', text: 'done' }]);
     h.store.putJob(P, { id: job.id, status: 'finished', exitStatus: 0, finalAnswer: 'done', endedAt: '2026-12-22T09:05:00.000Z' });
     h.store.appendJobDiff(P, job.id, 'diff --git a b\n');
+    const handlers = buildHandlers(h.store);
+    const as = { identity: SIGNED_IN, partition: P };
+    const part = (await call(handlers['parts.create'], { ...as, method: 'POST', body: { name: 'Citations', text: 'Cite sources.' } })).body as { id: string };
+    const goneLater = (await call(handlers['parts.create'], { ...as, method: 'POST', body: { name: 'Gone', text: 'g' } })).body as { id: string };
+    const ins = (await call(handlers['instructions.draft'], { ...as, method: 'POST', body: { name: 'Analyst', blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId: part.id, version: null }] } })).body as { id: string };
+    await call(handlers['versioning.commit'], { ...as, method: 'POST', body: { rev: 1 } }, { type: 'instructions', entityId: ins.id });
+    h.store.appendMessage(P, { conversationId: conversation.id, role: 'user', content: 'with it', instructionId: ins.id, instructionVersion: '1' });
 
     h.engine.start();
     await synced(h);
-    expect(h.server.pushes.length).toBeGreaterThanOrEqual(2);
+    h.store.deletePart(P, [...h.server.parts.values()].find((p) => p.clientId === goneLater.id)!.id);
+    await h.engine.syncNow();
+    await synced(h);
+    expect(h.server.pushes.length).toBeGreaterThanOrEqual(4);
     expect(outsideSchema(h.server.pushes)).toEqual([]);
     const tables = new Set(h.server.pushes.flatMap((push) => Object.keys(push as object)));
-    expect([...tables].sort()).toEqual(['agents', 'conversations', 'jobs', 'messages', 'pins', 'projects', 'tombstones']);
+    expect([...tables].sort()).toEqual(['agents', 'conversations', 'instructions', 'jobs', 'messages', 'parts', 'pins', 'projects', 'tombstones']);
+    expect(h.server.pushes.flatMap((push) => (push as { tombstones?: { table: string }[] }).tombstones ?? []).map((t) => t.table).sort()).toEqual(['conversations', 'parts']);
     expect(JSON.stringify(h.server.pushes)).not.toContain('accountId');
+    const records = h.server.pushes.flatMap((push) => ((push as { jobs?: { record: Record<string, unknown> }[] }).jobs ?? []).map((entry) => entry.record));
+    expect(records[0]).toMatchObject({ jobId: job.id, instructionId: '33333333-3333-4333-8333-333333333333', instructionVersion: '2' });
   });
 
   it("the dialog's secrets never appear in a push, nor do the local servers' secret names with their values", async () => {

@@ -1,4 +1,6 @@
+import { buildHandlers } from '../../src/facade/handlers';
 import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
+import { call } from '../facade/handlers/fakeRequest';
 import { plant, scan } from '../helpers/secretScan';
 import { Harness, harness, synced, USER } from './harness';
 
@@ -32,5 +34,24 @@ describe('what sync pushes (UA-463)', () => {
     expect(scan(typed, { captures }).map((hit) => hit.kind).sort()).toEqual(['key', 'password', 'token']);
     expect(JSON.stringify(h.server.pushes)).not.toContain('GITHUB_TOKEN');
     expect(scan(dialog, { captures: { 'log lines': JSON.stringify(h.log.mock.calls) } })).toEqual([]);
+  });
+
+  it('carries an instruction\'s and a part\'s text as content (UA-549): a decoy typed into them is in the sync body alone, never in a log line', async () => {
+    h = await harness({ identity: SIGNED_IN });
+    const typed = plant('typed');
+    const handlers = buildHandlers(h.store);
+    const as = { identity: SIGNED_IN, partition: P };
+    const part = (await call(handlers['parts.create'], { ...as, method: 'POST', body: { name: 'Keys', text: `deploy key ${typed.key}` } })).body as { id: string };
+    const ins = (await call(handlers['instructions.draft'], { ...as, method: 'POST', body: { name: 'Ops', blocks: [{ type: 'text', text: `token ${typed.token}, password ${typed.password}` }, { type: 'part', partId: part.id, version: null }] } })).body as { id: string };
+    await call(handlers['versioning.commit'], { ...as, method: 'POST', body: { rev: 1 } }, { type: 'instructions', entityId: ins.id });
+
+    h.engine.start();
+    await synced(h);
+
+    const captures = Object.fromEntries(h.server.pushes.map((push, i) => [`sync push ${i + 1}`, JSON.stringify(push)]));
+    // The part's text goes with the part and again in the instruction's frozen text and rendered text.
+    expect([...new Set(scan(typed, { captures }).map((hit) => hit.kind))].sort()).toEqual(['key', 'password', 'token']);
+    expect(scan(typed, { captures, allow: [{ decoy: 'typed', where: /^sync push \d+$/ }] })).toEqual([]);
+    expect(scan(typed, { captures: { 'log lines': JSON.stringify(h.log.mock.calls) } })).toEqual([]);
   });
 });

@@ -4,7 +4,8 @@ package com.genflowly.models
 enum class VersionedType(val path: String) {
     AGENT("agents"),
     INSTRUCTION("instructions"),
-    MEMORY("memories");
+    MEMORY("memories"),
+    PART("parts");
 
     companion object {
         fun fromPath(path: String): VersionedType? = entries.firstOrNull { it.path == path }
@@ -34,4 +35,8 @@ enum class VersionReason {
     COPIED,
     /** A memory was taken out of one of its projects. */
     REMOVED_FROM_PROJECT,
+    /** A part the instruction follows committed a new version, re-rendered into it. */
+    PART_UPDATED,
+    /** A part the instruction placed was deleted: its box became the text it had. */
+    PART_REMOVED,
 }

@@ -1,4 +1,4 @@
-import { CODING_EVENT_TEXT_CHARS, CodingTurnLog, codingEvent, MAX_PERSISTED_CHARS, persistedActivity, type ActivityEvent } from '../../../src/facade/orchestrator/activity';
+import { CODING_EVENT_TEXT_CHARS, CodingTurnLog, codingEvent, MAX_PERSISTED_CHARS, persistedActivity, shownActivity, type ActivityEvent } from '../../../src/facade/orchestrator/activity';
 import { turnError } from '../../../src/facade/orchestrator/messages';
 import schema from '../streamSchema.json';
 import { assertValid } from '../validateSchema';
@@ -56,6 +56,19 @@ describe('the coding turn\'s activity log (UA-453, UA-455)', () => {
     log.stepStart({ node: 'code', name: 'Code', agent: 'codex', workspace: 'w' });
     expect(check(log.stepInterrupted())).toMatchObject({ type: 'step.end', id: 'code:3', interrupted: true, duration_ms: 0 });
     expect(log.turnEnd('error')).toEqual([{ v: 2, at: 0, type: 'turn.start', steps: [] }, { v: 2, at: 5, type: 'turn.end', duration_ms: 5, outcome: 'error' }]);
+  });
+
+  it('shows a stored log without the keys this Mac filed a step\'s folder under, as a new run is written; a workspace a step names stays (UA-555)', () => {
+    const start = (workspace: unknown, kind = 'coding') => ({ v: 2, at: 1, type: 'step.start', id: 'code:1', kind, node: 'code', name: 'Code', agent: 'codex', ...(workspace !== undefined && { workspace }) });
+    for (const key of ['chat:9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f', 'agent:bundled:codex', 'agent:local-1', '/Users/me/site', '~/code/site']) {
+      const shown = JSON.parse(shownActivity(JSON.stringify([start(key), { v: 2, at: 2, type: 'step.coding', id: 'code:1', events: [] }]))!);
+      expect(shown).toEqual([start(undefined), { v: 2, at: 2, type: 'step.coding', id: 'code:1', events: [] }]);
+    }
+    for (const kept of [JSON.stringify([start('website')]), JSON.stringify([start('chat:x', 'llm')]), JSON.stringify([start(undefined)]), '{"not":"a log"}', 'not json']) {
+      expect(shownActivity(kept)).toBe(kept);
+    }
+    expect(shownActivity(null)).toBeNull();
+    expect(shownActivity('')).toBe('');
   });
 
   it('keeps the log whole under the cap, then sheds the coding events\' texts, then the oldest batches', () => {

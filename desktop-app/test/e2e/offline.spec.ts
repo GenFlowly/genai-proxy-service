@@ -3,14 +3,15 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer } from '../fake-server/fakeServer';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
 import {
-  approveRun, bundledAgent, contractProblems, conversationIdOf, facadeCalls, fakeCliEnv, frames, hasWebBuild, identityOf, launchLog, logLines, pageReady, recordFrames, rows, runningJob,
-  startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP,
+  approveRun, bundledAgent, contractProblems, conversationIdOf, facadeCalls, fakeCliEnv, frames, givenInstructions, hasWebBuild, identityOf, jobRunInput, launchLog, logLines, pageReady,
+  recordFrames, rows, runningJob, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP,
 } from './webBuild';
 
 /*
@@ -22,6 +23,8 @@ import {
 
 const TURN_MS = 90_000;
 const LLM_AGENT_ID = 'cached-llm-agent';
+const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
+const RENDERED = 'You are an analyst. MARKER-UA-547\n\nCite every source.';
 
 function gitRepo(): string {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));
@@ -51,6 +54,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
   let repo: string;
   let launched: LaunchedApp | undefined;
   let conversationId = '';
+  const instruction = { id: '', partId: '', conversationId: '' };
 
   test.beforeAll(() => {
     guard = vendorGuard();
@@ -123,6 +127,11 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await expect(window.getByTestId('activity-panel')).toBeVisible();
     await expect(window.getByTestId('thinking-step').first()).toBeVisible();
     await expect(window.getByTestId('activity-panel')).toContainText('changed 1 file');
+    // The step reads as the server's does: the agent, no id and no key this Mac files the chat's folder under (UA-555).
+    await expect(window.getByTestId('thinking-step').first()).toContainText('Codex');
+    const panelText = await window.getByTestId('activity-panel').innerText();
+    expect(panelText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(panelText).not.toMatch(/\b(chat|agent):/);
     await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-codex-turn.png'));
 
     // The Mac: the edit landed, the job record is finished, and nothing was refused.
@@ -143,6 +152,37 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await expect(window.getByText('Appended the line; run', { exact: false })).toBeVisible();
     expect(await rows(app, 'select count(*) as n from build_messages where conversation_id = ?', conversationId)).toEqual([{ n: 2 }]);
     await expectNothingRefused(app);
+  });
+
+  test('a run stored before UA-555, its step naming the chat\'s folder key, reads as a new one: the panel names the agent alone', async () => {
+    test.setTimeout(90_000);
+    // The first run, copied as the Mac stored it before UA-555: its step's start naming the chat's folder key.
+    const seedOldRun = (): string => {
+      const store = new BuildStore(path.join(profile, 'agent-data', 'index.sqlite'));
+      try {
+        const [prompt, reply] = store.messages('local', conversationId);
+        const old = store.createConversation('local', { title: 'An old run' });
+        const oldLog = (JSON.parse(reply.activityJson!) as Record<string, unknown>[]).map((e) => (e.type === 'step.start' ? { ...e, workspace: `chat:${old.id}` } : e));
+        const asked = store.appendMessage('local', { conversationId: old.id, role: 'user', content: prompt.content });
+        store.appendMessage('local', { conversationId: old.id, role: 'assistant', content: reply.content, previousMessageId: asked.id, aiVendor: reply.aiVendor, model: reply.model, activityJson: JSON.stringify(oldLog) });
+        return old.id;
+      } finally {
+        store.close();
+      }
+    };
+    const oldId = seedOldRun();
+    const { app, window } = await launch('codex', 'edit-files');
+    await window.goto(`${APP_SCHEME_ORIGIN}/build/${encodeURIComponent(oldId)}`);
+    const activity = window.getByRole('button', { name: /agent activity/i });
+    await expect(activity).toBeVisible({ timeout: 30_000 });
+    if ((await activity.getAttribute('aria-expanded')) !== 'true') await activity.click();
+    await expect(window.getByTestId('thinking-step').first()).toContainText('Codex', { timeout: 30_000 });
+    const panelText = await window.getByTestId('activity-panel').innerText();
+    expect(panelText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(panelText).not.toMatch(/\b(chat|agent):/);
+    await splashGone(window);
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-old-run-panel.png'));
+    expect(JSON.stringify(await rows(app, 'select activity_json from build_messages where conversation_id = ? and role = ?', oldId, 'assistant'))).toContain(`chat:${oldId}`);
   });
 
   test('a job the relaunch cut off is shown as disconnected', async () => {
@@ -273,6 +313,75 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     // Stop ends the page's stream as well, so the composer is back for the next turn.
     await expect(window.getByTestId('generate-button')).toBeVisible({ timeout: 15_000 });
     expect((await frames(window)).some((frame) => frame.t === 'ai')).toBe(true);
+  });
+
+  test('as This Mac with the network gone: an instruction with a part, picked on its page with Use in a new chat; the Build turn hands the CLI its rendered text (UA-550)', async () => {
+    test.setTimeout(TURN_MS + 60_000);
+    const record = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-cli-input-')), 'starts.jsonl');
+    try {
+      const { app, window } = await launch('codex', 'happy-path', { FAKE_CLI_RECORD_INPUT: record });
+      await app.evaluate(({ session }) => session.defaultSession.enableNetworkEmulation({ offline: true }));
+      const made = await window.evaluate(async (auth) => {
+        const api = async (method: string, apiPath: string, body?: unknown) => {
+          const r = await fetch(`/api/v1${apiPath}`, { method, headers: { 'content-type': 'application/json', ...auth }, ...(body !== undefined && { body: JSON.stringify(body) }) });
+          const text = await r.text();
+          return { status: r.status, body: text ? JSON.parse(text) : null };
+        };
+        const part = await api('POST', '/part', { name: 'Citations', text: 'Cite every source.' });
+        const blocks = [{ type: 'text', text: 'You are an analyst. MARKER-UA-547' }, { type: 'part', partId: part.body.id, version: null }];
+        const draft = await api('POST', '/instruction/draft', { name: 'Analyst', blocks });
+        const current = await api('GET', `/versioning/instructions/${draft.body.id}/draft`);
+        const commit = await api('POST', `/versioning/instructions/${draft.body.id}/commit`, { rev: current.body.draft.rev });
+        return { partId: part.body.id as string, id: draft.body.id as string, statuses: [part.status, draft.status, current.status, commit.status] };
+      }, AUTH);
+      expect(made.statuses).toEqual([200, 200, 200, 200]);
+      instruction.id = made.id;
+      instruction.partId = made.partId;
+
+      await window.goto(`${APP_SCHEME_ORIGIN}/instructions/${encodeURIComponent(made.id)}`);
+      await expect(window.getByTestId('instructions-page')).toBeVisible({ timeout: 30_000 });
+      await expect(window.getByTestId('instruction-main')).toContainText('Cite every source.', { timeout: 30_000 });
+      test.info().annotations.push({ type: 'splash', description: `${await splashGone(window)} ms after the instruction's page showed` });
+      await screenshot(app, path.join(screenshotsDir(test.info()), '32-offline-instruction-with-part.png'));
+      await window.getByTestId('instruction-use-in-chat').click();
+      await expect(window).toHaveURL(/\/build(\/)?$/, { timeout: 30_000 });
+
+      await recordFrames(window);
+      const prompt = 'Review the README with the analyst';
+      await startTurn(window, bundledAgent('codex'), prompt);
+      await approveRun(app, 'codex');
+      const all = await turnFrames(window, TURN_MS);
+      expect(contractProblems(all)).toEqual([]);
+      expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
+      instruction.conversationId = await conversationIdOf(window);
+
+      expect(givenInstructions('codex', jobRunInput(record, prompt))).toContain(RENDERED);
+      expect(await rows(app, `select instruction_id, instruction_version from build_messages where conversation_id = ? and role = 'user'`, instruction.conversationId)).toEqual([{ instruction_id: made.id, instruction_version: '1' }]);
+      expect(await rows(app, 'select instruction_id, instruction_version, account_id from build_jobs where instruction_id is not null')).toEqual([{ instruction_id: made.id, instruction_version: '1', account_id: 'local' }]);
+      await screenshot(app, path.join(screenshotsDir(test.info()), '32-offline-turn-with-instruction.png'));
+      await expectNothingRefused(app);
+    } finally {
+      fs.rmSync(path.dirname(record), { recursive: true, force: true });
+    }
+  });
+
+  test('after a relaunch the instruction and its part are there, and the Usage card lists the chat (UA-550)', async () => {
+    test.setTimeout(90_000);
+    const { app, window } = await launch('codex', 'happy-path');
+    await window.goto(`${APP_SCHEME_ORIGIN}/instructions/${encodeURIComponent(instruction.id)}`);
+    await expect(window.getByTestId('instruction-main')).toContainText('You are an analyst. MARKER-UA-547', { timeout: 30_000 });
+    await expect(window.getByTestId('instruction-main')).toContainText('Cite every source.');
+    const usage = await window.evaluate(async ({ auth, id }) => (await fetch(`/api/v1/instruction/${encodeURIComponent(id)}/usage`, { headers: auth })).json() as Promise<{ usageCount: number; conversations: { conversationId: string; title: string | null }[] }>, { auth: AUTH, id: instruction.id });
+    expect(usage).toMatchObject({ usageCount: 1, conversations: [{ conversationId: instruction.conversationId }] });
+    const card = window.getByTestId('instruction-usage');
+    await expect(card).toContainText('chats used it', { timeout: 30_000 });
+    await expect(card).toContainText('1');
+    if (usage.conversations[0].title) await expect(card).toContainText(usage.conversations[0].title);
+    await splashGone(window);
+    await screenshot(app, path.join(screenshotsDir(test.info()), '32-offline-instruction-usage.png'));
+    expect(await rows(app, 'select id, version, account_id from build_instructions')).toEqual([{ id: instruction.id, version: 1, account_id: 'local' }]);
+    expect(await rows(app, 'select id, account_id from build_parts')).toEqual([{ id: instruction.partId, account_id: 'local' }]);
+    await expectNothingRefused(app);
   });
 
   test('back online, the only outbound request is the update feed; the whole turn leaves no refused call in the facade log', async () => {

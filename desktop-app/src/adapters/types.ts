@@ -69,6 +69,12 @@ export interface StartOptions {
    */
   context?: { dir: string; file: string; text: string };
   /**
+   * The instruction the run was picked with (design rule 30): its rendered text, written to `file`
+   * in the run's temporary folder `dir`. The adapter hands it over where it hands over the context
+   * pack, just ahead of it.
+   */
+  instructions?: { dir: string; file: string; text: string };
+  /**
    * The one folder outside the working folder the agent may write in: its learned notes (UA-396).
    * Given at Edit files and above; the adapter allows writes there and nowhere else new.
    */

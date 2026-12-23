@@ -191,7 +191,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
   const instructions = [
     start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level],
     ...(start.ask && !start.review ? [askUserNote(`${start.ask.server} ${start.ask.tool}`)] : []),
-    start.context?.text, skillsText(start),
+    start.instructions?.text, start.context?.text, skillsText(start),
   ].filter(Boolean).join('\n\n');
   return [
     'exec', '--json',

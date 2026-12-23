@@ -362,8 +362,8 @@ struct InstructionScreenSheet: View {
     var body: some View {
         Group {
             switch screen {
-            case .create: InstructionEditView(instructionId: nil)
-            case .edit(let id): InstructionEditView(instructionId: id)
+            case .create: InstructionDetailView(instructionId: nil, onBack: onClose)
+            case .edit(let id): InstructionDetailView(instructionId: id, onBack: onClose)
             }
         }
         .environmentObject(router)

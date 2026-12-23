@@ -25,11 +25,33 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     h.identity.set(SIGNED_IN);
     await synced(h);
 
-    const expected = { account: USER, conversations: 2, agents: 1, jobs: 1 };
+    const expected = { account: USER, conversations: 2, agents: 1, jobs: 1, instructions: 0, parts: 0 };
     expect(offers).toEqual([expected]);
     expect(h.engine.status().offer).toEqual(expected);
-    expect(h.engine.status().local).toEqual({ conversations: 2, agents: 1, jobs: 1 });
+    expect(h.engine.status().local).toEqual({ conversations: 2, agents: 1, jobs: 1, instructions: 0, parts: 0 });
     expect(h.server.conversations.size).toBe(0);
+  });
+
+  it('offers to attach a Mac whose only Build data is instructions and parts, and Attach pushes them (UA-549)', async () => {
+    h = await harness({ identity: LOCAL });
+    h.store.putPart(LOCAL_PARTITION, { id: '0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b', snapshot: { name: 'Citations', text: 'Cite sources.' }, origin: 'local', version: 1 });
+    h.store.putInstruction(LOCAL_PARTITION, {
+      id: '1f2e3d4c-5b6a-4789-8a9b-0c1d2e3f4a5b', origin: 'local', version: 1,
+      snapshot: { name: 'Analyst', instruction: 'Cite sources.', blocks: [{ type: 'part', partId: '0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b', version: null }], frozen: { '0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b': { name: 'Citations', version: 1, text: 'Cite sources.' } } },
+    });
+    h.store.putInstruction(LOCAL_PARTITION, { id: '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d', origin: 'local', snapshot: { name: 'Draft only' } });
+    const offers: AttachOffer[] = [];
+    h.engine.onAttachOffer((offer) => offers.push(offer));
+    h.engine.start();
+    h.identity.set(SIGNED_IN);
+    await synced(h);
+    expect(offers).toEqual([{ account: USER, conversations: 0, agents: 0, jobs: 0, instructions: 2, parts: 1 }]);
+    await h.engine.attachLocalData();
+    await synced(h);
+    expect(h.server.parts.size).toBe(1);
+    expect(h.server.instructions.size).toBe(1);
+    expect(h.store.instruction(P, '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d')).toMatchObject({ version: 0 });
+    expect(h.store.pendingCount(P, PUSHED_TABLES)).toBe(0);
   });
 
   it('asks nothing when the local partition is empty, nor on a launch that remembers the account', async () => {

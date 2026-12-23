@@ -27,6 +27,19 @@ data class DraftSummary(
     val restoredFrom: Int? = null,
 )
 
+/** That the caller has a draft of a listed item: what it started from (0: the item has no version yet) and when it was saved. */
+@Serializable
+data class DraftInfo(
+    val baseVersion: Int,
+    val updatedAt: String,
+)
+
+/** A new item's id, its author's draft started. */
+@Serializable
+data class CreatedDraftResponse(
+    val id: String,
+)
+
 /** GET .../versions: newest first. */
 @Serializable
 data class VersionHistoryResponse(
@@ -57,6 +70,8 @@ data class DraftResponse(
     /** Null when the caller has no draft: they edit the published version. */
     val draft: DraftSummary? = null,
     val snapshot: JsonElement? = null,
+    /** The draft started before [publishedVersion], but only parts re-rendered since: it commits onto it. */
+    val rebaseable: Boolean = false,
 )
 
 /** PUT .../draft. [rev] is the draft it replaces (null when there was none). */

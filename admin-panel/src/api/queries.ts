@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
-import { getCustomerInstructions } from '../services/instructionsService'
+import { getCustomerInstructions, getInstructionHistory, getInstructionVersion } from '../services/instructionsService'
 import { getAgents, getRequestAgentMap } from '../services/requestAgentsService'
 import { getAgentGraph, getDefaultGraph } from '../services/defaultGraphService'
 import { getVendorAllowlist, getVendorModels } from '../services/vendorAllowlistService'
@@ -28,6 +28,16 @@ export interface CatalogRefreshResult {
  */
 export const queries = {
     instructions: () => queryOptions({ queryKey: ['instructions'], queryFn: getCustomerInstructions }),
+    /** An instruction's versions, newest first. */
+    instructionHistory: (instructionId: string) =>
+        queryOptions({ queryKey: ['instruction-history', instructionId], queryFn: () => getInstructionHistory(instructionId) }),
+    /** One version of an instruction; a version never changes. */
+    instructionVersion: (instructionId: string, version: number) =>
+        queryOptions({
+            queryKey: ['instruction-version', instructionId, version],
+            queryFn: () => getInstructionVersion(instructionId, version),
+            staleTime: Infinity,
+        }),
     agents: () => queryOptions({ queryKey: ['agents'], queryFn: getAgents }),
     requestAgentMap: () => queryOptions({ queryKey: ['request-agent-map'], queryFn: getRequestAgentMap }),
     defaultGraph: () => queryOptions({ queryKey: ['default-graph'], queryFn: getDefaultGraph }),

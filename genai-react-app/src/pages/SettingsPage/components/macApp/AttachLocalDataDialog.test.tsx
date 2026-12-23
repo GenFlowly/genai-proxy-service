@@ -1,7 +1,8 @@
 import React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { AttachLocalDataDialog } from './AttachLocalDataDialog'
+import { AttachLocalDataDialog, attachItems } from './AttachLocalDataDialog'
+import i18n from '../../../../i18n'
 import { useToast } from '../../../../context/ToastContext'
 import { installIdentityBridge, installMacBridge, removeMacBridge } from '../../settingsTestUtils'
 import type { MacAttachOffer, MacSyncStatus } from '../../../../utils/macBridge'
@@ -10,10 +11,10 @@ jest.mock('../../../../context/ToastContext')
 
 const mockUseToast = useToast as jest.Mock
 
-const OFFER: MacAttachOffer = { account: { id: 'cus_1', name: 'Neel K' }, conversations: 3, agents: 1, jobs: 2 }
+const OFFER: MacAttachOffer = { account: { id: 'cus_1', name: 'Neel K' }, conversations: 3, agents: 1, jobs: 2, instructions: 0, parts: 0 }
 const STATUS: MacSyncStatus = {
     account: 'cus_1', phase: 'idle', online: true, lastSyncAt: null, pendingCount: 0, lastError: null, nextRetryAt: null,
-    local: { conversations: 3, agents: 1, jobs: 2 }, offer: null, detached: false,
+    local: { conversations: 3, agents: 1, jobs: 2, instructions: 0, parts: 0 }, offer: null, detached: false,
 }
 
 function install(status: MacSyncStatus = STATUS) {
@@ -53,6 +54,18 @@ describe('AttachLocalDataDialog', () => {
         offer(OFFER)
 
         expect(await screen.findByTestId('attach-local-data-dialog')).toHaveTextContent('Attach the 3 conversations and 1 agent on this Mac to Neel K?')
+    })
+
+    test('instructions and parts count too, and a kind it has none of is left out', async () => {
+        const { offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer({ ...OFFER, instructions: 2, parts: 1 })
+        expect(await screen.findByTestId('attach-local-data-dialog')).toHaveTextContent('Attach the 3 conversations, 1 agent, 2 instructions and 1 part on this Mac to Neel K?')
+    })
+
+    test('an offer of instructions alone names only them', () => {
+        expect(attachItems(i18n.t.bind(i18n), { conversations: 0, agents: 0, instructions: 4, parts: 0 })).toBe('4 instructions')
+        expect(attachItems(i18n.t.bind(i18n), { conversations: 0, agents: 0, instructions: 0, parts: 0 })).toBe('0 conversations')
     })
 
     test('Attach moves the data through the Mac app, says so, and closes', async () => {
