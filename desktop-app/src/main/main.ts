@@ -51,6 +51,7 @@ import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAt
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
+import { dockIcon } from './dockIcon';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
@@ -754,7 +755,7 @@ async function start(): Promise<void> {
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
   session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins));
-  if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
+  if (!app.isPackaged) app.dock?.setIcon(dockIcon(BUILD_TARGET, path.join(ASSETS, 'icon.png'), nativeImage));
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];

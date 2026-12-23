@@ -13,7 +13,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const ICON = path.join(ROOT, 'assets', 'icon.icns');
 const GRAY_PROFILE = '/System/Library/ColorSync/Profiles/Generic Gray Profile.icc';
-/** The targets whose icon is the gray one. */
+/** The targets whose icon is the gray one; src/main/dockIcon.ts GRAY_ICON_TARGETS is the same list for an unpackaged run. */
 const GRAY_TARGETS = ['prod-local'];
 
 function grayscaleIcns(source, icon) {
