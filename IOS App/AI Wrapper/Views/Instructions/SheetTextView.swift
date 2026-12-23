@@ -3,15 +3,21 @@ import UIKit
 
 /// The sheet's prose: the reading face at 17pt on a 1.7 line, heading lines bold
 /// (`InstructionText.isHeadingLine`). Only the look changes; the text is kept as typed.
-enum SheetTextStyle {
-    static let size: CGFloat = 17
-    static let lineHeight: CGFloat = 28.9
+struct SheetTextStyle: Equatable {
+    var size: CGFloat
+    var lineHeight: CGFloat
+    /// Heading lines are bold.
+    var headings: Bool
+    /// The text colour's opacity: a part box's saved text reads a little lighter.
+    var opacity: CGFloat = 1
 
-    static var regular: UIFont { DSFont.serif(size) }
-    static var heading: UIFont { DSFont.serif(size, weight: 600) }
+    /// The sheet's own text: 17pt on a 1.7 line.
+    static let sheet = SheetTextStyle(size: 17, lineHeight: 28.9, headings: true)
+    /// A part box's saved text: 16pt on a 1.65 line, 85% of the text colour, as the library's PartBox.
+    static let box = SheetTextStyle(size: 16, lineHeight: 26.4, headings: false, opacity: 0.85)
 
-    static func attributes(heading: Bool) -> [NSAttributedString.Key: Any] {
-        let font = heading ? self.heading : regular
+    func attributes(heading: Bool) -> [NSAttributedString.Key: Any] {
+        let font = DSFont.serif(size, weight: heading ? 600 : 400)
         let box = WebLineBox(font: font, lineHeight: DSFont.scaledSize(lineHeight))
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = box.height
@@ -19,20 +25,22 @@ enum SheetTextStyle {
         paragraph.lineBreakMode = .byWordWrapping
         return [
             .font: font,
-            .foregroundColor: AppTheme.UI.textPrimary,
+            .foregroundColor: AppTheme.UI.textPrimary.withAlphaComponent(opacity),
             .paragraphStyle: paragraph,
             .baselineOffset: box.height + font.descender - box.baseline,
         ]
     }
 
     /// Restyles every line of `storage` by the heading rule, keeping its characters.
-    static func restyle(_ storage: NSTextStorage) {
+    func restyle(_ storage: NSTextStorage) {
         let text = NSString(string: storage.string)
         let all = NSRange(location: 0, length: text.length)
         storage.beginEditing()
         storage.setAttributes(attributes(heading: false), range: all)
-        text.enumerateSubstrings(in: all, options: .byLines) { line, _, enclosing, _ in
-            if let line, InstructionText.isHeadingLine(line) { storage.setAttributes(attributes(heading: true), range: enclosing) }
+        if headings {
+            text.enumerateSubstrings(in: all, options: .byLines) { line, _, enclosing, _ in
+                if let line, InstructionText.isHeadingLine(line) { storage.setAttributes(attributes(heading: true), range: enclosing) }
+            }
         }
         storage.endEditing()
     }
@@ -46,6 +54,7 @@ struct SheetTextView: UIViewRepresentable {
     var editable = false
     var placeholder: String?
     var accessibilityLabel: String = ""
+    var style = SheetTextStyle.sheet
     /// Make this a part in the text selection menu, with the selection's range and text.
     var onMakePart: ((NSRange, String) -> Void)?
     /// A `/` was typed at the start of a word, at this offset (UTF-16).
@@ -66,7 +75,8 @@ struct SheetTextView: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = false
         view.autocorrectionType = .default
         view.tintColor = AppTheme.UI.primary
-        view.typingAttributes = SheetTextStyle.attributes(heading: false)
+        view.style = style
+        view.typingAttributes = style.attributes(heading: false)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = testId
         apply(text, to: view)
@@ -77,22 +87,34 @@ struct SheetTextView: UIViewRepresentable {
         context.coordinator.parent = self
         view.isEditable = editable
         view.isSelectable = true
-        view.placeholder = placeholder
         view.accessibilityLabel = accessibilityLabel
-        if view.text != text { apply(text, to: view) }
+        // Read here, the text-size scale redraws the view when it changes.
+        let factor = TextScale.shared.factor
+        let rescaled = factor != context.coordinator.factor
+        context.coordinator.factor = factor
+        if rescaled || view.placeholder != placeholder { view.placeholder = placeholder }
+        if view.text != text {
+            apply(text, to: view)
+        } else if rescaled {
+            let selected = view.selectedRange
+            style.restyle(view.textStorage)
+            view.selectedRange = selected
+            view.typingAttributes = style.attributes(heading: false)
+            view.invalidateIntrinsicContentSize()
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: SheetUITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0, width.isFinite else { return nil }
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: max(ceil(fitted.height), DSFont.scaledSize(SheetTextStyle.lineHeight)))
+        return CGSize(width: width, height: max(ceil(fitted.height), DSFont.scaledSize(style.lineHeight)))
     }
 
     private func apply(_ text: String, to view: SheetUITextView) {
         let selected = view.selectedRange
         view.textStorage.setAttributedString(NSAttributedString(string: text))
-        SheetTextStyle.restyle(view.textStorage)
+        style.restyle(view.textStorage)
         let length = (text as NSString).length
         view.selectedRange = NSRange(location: min(selected.location, length), length: 0)
         view.refreshPlaceholder()
@@ -101,6 +123,8 @@ struct SheetTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: SheetTextView
+        /// The text-size scale the text was last styled at.
+        var factor = TextScale.shared.factor
         /// Where a `/` that opens the picker went in, until the change lands.
         private var slashAt: Int?
 
@@ -117,9 +141,9 @@ struct SheetTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             let selected = textView.selectedRange
-            SheetTextStyle.restyle(textView.textStorage)
+            parent.style.restyle(textView.textStorage)
             textView.selectedRange = selected
-            textView.typingAttributes = SheetTextStyle.attributes(heading: false)
+            textView.typingAttributes = parent.style.attributes(heading: false)
             (textView as? SheetUITextView)?.refreshPlaceholder()
             textView.invalidateIntrinsicContentSize()
             if parent.text != textView.text { parent.text = textView.text }
@@ -151,10 +175,11 @@ struct SheetTextView: UIViewRepresentable {
 
 /// The text view, with a placeholder line while it is empty.
 final class SheetUITextView: UITextView {
+    var style = SheetTextStyle.sheet
     var placeholder: String? {
         didSet {
             placeholderLabel.attributedText = placeholder.map { text in
-                var attributes = SheetTextStyle.attributes(heading: false)
+                var attributes = style.attributes(heading: false)
                 attributes[.foregroundColor] = AppTheme.UI.textMuted
                 return NSAttributedString(string: text, attributes: attributes)
             }

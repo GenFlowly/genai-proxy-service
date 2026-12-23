@@ -51,16 +51,12 @@ struct PartBoxView: View {
             if let newPart {
                 newPartText(newPart)
             } else {
-                Text(savedText)
-                    .webText(serif: 16, lineHeight: 26.4)
-                    .foregroundStyle(AppTheme.textPrimary.opacity(0.85))
+                SheetTextView(text: .constant(savedText), accessibilityLabel: L("instructionsPage.partBox.text"), style: .box, testId: "\(testId)-text")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
                     .padding(.bottom, 14)
                     .background(AppTheme.background)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("\(testId)-text")
             }
         }
         .background(AppTheme.surface)
@@ -149,24 +145,25 @@ struct PartBoxView: View {
                 .accessibilityLabel(L("instructionsPage.partBox.name"))
                 .accessibilityIdentifier("\(testId)-name-input")
         } else {
-            HStack(spacing: 6) {
+            // The owner takes the next line when the name leaves no room, rather than being cut.
+            FlowLayout(spacing: 6, lineSpacing: 2, fillWhenWider: true) {
                 if let onOpenPart, !unavailable, !name.isEmpty {
                     Button(action: onOpenPart) {
-                        WebTruncatedLine(name).webText(16).foregroundStyle(AppTheme.primary)
+                        Text(name).webText(16).foregroundStyle(AppTheme.primary).multilineTextAlignment(.leading)
                     }
                     .buttonStyle(WebPressStyle())
                     .accessibilityIdentifier("\(testId)-name")
                 } else {
-                    WebTruncatedLine(name).webText(16)
+                    Text(name).webText(16)
                         .foregroundStyle(unavailable ? AppTheme.textMuted : AppTheme.textPrimary)
                         .accessibilityIdentifier("\(testId)-name")
                 }
                 if !owner.isEmpty {
-                    WebTruncatedLine("· " + owner).webText(13).foregroundStyle(AppTheme.textMuted)
-                        .layoutPriority(-1)
+                    Text("· " + owner).webText(13).foregroundStyle(AppTheme.textMuted).padding(.top, 2)
                         .accessibilityIdentifier("\(testId)-owner")
                 }
             }
+            .padding(.vertical, 8)
         }
     }
 

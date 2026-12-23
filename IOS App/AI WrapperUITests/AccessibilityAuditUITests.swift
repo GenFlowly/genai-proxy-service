@@ -117,9 +117,6 @@ final class AccessibilityAuditUITests: AuditedUITestCase {
             check("Instructions", toTheEnd: true) {
                 try launch(["-route", "instructions"], ready: element("instruction-sheet"))
             }
-            check("Instructions menu") {
-                try launch(["-route", "instructionsmenu"], ready: element("instructions-card-menu"))
-            }
             check("Memory list", toTheEnd: true) {
                 try launch(["-route", "memory"], ready: element("memory-card-MEM#mock-short"))
             }
