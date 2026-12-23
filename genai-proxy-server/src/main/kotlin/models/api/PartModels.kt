@@ -35,6 +35,12 @@ data class CreatePartShareRequest(
     val role: ShareRole = ShareRole.VIEW,
 )
 
+/** GET /parts/search: the matches, best first (keyword matches of parts not yet indexed ahead of the rest). */
+@Serializable
+data class PartSearchResponse(
+    val parts: List<PartResponse>,
+)
+
 /** POST /part/draft: a new part, its author's draft alone until its first commit. */
 @Serializable
 data class CreatePartDraftRequest(

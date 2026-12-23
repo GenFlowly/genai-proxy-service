@@ -151,6 +151,7 @@ class PartRepository(
             version = item[PART_VERSION_KEY]?.n()?.toInt() ?: return null,
             createdAt = item["createdAt"]?.s(),
             updatedAt = item["updatedAt"]?.s(),
+            syncedWithVectorDb = item[SYNCED_KEY]?.bool() == true,
         )
     }
 
@@ -159,5 +160,6 @@ class PartRepository(
 
     private companion object {
         const val CACHE_MAX = 10_000
+        const val SYNCED_KEY = "is_synced_with_milvus"
     }
 }

@@ -17,6 +17,10 @@ import com.genflowly.models.api.PartFollowerEntry
 import com.genflowly.models.api.PartFollowersResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
+import com.genflowly.models.api.PartSearchResponse
+import com.genflowly.providers.SearchNotConfiguredException
+import com.genflowly.providers.SearchSetupReason
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
 import com.genflowly.service.ContentBlockedException
@@ -94,7 +98,7 @@ class PartRoutesTest {
     @Test
     fun `create answers v1 of the new part`() = testApplication {
         setUp()
-        coEvery { parts.createPart("CU-1", "Citations", "Cite.", "INS-1") } returns part
+        coEvery { parts.createPart("CU-1", "Citations", "Cite.", "INS-1", "t") } returns part
 
         val response = create()
 
@@ -107,7 +111,7 @@ class PartRoutesTest {
         setUp(consent = false)
 
         assertEquals(428, create().status.value)
-        coVerify(exactly = 0) { parts.createPart(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { parts.createPart(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -119,7 +123,7 @@ class PartRoutesTest {
         }
         routing { registerPartRoutes(parts, versioning, instructions, profiles) }
 
-        listOf("/api/v1/parts", "/api/v1/parts/PRT-1", "/api/v1/parts/PRT-1/version?version=1").forEach {
+        listOf("/api/v1/parts", "/api/v1/parts/search?q=x", "/api/v1/parts/PRT-1", "/api/v1/parts/PRT-1/version?version=1").forEach {
             assertEquals(HttpStatusCode.Unauthorized, client.get(it).status, it)
         }
         assertEquals(HttpStatusCode.Unauthorized, client.post("/api/v1/part").status)
@@ -138,6 +142,47 @@ class PartRoutesTest {
 
         val unknown = client.get("/api/v1/parts?scope=everything") { bearerAuth("t") }
         assertEquals(HttpStatusCode.BadRequest to "PART_SCOPE_UNKNOWN", code(unknown, unknown.bodyAsText()))
+    }
+
+    @Test
+    fun `search reads its query, scope and limit, and is not mistaken for a part id`() = testApplication {
+        setUp()
+        coEvery { parts.searchParts("CU-1", PartScope.LIBRARY, "cite sources", 10) } returns PartSearchResponse(listOf(part))
+        coEvery { parts.searchParts("CU-1", PartScope.MINE, "", PartService.DEFAULT_PAGE) } returns PartSearchResponse(emptyList())
+
+        val found = client.get("/api/v1/parts/search?q=cite%20sources&scope=library&limit=10") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.OK, found.status)
+        assertEquals("PRT-1", Json.parseToJsonElement(found.bodyAsText()).jsonObject["parts"]!!.jsonArray.single().jsonObject["id"]?.jsonPrimitive?.content)
+        assertEquals(HttpStatusCode.OK, client.get("/api/v1/parts/search") { bearerAuth("t") }.status)
+        coVerify(exactly = 0) { parts.getPart(any(), any()) }
+
+        val unknown = client.get("/api/v1/parts/search?q=x&scope=everything") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.BadRequest to "PART_SCOPE_UNKNOWN", code(unknown, unknown.bodyAsText()))
+    }
+
+    @Test
+    fun `a search that can't run answers 409 naming the missing setting, or 502`() = testApplication {
+        setUp()
+        coEvery { parts.searchParts("CU-1", any(), "db", any()) } throws SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
+        coEvery { parts.searchParts("CU-1", any(), "key", any()) } throws SearchNotConfiguredException(SearchSetupReason.EMBEDDING_KEY, "No key")
+        coEvery { parts.searchParts("CU-1", any(), "down", any()) } throws SearchUnavailableException(500, "Search failed: 500")
+
+        for ((q, reason) in listOf("db" to "VECTOR_DB_NOT_CONFIGURED", "key" to "EMBEDDING_KEY_MISSING")) {
+            val response = client.get("/api/v1/parts/search?q=$q") { bearerAuth("t") }
+            val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            assertEquals(HttpStatusCode.Conflict, response.status)
+            assertEquals("SEARCH_NOT_CONFIGURED" to reason, body["code"]?.jsonPrimitive?.content to body["reason"]?.jsonPrimitive?.content)
+        }
+        val down = client.get("/api/v1/parts/search?q=down") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.BadGateway to "SEARCH_UNAVAILABLE", code(down, down.bodyAsText()))
+    }
+
+    @Test
+    fun `search without the AI-data consent is refused and searches nothing`() = testApplication {
+        setUp(consent = false)
+
+        assertEquals(428, client.get("/api/v1/parts/search?q=x") { bearerAuth("t") }.status.value)
+        coVerify(exactly = 0) { parts.searchParts(any(), any(), any(), any()) }
     }
 
     @Test

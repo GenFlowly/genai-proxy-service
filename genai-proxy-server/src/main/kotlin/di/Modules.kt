@@ -256,6 +256,7 @@ fun appModule(): Module = module {
                 override suspend fun freeze(customerId: String, instructionId: String, partId: String) =
                     get<com.genflowly.service.PartRenderCascade>().freeze(customerId, instructionId, partId)
             },
+            encoding = get(), retrieval = get(), entitlements = get(), appScope = get(),
         )
     }
     single { com.genflowly.service.PartRenderCascade(get(), get(), get()) }

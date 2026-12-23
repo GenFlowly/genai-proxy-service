@@ -1215,6 +1215,25 @@ class RetrievalServerClient(
     }
 
     /**
+     * Hard-deletes a part's embeddings in the vector DB via
+     * /delete-part-vectors. Throws on transport errors — callers decide
+     * whether that is fatal.
+     */
+    suspend fun deletePartVectors(customerId: String, partId: String): Boolean {
+        val response = httpClient.post("$retrievalServerUrl/delete-part-vectors") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(DeletePartVectorsPayload(customer_id = customerId, part_key = partId)))
+        }
+        if (!response.status.isSuccess()) {
+            val errorBody = response.bodyAsText()
+            logger.error { "Failed to delete vectors for part $partId: ${response.status} $errorBody" }
+            return false
+        }
+        logger.info { "Successfully deleted vectors for part $partId" }
+        return true
+    }
+
+    /**
      * Embeds one user memory and upserts it into the customer's memory vector
      * collection via the service-to-service /encode-memory (no end-user bearer
      * token — the retrieval server holds the embedding key and vector-store
@@ -1406,6 +1425,9 @@ private data class EncodeConversationPayload(
 
 @Serializable
 private data class DeleteInstructionVectorsPayload(val customer_id: String, val instruction_key: String)
+
+@Serializable
+private data class DeletePartVectorsPayload(val customer_id: String, val part_key: String)
 
 @Serializable
 private data class SearchPayload(

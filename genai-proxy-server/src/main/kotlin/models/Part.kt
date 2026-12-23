@@ -12,6 +12,8 @@ data class Part(
     val version: Int,
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    /** This version's text is in the vector DB (stamped by the encoding-server store step). */
+    val syncedWithVectorDb: Boolean = false,
 )
 
 /** Who can see a part besides its creator. */

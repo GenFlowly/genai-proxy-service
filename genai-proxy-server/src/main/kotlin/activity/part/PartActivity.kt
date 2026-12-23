@@ -1,6 +1,7 @@
 package com.genflowly.activity.part
 
 import com.genflowly.Routes
+import com.genflowly.activity.search.respondSearchFailure
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.GeneralMessage
@@ -23,6 +24,8 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.PartFollowersResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
+import com.genflowly.models.api.PartSearchResponse
+import com.genflowly.models.api.SearchErrorResponse
 import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
@@ -30,6 +33,7 @@ import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.UserBlockedException
 import com.genflowly.service.VersioningService
+import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
@@ -44,7 +48,7 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 
-/** Parts: start, create, list, read and delete. Drafts and commits go through the versioning routes as `parts`. */
+/** Parts: start, create, list, search, read and delete. Drafts and commits go through the versioning routes as `parts`. */
 fun Route.registerPartRoutes(
     partService: PartService,
     versioningService: VersioningService,
@@ -80,7 +84,7 @@ fun Route.registerPartRoutes(
             call.parts(customerProfileService) { customerId ->
                 if (!call.ensureAiDataConsent(customerProfileService)) return@parts
                 val request = call.receive<CreatePartRequest>()
-                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId))
+                call.respond(partService.createPart(customerId, request.name, request.text, request.fromInstructionId, call.bearerToken()))
             }
         }
 
@@ -102,6 +106,46 @@ fun Route.registerPartRoutes(
                     ?: return@parts call.respondMessage(HttpStatusCode.BadRequest, PartMessage.PART_SCOPE_UNKNOWN, "scope" to raw)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: PartService.DEFAULT_PAGE
                 call.respond(partService.listParts(customerId, scope, call.request.queryParameters["cursor"], limit))
+            }
+        }
+
+        get(Routes.SEARCH_PARTS, {
+            tags("Parts")
+            summary = "Search parts"
+            description = "The latest version of each part in `scope` (mine, the default; shared; library; all) " +
+                "that matches `q`, by meaning over the parts the caller can see, with parts not yet in the vector " +
+                "index matched by keyword and listed first. A blank `q` lists the scope, newest first. At most " +
+                "`limit` (default 50, at most 200)."
+            request {
+                queryParameter<String>("q") { required = false }
+                queryParameter<String>("scope") { required = false }
+                queryParameter<Int>("limit") { required = false }
+            }
+            response {
+                code(HttpStatusCode.OK) { body<PartSearchResponse>() }
+                code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
+                code(HttpStatusCode.Conflict) {
+                    description = "Search isn't set up for this customer (code SEARCH_NOT_CONFIGURED); 'reason' " +
+                        "names the missing setting: VECTOR_DB_NOT_CONFIGURED or EMBEDDING_KEY_MISSING"
+                    body<SearchErrorResponse>()
+                }
+                code(HttpStatusCode.BadGateway) {
+                    description = "The search backend failed (code SEARCH_UNAVAILABLE)"
+                    body<SearchErrorResponse>()
+                }
+            }
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                if (!call.ensureAiDataConsent(customerProfileService)) return@parts
+                val raw = call.request.queryParameters["scope"]
+                val scope = PartScope.fromQuery(raw)
+                    ?: return@parts call.respondMessage(HttpStatusCode.BadRequest, PartMessage.PART_SCOPE_UNKNOWN, "scope" to raw)
+                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: PartService.DEFAULT_PAGE
+                try {
+                    call.respond(partService.searchParts(customerId, scope, call.request.queryParameters["q"].orEmpty(), limit))
+                } catch (e: Exception) {
+                    if (!call.respondSearchFailure(e)) throw e
+                }
             }
         }
 

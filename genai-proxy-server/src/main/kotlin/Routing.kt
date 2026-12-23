@@ -178,6 +178,7 @@ object Routes {
     const val CREATE_PART = "$API_V1/part"
     const val CREATE_PART_DRAFT = "$API_V1/part/draft"
     const val PARTS = "$API_V1/parts"
+    const val SEARCH_PARTS = "$API_V1/parts/search"
     const val PART = "$API_V1/parts/{partId}"
     const val PART_VERSION = "$API_V1/parts/{partId}/version"
     const val PART_FOLLOWERS = "$API_V1/parts/{partId}/followers"

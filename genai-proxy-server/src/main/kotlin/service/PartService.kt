@@ -1,6 +1,8 @@
 package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants
+import com.genflowly.EmbeddingConstants
+import com.genflowly.di.AppScope
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.PartMessage
@@ -18,6 +20,11 @@ import com.genflowly.models.VersionedType
 import com.genflowly.models.api.DraftInfo
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
+import com.genflowly.models.api.PartSearchResponse
+import com.genflowly.models.encoding.EncodingPartData
+import com.genflowly.models.encoding.EncodingSavePartRequest
+import com.genflowly.providers.EncodingServerClient
+import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.EntityVersionRepository
@@ -27,6 +34,7 @@ import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -58,18 +66,74 @@ class PartService(
     private val users: PartUsers? = null,
     private val cacheVersions: CacheVersionService? = null,
     private val sharedUsers: SharedUsersResolver? = null,
+    private val encoding: EncodingServerClient? = null,
+    private val retrieval: RetrievalServerClient? = null,
+    private val entitlements: CustomerEntitlementService? = null,
+    private val appScope: AppScope? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
     data class Access(val role: ShareRole, val visibility: PartVisibility)
 
-    /** Makes v1 of a new part, recorded as CREATED (from [fromInstructionId] when made from text selected there). */
-    suspend fun createPart(customerId: String, name: String, text: String, fromInstructionId: String? = null): PartResponse {
+    /**
+     * Makes v1 of a new part, recorded as CREATED (from [fromInstructionId]
+     * when made from text selected there), and indexes it for search on
+     * [bearerToken].
+     */
+    suspend fun createPart(
+        customerId: String,
+        name: String,
+        text: String,
+        fromInstructionId: String? = null,
+        bearerToken: String? = null,
+    ): PartResponse {
         val (part, writes) = newPart(customerId, name, text, fromInstructionId)
         check(versions.transact(writes, "create part ${part.id}")) { "Part ${part.id} exists already" }
         logger.info { "Created part ${part.id} for $customerId" }
         changed(part.id, customerId)
+        indexVersion(customerId, part, bearerToken)
         return responseOf(part, Access(ShareRole.OWNER, PartVisibility.PRIVATE))
+    }
+
+    /**
+     * Pushes [part] into the embedding pipeline when [authorId] created it:
+     * its chunks live under the creator's customer id, and the store step
+     * replaces the part's earlier chunks only there, so a sharee's commit
+     * isn't indexed (search keyword-matches it until the creator's next
+     * one). Best-effort, after the answer; the Parts row is the truth.
+     */
+    fun indexVersion(authorId: String, part: Part, bearerToken: String?) {
+        if (bearerToken == null || part.creator != authorId) return
+        val encoding = encoding ?: return
+        val scope = appScope ?: return
+        scope.launch {
+            try {
+                if (entitlements?.getOrNull(authorId)?.canIndex == false) return@launch
+                val prefs = runCatching { profiles?.getAIConfigPreferences(authorId) }.getOrNull()
+                val now = Instant.now().toString()
+                encoding.encodePart(
+                    EncodingSavePartRequest(
+                        client = "part",
+                        modelType = EmbeddingConstants.modelTypeFor(prefs?.embeddingModel),
+                        modelName = prefs?.embeddingModel ?: EmbeddingConstants.MODEL_NAME,
+                        data = EncodingPartData(
+                            part_id = part.id,
+                            partId = part.id,
+                            version = part.version,
+                            name = part.name,
+                            text = part.text,
+                            created_at = part.createdAt ?: now,
+                            createdAt = part.createdAt ?: now,
+                        ),
+                    ),
+                    bearerToken,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error(e) { "Failed to push part ${part.id} to the embedding pipeline" }
+            }
+        }
     }
 
     /** v1 of a new part and the writes that store it with its CREATED version, for a caller's transaction. */
@@ -158,8 +222,7 @@ class PartService(
         val unpublished = if (scope == PartScope.MINE || scope == PartScope.ALL) {
             drafts.filter { (id, draft) -> draft.baseVersion == 0 && id !in shownIds }.mapNotNull { (id, draft) -> unpublished(customerId, id, draft) }
         } else emptyList()
-        val listed = (unpublished.map { it to ShareRole.OWNER } + existing)
-            .sortedWith(compareByDescending<Pair<Part, ShareRole>> { it.first.updatedAt ?: it.first.createdAt.orEmpty() }.thenBy { it.first.id })
+        val listed = (unpublished.map { it to ShareRole.OWNER } + existing).sortedWith(NEWEST_FIRST)
         val unpublishedIds = unpublished.map { it.id }.toSet()
         val page = listed.drop(start).take(size)
         val names = mutableMapOf<String, String?>()
@@ -201,6 +264,11 @@ class PartService(
         cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, customerId, emptyList())
     }
 
+    /**
+     * The latest version of each published part in [scope] and [customerId]'s
+     * role on it, blocked creators' parts left out: what [listParts] lists
+     * and [searchParts] searches over.
+     */
     private suspend fun listed(customerId: String, scope: PartScope): List<Pair<Part, ShareRole>> {
         val mine = if (scope == PartScope.MINE || scope == PartScope.ALL) {
             parts.listByCreator(customerId).groupBy { it.id }.values.map { rows -> rows.maxBy { it.version } to ShareRole.OWNER }
@@ -273,6 +341,59 @@ class PartService(
         followers?.deleteForPart(partId)
         shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
         logger.info { "Deleted part $partId for $customerId" }
+        deleteVectorsAsync(latest.creator, partId)
+    }
+
+    /** Hard-deletes [partId]'s chunks, kept under its creator [creator]; a failure leaves them orphaned, never fails the delete. */
+    private fun deleteVectorsAsync(creator: String, partId: String) {
+        val retrieval = retrieval ?: return
+        appScope?.launch {
+            try {
+                retrieval.deletePartVectors(creator, partId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error(e) { "Error deleting vectors for part $partId" }
+            }
+        }
+    }
+
+    /**
+     * The latest version of each part in [scope] that matches [query], the
+     * picker's search; a blank query lists them, newest first, as
+     * [listParts] does without the drafts. Semantic hits come from the
+     * vector index, each part indexed once under its creator and matched by
+     * the allow-list of the scope's part ids, so sharing takes effect with
+     * no index writes; latest versions not yet in the index (in flight, or
+     * committed by someone other than the creator) are keyword-matched and
+     * listed first. Content always comes from the Parts rows. A customer
+     * without a vector DB or embedding key gets
+     * [com.genflowly.providers.SearchNotConfiguredException] before anything
+     * is searched; other vector-index failures propagate.
+     */
+    suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse {
+        val size = limit.coerceIn(1, MAX_PAGE)
+        val inScope = listed(customerId, scope).sortedWith(NEWEST_FIRST)
+        val names = mutableMapOf<String, String?>()
+        suspend fun answer(found: List<Pair<Part, ShareRole>>) = PartSearchResponse(
+            found.map { (part, role) -> responseOf(part, Access(role, visibilityOf(part.id)), names) }
+        )
+        val q = query.trim()
+        if (q.isEmpty()) return answer(inScope.take(size))
+
+        val matcher = KeywordMatcher(q)
+        val keyword = inScope.filter { (part, _) -> !part.syncedWithVectorDb && matcher.matches(part.name, part.text) }
+        entitlements?.requireSearchable(customerId)
+        val semantic = if (inScope.isEmpty()) emptyList() else {
+            val byId = inScope.associateBy { it.first.id }
+            val vectors = retrieval ?: error("No retrieval server to search parts with")
+            vectors.search(
+                customerId, q, topN = size,
+                types = listOf(VECTOR_TYPE),
+                allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.first.id }),
+            ).mapNotNull { byId[it.key] }
+        }
+        return answer(KeywordMatcher.mergeKeywordFirst(semantic, keyword, size) { it.first.id })
     }
 
     /**
@@ -375,6 +496,10 @@ class PartService(
         const val MAX_TEXT_CHARS = 350_000
         const val MAX_PAGE = 200
         const val DEFAULT_PAGE = 50
+        /** The parts collections' type in the vector index. */
+        const val VECTOR_TYPE = "parts"
         private const val PUBLIC_CUSTOMER_ID = "PUBLIC"
+        private val NEWEST_FIRST = compareByDescending<Pair<Part, ShareRole>> { it.first.updatedAt ?: it.first.createdAt.orEmpty() }
+            .thenBy { it.first.id }
     }
 }

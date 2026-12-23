@@ -84,6 +84,31 @@ class PartsContractTest {
     }
 
     @Test
+    fun `a version the encoding store step stamped reads as synced, by id and through the creator index`() = runTest {
+        versions.transact(
+            listOf(parts.versionPut(Part("PRT-1", "CU1", "Citations", "one", 1)), parts.versionPut(Part("PRT-1", "CU1", "Citations", "two", 2))),
+            "seed",
+        )
+        DynamoDbLocal.client.updateItem {
+            it.tableName(PART_TABLE)
+                .key(mapOf(PART_ID_KEY to AttributeValue.builder().s("PRT-1").build(), "version" to AttributeValue.builder().n("2").build()))
+                .updateExpression("SET is_synced_with_milvus = :val, milvus_ids = :ids")
+                .conditionExpression("attribute_exists($PART_ID_KEY)")
+                .expressionAttributeValues(
+                    mapOf(
+                        ":val" to AttributeValue.builder().bool(true).build(),
+                        ":ids" to AttributeValue.builder().l(AttributeValue.builder().s("PRT-1_0").build()).build(),
+                    )
+                )
+        }
+        val fresh = PartRepository(DynamoDbLocal.client, logger)
+
+        assertEquals(mapOf(1 to false, 2 to true), fresh.listByCreator("CU1").associate { it.version to it.syncedWithVectorDb })
+        assertEquals(true, fresh.get("PRT-1", 2, consistent = true)!!.syncedWithVectorDb)
+        assertEquals("two", fresh.get("PRT-1", 2, consistent = true)!!.text)
+    }
+
+    @Test
     fun `a customer's draft ids come from the versions index, by kind`() = runTest {
         versions.saveDraft(VersionedType.INSTRUCTION, "INS-1", "CU1", 0, "{}", expectedRev = null)
         versions.saveDraft(VersionedType.PART, "PRT-1", "CU1", 0, "{}", expectedRev = null)

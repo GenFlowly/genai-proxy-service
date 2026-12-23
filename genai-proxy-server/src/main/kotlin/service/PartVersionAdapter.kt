@@ -87,6 +87,7 @@ class PartVersionAdapter(
             snapshot = PartSnapshot.of(next).toJson(),
             afterCommit = {
                 parts.changed(id, next.creator)
+                parts.indexVersion(authorId, next, bearerToken)
                 cascade()?.run(id, version, authorId)
             },
         )
