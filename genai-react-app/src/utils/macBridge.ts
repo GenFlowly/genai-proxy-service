@@ -1,3 +1,5 @@
+import type { CodingAgentModels } from '@genflowly/component-library'
+
 /** A local MCP server's secret on this Mac: its name and whether a value is kept. Never the value. */
 export interface MacSecretStatus {
     name: string
@@ -319,6 +321,11 @@ export interface MacAgentDataBridge extends MacBridge {
      * picked. Absent in a Mac app older than local Code agents.
      */
     chooseFolder?(): Promise<MacChosenFolder | null>
+    /**
+     * Each coding CLI's models as the CLI lists them on this Mac, by agent (UA-561): the step's
+     * Model picker shows them. Absent in a Mac app older than the lists.
+     */
+    codingModels?(): Promise<CodingAgentModels>
 }
 
 /** An embedding model installed on the Mac: bundled with the app, downloaded, or built in. */
@@ -406,6 +413,12 @@ export interface MacChosenFolder {
 export function folderChooser(): (() => Promise<MacChosenFolder | null>) | null {
     const bridge = (window as { unbiaseCode?: Partial<MacAgentDataBridge> }).unbiaseCode
     return typeof bridge?.version === 'number' && typeof bridge.chooseFolder === 'function' ? () => bridge.chooseFolder!() : null
+}
+
+/** The coding CLIs' model lists on this Mac, or null outside the Mac app and in one without them: the step then keeps its built-in lists. */
+export function codingModelsSource(): (() => Promise<CodingAgentModels>) | null {
+    const bridge = (window as { unbiaseCode?: Partial<MacAgentDataBridge> }).unbiaseCode
+    return typeof bridge?.version === 'number' && typeof bridge.codingModels === 'function' ? () => bridge.codingModels!() : null
 }
 
 /** The address parameter a handoff token travels in, from the Mac app to the Build page. */

@@ -222,6 +222,21 @@ describe('the Settings bridge', () => {
   });
 });
 
+describe("the bridge's coding models (UA-561)", () => {
+  let cleanup = () => undefined as void;
+  afterEach(() => cleanup());
+
+  it("gives each coding CLI's models as the Mac lists them, and none in an app that can't read them", async () => {
+    const lists = { codex: { models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', family: 'Sol', efforts: ['low'] }] } };
+    const t = setup({ codingModels: jest.fn(async () => lists) });
+    cleanup = t.cleanup;
+    expect(await t.bridge.codingModels()).toEqual(lists);
+    const without = setup();
+    expect(await without.bridge.codingModels()).toEqual({});
+    without.cleanup();
+  });
+});
+
 describe("the bridge's embedding models (UA-475)", () => {
   let cleanup = () => undefined as void;
   afterEach(() => cleanup());

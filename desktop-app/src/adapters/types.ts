@@ -1,3 +1,5 @@
+import type { CliModels } from './models';
+
 /**
  * What every coding agent adapter implements (Claude Code, Codex, OpenCode). Nothing here is any
  * one CLI's: adapters translate their CLI's output into these events.
@@ -160,6 +162,11 @@ export interface Adapter {
   /** Why it offers fewer levels, said in the run dialog. */
   levelsNote?: string;
   check(): Promise<CheckResult>;
+  /**
+   * The models the CLI lists, read from what it keeps on this Mac (UA-561), for the step's Model
+   * picker; `version` is the CLI's, from check(). Null when there's no list to read.
+   */
+  models?(version?: string): Promise<CliModels | null>;
   /** The command line for these options, for tests and the run's record. */
   args(options: StartOptions): string[];
   /**

@@ -1,4 +1,5 @@
 import { AdapterInfo } from '../runner/api';
+import { CliModels } from './models';
 import { Adapter, CheckResult } from './types';
 
 /** How long a check stands: each one starts the CLI twice, and heartbeats come every 15 s. */
@@ -26,6 +27,18 @@ export class AdapterRegistry {
     const result = adapter.check().catch((): CheckResult => ({ installed: false }));
     this.checks.set(id, { at: this.now(), result });
     return result;
+  }
+
+  /** Each installed CLI's list of models, by adapter id (UA-561); a CLI without one is left out. */
+  async models(): Promise<Record<string, CliModels>> {
+    const lists = await Promise.all(this.adapters.map(async (adapter): Promise<[string, CliModels] | null> => {
+      if (!adapter.models) return null;
+      const { installed, version } = await this.check(adapter.id);
+      if (!installed) return null;
+      const list = await adapter.models(version).catch(() => null);
+      return list ? [adapter.id, list] : null;
+    }));
+    return Object.fromEntries(lists.filter((entry): entry is [string, CliModels] => entry !== null));
   }
 
   /** What the runner tells the server it has. */

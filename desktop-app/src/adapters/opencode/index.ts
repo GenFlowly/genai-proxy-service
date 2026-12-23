@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
 import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder } from '../commandRules';
+import { CliModels, LISTING_TTL_MS, parseOpenCodeModels } from '../models';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions, askUserNote } from '../types';
@@ -297,6 +298,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     // The temporary folder can't be read: nothing to sweep.
   }
   let version: string | undefined;
+  let listing: { at: number; models: CliModels | null } | undefined;
   const args = (start: StartOptions, server = NO_SERVER_YET): string[] => [
     'run', '--server', server, '--format', 'json',
     '--archived', '--title', SESSION_TITLE,
@@ -318,6 +320,18 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
       // "opencode v2.5.1". OpenCode needs no sign-in for its own free models, so there's none to check.
       version = /(\d+\.\d+\.\d+)/.exec((await run(file, ['--version'], cliEnv(searchPath, passEnv))).stdout)?.[1];
       return { installed: true, version };
+    },
+
+    // --standalone: a private server for the listing, not OpenCode's background service, which would stay.
+    // It takes about a second, so the list is kept a while, the way a check is.
+    async models() {
+      if (listing && Date.now() - listing.at < LISTING_TTL_MS) return listing.models;
+      const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
+      if (!file) return null;
+      const listed = await run(file, ['models', '--standalone'], cliEnv(searchPath, passEnv));
+      const models = listed.code === 0 ? parseOpenCodeModels(listed.stdout) : null;
+      listing = { at: Date.now(), models };
+      return models;
     },
 
     async start(start: StartOptions): Promise<AgentRun> {

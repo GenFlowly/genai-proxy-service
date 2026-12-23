@@ -158,6 +158,35 @@ describe('OpenCode: the permission mapping', () => {
   });
 });
 
+describe("OpenCode: its models (UA-561)", () => {
+  const saved = { ...process.env };
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-models-')); });
+  afterEach(() => {
+    process.env = { ...saved };
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('lists its own free models with `opencode models --standalone`, once in a while', async () => {
+    const file = path.join(dir, 'opencode');
+    const calls = path.join(dir, 'calls');
+    fs.writeFileSync(file, `#!/usr/bin/env node
+require('fs').appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(' ') + '\\n');
+process.stdout.write('opencode/big-pickle\\nanthropic/claude-x\\n');
+`, { mode: 0o755 });
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = file;
+    const adapter = createOpenCodeAdapter({ isPackaged: false });
+    expect(await adapter.models!()).toEqual({ models: [{ id: 'opencode/big-pickle', name: 'Big Pickle' }] });
+    expect(await adapter.models!()).toEqual({ models: [{ id: 'opencode/big-pickle', name: 'Big Pickle' }] });
+    expect(fs.readFileSync(calls, 'utf8')).toBe('models --standalone\n');
+  });
+
+  it('has none when OpenCode is not on this Mac', async () => {
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = path.join(dir, 'missing');
+    expect(await createOpenCodeAdapter({ isPackaged: false }).models!()).toBeNull();
+  });
+});
+
 describe('OpenCode: a run on the fake CLI', () => {
   let folder: string;
   let temp: string;
