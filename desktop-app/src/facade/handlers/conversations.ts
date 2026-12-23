@@ -130,7 +130,7 @@ export function conversationHistory(request: FacadeRequest, conversation: Conver
     const responses: object[] = [];
     while (i < messages.length && messages[i].role === 'assistant') responses.push(responseOf(messages[i++]));
     promptAndResponseList.push({
-      prompt: { instructionId: '', instructionVersion: '', prompt: message.content, attachments: [] },
+      prompt: { instructionId: message.instructionId ?? '', instructionVersion: message.instructionVersion ?? '', prompt: message.content, attachments: [] },
       responses,
       promptCreatedAt: message.createdAt,
       sender,

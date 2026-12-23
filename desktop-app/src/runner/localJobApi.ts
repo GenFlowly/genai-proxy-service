@@ -132,6 +132,8 @@ export class LocalJobApi implements JobApi {
       agentId: preferences?.agentId ?? null,
       resolvedLevel: preferences?.level ?? null,
       resolvedFrom: preferences?.source ?? null,
+      instructionId: job.instructions?.id ?? null,
+      instructionVersion: job.instructions?.version ?? null,
       settings,
       preferences: preferences ?? null,
     });

@@ -319,6 +319,15 @@ export const MIGRATIONS: Migration[] = [
         primary key (account_id, part_id, instruction_id)
       )`,
       `create index build_part_followers_instruction on build_part_followers(account_id, instruction_id)`,
+      // One row per conversation an instruction was used in, written on its first turn with it (InstructionUsageSeen).
+      `create table build_instruction_usage (
+        account_id text not null,
+        instruction_id text not null,
+        conversation_id text not null,
+        first_used_at text not null,
+        primary key (account_id, instruction_id, conversation_id)
+      )`,
+      `create index build_instruction_usage_conversation on build_instruction_usage(account_id, conversation_id)`,
       `alter table build_messages add column instruction_id text`,
       `alter table build_messages add column instruction_version text`,
       `alter table build_jobs add column instruction_id text`,
@@ -372,5 +381,6 @@ export const PARTITIONED_TABLES = [
   'build_instruction_drafts',
   'build_instruction_versions',
   'build_part_followers',
+  'build_instruction_usage',
   'build_sync_state',
 ] as const;

@@ -93,8 +93,8 @@ export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, 
 }
 
 /**
- * What the Build store holds, for the route table's signed-in branching: a conversation, project or
- * agent is known when the request's partition has it (a bundled agent is always this Mac's). A run
+ * What the Build store holds, for the route table's signed-in branching: a conversation, project,
+ * agent or instruction is known when the request's partition has it (a bundled agent is always this Mac's). A run
  * or response message is known while the orchestrator is running it; without one, never.
  */
 export function knownIdsFrom(store: BuildStore, orchestrator?: Pick<LocalOrchestrator, 'knowsRun' | 'knowsResponseMessage'>): KnownIds {
@@ -102,6 +102,7 @@ export function knownIdsFrom(store: BuildStore, orchestrator?: Pick<LocalOrchest
     conversation: async (id, request) => !!store.conversation(request.partition, id),
     project: async (id, request) => !!store.project(request.partition, id),
     agent: async (id, request) => id.startsWith(BUNDLED_PREFIX) || !!store.agent(request.partition, id),
+    instruction: async (id, request) => !!store.instruction(request.partition, id),
     run: async (id) => orchestrator?.knowsRun(id) ?? false,
     responseMessage: async (id) => orchestrator?.knowsResponseMessage(id) ?? false,
   };

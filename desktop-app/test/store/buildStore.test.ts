@@ -612,7 +612,7 @@ describe('the Build store', () => {
         check.close();
         expect(Object.keys(before).length).toBe(14);
         for (const [table, n] of Object.entries(before)) expect([table, after[table]]).toEqual([table, n]);
-        for (const table of ['build_parts', 'build_part_drafts', 'build_part_versions', 'build_instructions', 'build_instruction_drafts', 'build_instruction_versions', 'build_part_followers', 'build_guard_release']) {
+        for (const table of ['build_parts', 'build_part_drafts', 'build_part_versions', 'build_instructions', 'build_instruction_drafts', 'build_instruction_versions', 'build_part_followers', 'build_instruction_usage', 'build_guard_release']) {
           expect([table, after[table]]).toEqual([table, 0]);
         }
         expect(migrated.message(local, 'm1')).toMatchObject({ content: 'hello', errorJson: past >= 2 ? '{"code":"X"}' : null, instructionId: null, instructionVersion: null });
@@ -1030,6 +1030,42 @@ describe('the Build store', () => {
         expect(store.raw('select count(*) as n from build_guard_release')[0].n).toBe(0);
         expect(() => store.raw('delete from build_instruction_versions')).toThrow(/append-only/);
       });
+    });
+  });
+  describe('instruction use (UA-547)', () => {
+    const INS = '8b3e4d5c-6f7a-4b82-8c3d-4e5f6a7b8c9d';
+
+    it('notes a conversation\'s use of an instruction once, forgets it with the conversation, locally or by a pulled tombstone, and moves it on attach', () => {
+      const a = store.createConversation(local, { title: 'A' });
+      const b = store.createConversation(local, { title: 'B' });
+      expect(store.noteInstructionUse(local, INS, a.id)).toBe(true);
+      expect(store.noteInstructionUse(local, INS, a.id)).toBe(false);
+      store.noteInstructionUse(local, INS, b.id);
+      store.noteInstructionUse(local, 'other', b.id);
+      expect(store.instructionUses(local, INS).map((u) => [u.conversationId, u.title])).toEqual([[b.id, 'B'], [a.id, 'A']]);
+      expect(store.instructionUses(other, INS)).toEqual([]);
+      store.deleteConversation(local, a.id);
+      expect(store.instructionUses(local, INS).map((u) => u.conversationId)).toEqual([b.id]);
+      expect(PARTITIONED_TABLES).toContain('build_instruction_usage');
+
+      store.attachPartition(local, 'cust_1');
+      expect(store.instructionUses('cust_1', INS).map((u) => u.conversationId)).toEqual([b.id]);
+      store.applyPull('cust_1', { tombstones: [{ table: 'conversations', id: b.id, deletedAt: '2027-01-01T00:00:00.000Z' }] });
+      expect(store.raw('select count(*) as n from build_instruction_usage where conversation_id = ?', b.id)[0].n).toBe(0);
+    });
+
+    it('gives the usage rows the server\'s instruction id with the messages and jobs, and keeps one row when the server\'s copy was used here too', () => {
+      store.putInstruction(local, { id: INS, snapshot: { id: INS, version: 1, name: 'I', instruction: 't', blocks: [] }, origin: 'local' });
+      store.putInstruction(local, { id: 'INS-pulled', snapshot: { id: 'INS-pulled', version: 1, name: 'I', instruction: 't', blocks: [] }, origin: 'account', pendingSync: false });
+      const a = store.createConversation(local, { title: 'A' });
+      const b = store.createConversation(local, { title: 'B' });
+      store.noteInstructionUse(local, INS, a.id);
+      store.noteInstructionUse(local, INS, b.id);
+      store.noteInstructionUse(local, 'INS-pulled', b.id);
+      store.rewriteIds(local, 'instruction', { [INS]: 'INS-pulled' });
+      expect(store.instructionUses(local, 'INS-pulled').map((u) => u.conversationId).sort()).toEqual([a.id, b.id].sort());
+      expect(store.instructionUses(local, INS)).toEqual([]);
+      expect(store.raw('select count(*) as n from build_instruction_usage')[0].n).toBe(2);
     });
   });
 

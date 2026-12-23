@@ -292,6 +292,9 @@ if (process.argv[2] === 'serve') {
     expect(runConfig({ level: 'edit', notesFile: 'n' }).instructions).toEqual(['n']);
     expect(runConfig({ level: 'edit', notesFile: 'n', contextFile: '/run/context.md' }).instructions).toEqual(['n', '/run/context.md']);
     expect(runConfig({ level: 'edit', notesFile: 'n', folderInstructions: '/repo/AGENTS.md', contextFile: '/run/context.md' }).instructions).toEqual(['n', '/repo/AGENTS.md', '/run/context.md']);
+    expect(runConfig({ level: 'edit', notesFile: 'n', folderInstructions: '/repo/AGENTS.md', instructionsFile: '/run/instructions.md', contextFile: '/run/context.md' }).instructions)
+      .toEqual(['n', '/repo/AGENTS.md', '/run/instructions.md', '/run/context.md']);
+    expect(runConfig({ level: 'edit', notesFile: 'n', instructionsFile: '/run/instructions.md' }).instructions).toEqual(['n', '/run/instructions.md']);
     const withSkills = runConfig({ level: 'read', notesFile: 'n', skills: { dir: '/run/plugin/skills', names: ['probe', 'other'] } }) as { skills?: string[]; agents: Record<string, { permissions: { action: string; resource: string; effect: string }[] }> };
     expect(withSkills.skills).toEqual(['/run/plugin/skills']);
     expect(withSkills.agents['unbiase-read'].permissions).toEqual(expect.arrayContaining([{ action: 'skill', resource: 'probe', effect: 'allow' }, { action: 'skill', resource: 'other', effect: 'allow' }]));

@@ -4,6 +4,7 @@ import { AgentCatalog, agentHandlers, loadBundledAgents } from './agents';
 import { StartTestRun, agentsEditHandlers } from './agentsEdit';
 import { ActiveRun, conversationHandlers } from './conversations';
 import { emptyHandlers } from './empties';
+import { instructionHandlers } from './instructions';
 import { mcpServerHandlers } from './mcpServers';
 import { preferenceHandlers } from './preferences';
 import { projectHandlers } from './projects';
@@ -21,7 +22,7 @@ export interface HandlerOptions {
 
 /**
  * Every local handler, by name, for the facade's route table to register in one call. The names
- * are `<area>.<action>`: conversations, projects, preferences, mcp, agents, versioning and empties.
+ * are `<area>.<action>`: conversations, projects, preferences, mcp, agents, versioning, instructions and empties.
  */
 export function buildHandlers(store: BuildStore, options: HandlerOptions = {}): Record<string, Handler> {
   const catalog = options.catalog ?? new AgentCatalog(store, loadBundledAgents(options.bundledAgentsDir));
@@ -32,6 +33,7 @@ export function buildHandlers(store: BuildStore, options: HandlerOptions = {}): 
     ...mcpServerHandlers(store),
     ...agentHandlers(catalog),
     ...agentsEditHandlers(store, { catalog, startTestRun: options.startTestRun }),
+    ...instructionHandlers(store),
     ...emptyHandlers(),
   };
 }
@@ -42,6 +44,8 @@ export type { AgentsEditDeps, StartTestRun } from './agentsEdit';
 export { conversationHandlers } from './conversations';
 export type { ActiveRun, ConversationHandlerOptions } from './conversations';
 export { emptyHandlers } from './empties';
+export { instructionHandlers, pickInstruction } from './instructions';
+export type { PickedInstruction } from './instructions';
 export { mcpServerHandlers } from './mcpServers';
 export { preferenceHandlers } from './preferences';
 export { projectHandlers } from './projects';

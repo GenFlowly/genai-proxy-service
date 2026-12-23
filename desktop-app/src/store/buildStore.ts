@@ -275,6 +275,13 @@ export interface ItemVersion {
   createdAt: string;
 }
 
+/** A conversation an instruction was used in, and when first (InstructionUsageSeen). */
+export interface InstructionUse {
+  conversationId: string;
+  title: string | null;
+  firstUsedAt: string;
+}
+
 /** An instruction holding a part (the followers index, kept on every instruction put). */
 export interface PartFollower {
   instructionId: string;
@@ -735,8 +742,8 @@ interface IdPlaces {
   embedded: { table: string; column: string; rename: (doc: unknown, from: string, to: string) => boolean }[];
 }
 
-/** The local usage rows' instruction column, once they exist (UA-547): rewritten with the messages' and the jobs'. */
-const INSTRUCTION_USAGE_REFERENCES: IdColumn[] = [];
+/** The local usage rows' instruction column: rewritten with the messages' and the jobs'. */
+const INSTRUCTION_USAGE_REFERENCES: IdColumn[] = [{ table: 'build_instruction_usage', column: 'instruction_id' }];
 
 const ID_PLACES: Record<IdKind, IdPlaces> = {
   agent: {
@@ -1124,12 +1131,16 @@ export class BuildStore {
     return Number(result.changes) > 0;
   }
 
-  /** Tombstones a conversation; its messages stay for the sync engine. False when it isn't the partition's. */
+  /** Tombstones a conversation and forgets the instructions used in it; its messages stay for the sync engine. False when it isn't the partition's. */
   deleteConversation(partition: Partition, id: string): boolean {
-    const now = this.stamp();
-    const result = this.db.prepare('update build_conversations set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
-    if (Number(result.changes) > 0) this.touched(partition);
-    return Number(result.changes) > 0;
+    return this.transaction(() => {
+      const now = this.stamp();
+      const result = this.db.prepare('update build_conversations set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
+      if (Number(result.changes) === 0) return false;
+      this.db.prepare('delete from build_instruction_usage where account_id = ? and conversation_id = ?').run(partition, id);
+      this.touched(partition);
+      return true;
+    });
   }
 
   // Messages
@@ -1662,6 +1673,21 @@ export class BuildStore {
       .map((row) => ({ instructionId: String(row.instruction_id), name: String(row.name), mode: String(row.mode) as PartFollower['mode'], pinnedVersion: num(row.pinned_version) }));
   }
 
+  /** Notes that a conversation used an instruction, on its first turn with it; whether this was the first. */
+  noteInstructionUse(partition: Partition, instructionId: string, conversationId: string): boolean {
+    const result = this.db.prepare('insert or ignore into build_instruction_usage (account_id, instruction_id, conversation_id, first_used_at) values (?, ?, ?, ?)')
+      .run(partition, instructionId, conversationId, this.stamp());
+    return Number(result.changes) > 0;
+  }
+
+  /** The live conversations an instruction was used in, most recently first used first, with their titles. */
+  instructionUses(partition: Partition, instructionId: string): InstructionUse[] {
+    return this.db.prepare(`select u.conversation_id, u.first_used_at, c.title from build_instruction_usage u
+      join build_conversations c on c.account_id = u.account_id and c.id = u.conversation_id
+      where u.account_id = ? and u.instruction_id = ? and c.deleted_at is null order by u.first_used_at desc, u.conversation_id`).all(partition, instructionId)
+      .map((row) => ({ conversationId: String(row.conversation_id), title: str(row.title), firstUsedAt: String(row.first_used_at) }));
+  }
+
   private putItem(kind: ItemKind, partition: Partition, input: NewItem): StoredItem {
     const { items } = ITEM_TABLES[kind];
     return this.transaction(() => {
@@ -1996,6 +2022,7 @@ export class BuildStore {
         if (!local) continue;
         const updatedAt = isAfter(tombstone.deletedAt, String(local.updated_at)) ? tombstone.deletedAt : String(local.updated_at);
         this.db.prepare(`update ${table} set deleted_at = ?, updated_at = ?, pending_sync = 0 where account_id = ? and id = ?`).run(tombstone.deletedAt, updatedAt, partition, tombstone.id);
+        if (tombstone.table === 'conversations') this.db.prepare('delete from build_instruction_usage where account_id = ? and conversation_id = ?').run(partition, tombstone.id);
         if (tombstone.table === 'instructions') this.forgetItemWork('instruction', partition, tombstone.id);
         if (tombstone.table === 'parts') this.forgetItemWork('part', partition, tombstone.id);
         applied.tombstones++;

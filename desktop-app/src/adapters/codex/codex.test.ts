@@ -96,6 +96,18 @@ describe('Codex: the command line', () => {
     expect(LEVEL_NOTES.edit_and_run).toMatch(/only in this folder.*package registries and GitHub.*personal folders.*saved credentials/);
   });
 
+  it('gives the run\'s instructions as developer instructions after the level note and ahead of the context pack (UA-547)', () => {
+    const instructions = { dir: '/run', file: '/run/instructions.md', text: 'Be brief.\n\nCite sources.' };
+    for (const level of ['read', 'edit', 'edit_and_run'] as const) {
+      expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level, instructions }, home), 'developer_instructions')).toBe(JSON.stringify(`${LEVEL_NOTES[level]}\n\nBe brief.\n\nCite sources.`));
+      expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level, instructions, context: { dir: '/run', file: '/run/context.md', text: '# Notes\n\nPort 3500.' } }, home), 'developer_instructions'))
+        .toBe(JSON.stringify(`${LEVEL_NOTES[level]}\n\nBe brief.\n\nCite sources.\n\n# Notes\n\nPort 3500.`));
+    }
+    const asking = codexArgs({ prompt: 'p', folder: '/tmp', level: 'edit', instructions, ask: { server: 'unbiase', tool: 'ask_user' } }, home);
+    const text = JSON.parse(value(asking, 'developer_instructions')!) as string;
+    expect(text.indexOf('Be brief.')).toBeGreaterThan(text.indexOf('ask_user'));
+  });
+
   it('writes -c values as TOML: quoted strings, inline tables, arrays', () => {
     expect(toml({ a: 'x"y', b: [1, 'two'], c: { 'd.e': true } })).toBe('{"a"="x\\"y", "b"=[1, "two"], "c"={"d.e"=true}}');
   });

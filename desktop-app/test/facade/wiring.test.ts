@@ -261,6 +261,17 @@ describe('knownIdsFrom', () => {
     expect(await known.responseMessage('m1', mine)).toBe(false);
   });
 
+  it("knows the request partition's live instructions (UA-547)", async () => {
+    const known = knownIdsFrom(t.store);
+    const mine = fakeRequest({ identity: SIGNED_IN, partition: 'cus_1' });
+    const theirs = fakeRequest({ identity: { mode: 'signedIn', user: { id: 'cus_2', name: 'Other' } }, partition: 'cus_2' });
+    t.store.putInstruction('cus_1', { id: 'i1', snapshot: { id: 'i1', version: 1, name: 'I', instruction: 't' }, origin: 'local' });
+    expect(await known.instruction('i1', mine)).toBe(true);
+    expect(await known.instruction('i1', theirs)).toBe(false);
+    t.store.deleteInstruction('cus_1', 'i1');
+    expect(await known.instruction('i1', mine)).toBe(false);
+  });
+
   it('knows a run and its response message while the orchestrator runs it, so a signed-in reattach, resume or cancel stays here', async () => {
     const runs = localRuns(t.store);
     const known = knownIdsFrom(t.store, runs.orchestrator);

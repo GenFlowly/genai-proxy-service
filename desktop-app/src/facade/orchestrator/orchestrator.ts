@@ -5,6 +5,7 @@ import { LocalJobApi, STOPPED_CODE, type FinishResult, type JobSignal } from '..
 import type { BuildStore, JobQuestion, McpServerRef, Partition } from '../../store/buildStore';
 import { forward, needsServer, refuseServerNeed } from '../handlers/agentNeeds';
 import { CODING_AGENT_NODE_TYPE, type AgentSpec } from '../handlers/agents';
+import { pickInstruction, type PickedInstruction } from '../handlers/instructions';
 import { bodyOf, isString, refuse } from '../handlers/replies';
 import type { FacadeRequest, HostIdentity } from '../types';
 import { ActivityEvent, CodingStepPlan, CodingTurnLog, persistedActivity } from './activity';
@@ -45,7 +46,8 @@ export interface OrchestratorOptions {
 /** The generate request's fields the local turn reads (GenerateTextStreamRequest.kt). */
 interface GenerateBody {
   aiConfig: { aiVendor: string; model?: string | null };
-  prompt: { prompt: string; attachments?: unknown[] };
+  /** The instruction picked for the turn and its version; a blank id is none, a blank version v1. */
+  prompt: { prompt: string; attachments?: unknown[]; instructionId?: string | null; instructionVersion?: string | number | null };
   conversationId?: string | null;
   agentId?: string | null;
   projectId?: string | null;
@@ -158,7 +160,9 @@ function parseConfig(node: AgentSpec['nodes'][number]): Record<string, unknown> 
  * API for the job loop; the runner's events come back as the proxy's frames, the activity log
  * built as the server's recorder builds a coding step, and the assistant message is written at
  * the end with the log. Questions park the stream as an `ai` frame and are answered on the run's
- * resume route; Stop and the time limit end the job; a reattach replays the frames.
+ * resume route; Stop and the time limit end the job; a reattach replays the frames. An instruction
+ * the turn picked is found in the Build store before anything is written (design rule 30): the
+ * user message names it, the conversation's use of it is noted, and every job carries its text.
  */
 export class LocalOrchestrator {
   private readonly turns = new Map<string, Turn>();
@@ -249,6 +253,8 @@ export class LocalOrchestrator {
     }
     const steps: CodingStep[] = mainPath(agent).filter((n) => n.nodeType === CODING_AGENT_NODE_TYPE).map((node) => ({ node, config: parseConfig(node) }));
     if (!steps.length) return identity.mode === 'signedIn' ? forward() : refuseServerNeed(identity, 'steps');
+    const instructions = pickInstruction(this.options.store, partition, body.prompt.instructionId, body.prompt.instructionVersion);
+    if (instructions instanceof Response) return instructions;
 
     const prompt = body.prompt.prompt;
     const vendor = body.aiConfig.aiVendor;
@@ -283,7 +289,10 @@ export class LocalOrchestrator {
         preference.conversationId = conversation.id;
       }
       const previous = this.options.store.messages(partition, conversation.id).at(-1)?.id ?? null;
-      userMessageId = this.options.store.appendMessage(partition, { conversationId: conversation.id, role: 'user', content: prompt, previousMessageId: previous }).id;
+      userMessageId = this.options.store.appendMessage(partition, {
+        conversationId: conversation.id, role: 'user', content: prompt, previousMessageId: previous, instructionId: instructions?.id ?? null, instructionVersion: instructions?.version ?? null,
+      }).id;
+      if (instructions) this.options.store.noteInstructionUse(partition, instructions.id, conversation.id);
     }
 
     const runId = `run_${this.newId().replace(/-/g, '')}`;
@@ -319,7 +328,7 @@ export class LocalOrchestrator {
       turn_id: userMessageId,
       scratch: {},
     };
-    void this.run(turn, agent, steps, context, { preference, workspace, vendor, model, previousMessageId: userMessageId });
+    void this.run(turn, agent, steps, context, { preference, workspace, vendor, model, previousMessageId: userMessageId, instructions });
     return this.withHeaders(turn.stream.response(0), { conversationId: turn.conversationId, messageId: userMessageId, responseMessageId: turn.responseMessageId, vendor });
   }
 
@@ -377,7 +386,7 @@ export class LocalOrchestrator {
   }
 
   private async run(turn: Turn, agent: AgentSpec, steps: CodingStep[], context: TemplateState, input: {
-    preference: Preference; workspace: string; vendor: string; model: string | null; previousMessageId: string | null;
+    preference: Preference; workspace: string; vendor: string; model: string | null; previousMessageId: string | null; instructions: PickedInstruction | null;
   }): Promise<void> {
     const emit = (event: ActivityEvent | null) => {
       if (!event) return;
@@ -419,6 +428,7 @@ export class LocalOrchestrator {
           },
           prompt,
           preferences: cappedPreference(input.preference, config.max_level, servers),
+          ...(input.instructions && { instructions: input.instructions }),
         };
         const plan: CodingStepPlan = { node: node.nodeId, name: node.name, agent: agentCli, workspace, model, outputKey };
         emit(turn.log.stepStart(plan));

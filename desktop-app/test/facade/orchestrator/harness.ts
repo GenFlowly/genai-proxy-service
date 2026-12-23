@@ -111,7 +111,10 @@ export interface Harness {
   /** Puts a Code agent in the store as a local one. */
   addAgent(partition: Partition, agent: AgentSpec): void;
   /** A generate request for the agent, as the page sends it. */
-  generate(init: { agentId: string; prompt: string; conversationId?: string | null; identity?: HostIdentity; partition?: string; vendor?: string; generationId?: string; projectId?: string; workspace?: string; testRun?: boolean; attachments?: unknown[] }): Promise<Response>;
+  generate(init: {
+    agentId: string; prompt: string; conversationId?: string | null; identity?: HostIdentity; partition?: string; vendor?: string; generationId?: string; projectId?: string; workspace?: string;
+    testRun?: boolean; attachments?: unknown[]; instructionId?: string; instructionVersion?: string;
+  }): Promise<Response>;
   /** The runner's side: takes the next queued job (the loop's nextJob). */
   take(runnerId?: string): Promise<Job>;
   request(init: FakeRequestInit): FacadeRequest;
@@ -147,7 +150,10 @@ export function harness(options: Partial<OrchestratorOptions> = {}): Harness {
       partition: init.partition ?? (init.identity && init.identity.mode !== 'none' && init.identity.mode !== 'local' ? init.identity.user.id : 'local'),
       body: {
         aiConfig: { aiVendor: init.vendor ?? 'OPENAI', model: 'gpt-5.4-nano' },
-        prompt: { prompt: init.prompt, attachments: init.attachments ?? [] },
+        prompt: {
+          prompt: init.prompt, attachments: init.attachments ?? [],
+          ...(init.instructionId !== undefined && { instructionId: init.instructionId, instructionVersion: init.instructionVersion ?? '' }),
+        },
         conversationId: init.conversationId ?? null,
         agentId: init.agentId,
         client: 'web',

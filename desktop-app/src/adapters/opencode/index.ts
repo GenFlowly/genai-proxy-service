@@ -92,6 +92,8 @@ export interface RunConfigOptions {
   notesFile: string;
   /** The context pack's file, read as instructions after the note. */
   contextFile?: string;
+  /** The run's instructions' file (design rule 30), read just ahead of the context pack. */
+  instructionsFile?: string;
   /** The folder's own AGENTS.md or CLAUDE.md. */
   folderInstructions?: string;
   /** The run's skills: the folder they are in, and their names, each allowed by name. */
@@ -123,7 +125,12 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
     share: 'disabled',
     formatter: false,
     lsp: false,
-    instructions: [options.notesFile, ...(options.folderInstructions ? [options.folderInstructions] : []), ...(options.contextFile ? [options.contextFile] : [])],
+    instructions: [
+      options.notesFile,
+      ...(options.folderInstructions ? [options.folderInstructions] : []),
+      ...(options.instructionsFile ? [options.instructionsFile] : []),
+      ...(options.contextFile ? [options.contextFile] : []),
+    ],
     default_agent: agent,
     agents: {
       [agent]: {
@@ -356,7 +363,9 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         const password = crypto.randomBytes(32).toString('base64url');
         // OPENCODE_DISABLE_PROJECT_CONFIG also drops the folder's own AGENTS.md, so it is named here, as OpenCode would.
         const folderInstructions = ['AGENTS.md', 'CLAUDE.md'].map((name) => path.join(start.folder, name)).find((file) => fs.existsSync(file));
-        const config = runConfig({ level: start.level, notesFile, contextFile: start.context?.file, folderInstructions, skills: start.skills, servers: start.mcp?.servers, maxTurns: start.maxTurns });
+        const config = runConfig({
+          level: start.level, notesFile, contextFile: start.context?.file, instructionsFile: start.instructions?.file, folderInstructions, skills: start.skills, servers: start.mcp?.servers, maxTurns: start.maxTurns,
+        });
         const base = cliEnv(searchPath, passEnv);
         try {
           server = await startServer(SANDBOX_EXEC, ['-f', profile, file, 'serve', '--stdio', '--port', String(port)], {

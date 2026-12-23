@@ -35,7 +35,8 @@ const PUSH_SCHEMA: Record<string, readonly string[]> = {
 const JOB_RECORD_KEYS = [
   'jobId', 'runnerId', 'agent', 'agentId', 'agentName', 'agentVersion', 'model', 'workspace', 'folder', 'level', 'maxLevel', 'resolvedLevel', 'resolvedFrom',
   'approval', 'preferences', 'settings', 'prompt', 'conversationId', 'projectId', 'runId', 'nodeId', 'stepName', 'timeLimitMinutes', 'status', 'exitStatus',
-  'finalAnswer', 'filesChanged', 'diffBytes', 'diffTruncated', 'usage', 'git', 'errorCode', 'errorParams', 'testRun', 'claimedAt', 'startedAt', 'endedAt', 'createdAt', 'updatedAt',
+  'finalAnswer', 'filesChanged', 'diffBytes', 'diffTruncated', 'usage', 'git', 'errorCode', 'errorParams', 'testRun', 'instructionId', 'instructionVersion',
+  'claimedAt', 'startedAt', 'endedAt', 'createdAt', 'updatedAt',
 ];
 
 function outsideSchema(pushes: unknown[]): string[] {
@@ -100,7 +101,10 @@ describe('what the sync pushes and logs (probe 6)', () => {
     h.store.appendMessage(P, { conversationId: conversation.id, role: 'assistant', content: 'a', previousMessageId: prompt.id, aiVendor: 'codex', activityJson: '[]' });
     const gone = h.store.createConversation(P, { title: 'Gone' });
     h.store.deleteConversation(P, gone.id);
-    const job = h.store.putJob(P, { status: 'running', agent: 'codex', workspace: 'site', prompt: 'do', conversationId: conversation.id, settings: { agent: 'codex' }, preferences: { level: 'edit' } });
+    const job = h.store.putJob(P, {
+      status: 'running', agent: 'codex', workspace: 'site', prompt: 'do', conversationId: conversation.id, settings: { agent: 'codex' }, preferences: { level: 'edit' },
+      instructionId: '33333333-3333-4333-8333-333333333333', instructionVersion: '2',
+    });
     h.store.appendJobEvents(P, job.id, [{ type: 'message', text: 'hi' }, { type: 'final', text: 'done' }]);
     h.store.putJob(P, { id: job.id, status: 'finished', exitStatus: 0, finalAnswer: 'done', endedAt: '2026-12-22T09:05:00.000Z' });
     h.store.appendJobDiff(P, job.id, 'diff --git a b\n');
@@ -112,6 +116,8 @@ describe('what the sync pushes and logs (probe 6)', () => {
     const tables = new Set(h.server.pushes.flatMap((push) => Object.keys(push as object)));
     expect([...tables].sort()).toEqual(['agents', 'conversations', 'jobs', 'messages', 'pins', 'projects', 'tombstones']);
     expect(JSON.stringify(h.server.pushes)).not.toContain('accountId');
+    const records = h.server.pushes.flatMap((push) => ((push as { jobs?: { record: Record<string, unknown> }[] }).jobs ?? []).map((entry) => entry.record));
+    expect(records[0]).toMatchObject({ jobId: job.id, instructionId: '33333333-3333-4333-8333-333333333333', instructionVersion: '2' });
   });
 
   it("the dialog's secrets never appear in a push, nor do the local servers' secret names with their values", async () => {

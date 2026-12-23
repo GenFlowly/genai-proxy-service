@@ -22,6 +22,12 @@ export interface Job {
   };
   prompt: string;
   /**
+   * The instruction the turn was picked with (design rule 30): its id, the version and that
+   * version's rendered text, which the CLI is given ahead of the context pack. A job from our
+   * server carries none.
+   */
+  instructions?: { id: string; version: string; text: string } | null;
+  /**
    * The source the job loop took the job from, set by the composite source (runner/jobSource.ts) so
    * every later call for the job goes back there. The adapters never see it.
    */

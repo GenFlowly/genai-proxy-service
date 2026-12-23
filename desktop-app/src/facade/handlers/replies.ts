@@ -62,6 +62,8 @@ export const MESSAGES = {
   AGENT_NODE_REMOVED_AND_PATCHED: { code: 'AGENT_NODE_REMOVED_AND_PATCHED', english: "Node '{nodeId}' is being removed and patched in the same request." },
   AGENT_NODE_NOT_IN_GRAPH: { code: 'AGENT_NODE_NOT_IN_GRAPH', english: "Node '{nodeId}' is not part of graph '{graphId}'." },
   AGENT_SPEC_FORMAT_INVALID: { code: 'AGENT_SPEC_FORMAT_INVALID', english: 'format is yaml or json.' },
+  INSTRUCTION_NOT_FOUND: { code: 'INSTRUCTION_NOT_FOUND', english: 'Instruction not found' },
+  INSTRUCTION_VERSION_NOT_FOUND: { code: 'INSTRUCTION_VERSION_NOT_FOUND', english: 'Instruction version not found' },
   VERSION_ITEM_NOT_FOUND: { code: 'VERSION_ITEM_NOT_FOUND', english: "That item doesn't exist, or you can't see it." },
   VERSION_NOT_FOUND: { code: 'VERSION_NOT_FOUND', english: "Version {version} doesn't exist." },
   VERSION_NOT_EDITABLE: { code: 'VERSION_NOT_EDITABLE', english: "You can only read this item, so you can't change it." },

@@ -142,6 +142,7 @@ describe('the route table', () => {
     ['GET', '/v1/desktop/releases/download', 'public', 'public'],
     ['GET', '/v1/instructions', 'forward:instructions', 'forward:instructions'],
     ['DELETE', '/v1/instruction/i1', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/instruction/i1/usage', 'local:instructions.usage', 'forward:instructions'],
     ['POST', '/v1/store-api-key', 'forward:account', 'forward:account'],
     ['GET', '/v1/memories', 'forward:memory', 'forward:memory'],
     ['POST', '/v1/memories/MEM%231/move', 'forward:memory', 'forward:memory'],
@@ -180,6 +181,7 @@ describe('the route table', () => {
       conversation: async (id) => id === 'c-local',
       project: async (id) => id === 'p-local',
       agent: async (id) => id === 'g-local',
+      instruction: async (id) => id === 'i-local',
       run: async (id) => id === 'r-local',
       responseMessage: async (id) => id === 'm-local',
     };
@@ -202,6 +204,8 @@ describe('the route table', () => {
     expect(await classOf('POST', '/v1/agents/g-local/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('local:agents.testRun');
     expect(await classOf('POST', '/v1/agents/g-server/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('forward:agents');
     expect(await classOf('GET', '/v1/message/usage?conversationId=c-local&messageId=m', SIGNED_IN, undefined, table)).toBe('local:empties.aiUsage');
+    expect(await classOf('GET', '/v1/instruction/i-local/usage', SIGNED_IN, undefined, table)).toBe('local:instructions.usage');
+    expect(await classOf('GET', '/v1/instruction/i-server/usage', SIGNED_IN, undefined, table)).toBe('forward:instructions');
   });
 
   it('names what a forwarded route is about', () => {

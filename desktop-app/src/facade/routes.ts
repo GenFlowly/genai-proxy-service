@@ -10,6 +10,7 @@ export interface KnownIds {
   conversation(id: string, request: FacadeRequest): Promise<boolean>;
   project(id: string, request: FacadeRequest): Promise<boolean>;
   agent(id: string, request: FacadeRequest): Promise<boolean>;
+  instruction(id: string, request: FacadeRequest): Promise<boolean>;
   run(id: string, request: FacadeRequest): Promise<boolean>;
   responseMessage(id: string, request: FacadeRequest): Promise<boolean>;
 }
@@ -18,6 +19,7 @@ export const NOTHING_KNOWN: KnownIds = {
   conversation: async () => false,
   project: async () => false,
   agent: async () => false,
+  instruction: async () => false,
   run: async () => false,
   responseMessage: async () => false,
 };
@@ -308,6 +310,7 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/embedding-keys/:vendor', 'account'),
     forward('GET', '/v1/embedding-models', 'account'),
     forward('*', '/v1/instruction', 'instructions'),
+    local('GET', '/v1/instruction/:instructionId/usage', 'instructions.usage', ownedParam('instruction', 'instructionId')),
     forward('*', '/v1/instruction/*', 'instructions'),
     forward('*', '/v1/instructions', 'instructions'),
     forward('*', '/v1/instructions/*', 'instructions'),
