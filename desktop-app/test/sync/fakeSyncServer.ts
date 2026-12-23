@@ -101,32 +101,44 @@ export class FakeSyncServer {
     };
     if (url.pathname === '/health') return reply(200, { ok: true });
     if (url.pathname !== '/api/v1/sync/build') return reply(404, { code: 'NOT_FOUND' });
-    if (!req.headers.authorization?.startsWith('Bearer ')) return reply(401, { code: 'UNAUTHORIZED' });
-    const version = /GenflowlyDesktop\/(\S+)/.exec(req.headers['user-agent'] ?? '')?.[1];
-    if (this.minimumVersion && (!version || compareVersions(version, this.minimumVersion) < 0)) {
-      return reply(426, { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: this.minimumVersion } });
-    }
-    if (req.method === 'GET') this.pulls.push({ since: url.searchParams.get('since'), limit: Number(url.searchParams.get('limit') ?? DEFAULT_LIMIT) });
-    if (this.failures && this.failures.remaining > 0) {
-      this.failures.remaining--;
-      return reply(this.failures.status, this.failures.body ?? { code: 'FAILED' });
-    }
-    if (req.method === 'GET') return reply(200, this.pullPage(url.searchParams.get('since'), Number(url.searchParams.get('limit') ?? DEFAULT_LIMIT)));
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const text = Buffer.concat(chunks).toString('utf8');
-    if (text.length > 5 * 1024 * 1024) return reply(413, { code: 'SYNC_TOO_LARGE' });
-    const body = JSON.parse(text) as Record<string, unknown[]>;
-    this.pushes.push(body);
-    for (const table of Object.values(body)) if (Array.isArray(table) && table.length > 500) return reply(413, { code: 'SYNC_TOO_LARGE' });
-    const result = this.applyPush(body);
-    if ('error' in result) return reply(400, result.error);
-    if (this.loseReplies > 0) {
-      this.loseReplies--;
+    const answer = this.respond({ method: req.method ?? 'GET', query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+    if (answer === null) {
       req.socket.destroy();
       return;
     }
-    return reply(200, result);
+    return reply(answer.status, answer.body);
+  }
+
+  /**
+   * The sync route's answer to one request, for this server and for a FakeServer that mounts the
+   * route (the e2e suites, where the app has one API origin). Null when the reply is to be lost.
+   */
+  respond(request: { method: string; query: URLSearchParams; headers: http.IncomingHttpHeaders; body: string }): { status: number; body: unknown } | null {
+    const { method, query, headers, body: text } = request;
+    if (!headers.authorization?.startsWith('Bearer ')) return { status: 401, body: { code: 'UNAUTHORIZED' } };
+    const version = /GenflowlyDesktop\/(\S+)/.exec(headers['user-agent'] ?? '')?.[1];
+    if (this.minimumVersion && (!version || compareVersions(version, this.minimumVersion) < 0)) {
+      return { status: 426, body: { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: this.minimumVersion } } };
+    }
+    if (method === 'GET') this.pulls.push({ since: query.get('since'), limit: Number(query.get('limit') ?? DEFAULT_LIMIT) });
+    if (this.failures && this.failures.remaining > 0) {
+      this.failures.remaining--;
+      return { status: this.failures.status, body: this.failures.body ?? { code: 'FAILED' } };
+    }
+    if (method === 'GET') return { status: 200, body: this.pullPage(query.get('since'), Number(query.get('limit') ?? DEFAULT_LIMIT)) };
+    if (text.length > 5 * 1024 * 1024) return { status: 413, body: { code: 'SYNC_TOO_LARGE' } };
+    const body = JSON.parse(text) as Record<string, unknown[]>;
+    this.pushes.push(body);
+    for (const table of Object.values(body)) if (Array.isArray(table) && table.length > 500) return { status: 413, body: { code: 'SYNC_TOO_LARGE' } };
+    const result = this.applyPush(body);
+    if ('error' in result) return { status: 400, body: result.error };
+    if (this.loseReplies > 0) {
+      this.loseReplies--;
+      return null;
+    }
+    return { status: 200, body: result };
   }
 
   private applyPush(body: Record<string, unknown[]>): { cursor: string; agentIds: Record<string, string>; rejected: unknown[]; clamped: unknown[] } | { error: unknown } {

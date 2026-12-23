@@ -1,4 +1,7 @@
 {
+  "0.4.0": {
+    "notes": "Build works on this Mac without an account: conversations, projects, coding runs and Code agents are kept here and sync to your account when you sign in. Search finds past work with a model that runs on this Mac, and a run can look it up with search_memory and read_memory."
+  },
   "0.2.1": {
     "notes": "Restarting to update now waits for a running import to finish. The development app is now Unbiase Code Dev, with a profile of its own."
   },
