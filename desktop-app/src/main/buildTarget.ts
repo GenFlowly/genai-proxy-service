@@ -6,10 +6,13 @@ export const BUILD_TARGET_FILE = 'build-target.json';
 
 /**
  * The build's target, written next to the compiled code by `npm run package`. Without the file
- * an unpackaged app shows the local dev server and a packaged one shows production.
+ * an unpackaged app shows the local dev server and a packaged one shows production. An unpackaged
+ * app also takes GENFLOWLY_BUILD_TARGET, so `npm run start:prod` runs against production without
+ * a package step; a packaged app never reads it.
  */
-export function readBuildTarget(distDir: string, isPackaged: boolean, readFile = fs.readFileSync): BuildTarget {
+export function readBuildTarget(distDir: string, isPackaged: boolean, readFile = fs.readFileSync, env: Record<string, string | undefined> = process.env): BuildTarget {
   const fallback: BuildTarget = isPackaged ? 'production' : 'local';
+  if (!isPackaged && isBuildTarget(env.GENFLOWLY_BUILD_TARGET)) return env.GENFLOWLY_BUILD_TARGET;
   try {
     const parsed = JSON.parse(readFile(path.join(distDir, BUILD_TARGET_FILE), 'utf8'));
     return isBuildTarget(parsed?.target) ? parsed.target : fallback;
@@ -18,11 +21,14 @@ export function readBuildTarget(distDir: string, isPackaged: boolean, readFile =
   }
 }
 
+/** What each target adds to the product name; production is the product name alone. */
+const NAME_SUFFIX: Record<BuildTarget, string> = { production: '', development: 'Dev', local: 'Local', 'prod-local': 'Prod' };
+
 /**
- * The name the app runs under for a target: production's is the product name, the others add Dev
- * or Local. Its profile, logs folder and the Keychain item that locks its secrets are named after
- * it, so builds for different targets on one Mac share none of them.
+ * The name the app runs under for a target: production's is the product name, the others add Dev,
+ * Local or Prod. Its profile, logs folder and the Keychain item that locks its secrets are named
+ * after it, so builds for different targets on one Mac share none of them.
  */
 export function targetAppName(productName: string, target: BuildTarget): string {
-  return target === 'production' ? productName : `${productName} ${target === 'development' ? 'Dev' : 'Local'}`;
+  return NAME_SUFFIX[target] ? `${productName} ${NAME_SUFFIX[target]}` : productName;
 }

@@ -2,13 +2,14 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { readBuildTarget, targetAppName } from './buildTarget';
-import { APP_ORIGINS, APP_SCHEME_ORIGIN, APP_START_URL, AUTH0_ORIGIN, AUTH0_TARGETS, auth0Target, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS, SIGN_IN_REDIRECT_URI } from './config';
+import { APP_ORIGINS, APP_SCHEME_ORIGIN, APP_START_URL, AUTH0_ORIGIN, AUTH0_TARGETS, auth0Target, BuildTarget, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS, SIGN_IN_REDIRECT_URI } from './config';
 
 describe('resolveConfig', () => {
   it.each([
     ['local', 'http://localhost:3500'],
     ['development', 'https://development.genflowly.com'],
     ['production', 'https://genflowly.com'],
+    ['prod-local', 'https://genflowly.com'],
   ] as const)('%s starts at %s', (target, url) => {
     const config = resolveConfig({ target, isPackaged: true, env: {} });
     expect(config.startUrl).toBe(url);
@@ -45,6 +46,7 @@ describe('resolveConfig', () => {
   it.each([
     ['development', 'VSKaAyEXLKM0LuZzJVhvH6RTT11LiNgE', 'https://api-development.genflowly.com'],
     ['production', 'or3B2COf3BZX5HFPLHNVppkZanQYY8h1', 'https://api.genflowly.com'],
+    ['prod-local', 'or3B2COf3BZX5HFPLHNVppkZanQYY8h1', 'https://api.genflowly.com'],
   ] as const)("%s signs in with its web app's Auth0 application", (target, clientId, audience) => {
     const config = resolveConfig({ target, isPackaged: true, env: {} });
     expect(config.auth0).toEqual({ domain: 'auth.genflowly.com', clientId, audience });
@@ -68,6 +70,7 @@ describe('resolveConfig', () => {
     ['local', 'http://localhost:3500'],
     ['development', 'https://api-development.genflowly.com'],
     ['production', 'https://api.genflowly.com'],
+    ['prod-local', 'https://api.genflowly.com'],
   ] as const)("%s's API is at %s, as its web deploy's REACT_APP_BACKEND_URL", (target, origin) => {
     expect(resolveConfig({ target, isPackaged: true, env: {} }).apiOrigin).toBe(origin);
   });
@@ -117,8 +120,8 @@ describe('resolveConfig', () => {
 });
 
 describe('isBuildTarget', () => {
-  it('knows the three targets and nothing else', () => {
-    expect(['local', 'development', 'production'].every(isBuildTarget)).toBe(true);
+  it('knows the four targets and nothing else', () => {
+    expect(['local', 'development', 'production', 'prod-local'].every(isBuildTarget)).toBe(true);
     expect(isBuildTarget('staging')).toBe(false);
     expect(isBuildTarget(undefined)).toBe(false);
   });
@@ -157,5 +160,26 @@ describe('readBuildTarget', () => {
     expect(readBuildTarget(dir, true)).toBe('production');
     fs.writeFileSync(path.join(dir, 'build-target.json'), '{not json');
     expect(readBuildTarget(dir, false)).toBe('local');
+  });
+});
+
+describe('the prod-local target', () => {
+  it("is production's web app, API and Auth0 under its own name, Unbiase Code Prod", () => {
+    const config = resolveConfig({ target: 'prod-local', isPackaged: true, env: {} });
+    expect(config.appOrigins).toEqual([...APP_ORIGINS.production]);
+    expect(config.apiOrigin).toBe('https://api.genflowly.com');
+    expect(config.auth0).toEqual(AUTH0_TARGETS.production);
+    expect(targetAppName('Unbiase Code', 'prod-local')).toBe('Unbiase Code Prod');
+    expect(new Set(['local', 'development', 'production', 'prod-local'].map((t) => targetAppName('Unbiase Code', t as BuildTarget))).size).toBe(4);
+  });
+
+  it('an unpackaged app takes GENFLOWLY_BUILD_TARGET, so npm run start:prod needs no package step; a packaged app never', () => {
+    const noFile = () => { throw new Error('ENOENT'); };
+    expect(readBuildTarget('/dist', false, noFile, { GENFLOWLY_BUILD_TARGET: 'prod-local' })).toBe('prod-local');
+    expect(readBuildTarget('/dist', false, noFile, { GENFLOWLY_BUILD_TARGET: 'staging' })).toBe('local');
+    expect(readBuildTarget('/dist', false, noFile, {})).toBe('local');
+    expect(readBuildTarget('/dist', true, noFile, { GENFLOWLY_BUILD_TARGET: 'prod-local' })).toBe('production');
+    const marked = (() => JSON.stringify({ target: 'development' })) as unknown as typeof fs.readFileSync;
+    expect(readBuildTarget('/dist', true, marked, { GENFLOWLY_BUILD_TARGET: 'prod-local' })).toBe('development');
   });
 });
