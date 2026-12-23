@@ -18,6 +18,15 @@ export interface StoreFile {
   terminalSwitch?: { on: boolean; copiedAt?: string };
   /** Review each run for learnings (UA-404): off until turned on in Settings. */
   reviewRuns?: boolean;
+  /** Let runs search past work (UA-477): the default for folders without a setting of their own; on when unset. */
+  recall?: boolean;
+}
+
+/** The recall switch as it stands for a folder: what applies, the global default, and the folder's own setting when it has one. */
+export interface RecallSetting {
+  on: boolean;
+  default: boolean;
+  override: boolean | null;
 }
 
 export class StoreTooNew extends Error {}
@@ -34,6 +43,8 @@ interface FolderFile {
   path: string | null;
   names: string[];
   createdAt: string;
+  /** The folder's own recall switch (UA-477); unset, the store's default applies. */
+  recall?: boolean;
 }
 
 /** Where a note came from, written into its frontmatter. */
@@ -78,7 +89,11 @@ export class AgentDataStore {
   }
 
   private migrate(old: Partial<StoreFile>): StoreFile {
-    return { version: STORE_VERSION, imports: old.imports ?? [], sources: old.sources ?? {}, ...(old.importing && { importing: old.importing }), ...(old.terminalSwitch && { terminalSwitch: old.terminalSwitch }), ...(old.reviewRuns !== undefined && { reviewRuns: old.reviewRuns }) };
+    return {
+      version: STORE_VERSION, imports: old.imports ?? [], sources: old.sources ?? {},
+      ...(old.importing && { importing: old.importing }), ...(old.terminalSwitch && { terminalSwitch: old.terminalSwitch }),
+      ...(old.reviewRuns !== undefined && { reviewRuns: old.reviewRuns }), ...(old.recall !== undefined && { recall: old.recall }),
+    };
   }
 
   get index(): HistoryIndex {
@@ -103,6 +118,40 @@ export class AgentDataStore {
   setReviewRuns(on: boolean): boolean {
     this.update((store) => ({ ...store, reviewRuns: on }));
     return on;
+  }
+
+  /** Whether runs in a folder may search past work with the recall tools (UA-477): its own switch, else the default. */
+  recallOn(folder: string): boolean {
+    return this.recallSetting(folder).on;
+  }
+
+  /** The recall switch for a folder, or with null the global default alone. */
+  recallSetting(folder: string | null): RecallSetting {
+    const fallback = this.file.read().recall !== false;
+    if (folder === null) return { on: fallback, default: fallback, override: null };
+    const own = this.folderFile(this.workspace(folder)).read().recall;
+    const override = typeof own === 'boolean' ? own : null;
+    return { on: override ?? fallback, default: fallback, override };
+  }
+
+  /** Sets a folder's recall switch (null clears it, so the default applies again), or with a null folder the default itself. */
+  setRecallSetting(folder: string | null, on: boolean | null): RecallSetting {
+    if (folder === null) {
+      this.update((store) => {
+        const next = { ...store };
+        if (on === null) delete next.recall;
+        else next.recall = on;
+        return next;
+      });
+    } else {
+      const file = this.folderFile(this.workspace(folder));
+      const next = { ...file.read() };
+      if (on === null) delete next.recall;
+      else next.recall = on;
+      file.write(next);
+      this.changed();
+    }
+    return this.recallSetting(folder);
   }
 
   update(fn: (store: StoreFile) => StoreFile): StoreFile {
@@ -150,13 +199,17 @@ export class AgentDataStore {
     return fs.readdirSync(this.paths.workspaces)
       .filter((id) => fs.existsSync(path.join(this.paths.workspace(id), 'folder.json')))
       .map((id) => {
-        const info = new JsonFile<FolderFile>(path.join(this.paths.workspace(id), 'folder.json'), () => ({ path: null, names: [], createdAt: '' })).read();
+        const info = this.folderFile({ id, path: null, dir: this.paths.workspace(id) }).read();
         return { id, path: info.path, dir: this.paths.workspace(id) };
       });
   }
 
   workspaceNames(record: WorkspaceRecord): string[] {
-    return new JsonFile<FolderFile>(path.join(record.dir, 'folder.json'), () => ({ path: null, names: [], createdAt: '' })).read().names;
+    return this.folderFile(record).read().names;
+  }
+
+  private folderFile(record: WorkspaceRecord): JsonFile<FolderFile> {
+    return new JsonFile<FolderFile>(path.join(record.dir, 'folder.json'), () => ({ path: null, names: [], createdAt: '' }));
   }
 
   /** The global folders, for what belongs to no one folder. */

@@ -61,12 +61,14 @@ test.describe('Mac app shell, CI mode', () => {
     expect(bridge).toEqual({
       version: 3,
       calls: [
-        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'attachLocalData', 'cancelImport', 'changeFolder',
-        'chooseFolder', 'continueInBuild', 'deleteNote', 'dismissAttachOffer', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData',
-        'importStatus', 'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onAttachOffer', 'onIdentityChange', 'onSyncStatus', 'onUpdate',
-        'partitions', 'planRemoveOriginals', 'removeAccountData', 'removeImported', 'removeOriginals', 'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns',
-        'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff', 'terminalSwitch', 'testLocalServer',
-        'updateAction', 'updateState',
+        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'attachLocalData', 'cancelImport', 'cancelModelDownload',
+        'changeFolder', 'chooseFolder', 'continueInBuild', 'deleteNote', 'dismissAttachOffer', 'downloadModel', 'folderNotes', 'folders',
+        'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'indexNow',
+        'localSecrets', 'mcpProposals', 'models', 'onAttachOffer', 'onIdentityChange', 'onModelDownload', 'onSearchStatus', 'onSyncStatus',
+        'onUpdate', 'partitions', 'pauseIndexing', 'planRemoveOriginals', 'recallSetting', 'removeAccountData', 'removeImported', 'removeModel',
+        'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'revealAgentData', 'reviewRuns', 'searchStatus', 'setActiveModel', 'setLocalSecret',
+        'setRecallSetting', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff',
+        'terminalSwitch', 'testLocalServer', 'updateAction', 'updateState',
       ],
       frozen: true,
     });

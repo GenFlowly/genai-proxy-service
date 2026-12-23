@@ -8,6 +8,7 @@ import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { MemorySecrets } from '../secrets';
 import { APP_SERVER, ASK_TOOL, ASK_USER_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
+import { READ_MEMORY_TOOL, RecallFilters, RecallHit, SEARCH_MEMORY_TOOL, Searcher } from './recall';
 
 const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -251,6 +252,60 @@ describe('McpHost', () => {
       expect(JSON.parse(textOf(await pending))).toMatchObject({ behavior: 'deny' });
       await closing;
       host = undefined;
+    });
+
+    describe('the recall tools (UA-477)', () => {
+      const hit: RecallHit = { ref: 'turn:2:claude-code:c1', kind: 'conversation', source: 'Fix the draft (Claude Code, 2026-10-02)', snippet: 'the [draft] is kept in sessionStorage', at: null };
+      const searcher = (): Searcher & { searches: { query: string; filters: RecallFilters; limit: number }[] } => {
+        const searches: { query: string; filters: RecallFilters; limit: number }[] = [];
+        return {
+          searches,
+          search: async (query, filters, limit) => {
+            searches.push({ query, filters, limit });
+            return [hit];
+          },
+          read: async (ref, offset) => (ref === hit.ref ? { ref, source: hit.source, text: 'x'.repeat(100).slice(offset), offset, total: 100 } : null),
+        };
+      };
+
+      it('offers search_memory and read_memory next to the ask tools, scoped to the job\'s workspace record and the global notes', async () => {
+        const s = searcher();
+        const t = setup({ servers: [], ask: jest.fn(async (): Promise<AskReply> => ({ behavior: 'allow' })), recall: { searcher: s, workspaceId: 'ws_1' } });
+        host = await McpHost.start(t.options);
+        expect(host.servers.map((x) => [x.name, x.kind])).toEqual([[APP_SERVER, 'app']]);
+        const cli = await connect(host.servers[0]);
+        clients.push(cli);
+        expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual([ASK_USER_TOOL, ASK_TOOL, SEARCH_MEMORY_TOOL, READ_MEMORY_TOOL]);
+        const found = textOf(await cli.callTool({ name: SEARCH_MEMORY_TOOL, arguments: { query: 'draft', kind: 'conversation', limit: 3 } }));
+        expect(found).toContain('1. [conversation] Fix the draft (Claude Code, 2026-10-02)');
+        expect(found).toContain(`ref: ${hit.ref}`);
+        expect(s.searches).toEqual([{ query: 'draft', filters: { workspaceIds: ['ws_1', 'global'], kind: 'conversation' }, limit: 3 }]);
+        expect(textOf(await cli.callTool({ name: READ_MEMORY_TOOL, arguments: { ref: hit.ref, offset: 90 } }))).toContain('(End.)');
+        const missing = await cli.callTool({ name: READ_MEMORY_TOOL, arguments: { ref: 'turn:1:other' } });
+        expect(missing.isError).toBe(true);
+        expect(JSON.parse(textOf(await cli.callTool({ name: ASK_TOOL, arguments: { tool_name: 'Bash', input: {} } })))).toEqual({ behavior: 'allow' });
+      });
+
+      it('serves them without an ask handler too, and neither when the switch is off', async () => {
+        const on = setup({ servers: [github], recall: { searcher: searcher(), workspaceId: 'ws_1' } });
+        host = await McpHost.start(on.options);
+        expect(host.ask).toBeUndefined();
+        expect(host.servers.map((x) => x.name)).toEqual([APP_SERVER, 'github']);
+        const cli = await connect(host.servers[0]);
+        clients.push(cli);
+        expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORY_TOOL, READ_MEMORY_TOOL]);
+        const asked = await cli.callTool({ name: ASK_USER_TOOL, arguments: { questions: [{ question: 'x' }] } });
+        expect(asked.isError).toBe(true);
+        await Promise.all(clients.splice(0).map((c) => c.close()));
+        await host.close();
+
+        const off = setup({ servers: [], ask: jest.fn(async (): Promise<AskReply> => ({ behavior: 'allow' })) });
+        host = await McpHost.start(off.options);
+        const only = await connect(host.servers[0]);
+        clients.push(only);
+        expect((await only.listTools()).tools.map((tool) => tool.name)).toEqual([ASK_USER_TOOL, ASK_TOOL]);
+        expect((await only.callTool({ name: SEARCH_MEMORY_TOOL, arguments: { query: 'x' } })).isError).toBe(true);
+      });
     });
 
     it('without an ask handler, only the job servers are served', async () => {

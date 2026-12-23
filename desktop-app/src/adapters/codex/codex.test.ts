@@ -123,6 +123,15 @@ describe('Codex: asking the person (UA-490)', () => {
     expect(override).toContain('"github"={"command"="relay", "args"=["s1.sock"], "default_tools_approval_mode"="approve"}');
   });
 
+  it("our server's recall calls (UA-477) are MCP call events on the unbiase server, as a local server's are", () => {
+    const parser = new CodexParser([{ name: 'unbiase', kind: 'app', command: 'relay', args: ['s0.sock'] }]);
+    parser.line(JSON.stringify({ type: 'item.started', item: { id: 'item_5', type: 'mcp_tool_call', server: 'unbiase', tool: 'search_memory', arguments: { query: 'draft' }, result: null, error: null, status: 'in_progress' } }));
+    const done = parser.line(JSON.stringify({ type: 'item.completed', item: { id: 'item_5', type: 'mcp_tool_call', server: 'unbiase', tool: 'search_memory', arguments: { query: 'draft' },
+      result: { content: [{ type: 'text', text: `1 hit in past work in this folder for "draft". ${'x'.repeat(5_000)}` }], structured_content: null }, error: null, status: 'completed' } }));
+    expect(done[0]).toMatchObject({ type: 'mcp_call', status: 'used', server: 'unbiase', tool: 'mcp__unbiase__search_memory', arguments: '{"query":"draft"}' });
+    expect((done[0] as { text?: string }).text?.length).toBe(2_001);
+  });
+
   it('an ask_user call shows as the question asked, then answered with the answers alone', () => {
     const parser = new CodexParser([{ name: 'unbiase', kind: 'app', command: 'relay', args: ['s0.sock'] }]);
     const args = { questions: [{ question: 'Which file?', header: 'File', options: [{ label: 'README.md' }, { label: 'greet.js' }] }] };

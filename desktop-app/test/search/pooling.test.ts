@@ -16,5 +16,8 @@ describe('pooling a model\'s outputs', () => {
     expect(Array.from(mean[0]).map((x) => Math.round(x * 1000) / 1000)).toEqual([0.707, 0.707]);
     expect(Array.from(mean[1])).toEqual([0, 1]);
     expect(() => poolOutputs({ other: hidden.last_hidden_state }, mask, 'cls')).toThrow(/gives none/);
+    const padded = { last_hidden_state: tensor([2, 3, 2], [0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0]) };
+    const sides = tensor([2, 3], [0, 1, 1, 1, 0, 0]);
+    expect(poolOutputs(padded, sides, 'last').map((v) => Array.from(v))).toEqual([[0, 1], [0, 1]]);
   });
 });

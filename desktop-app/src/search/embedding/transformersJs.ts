@@ -1,6 +1,6 @@
 import path from 'path';
 import { AutoModel, AutoTokenizer, env, PreTrainedModel, PreTrainedTokenizer, Tensor } from '@huggingface/transformers';
-import { EmbeddingModel, InstalledModel, normalize } from './types';
+import { EmbeddingModel, InstalledModel, normalize, Pooling } from './types';
 
 export interface TransformersJsOptions {
   /** The ONNX Runtime execution provider. CoreML compiles the graph for minutes and ran slower on test; the CPU is the default. */
@@ -18,7 +18,7 @@ export const DEFAULT_BATCH = 8;
 export const DEFAULT_MAX_LENGTH = 512;
 
 /** One vector per text from the model's outputs: its own pooled output when it has one, else pooled here. */
-export function poolOutputs(outputs: Record<string, Tensor>, attentionMask: Tensor, pooling: 'cls' | 'mean'): Float32Array[] {
+export function poolOutputs(outputs: Record<string, Tensor>, attentionMask: Tensor, pooling: Pooling): Float32Array[] {
   const pooled = outputs.sentence_embedding;
   if (pooled) return splitRows(pooled).map(normalize);
   const hidden = outputs.last_hidden_state ?? outputs.token_embeddings;
@@ -31,6 +31,10 @@ export function poolOutputs(outputs: Record<string, Tensor>, attentionMask: Tens
     const vector = new Float32Array(dims);
     if (pooling === 'cls') {
       vector.set(data.subarray(b * tokens * dims, b * tokens * dims + dims));
+    } else if (pooling === 'last') {
+      let last = tokens - 1;
+      while (last > 0 && !Number(mask[b * tokens + last])) last--;
+      vector.set(data.subarray((b * tokens + last) * dims, (b * tokens + last + 1) * dims));
     } else {
       let count = 0;
       for (let t = 0; t < tokens; t++) {

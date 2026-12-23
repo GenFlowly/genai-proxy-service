@@ -61,12 +61,13 @@ export function errorCode(message: string): AdapterErrorCode {
 export class CodexParser {
   /** Connectors' calls are recorded by our server (the MCP bridge), so they aren't reported again. */
   private readonly connectors: Set<string>;
+  /** The job's other servers, the local ones and our own (its recall tools, UA-477): their calls are reported here. */
   private readonly locals: Set<string>;
   private readonly started = new Map<string, number>();
 
   constructor(servers: McpStdioServer[] = [], private readonly now: () => number = Date.now) {
     this.connectors = new Set(servers.filter((s) => s.kind === 'connector').map((s) => s.name));
-    this.locals = new Set(servers.filter((s) => s.kind === 'local').map((s) => s.name));
+    this.locals = new Set(servers.filter((s) => s.kind !== 'connector').map((s) => s.name));
   }
 
   finalAnswer?: string;

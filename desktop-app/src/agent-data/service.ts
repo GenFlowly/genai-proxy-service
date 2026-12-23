@@ -8,7 +8,7 @@ import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isV
 import { ConversationPage, ConversationQuery, MAX_PAGE, MAX_WINDOW } from './historyIndex';
 import type { VendorHomes } from './paths';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
-import type { AgentDataStore } from './store';
+import type { AgentDataStore, RecallSetting } from './store';
 import type { TerminalSwitch, TerminalSwitchState } from './terminalSwitch';
 import type { AgentDataWatcher } from './watcher';
 
@@ -272,6 +272,17 @@ export class AgentDataService {
   setReviewRuns(on: boolean): boolean {
     const state = this.deps.store.setReviewRuns(on);
     this.deps.log('review runs', { on });
+    return state;
+  }
+
+  /** Let runs search past work with the recall tools (UA-477): a folder's switch, or with null the global default. */
+  recallSetting(folder: string | null): RecallSetting {
+    return this.deps.store.recallSetting(folder);
+  }
+
+  setRecallSetting(folder: string | null, on: boolean | null): RecallSetting {
+    const state = this.deps.store.setRecallSetting(folder, on);
+    this.deps.log('recall setting', { scope: folder === null ? 'default' : 'folder', on: on === null ? 'default' : on });
     return state;
   }
 

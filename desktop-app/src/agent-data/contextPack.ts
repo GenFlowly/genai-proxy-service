@@ -25,6 +25,14 @@ export type NoteRanker = (prompt: string, workspaceIds: string[]) => Promise<str
 /** A text budget per CLI, in characters. */
 export const DEFAULT_CONTEXT_BUDGET = 24_000;
 
+/** The header's line while the run has the recall tools (UA-477). */
+export const RECALL_HEADER_LINE = 'You can search past work in this folder with search_memory.';
+
+export interface ContextPackOptions {
+  /** Whether the run gets search_memory and read_memory: the header then says so, and a pack with no notes is still the header. */
+  recallOn?: boolean;
+}
+
 const TITLE = '# Notes from past work in this folder';
 
 const HEADER_BODY = `What follows was imported from earlier coding sessions and from notes kept for this folder. Use it as
@@ -81,11 +89,20 @@ function title(leftOut: number, total: number, ranked: boolean): string {
   return `${TITLE} (${leftOut} of ${total} ${total === 1 ? 'note' : 'notes'} left out for length; the rest ${ranked ? 'ranked by relevance to this run' : 'in their usual order'})`;
 }
 
-/** Fills the budget with whole pieces: the instructions first, in order, then the notes in the order given. */
-function assemble(instructions: Piece[], notes: Piece[], budget: number, ranked: boolean): ContextPack | null {
+/** The header's body: what the notes are, and the recall line while the run has search_memory. */
+function headerBody(recallOn: boolean): string {
+  return recallOn ? `${HEADER_BODY}\n${RECALL_HEADER_LINE}` : HEADER_BODY;
+}
+
+/**
+ * Fills the budget with whole pieces: the instructions first, in order, then the notes in the order
+ * given. With recall on, a pack with nothing to give is still the header, which tells the run it can search.
+ */
+function assemble(instructions: Piece[], notes: Piece[], budget: number, ranked: boolean, recallOn: boolean): ContextPack | null {
   const pack: ContextPack = { text: '', notes: 0, instructions: 0, leftOut: 0, characters: 0, ranked };
   const parts: string[] = [];
-  let used = TITLE.length + 2 + HEADER_BODY.length;
+  const body = headerBody(recallOn);
+  let used = TITLE.length + 2 + body.length;
   for (const piece of [...instructions, ...notes]) {
     if (used + piece.text.length + 2 > budget) {
       pack.leftOut++;
@@ -96,9 +113,9 @@ function assemble(instructions: Piece[], notes: Piece[], budget: number, ranked:
     if (piece.instruction) pack.instructions++;
     else pack.notes++;
   }
-  if (!pack.notes && !pack.instructions) return null;
+  if (!pack.notes && !pack.instructions && !recallOn) return null;
   if (pack.leftOut) parts.push(`(${pack.leftOut} more ${pack.leftOut === 1 ? 'note was' : 'notes were'} left out for length.)`);
-  pack.text = [`${title(pack.leftOut, notes.length, ranked)}\n\n${HEADER_BODY}`, ...parts].join('\n\n') + '\n';
+  pack.text = [`${title(pack.leftOut, notes.length, ranked)}\n\n${body}`, ...parts].join('\n\n') + '\n';
   pack.characters = pack.text.length;
   return pack;
 }
@@ -108,9 +125,9 @@ function assemble(instructions: Piece[], notes: Piece[], budget: number, ranked:
  * fixed order, each piece whole, until the budget is spent. A piece that doesn't fit is left out
  * and counted, so the agent knows there is more.
  */
-export function buildContextPack(store: AgentDataStore, record: WorkspaceRecord | null, budget = DEFAULT_CONTEXT_BUDGET): ContextPack | null {
+export function buildContextPack(store: AgentDataStore, record: WorkspaceRecord | null, budget = DEFAULT_CONTEXT_BUDGET, options: ContextPackOptions = {}): ContextPack | null {
   const all = pieces(store, record);
-  return assemble(all.filter((p) => p.instruction), all.filter((p) => !p.instruction), budget, false);
+  return assemble(all.filter((p) => p.instruction), all.filter((p) => !p.instruction), budget, false, options.recallOn ?? false);
 }
 
 /**
@@ -118,14 +135,16 @@ export function buildContextPack(store: AgentDataStore, record: WorkspaceRecord 
  * whole; when the memory and learned notes don't all fit, they are ordered by relevance to the
  * prompt (the memory folder's index note first, then the ranked notes best first, then the rest
  * in their usual order) and fill the budget whole in that order. Under budget, or with no ranker,
- * or when the ranker fails, the pack is the fixed-order one.
+ * or when the ranker fails, the pack is the fixed-order one. With `recallOn` the header says the
+ * run can search past work (UA-477), whichever order the notes take.
  */
-export async function buildRankedContextPack(store: AgentDataStore, record: WorkspaceRecord | null, budget: number | undefined, prompt: string, rank: NoteRanker | null | undefined): Promise<ContextPack | null> {
+export async function buildRankedContextPack(store: AgentDataStore, record: WorkspaceRecord | null, budget: number | undefined, prompt: string, rank: NoteRanker | null | undefined, options: ContextPackOptions = {}): Promise<ContextPack | null> {
   const limit = budget ?? DEFAULT_CONTEXT_BUDGET;
+  const recallOn = options.recallOn ?? false;
   const all = pieces(store, record);
   const instructions = all.filter((p) => p.instruction);
   const notes = all.filter((p) => !p.instruction);
-  const plain = assemble(instructions, notes, limit, false);
+  const plain = assemble(instructions, notes, limit, false, recallOn);
   if (!plain || !plain.leftOut || !rank || !prompt.trim()) return plain;
   let order: string[];
   try {
@@ -138,7 +157,7 @@ export async function buildRankedContextPack(store: AgentDataStore, record: Work
     .map((piece, i) => ({ piece, i, at: position.get(piece.id) ?? Number.POSITIVE_INFINITY }))
     .sort((a, b) => Number(b.piece.index) - Number(a.piece.index) || a.at - b.at || a.i - b.i)
     .map((entry) => entry.piece);
-  return assemble(instructions, ranked, limit, true);
+  return assemble(instructions, ranked, limit, true, recallOn);
 }
 
 /** Writes the pack where the run's temporary folder is, for the adapter to hand over. */
@@ -150,6 +169,7 @@ export function writeContextPack(runDir: string, pack: ContextPack): string {
 
 /** The line the run's record starts with, saying what the run was given. */
 export function describeContextPack(pack: ContextPack): string {
+  if (!pack.notes && !pack.instructions) return 'Context from the agent data folder: no notes yet; the run can search past work with search_memory.';
   const notes = `${pack.notes} ${pack.notes === 1 ? 'note' : 'notes'}`;
   const instructions = `${pack.instructions} instruction ${pack.instructions === 1 ? 'file' : 'files'}`;
   const left = pack.leftOut ? `, ${pack.leftOut} left out for length${pack.ranked ? ', the rest ranked by relevance to the prompt' : ''}` : '';
