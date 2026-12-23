@@ -23,7 +23,9 @@ Storage mirrors the Kotlin proxy's `CustomerToolCredentials` table, written by
 CustomerCredentialsService.storeToolCredentials:
   PK = customerId
   SK = toolType     — the credential reference, e.g. "WEB_SEARCH"
-  credentials       — base64 KMS ciphertext of a JSON object of string values
+  credentials       — base64 KMS ciphertext of a JSON object of string values,
+                      or a key sealed on the device: "sealed:v1:" + base64 of
+                      {v, keyId, wrappedKey, iv, ciphertext} (see _open_sealed)
   authType          — "api_key" | "oauth2" (oauth2 blobs additionally carry
                       refresh_token / access_token / access_token_expiry;
                       refresh is the proxy's job, not this module's)
@@ -37,13 +39,25 @@ CustomerCredentialsService.storeToolCredentials:
 The CMK id is embedded in the ciphertext blob, so no key id is passed — the
 same as graph/credentials.py and KMSProvider on the Kotlin side, which caches
 the same way.
+
+A sealed key (P-UA-41, sealed key v1) was encrypted on the device that typed
+it, so the proxy never saw it: AES-256-GCM over the JSON map, with the AAD
+"gfy-tool-credential:v1\n{customerId}\n{toolType}", and the AES key wrapped
+with RSAES_OAEP_SHA_256 by the KMS key SEALING_KMS_KEY_ID names. It is opened
+here only, with the row's own customerId and toolType as the AAD, so a blob
+copied to another account or tool fails. The opened map goes through the same
+process-wide secrets cache, keyed by the stored value and the row.
 """
+import base64
+import binascii
 import json
 import logging
 import os
 from typing import Iterable, Optional
 
 import boto3
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from encoding_library.utils import secrets_cache
 from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
@@ -53,6 +67,46 @@ logger = logging.getLogger(__name__)
 TOOL_CREDS_TABLE_NAME = os.environ.get(
     "CUSTOMER_TOOL_CREDENTIAL_TABLE", "CustomerToolCredentials"
 )
+
+SEALED_PREFIX = "sealed:v1:"
+SEALED_AAD_PREFIX = "gfy-tool-credential:v1"
+SEALING_ALGORITHM = "RSAES_OAEP_SHA_256"
+
+
+class SealedCredentialError(ValueError):
+    """A sealed value that isn't sealed key v1, or no sealing key is configured."""
+
+
+def sealed_aad(customer_id: str, tool_type: str) -> bytes:
+    """The AES-GCM additional data a key for this row was sealed under."""
+    return f"{SEALED_AAD_PREFIX}\n{customer_id}\n{tool_type}".encode("utf-8")
+
+
+def _open_sealed(stored: str, customer_id: str, tool_type: str, kms) -> str:
+    """The JSON text sealed in `stored`: KMS unwraps the AES key with the
+    sealing key, then AES-GCM opens the ciphertext under this row's AAD. A
+    blob of another row, a tampered one or one for another key raises."""
+    def decrypt() -> bytes:
+        key_id = os.environ.get("SEALING_KMS_KEY_ID", "").strip()
+        if not key_id:
+            raise SealedCredentialError("SEALING_KMS_KEY_ID is not set")
+        try:
+            sealed = json.loads(base64.b64decode(stored[len(SEALED_PREFIX):], validate=True))
+            wrapped = base64.b64decode(sealed["wrappedKey"], validate=True)
+            iv = base64.b64decode(sealed["iv"], validate=True)
+            ciphertext = base64.b64decode(sealed["ciphertext"], validate=True)
+        except (binascii.Error, KeyError, TypeError, ValueError):
+            raise SealedCredentialError("not a sealed key v1") from None
+        if sealed.get("v") != 1:
+            raise SealedCredentialError("not a sealed key v1")
+        aes_key = kms.decrypt(
+            KeyId=key_id, CiphertextBlob=wrapped, EncryptionAlgorithm=SEALING_ALGORITHM
+        )["Plaintext"]
+        return AESGCM(aes_key).decrypt(iv, ciphertext, sealed_aad(customer_id, tool_type))
+
+    return secrets_cache.cache.get_or_decrypt(
+        stored, decrypt, {"customerId": customer_id, "toolType": tool_type}
+    )
 
 
 class ToolCredentialResolver:
@@ -144,12 +198,16 @@ class ToolCredentialResolver:
             self._cache[cache_key] = ({}, settings)
             return {}, settings
 
+        sealed = encrypted.startswith(SEALED_PREFIX)
         try:
-            values = json.loads(kms_decrypt(encrypted, kms))
+            if sealed:
+                values = json.loads(_open_sealed(encrypted, customer_id, credential_ref, kms))
+            else:
+                values = json.loads(kms_decrypt(encrypted, kms))
         except Exception:
             logger.exception(
-                "Failed to KMS-decrypt tool credentials for customer=%s ref=%s",
-                customer_id, credential_ref,
+                "Failed to %s tool credentials for customer=%s ref=%s",
+                "open sealed" if sealed else "KMS-decrypt", customer_id, credential_ref,
             )
             raise
 
