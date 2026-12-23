@@ -4,18 +4,21 @@
  *
  *   { "currentRelease": "0.2.1", "minimumVersion": "0.2.0",
  *     "releases": [ { "version": "0.2.1", "build": "57", "pubDate": "2026-12-22T10:00:00Z", "commit": "8cd7b7cb…",
- *                     "notes": "…", "zip": "0.2.1/Unbiase Code-0.2.1.zip", "dmg": "0.2.1/Unbiase Code-0.2.1.dmg" } ] }
+ *                     "arch": "arm64", "notes": "…", "zip": "0.2.1/Unbiase Code-0.2.1.zip", "dmg": "0.2.1/Unbiase Code-0.2.1.dmg" } ] }
  *
  * Newest release first. Versions are major.minor.patch, compared number by number. minimumVersion
  * is optional: apps below it must update. `commit` is what the release was built from; the next
  * release's notes are the commits since it. `notes` is left out when there are none, and the
- * update toast then names only the version.
+ * update toast then names only the version. `arch` is which Macs the release runs on: "arm64"
+ * (Apple silicon only, every release since 2026-12-23) or "universal" (Apple silicon and Intel);
+ * a release without it is universal, from before the key. The proxy passes it through the feed and
+ * an Intel Mac's app declines a release it can't run instead of downloading it.
  *
  *   node scripts/manifest.js next [--in releases.json] --floor <package.json's version>
  *   node scripts/manifest.js last-commit [--in releases.json]
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
  *     --version 0.2.1 --build 57 [--commit <sha>] [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
- *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>]
+ *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>] [--arch arm64|universal]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
  *   git log --format=%s <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
  *
@@ -27,12 +30,18 @@
  * commit-notes printed), and else none. Written notes win over the commits. `released` prints true
  * when the manifest already lists the version, else false. `commit-notes` turns the commit subjects
  * it reads, newest first, into notes (see notesFromCommits), and prints nothing when none qualify.
+ * --arch is arm64 unless given; an arm64 release's notes end with ARCH_NOTE, added once.
  */
 const fs = require('fs');
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BUILD = /^\d+(\.\d+){0,2}$/;
 const COMMIT = /^[0-9a-f]{7,40}$/;
+/** Which Macs a release runs on; a release without `arch` is universal. */
+const ARCHES = ['arm64', 'universal'];
+const DEFAULT_ARCH = 'arm64';
+/** The line an arm64 release's notes end with, so the toast says it before anyone downloads. */
+const ARCH_NOTE = 'Requires a Mac with Apple silicon.';
 
 function isVersion(value) {
   return typeof value === 'string' && VERSION.test(value);
@@ -62,7 +71,21 @@ function checkManifest(manifest) {
   manifest.releases.forEach((release, index) => {
     if (!release || typeof release !== 'object') throw new Error(`releases.json's release ${index + 1} is not an object.`);
     parseVersion(release.version, `version of releases.json's release ${index + 1}`);
+    if (release.arch !== undefined) parseArch(release.arch, `arch of releases.json's release ${index + 1}`);
   });
+}
+
+/** `arch` as the manifest writes it; throws when it isn't one of ARCHES. */
+function parseArch(value, what = 'arch') {
+  if (!ARCHES.includes(value)) throw new Error(`The ${what} "${value}" isn't one of ${ARCHES.join(', ')}.`);
+  return value;
+}
+
+/** The notes with ARCH_NOTE at the end when the release is arm64, once; universal notes as they are. */
+function notesForArch(notes, arch) {
+  const text = typeof notes === 'string' ? notes.trim() : '';
+  if (arch !== 'arm64' || text.includes(ARCH_NOTE)) return text;
+  return text ? `${text} ${ARCH_NOTE}` : ARCH_NOTE;
 }
 
 function required(value, what) {
@@ -73,14 +96,16 @@ function required(value, what) {
 
 /**
  * The manifest with one more release, newest first. `manifest` is the current one, or null for the
- * first release. Empty notes are left out. `minimumVersion` empty or left out keeps the current
- * minimum. Throws when the version is malformed, already released or not above the newest release,
- * or when the minimum is malformed or above the new version.
+ * first release. Empty notes are left out. `arch` left out is arm64. `minimumVersion` empty or left
+ * out keeps the current minimum. Throws when the version is malformed, already released or not
+ * above the newest release, when the arch isn't one of ARCHES, or when the minimum is malformed or
+ * above the new version.
  */
 function addRelease(manifest, release, { minimumVersion } = {}) {
   if (manifest !== null && manifest !== undefined) checkManifest(manifest);
-  const { version, build, pubDate, commit, notes, zip, dmg } = release || {};
+  const { version, build, pubDate, commit, notes, zip, dmg, arch = DEFAULT_ARCH } = release || {};
   parseVersion(version);
+  parseArch(arch);
   const releases = manifest ? manifest.releases : [];
   if (releases.some((listed) => compareVersions(listed.version, version) === 0)) {
     throw new Error(`${version} is already released.`);
@@ -100,6 +125,7 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
     build: buildNumber,
     pubDate,
     ...(sha ? { commit: sha } : {}),
+    arch,
     ...(text ? { notes: text } : {}),
     zip: required(zip, 'the ZIP\'s key'),
     dmg: required(dmg, 'the DMG\'s key'),
@@ -232,13 +258,13 @@ function parseArgs(argv) {
 }
 
 const KNOWN = {
-  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'dryRun'],
+  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'arch', 'dryRun'],
   released: ['in', 'version'],
   next: ['in', 'floor'],
   'last-commit': ['in'],
   'commit-notes': [],
 };
-const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] [--commit-notes …] --zip … --dmg …\n'
+const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] [--commit-notes …] --zip … --dmg … [--arch arm64|universal]\n'
   + '       node scripts/manifest.js released [--in releases.json] --version …\n'
   + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
   + '       node scripts/manifest.js last-commit [--in releases.json]\n'
@@ -279,12 +305,14 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   if (!options.out && !options.dryRun) throw new Error('Give --out new.json, or --dry-run.');
 
   const fromFile = options['notes-file'] ? notesFor(readJson(options['notes-file']), options.version) : {};
-  const notes = [options.notes, fromFile.notes, options['commit-notes']].find(given) ?? '';
+  const arch = parseArch(given(options.arch) ? options.arch.trim() : DEFAULT_ARCH, 'arch');
+  const notes = notesForArch([options.notes, fromFile.notes, options['commit-notes']].find(given) ?? '', arch);
   const next = addRelease(current, {
     version: options.version,
     build: options.build,
     pubDate: options['pub-date'] || releaseDate(now),
     commit: options.commit,
+    arch,
     notes,
     zip: options.zip,
     dmg: options.dmg,
@@ -293,15 +321,15 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   const minimum = next.minimumVersion ? `, minimum ${next.minimumVersion}` : '';
   const first = current ? `after ${current.currentRelease}` : 'the first release';
   if (options.dryRun) {
-    log(`${next.currentRelease} can be released (${first}${minimum}).`);
+    log(`${next.currentRelease} (${arch}) can be released (${first}${minimum}).`);
   } else {
     fs.writeFileSync(options.out, `${JSON.stringify(next, null, 2)}\n`);
-    log(`${options.out}: ${next.currentRelease} (${first}${minimum}).`);
+    log(`${options.out}: ${next.currentRelease} (${arch}, ${first}${minimum}).`);
   }
   return next;
 }
 
-module.exports = { compareVersions, isVersion, addRelease, isReleased, nextVersion, lastCommit, notesFor, notesFromCommits, releaseDate, cli };
+module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, releaseDate, cli };
 
 if (require.main === module) {
   try {
