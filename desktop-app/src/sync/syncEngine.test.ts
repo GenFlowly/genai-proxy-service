@@ -7,6 +7,14 @@ import { BACKOFF_MS, DEBOUNCE_MS, PERIODIC_MS, PROBE_MS, SYNC_CODES } from './sy
 const SIGNED_IN = { mode: 'signedIn' as const, user: USER };
 const P = USER.id;
 
+const CHAT_KEY = 'chat:9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f';
+/** A run's activity as the Mac stored it before UA-555: a bundled step's start naming the chat's folder key, then a step naming its own workspace. */
+const OLD_LOG = JSON.stringify([
+  { v: 2, at: 0, type: 'turn.start', steps: [{ node: 'code', name: 'Claude Code', kind: 'coding' }] },
+  { v: 2, at: 1, type: 'step.start', id: 'code:1', kind: 'coding', node: 'code', name: 'Claude Code', node_type: 'CODING_AGENT', agent: 'claude-code', workspace: CHAT_KEY, saves: 'coding_result' },
+  { v: 2, at: 2, type: 'step.start', id: 'site:1', kind: 'coding', node: 'site', name: 'Fix it on the Mac', node_type: 'CODING_AGENT', agent: 'codex', workspace: 'website' },
+]);
+
 describe('SyncEngine', () => {
   let h: Harness;
   afterEach(() => {
@@ -38,6 +46,23 @@ describe('SyncEngine', () => {
       expect(status).toMatchObject({ account: P, phase: 'idle', online: true, pendingCount: 0, lastError: null });
       expect(status.lastSyncAt).toBe(new Date(NOW).toISOString());
       expect(h.store.syncState(P)?.cursor).toBe('6');
+    });
+
+    it('pushes a run stored before UA-555 as a new one reads: no folder key on its step, a workspace a step names kept; the row stays as stored', async () => {
+      h = await harness({ identity: SIGNED_IN });
+      const mine = h.store.createConversation(P, { title: 'Old run' });
+      const prompt = h.store.appendMessage(P, { conversationId: mine.id, role: 'user', content: 'Add a line.' });
+      const reply = h.store.appendMessage(P, { conversationId: mine.id, role: 'assistant', content: 'Added.', previousMessageId: prompt.id, aiVendor: 'claude-code', activityJson: OLD_LOG });
+      h.engine.start();
+      await synced(h);
+      const pushed = h.server.messages.get(reply.id) as { activityJson?: string } | undefined;
+      const log = JSON.parse(pushed!.activityJson!) as Record<string, unknown>[];
+      const starts = log.filter((e) => e.type === 'step.start');
+      expect(starts[0]).toMatchObject({ id: 'code:1', agent: 'claude-code' });
+      expect(starts[0]).not.toHaveProperty('workspace');
+      expect(starts[1]).toMatchObject({ id: 'site:1', workspace: 'website' });
+      expect(JSON.stringify(h.server.pushes)).not.toContain(CHAT_KEY);
+      expect(h.store.message(P, reply.id)!.activityJson).toBe(OLD_LOG);
     });
 
     it('advances the cursor: a second pull asks since the last one and brings only what changed', async () => {

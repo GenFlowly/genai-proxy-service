@@ -154,6 +154,37 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await expectNothingRefused(app);
   });
 
+  test('a run stored before UA-555, its step naming the chat\'s folder key, reads as a new one: the panel names the agent alone', async () => {
+    test.setTimeout(90_000);
+    // The first run, copied as the Mac stored it before UA-555: its step's start naming the chat's folder key.
+    const seedOldRun = (): string => {
+      const store = new BuildStore(path.join(profile, 'agent-data', 'index.sqlite'));
+      try {
+        const [prompt, reply] = store.messages('local', conversationId);
+        const old = store.createConversation('local', { title: 'An old run' });
+        const oldLog = (JSON.parse(reply.activityJson!) as Record<string, unknown>[]).map((e) => (e.type === 'step.start' ? { ...e, workspace: `chat:${old.id}` } : e));
+        const asked = store.appendMessage('local', { conversationId: old.id, role: 'user', content: prompt.content });
+        store.appendMessage('local', { conversationId: old.id, role: 'assistant', content: reply.content, previousMessageId: asked.id, aiVendor: reply.aiVendor, model: reply.model, activityJson: JSON.stringify(oldLog) });
+        return old.id;
+      } finally {
+        store.close();
+      }
+    };
+    const oldId = seedOldRun();
+    const { app, window } = await launch('codex', 'edit-files');
+    await window.goto(`${APP_SCHEME_ORIGIN}/build/${encodeURIComponent(oldId)}`);
+    const activity = window.getByRole('button', { name: /agent activity/i });
+    await expect(activity).toBeVisible({ timeout: 30_000 });
+    if ((await activity.getAttribute('aria-expanded')) !== 'true') await activity.click();
+    await expect(window.getByTestId('thinking-step').first()).toContainText('Codex', { timeout: 30_000 });
+    const panelText = await window.getByTestId('activity-panel').innerText();
+    expect(panelText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(panelText).not.toMatch(/\b(chat|agent):/);
+    await splashGone(window);
+    await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-old-run-panel.png'));
+    expect(JSON.stringify(await rows(app, 'select activity_json from build_messages where conversation_id = ? and role = ?', oldId, 'assistant'))).toContain(`chat:${oldId}`);
+  });
+
   test('a job the relaunch cut off is shown as disconnected', async () => {
     test.setTimeout(TURN_MS + 90_000);
     const first = await launch('codex', 'stopped');

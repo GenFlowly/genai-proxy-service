@@ -2,6 +2,7 @@ import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
+import { shownActivity } from '../facade/orchestrator/activity';
 import {
   BuildStore, Conversation, ID_MAP_REPLY_KEYS, ID_MAPPED_KINDS, IdKind, IdMaps, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES,
   PushedKey, StoredAgent, StoredItem, syncTableOf,
@@ -783,7 +784,7 @@ function messageRow(message: Message): NonNullable<PushBody['messages']>[number]
     previousMessageId: message.previousMessageId,
     createdAt: message.createdAt,
     ...(message.aiVendor && { aiConfig: [{ aiVendor: message.aiVendor, model: message.model }] }),
-    ...(message.activityJson && { activityJson: message.activityJson }),
+    ...(message.activityJson && { activityJson: shownActivity(message.activityJson) }),
     ...(message.instructionId && { instructionId: message.instructionId, instructionVersion: message.instructionVersion }),
   };
 }

@@ -184,6 +184,36 @@ export const MAX_PERSISTED_CHARS = 250_000;
  * job's record keeps them whole), then, the Mac's own last resort, the oldest step.coding batches.
  * Null for a turn with no events.
  */
+/** A workspace only this Mac knows a step by: the key it files a placeholder's folder under (`chat:<id>`, `agent:<id>`), or a path. */
+function macWorkspaceKey(value: unknown): boolean {
+  return typeof value === 'string' && (/^(chat|agent):/.test(value) || value.startsWith('/') || value.startsWith('~'));
+}
+
+/**
+ * A stored activity log as it leaves the store (a history read, a push): a coding step's start
+ * written before UA-555 names the key this Mac filed the step's folder under, or the folder's path,
+ * where a server run names the workspace its step names. That goes, so an old run reads as a new
+ * one; the stored row stays as it is. Anything else, or text that isn't a log, is passed on as it is.
+ */
+export function shownActivity(text: string | null): string | null {
+  if (!text) return text;
+  let log: unknown;
+  try {
+    log = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (!Array.isArray(log)) return text;
+  let changed = false;
+  const shown = log.map((entry: unknown) => {
+    const e = entry as Record<string, unknown> | null;
+    if (!e || typeof e !== 'object' || e.type !== 'step.start' || e.kind !== KIND_CODING || !macWorkspaceKey(e.workspace)) return entry;
+    changed = true;
+    return Object.fromEntries(Object.entries(e).filter(([key]) => key !== 'workspace'));
+  });
+  return changed ? JSON.stringify(shown) : text;
+}
+
 export function persistedActivity(events: ActivityEvent[], maxChars = MAX_PERSISTED_CHARS): string | null {
   if (!events.length) return null;
   let out = JSON.stringify(events);

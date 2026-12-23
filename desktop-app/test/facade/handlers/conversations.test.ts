@@ -3,6 +3,14 @@ import type { Handler } from '../../../src/facade/types';
 import { CURSOR_KEYS } from '../../../src/store/buildStore';
 import { call, expectShape, proxyShape, tempStore } from './fakeRequest';
 
+const CHAT_KEY = 'chat:9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f';
+/** A run's activity as the Mac stored it before UA-555: a bundled step's start naming the chat's folder key, then a step naming its own workspace. */
+const OLD_LOG = JSON.stringify([
+  { v: 2, at: 0, type: 'turn.start', steps: [{ node: 'code', name: 'Claude Code', kind: 'coding' }] },
+  { v: 2, at: 1, type: 'step.start', id: 'code:1', kind: 'coding', node: 'code', name: 'Claude Code', node_type: 'CODING_AGENT', agent: 'claude-code', workspace: CHAT_KEY, saves: 'coding_result' },
+  { v: 2, at: 2, type: 'step.start', id: 'site:1', kind: 'coding', node: 'site', name: 'Fix it on the Mac', node_type: 'CODING_AGENT', agent: 'codex', workspace: 'website' },
+]);
+
 describe('the conversation handlers', () => {
   let t: ReturnType<typeof tempStore>;
   let h: Record<string, Handler>;
@@ -69,6 +77,20 @@ describe('the conversation handlers', () => {
     expect((await call(h['conversations.pin'], { method: 'POST' })).status).toBe(400);
     expect((await call(h['conversations.pin'], { method: 'POST', query: { conversationId: 'nope' } })).status).toBe(403);
     expect((await call(h['conversations.markRead'], { method: 'POST', query: { conversationId: 'nope' } })).body).toEqual({ status: 'success' });
+  });
+
+  it('serves a run stored before UA-555 as a new one reads: no folder key on its step, a workspace a step names kept; the row stays as stored', async () => {
+    const a = t.store.createConversation(local, { title: 'Old run' });
+    const u = t.store.appendMessage(local, { conversationId: a.id, role: 'user', content: 'Add a line.' });
+    const r = t.store.appendMessage(local, { conversationId: a.id, role: 'assistant', content: 'Added.', previousMessageId: u.id, aiVendor: 'claude-code', activityJson: OLD_LOG });
+    const read = await call(h['conversations.get'], { path: '/v1/chat', query: { conversationId: a.id } });
+    const turn = (read.body as { promptAndResponseList: { responses: { activity: Record<string, unknown>[] }[] }[] }).promptAndResponseList[0];
+    const starts = turn.responses[0].activity.filter((e) => e.type === 'step.start');
+    expect(starts[0]).toMatchObject({ id: 'code:1', agent: 'claude-code', name: 'Claude Code' });
+    expect(starts[0]).not.toHaveProperty('workspace');
+    expect(starts[1]).toMatchObject({ id: 'site:1', workspace: 'website' });
+    expect(JSON.stringify(read.body)).not.toContain(CHAT_KEY);
+    expect(t.store.message(local, r.id)!.activityJson).toBe(OLD_LOG);
   });
 
   it('shows a run the Mac is in the middle of as the proxy does: an in-flight placeholder on the last turn and pendingRunId, skipped once the reply landed', async () => {

@@ -1,4 +1,5 @@
 import type { BuildStore, Conversation, Message, Partition } from '../../store/buildStore';
+import { shownActivity } from '../orchestrator/activity';
 import type { FacadeRequest, Handler, RouteParams } from '../types';
 import { bodyOf, cursorOf, isString, json, pageSizeOf, param, refuse, success } from './replies';
 
@@ -43,7 +44,7 @@ function parsed(text: string | null): unknown {
 
 /** An assistant message as the proxy's GenerateTextResponse serializes in a history read, the turn's error with it when it failed. */
 function responseOf(message: Message) {
-  const activity = parsed(message.activityJson);
+  const activity = parsed(shownActivity(message.activityJson));
   return {
     text: message.content,
     aiVendor: message.aiVendor,
