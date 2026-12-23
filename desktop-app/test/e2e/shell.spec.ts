@@ -63,9 +63,9 @@ test.describe('Mac app shell, CI mode', () => {
       calls: [
         'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'cancelImport', 'changeFolder', 'chooseFolder',
         'continueInBuild', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus',
-        'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onIdentityChange', 'onUpdate', 'planRemoveOriginals', 'removeImported', 'removeOriginals',
-        'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns', 'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'takeHandoff', 'terminalSwitch',
-        'testLocalServer', 'updateAction', 'updateState',
+        'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onIdentityChange', 'onUpdate', 'planRemoveOriginals', 'removeImported',
+        'removeOriginals', 'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns', 'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn',
+        'signOut', 'takeHandoff', 'terminalSwitch', 'testLocalServer', 'updateAction', 'updateState',
       ],
       frozen: true,
     });

@@ -295,7 +295,6 @@ test.describe('Updates, CI mode', () => {
     const dialog = await windowTitled(app, 'Update required');
     await expect(dialog.getByText(`Unbiase Code ${NEXT} or later is needed to run coding agents on this Mac. You have ${VERSION}.`)).toBeVisible();
     const tray = await trayMenu(app);
-    // Who the app is comes first (UA-446), then the update lines.
     expect(tray.items.slice(0, 7).map((item) => item.label)).toEqual([
       'Signed in as Test account', 'Sign Out', 'separator', 'Update required', `Version ${NEXT} or later is needed to run coding agents`, 'separator', 'Update and Restart…',
     ]);

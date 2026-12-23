@@ -177,12 +177,17 @@ describe('Runner', () => {
     expect(api.register).toHaveBeenCalledTimes(1);
   });
 
-  it('a sign-out while signed out changes nothing and logs nothing', () => {
-    const { runner, states, log } = setup();
+  it('signing out while signed out does nothing: no state, no log line', async () => {
+    const { log, runner, states } = setup();
     runner.signOut();
     expect(runner.state.kind).toBe('signed-out');
     expect(states).toEqual([]);
-    expect(log).not.toHaveBeenCalledWith('signed out');
+    expect(log).not.toHaveBeenCalled();
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    runner.signOut();
+    runner.signOut();
+    expect(log.mock.calls.filter(([event]) => event === 'signed out')).toHaveLength(1);
   });
 
   it('a reply that arrives after sign-out changes nothing', async () => {
