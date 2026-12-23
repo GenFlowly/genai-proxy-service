@@ -26,6 +26,9 @@ import org.junit.jupiter.api.Test
  * "Failed to ensure collection creation" ERRORs on production restarts.
  */
 class EncodingServerClientCancellationTest {
+    /** A user's token: the encoding API is only ever sent a JWT (UA-511). */
+    private val userToken = com.auth0.jwt.JWT.create().withClaim("azp", "web").sign(com.auth0.jwt.algorithms.Algorithm.HMAC256("test-secret"))
+
 
     private val logger = mockk<KLogger>(relaxed = true)
 
@@ -45,7 +48,7 @@ class EncodingServerClientCancellationTest {
             awaitCancellation()
         }
         val appScope = AppScope()
-        val call = appScope.launch { client.ensureCollections("CU-1", "Bearer t") }
+        val call = appScope.launch { client.ensureCollections("CU-1", "Bearer $userToken") }
 
         withTimeout(5_000) { requestSent.await() }
         appScope.shutdown()
@@ -59,7 +62,7 @@ class EncodingServerClientCancellationTest {
     fun `a transport failure is still logged and swallowed`() = runTest {
         val client = client { throw IOException("connection refused") }
 
-        client.ensureCollections("CU-1", "Bearer t")
+        client.ensureCollections("CU-1", "Bearer $userToken")
 
         verify(exactly = 1) { logger.error(any<Throwable>(), any<() -> Any?>()) }
     }

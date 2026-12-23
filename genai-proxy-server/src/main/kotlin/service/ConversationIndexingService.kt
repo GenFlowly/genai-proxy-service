@@ -92,6 +92,17 @@ class ConversationIndexingService(
                     logger.warn("Could not record $responseMessageId as pending: ${e.message}")
                 }
 
+                if (!EncodingServerClient.isUserToken(bearerToken)) {
+                    // A developer key never goes to the encoding API (UA-511);
+                    // the next sweep embeds the exchange through the
+                    // retrieval server, which needs no user token.
+                    vectorSyncPendingRepository.markPending(
+                        customerId, PendingVectorType.CONVERSATION, responseMessageId,
+                        conversationId = conversationId,
+                        retryAt = Instant.now()
+                    )
+                    return@launch
+                }
                 val model = prefs.embeddingModelConversations ?: prefs.embeddingModel
                 if (collectionsEnsured.add(customerId)) {
                     // Customers onboarded before the CONVERSATION data type
