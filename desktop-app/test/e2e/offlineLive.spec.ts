@@ -96,12 +96,12 @@ test.describe('Offline-first Build, live pass (UA-466)', () => {
   });
 
   /**
-   * Off the agent editor the way the Go menu does it, inside the page (pushState): the editor's
+   * Off the agent editor the way Open Build does it, inside the page (pushState): the editor's
    * beforeunload would otherwise hold a load or the quit, with no one to answer it in hidden mode.
    */
   async function leaveEditor(): Promise<void> {
     if (!page().url().includes('/agents')) return;
-    await clickMenuItem(app(), 'go-build');
+    await clickMenuItem(app(), 'open-build');
     await expect(page()).toHaveURL(/\/build/, { timeout: 15_000 });
   }
 

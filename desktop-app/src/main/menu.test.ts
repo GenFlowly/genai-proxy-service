@@ -1,5 +1,5 @@
 import { loadErrorPage } from './loadError';
-import { appearanceMenuItems, buildMenuTemplate, GO_PAGES, isGoPageOpen, SETTINGS_PATH, SUPPORT_URL, viewMenu } from './menu';
+import { appearanceMenuItems, buildMenuTemplate, isPageOpen, PAGE_MENUS, SETTINGS_PATH, SUPPORT_URL, viewMenu } from './menu';
 import type { UpdateState } from './updater';
 
 const V = { currentVersion: '0.1.0' };
@@ -29,50 +29,61 @@ describe('buildMenuTemplate', () => {
     expect(SETTINGS_PATH).toBe('/settings');
   });
 
-  it('puts Go between View and Window, with Settings… in the app submenu', () => {
+  it('puts a menu for each page between View and Window, with Settings… in the app submenu (UA-562)', () => {
     const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn());
-    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'viewMenu', 'Go', 'windowMenu', 'help']);
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'viewMenu', 'Chat', 'Build', 'Memory', 'Agents', 'Instructions', 'windowMenu', 'help']);
     const app = (menu[0].submenu as { role?: string; type?: string }[]).map((i) => i.role ?? i.type);
     expect(app).toEqual(['about', 'separator', undefined, 'separator', 'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']);
   });
 
-  it("opens the web app's pages from Go, ⌘1 to ⌘5", () => {
+  it("opens each page from its menu with ⌘1 to ⌘5, and starts something new there, a new chat with ⌘N (UA-562)", () => {
     const openPage = jest.fn();
-    const go = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, openPage)[3];
-    const items = go.submenu as { id: string; label: string; accelerator: string; click: () => void }[];
-    expect(items.map(({ id, label, accelerator }) => [id, label, accelerator])).toEqual([
-      ['go-chat', 'Chat', 'CommandOrControl+1'],
-      ['go-build', 'Build', 'CommandOrControl+2'],
-      ['go-memory', 'Memory', 'CommandOrControl+3'],
-      ['go-agents', 'Agents', 'CommandOrControl+4'],
-      ['go-instructions', 'Instructions', 'CommandOrControl+5'],
+    const pages = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, openPage).slice(3, 8);
+    const items = pages.map((menu) => (menu.submenu as { id: string; label: string; accelerator?: string; click: () => void }[]));
+    expect(items.map((submenu) => submenu.map(({ id, label, accelerator }) => [id, label, accelerator]))).toEqual([
+      [['open-chat', 'Open Chat', 'CommandOrControl+1'], ['new-chat', 'New Chat', 'CommandOrControl+N']],
+      [['open-build', 'Open Build', 'CommandOrControl+2'], ['new-build', 'New Chat', undefined]],
+      [['open-memory', 'Open Memory', 'CommandOrControl+3'], ['new-memory', 'New Memory…', undefined]],
+      [['open-agents', 'Open Agents', 'CommandOrControl+4'], ['new-agents', 'New Agent…', undefined]],
+      [['open-instructions', 'Open Instructions', 'CommandOrControl+5'], ['new-instructions', 'New Instruction…', undefined]],
     ]);
-    for (const item of items) item.click();
-    expect(openPage.mock.calls).toEqual([['/chat'], ['/build'], ['/memory'], ['/agents'], ['/instructions']]);
-    expect(GO_PAGES.map((page) => page.path)).toEqual(['/chat', '/build', '/memory', '/agents', '/instructions']);
+    for (const submenu of items) for (const item of submenu) item.click();
+    expect(openPage.mock.calls).toEqual([
+      ['/chat'], ['/chat', { fresh: true }],
+      ['/build'], ['/build', { fresh: true }],
+      ['/memory'], ['/memory/new', { fresh: true }],
+      ['/agents'], ['/agents/new', { fresh: true }],
+      ['/instructions'], ['/instructions/new', { fresh: true }],
+    ]);
+    expect(PAGE_MENUS.map((page) => page.path)).toEqual(['/chat', '/build', '/memory', '/agents', '/instructions']);
   });
 
-  it('ticks the Go page that is open, and a page under it (UA-521)', () => {
-    const go = (path: string | null) => buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path })[3].submenu as (Item & { checked?: boolean })[];
-    expect(go('/build/abc').map((i) => [i.id, i.type, i.checked])).toEqual([
-      ['go-chat', 'checkbox', false], ['go-build', 'checkbox', true], ['go-memory', 'checkbox', false], ['go-agents', 'checkbox', false], ['go-instructions', 'checkbox', false],
+  it("ticks the open page's Open item, for a page under it too, and nothing else (UA-521, UA-562)", () => {
+    const pages = (path: string | null) => buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path })
+      .slice(3, 8).flatMap((menu) => menu.submenu as (Item & { checked?: boolean })[]);
+    expect(pages('/build/abc').map((i) => [i.id, i.type, i.checked])).toEqual([
+      ['open-chat', 'checkbox', false], ['new-chat', undefined, undefined],
+      ['open-build', 'checkbox', true], ['new-build', undefined, undefined],
+      ['open-memory', 'checkbox', false], ['new-memory', undefined, undefined],
+      ['open-agents', 'checkbox', false], ['new-agents', undefined, undefined],
+      ['open-instructions', 'checkbox', false], ['new-instructions', undefined, undefined],
     ]);
-    expect(go('/settings').every((i) => i.checked === false)).toBe(true);
-    expect(go(null).every((i) => i.checked === false)).toBe(true);
+    expect(pages('/settings').some((i) => i.checked)).toBe(false);
+    expect(pages(null).some((i) => i.checked)).toBe(false);
     // Without the page, as the tray and the tests before this one build it, the items carry no tick.
-    const plain = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn())[3].submenu as (Item & { checked?: boolean })[];
+    const plain = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn()).slice(3, 8).flatMap((menu) => menu.submenu as (Item & { checked?: boolean })[]);
     expect(plain.every((i) => i.type === undefined && i.checked === undefined)).toBe(true);
-    expect(isGoPageOpen('/chat', '/chat')).toBe(true);
-    expect(isGoPageOpen('/chat/C1', '/chat')).toBe(true);
-    expect(isGoPageOpen('/chatter', '/chat')).toBe(false);
-    expect(isGoPageOpen(undefined, '/chat')).toBe(false);
+    expect(isPageOpen('/chat', '/chat')).toBe(true);
+    expect(isPageOpen('/chat/C1', '/chat')).toBe(true);
+    expect(isPageOpen('/chatter', '/chat')).toBe(false);
+    expect(isPageOpen(undefined, '/chat')).toBe(false);
   });
 
   it('offers Appearance first in View, the choice in effect ticked, and the standard View without it (UA-521)', () => {
     expect(viewMenu()).toEqual({ role: 'viewMenu' });
     const set = jest.fn();
     const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path: '/chat', appearance: { current: 'dark', set } });
-    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'View', 'Go', 'windowMenu', 'help']);
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'View', 'Chat', 'Build', 'Memory', 'Agents', 'Instructions', 'windowMenu', 'help']);
     const view = menu[2].submenu as Item[];
     expect(view.map((i) => i.role ?? i.label ?? i.type)).toEqual(['Appearance', 'separator', 'reload', 'forceReload', 'toggleDevTools', 'separator', 'resetZoom', 'zoomIn', 'zoomOut', 'separator', 'togglefullscreen']);
     const choices = (view[0] as { submenu: (Item & { checked?: boolean })[] }).submenu;
