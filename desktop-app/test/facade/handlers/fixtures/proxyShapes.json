@@ -41,7 +41,12 @@
     "$source": "models/api/GetConversationResponse.kt (GetConversationResponse, PromptAndResponse, MessageSender), models/api/GenerateTextResponse.kt, models/GenerateTextRequest.kt Prompt; conversationService.ts BackendGetConversationResponse",
     "promptAndResponseList": [
       {
-        "prompt": { "instructionId": "string", "instructionVersion": "string", "prompt": "string", "attachments": [] },
+        "prompt": {
+          "instructionId": "string",
+          "instructionVersion": "string",
+          "prompt": "string",
+          "attachments": []
+        },
         "responses": [
           {
             "text": "string|null",
@@ -69,7 +74,11 @@
           }
         ],
         "promptCreatedAt": "string|null",
-        "sender": { "customerId": "string", "name": "string|null", "picture": "string|null" },
+        "sender": {
+          "customerId": "string",
+          "name": "string|null",
+          "picture": "string|null"
+        },
         "promptMessageId": "string|null"
       }
     ],
@@ -115,7 +124,15 @@
   },
   "projects": {
     "$source": "models/api/ProjectModels.kt GetProjectsResponse (lastEvaluatedKey only on a paged read); conversationHistory.models.ts GetProjectsResponse",
-    "projects": [ { "projectId": "string", "name": "string", "createdAt": "string", "updatedAt": "string", "space": "string" } ]
+    "projects": [
+      {
+        "projectId": "string",
+        "name": "string",
+        "createdAt": "string",
+        "updatedAt": "string",
+        "space": "string"
+      }
+    ]
   },
   "preference": {
     "$source": "models/api/CodingPreferenceModels.kt CodingPreference, McpServerRef; codingPreferencesService.ts CodingPreference",
@@ -125,27 +142,77 @@
     "setBy": "string",
     "setAt": "string",
     "name": "string|null",
-    "mcpServers": [ { "kind": "string", "id": "string" } ]
+    "mcpServers": [
+      {
+        "kind": "string",
+        "id": "string"
+      }
+    ]
   },
   "preferences": {
     "$source": "models/api/CodingPreferenceModels.kt GetCodingPreferencesResponse; codingPreferencesService.ts ListCodingPreferencesResponse",
-    "preferences": [ { "scope": "string", "id": "string", "level": "string", "setBy": "string", "setAt": "string", "name": "string|null", "mcpServers": [ { "kind": "string", "id": "string" } ] } ]
+    "preferences": [
+      {
+        "scope": "string",
+        "id": "string",
+        "level": "string",
+        "setBy": "string",
+        "setAt": "string",
+        "name": "string|null",
+        "mcpServers": [
+          {
+            "kind": "string",
+            "id": "string"
+          }
+        ]
+      }
+    ]
   },
   "mcpServer": {
     "$source": "models/api/LocalMcpServerModels.kt LocalMcpServer, LocalMcpTool; connectorsService.ts LocalMcpServer",
     "id": "string",
     "name": "string",
     "command": "string",
-    "args": [ "string" ],
-    "secretNames": [ "string" ],
-    "tools": [ { "name": "string", "description": "string|null" } ],
+    "args": [
+      "string"
+    ],
+    "secretNames": [
+      "string"
+    ],
+    "tools": [
+      {
+        "name": "string",
+        "description": "string|null"
+      }
+    ],
     "toolsReportedAt": "string|null",
     "createdAt": "string",
     "updatedAt": "string"
   },
   "mcpServers": {
     "$source": "models/api/LocalMcpServerModels.kt GetLocalMcpServersResponse; runner/api.ts listLocalServers",
-    "servers": [ { "id": "string", "name": "string", "command": "string", "args": [ "string" ], "secretNames": [ "string" ], "tools": [ { "name": "string", "description": "string|null" } ], "toolsReportedAt": "string|null", "createdAt": "string", "updatedAt": "string" } ]
+    "servers": [
+      {
+        "id": "string",
+        "name": "string",
+        "command": "string",
+        "args": [
+          "string"
+        ],
+        "secretNames": [
+          "string"
+        ],
+        "tools": [
+          {
+            "name": "string",
+            "description": "string|null"
+          }
+        ],
+        "toolsReportedAt": "string|null",
+        "createdAt": "string",
+        "updatedAt": "string"
+      }
+    ]
   },
   "agent": {
     "$source": "models/api/GetCustomerAgentsResponse.kt AgentResponse, AgentNodeResponse; agents.models.ts Agent, AgentNode",
@@ -155,7 +222,15 @@
     "entryPoint": "string",
     "maxIterations": "number",
     "edges": "string",
-    "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string", "instructionName": "string|null" } ],
+    "nodes": [
+      {
+        "nodeId": "string",
+        "nodeType": "string",
+        "name": "string",
+        "config": "string",
+        "instructionName": "string|null"
+      }
+    ],
     "layout": "string|null",
     "inputName": "string|null",
     "isSystem": "boolean",
@@ -170,7 +245,36 @@
   },
   "agents": {
     "$source": "models/api/GetCustomerAgentsResponse.kt GetCustomerAgentsResponse; agents.models.ts GetCustomerAgentsResponse",
-    "agents": [ { "graphId": "string", "name": "string", "isDefault": "boolean", "entryPoint": "string", "maxIterations": "number", "edges": "string", "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string", "instructionName": "string|null" } ], "layout": "string|null", "inputName": "string|null", "isSystem": "boolean", "requestType": "string|null", "category": "string", "createdAt": "string|null", "updatedAt": "string|null", "version": "number", "usageCount": "number", "lastUsedAt": "string|null", "isTemplate": "boolean" } ]
+    "agents": [
+      {
+        "graphId": "string",
+        "name": "string",
+        "isDefault": "boolean",
+        "entryPoint": "string",
+        "maxIterations": "number",
+        "edges": "string",
+        "nodes": [
+          {
+            "nodeId": "string",
+            "nodeType": "string",
+            "name": "string",
+            "config": "string",
+            "instructionName": "string|null"
+          }
+        ],
+        "layout": "string|null",
+        "inputName": "string|null",
+        "isSystem": "boolean",
+        "requestType": "string|null",
+        "category": "string",
+        "createdAt": "string|null",
+        "updatedAt": "string|null",
+        "version": "number",
+        "usageCount": "number",
+        "lastUsedAt": "string|null",
+        "isTemplate": "boolean"
+      }
+    ]
   },
   "learnedFacts": {
     "$source": "learnedFactsService.ts getLearnedFacts (status, facts)",
@@ -207,7 +311,14 @@
   },
   "models": {
     "$source": "models/api/GetTextGenerationModelsResponse.kt; getTextGenerationModels.models.ts",
-    "aiVendorModelList": [ { "aiVendor": "string", "modelsList": [ "string" ] } ]
+    "aiVendorModelList": [
+      {
+        "aiVendor": "string",
+        "modelsList": [
+          "string"
+        ]
+      }
+    ]
   },
   "providers": {
     "$source": "models/api/ProviderCatalog.kt ProviderCatalogResponse; providerCatalogService.ts",
@@ -224,24 +335,69 @@
   "validation": {
     "$source": "models/api/AgentValidationModels.kt AgentValidationResponse, ValidationIssue; agents.models.ts AgentValidationResponse",
     "valid": "boolean",
-    "issues": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ],
+    "issues": [
+      {
+        "stepId": "string|null",
+        "field": "string|null",
+        "message": "string",
+        "line": "number|null",
+        "code": "string|null",
+        "params": "object|null"
+      }
+    ],
     "readableKeys": "object",
-    "warnings": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ]
+    "warnings": [
+      {
+        "stepId": "string|null",
+        "field": "string|null",
+        "message": "string",
+        "line": "number|null",
+        "code": "string|null",
+        "params": "object|null"
+      }
+    ]
   },
   "validationError": {
     "$source": "models/api/AgentValidationModels.kt AgentValidationErrorResponse; agentsService.ts reads error, issues, code",
     "error": "string",
-    "issues": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ],
+    "issues": [
+      {
+        "stepId": "string|null",
+        "field": "string|null",
+        "message": "string",
+        "line": "number|null",
+        "code": "string|null",
+        "params": "object|null"
+      }
+    ],
     "code": "string|null",
     "params": "object|null"
   },
   "specCheck": {
     "$source": "models/api/AgentSpecModels.kt AgentSpecCheckResponse; component-library SpecCheck",
     "valid": "boolean",
-    "issues": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ],
+    "issues": [
+      {
+        "stepId": "string|null",
+        "field": "string|null",
+        "message": "string",
+        "line": "number|null",
+        "code": "string|null",
+        "params": "object|null"
+      }
+    ],
     "readableKeys": "object",
     "graph": "object|null",
-    "warnings": [ { "stepId": "string|null", "field": "string|null", "message": "string", "line": "number|null", "code": "string|null", "params": "object|null" } ]
+    "warnings": [
+      {
+        "stepId": "string|null",
+        "field": "string|null",
+        "message": "string",
+        "line": "number|null",
+        "code": "string|null",
+        "params": "object|null"
+      }
+    ]
   },
   "specRender": {
     "$source": "models/api/AgentSpecModels.kt AgentSpecRenderResponse; component-library SpecRender",
@@ -250,7 +406,34 @@
   },
   "importAgent": {
     "$source": "models/api/AgentSpecModels.kt ImportAgentResponse; agentSpecService.ts importAgentSpec",
-    "agent": { "graphId": "string", "name": "string", "isDefault": "boolean", "entryPoint": "string", "maxIterations": "number", "edges": "string", "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string", "instructionName": "string|null" } ], "layout": "string|null", "inputName": "string|null", "isSystem": "boolean", "requestType": "string|null", "category": "string", "createdAt": "string|null", "updatedAt": "string|null", "version": "number", "usageCount": "number", "lastUsedAt": "string|null", "isTemplate": "boolean" },
+    "agent": {
+      "graphId": "string",
+      "name": "string",
+      "isDefault": "boolean",
+      "entryPoint": "string",
+      "maxIterations": "number",
+      "edges": "string",
+      "nodes": [
+        {
+          "nodeId": "string",
+          "nodeType": "string",
+          "name": "string",
+          "config": "string",
+          "instructionName": "string|null"
+        }
+      ],
+      "layout": "string|null",
+      "inputName": "string|null",
+      "isSystem": "boolean",
+      "requestType": "string|null",
+      "category": "string",
+      "createdAt": "string|null",
+      "updatedAt": "string|null",
+      "version": "number",
+      "usageCount": "number",
+      "lastUsedAt": "string|null",
+      "isTemplate": "boolean"
+    },
     "helpersCreated": [],
     "helpersReused": [],
     "instructionsCreated": [],
@@ -264,7 +447,14 @@
     "inputName": "string|null",
     "entryPoint": "string",
     "edges": "string",
-    "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string" } ],
+    "nodes": [
+      {
+        "nodeId": "string",
+        "nodeType": "string",
+        "name": "string",
+        "config": "string"
+      }
+    ],
     "layout": "string|null"
   },
   "versionHistory": {
@@ -272,7 +462,17 @@
     "type": "string",
     "entityId": "string",
     "publishedVersion": "number",
-    "versions": [ { "version": "number", "createdAt": "string", "authorId": "string", "authorName": "string|null", "reason": "string", "message": "string|null", "details": "object" } ],
+    "versions": [
+      {
+        "version": "number",
+        "createdAt": "string",
+        "authorId": "string",
+        "authorName": "string|null",
+        "reason": "string",
+        "message": "string|null",
+        "details": "object"
+      }
+    ],
     "nextBefore": "number|null",
     "draft": "object|null"
   },
@@ -285,7 +485,15 @@
   },
   "versionDetail": {
     "$source": "models/api/VersioningModels.kt VersionDetailResponse; versioningService.ts VersionDetail",
-    "summary": { "version": "number", "createdAt": "string", "authorId": "string", "authorName": "string|null", "reason": "string", "message": "string|null", "details": "object" },
+    "summary": {
+      "version": "number",
+      "createdAt": "string",
+      "authorId": "string",
+      "authorName": "string|null",
+      "reason": "string",
+      "message": "string|null",
+      "details": "object"
+    },
     "snapshot": "object",
     "text": "string"
   },
@@ -345,5 +553,19 @@
     ],
     "nextAfter": "number|null",
     "mcpCalls": []
+  },
+  "searchResults": {
+    "results": [
+      {
+        "type": "string",
+        "key": "string",
+        "title": "string|null",
+        "snippet": "string",
+        "score": "number|null",
+        "matchedChunks": "number",
+        "createdAt": "string|null",
+        "match": "string"
+      }
+    ]
   }
 }

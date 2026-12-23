@@ -114,8 +114,8 @@ export interface JobLoopOptions {
   mcp?: (job: Job, signal: AbortSignal, ask: (request: AskRequest) => Promise<AskReply>) => Promise<McpRun>;
   /** The account's MCP servers the run dialog offers, when nothing is saved. */
   serverOptions?: () => Promise<McpServerOption[]>;
-  /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
-  contextPack?: (folder: string, budget: number | undefined) => ContextForRun | null;
+  /** The folder's memory and instructions for the run, within the CLI's budget, chosen for its prompt; null when there are none. */
+  contextPack?: (folder: string, budget: number | undefined, prompt: string) => ContextForRun | null | Promise<ContextForRun | null>;
   learned?: LearnedNotes;
   /** The Mac's record of a run; with `review`, of the review pass that followed the job's run. */
   recordRun?: (job: Job, folder: string, agent: string, review?: { prompt: string }) => RunRecord;
@@ -333,7 +333,7 @@ export class JobLoop {
     }
     const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
-    const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
+    const context = await this.contextFor(job, folder, adapter, learnedDir, runDir, job.prompt);
     const skills = this.skillsInto(job, folder, runDir);
     const learnedBefore = learnedDir ? this.options.learned!.snapshot(learnedDir) : null;
     const record = this.recordFor(job, folder, adapter.name);
@@ -401,7 +401,7 @@ export class JobLoop {
     const prompt = reviewPrompt({ task: job.prompt, result, events: happened });
     const record = this.recordFor(job, folder, adapter.name, { prompt });
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-review-'));
-    const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
+    const context = await this.contextFor(job, folder, adapter, learnedDir, runDir, prompt);
     const before = this.options.learned.snapshot(learnedDir);
     this.options.log('review started', { jobId: job.jobId, agent: adapter.id });
     try {
@@ -493,9 +493,9 @@ export class JobLoop {
    * The context pack, and at the levels that may write, the note about keeping learned notes, in a
    * folder of the run's own; null when there is nothing to give or it can't be built.
    */
-  private contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null, dir: string): (ContextForRun & { dir: string; file: string }) | null {
+  private async contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null, dir: string, prompt: string): Promise<(ContextForRun & { dir: string; file: string }) | null> {
     try {
-      const pack = this.options.contextPack?.(folder, adapter.contextBudget) ?? null;
+      const pack = (await this.options.contextPack?.(folder, adapter.contextBudget, prompt)) ?? null;
       const learned = learnedDir ? this.options.learned!.instruction(learnedDir) : null;
       if (!pack && !learned) return null;
       const text = [pack?.text.trimEnd(), learned].filter(Boolean).join('\n\n') + '\n';

@@ -9,6 +9,7 @@ import {
   sendIdentity, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
 } from './bridge';
 import type { HostIdentity } from '../facade/types';
+import type { SearchStatus } from '../search/searchService';
 import type { SyncStatus } from '../sync/syncEngine';
 import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
@@ -20,6 +21,11 @@ const AVAILABLE: UpdateState = { kind: 'available', currentVersion: '0.1.0', ver
 const SYNC_STATUS: SyncStatus = {
   account: 'cus_1', phase: 'idle', online: true, lastSyncAt: '2026-12-22T10:00:00.000Z', pendingCount: 2, lastError: null, nextRetryAt: null,
   local: { conversations: 1, agents: 0, jobs: 0 }, offer: null, detached: false,
+};
+
+const SEARCH_STATUS: SearchStatus = {
+  phase: 'idle', pausedBy: [], chunks: { indexed: 0, total: 0, byKind: { turn: { indexed: 0, total: 0 }, message: { indexed: 0, total: 0 }, note: { indexed: 0, total: 0 } } },
+  model: null, models: [], progress: null, lastIndexedAt: null, lastError: null,
 };
 
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
@@ -48,6 +54,13 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
         if (id !== 'cus_1') throw new Error('Not an account on this Mac.');
       }),
       partitions: jest.fn(() => []),
+    },
+    search: {
+      status: jest.fn(() => SEARCH_STATUS),
+      indexNow: jest.fn(async () => undefined),
+      pause: jest.fn(),
+      resume: jest.fn(),
+      setActiveModel: jest.fn(() => SEARCH_STATUS),
     },
     log,
     ...overrides,

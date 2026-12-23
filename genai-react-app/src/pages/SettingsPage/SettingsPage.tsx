@@ -36,6 +36,7 @@ import { MacFoldersSettings } from './components/macApp/MacFoldersSettings'
 import { AgentDataSettings } from './components/macApp/AgentDataSettings'
 import { ImportedConversationsSettings } from './components/macApp/ImportedConversationsSettings'
 import { MacAccountSettings } from './components/macApp/MacAccountSettings'
+import { MacSearchSettings } from './components/macApp/MacSearchSettings'
 import { AttachLocalDataDialog } from './components/macApp/AttachLocalDataDialog'
 import { findSettingsLocation, isByokPath, SETTINGS_HOME } from './settingsNav'
 import { useIsPaygo } from '../../hooks/usePaygo'
@@ -162,6 +163,7 @@ export default function SettingsPage(): React.ReactElement {
                                 <Route path="mac-app/folders" element={macApp(<MacFoldersSettings />)} />
                                 <Route path="mac-app/agent-data" element={macApp(<AgentDataSettings />)} />
                                 <Route path="mac-app/conversations" element={macApp(<ImportedConversationsSettings />)} />
+                                <Route path="mac-app/search" element={macApp(<MacSearchSettings />)} />
                                 <Route path="mac-app/account" element={macApp(<MacAccountSettings />)} />
                                 <Route path="*" element={<Navigate to={SETTINGS_HOME} replace />} />
                             </SentryRoutes>

@@ -393,6 +393,22 @@ describe('ImportedConversationsSettings', () => {
             await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't open this conversation in Build. Please try again."))
         })
     })
+    test('with a query, a Mac app with the local search says whether it answered by meaning or by words', async () => {
+        const importedConversations = jest.fn()
+            .mockResolvedValueOnce({ items: [FIX_THE_BUILD, ADD_TESTS], total: 2 })
+            .mockResolvedValueOnce({ items: [FIX_THE_BUILD], total: 1, mode: 'keyword' })
+            .mockResolvedValueOnce({ items: [FIX_THE_BUILD], total: 1, mode: 'semantic' })
+        install({ importedConversations })
+        renderSettingsPage(<ImportedConversationsSettings />)
+        await screen.findByTestId('imported-conversation-c1')
+        expect(screen.queryByTestId('imported-search-mode')).not.toBeInTheDocument()
+
+        await userEvent.type(screen.getByTestId('imported-search'), 'flaky')
+        expect(await screen.findByTestId('imported-search-mode')).toHaveTextContent('By words')
+
+        await userEvent.type(screen.getByTestId('imported-search'), ' tests')
+        await waitFor(() => expect(screen.getByTestId('imported-search-mode')).toHaveTextContent('By meaning'))
+    })
 })
 
 describe('buildTimeline', () => {

@@ -1,0 +1,59 @@
+{
+  "id": "granite-embedding-small-english-r2",
+  "name": "Granite Embedding small English r2",
+  "dims": 384,
+  "maxTokens": 8192,
+  "pooling": "cls",
+  "license": "Apache-2.0",
+  "upstream": "ibm-granite/granite-embedding-small-english-r2",
+  "source": {
+    "repo": "onnx-community/granite-embedding-small-english-r2-ONNX",
+    "revision": "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8"
+  },
+  "variants": {
+    "int8": "onnx/model_quantized.onnx",
+    "fp32": "onnx/model.onnx"
+  },
+  "files": [
+    {
+      "path": "config.json",
+      "size": 1526,
+      "sha256": "1a1710c20911da8c96179716bf44058e54cca6fa7952cce77be83ef05edae3ee"
+    },
+    {
+      "path": "onnx/model_quantized.onnx",
+      "size": 598902,
+      "sha256": "a3fad524afc3f060216a8ddbb1ac89c9b6498fba8995b5718bde879076a2e9ba"
+    },
+    {
+      "path": "onnx/model_quantized.onnx_data",
+      "size": 51885568,
+      "sha256": "1f4cf47e4adec7f7ae09db03d071ba8667e07f9a4203142c7efa8d37fe453597"
+    },
+    {
+      "path": "onnx/model.onnx",
+      "size": 182504,
+      "sha256": "cddb145cd1147ec24a3908b2ca2602b98b20a3d198365cff270b7cb26c98179e"
+    },
+    {
+      "path": "onnx/model.onnx_data",
+      "size": 194844160,
+      "sha256": "86a3a705d4598615894d89540ea71a3d9bbdb17a315e79edcd5dfc737222834b"
+    },
+    {
+      "path": "special_tokens_map.json",
+      "size": 694,
+      "sha256": "ea97ecdbcc73713039d8d64dbb05e3689495c96657fbd9a18f5bed381be81049"
+    },
+    {
+      "path": "tokenizer_config.json",
+      "size": 20839,
+      "sha256": "ce06781b38bb393db68c9e0709bddd31ef5d88f2c6fbb3fd9f369778fb85e451"
+    },
+    {
+      "path": "tokenizer.json",
+      "size": 2128614,
+      "sha256": "feeb83348dcb033bc6b9d2e1f7906ca9eb2d122845000c9416d894d7c2927149"
+    }
+  ]
+}

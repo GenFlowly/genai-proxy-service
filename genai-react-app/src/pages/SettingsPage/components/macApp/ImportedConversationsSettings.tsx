@@ -19,6 +19,7 @@ import {
     MacAgentDataSummary,
     MacConversation,
     MacConversationQuery,
+    MacSearchMode,
     MacWorkspaceSummary,
     agentDataBridge,
 } from '../../../../utils/macBridge'
@@ -91,7 +92,7 @@ export function ImportedConversationsSettings(): React.ReactElement {
     const [runsOnly, setRunsOnly] = useState(false)
     // The query as last sent to the Mac app, a moment after typing stops
     const [search, setSearch] = useState('')
-    const [page, setPage] = useState<{ items: MacConversation[]; total: number }>({ items: [], total: 0 })
+    const [page, setPage] = useState<{ items: MacConversation[]; total: number; mode?: MacSearchMode }>({ items: [], total: 0 })
     const [loading, setLoading] = useState(true)
     const [listBusy, setListBusy] = useState(false)
     const [failed, setFailed] = useState(false)
@@ -227,7 +228,16 @@ export function ImportedConversationsSettings(): React.ReactElement {
     const list = (
         <SettingsCard
             title={t(`${key}.conversationsCard`)}
-            pills={<StatusPill>{t(`${key}.conversations`, { count: page.total })}</StatusPill>}
+            pills={(
+                <>
+                    <StatusPill>{t(`${key}.conversations`, { count: page.total })}</StatusPill>
+                    {search && page.mode && (
+                        <StatusPill kind={page.mode === 'semantic' ? 'ok' : 'neutral'} data-testid="imported-search-mode">
+                            {t(`${key}.mode.${page.mode}`)}
+                        </StatusPill>
+                    )}
+                </>
+            )}
             data-testid="imported-list"
         >
             {(total > 0 || search) && (
