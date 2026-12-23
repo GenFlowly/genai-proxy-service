@@ -28,6 +28,8 @@ final class InstructionEditorModel: ObservableObject {
         var role: String?
         var latestVersion: Int?
         var unavailable = false
+        /// The part no longer exists.
+        var deleted = false
         var texts: [Int: String] = [:]
         /// The text the published instruction rendered the box with.
         var frozen: String?
@@ -35,7 +37,7 @@ final class InstructionEditorModel: ObservableObject {
         var ownership: PartOwnership { PartOwnership.of(role: role, visibility: visibility) }
 
         var owner: String {
-            unavailable ? PartLabels.unavailableOwner(creatorName: creatorName) : PartLabels.owner(ownership, creatorName: creatorName)
+            unavailable ? PartLabels.unavailableOwner(creatorName: creatorName, deleted: deleted) : PartLabels.owner(ownership, creatorName: creatorName)
         }
     }
 
@@ -158,7 +160,8 @@ final class InstructionEditorModel: ObservableObject {
             part.visibility = ref.visibility
             part.role = ref.role
             part.latestVersion = ref.latestVersion ?? part.latestVersion
-            part.unavailable = ref.unavailable == true
+            part.deleted = ref.deleted == true
+            part.unavailable = ref.unavailable == true || part.deleted
             if let text = ref.text {
                 part.frozen = text
                 if let rendered = ref.renderedVersion { part.texts[rendered] = text }
@@ -178,6 +181,7 @@ final class InstructionEditorModel: ObservableObject {
         part.visibility = response.visibility
         part.role = response.role
         part.unavailable = false
+        part.deleted = false
         if response.version > 0 { part.texts[response.version] = response.text }
         known[response.id] = part
     }

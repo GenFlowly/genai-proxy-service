@@ -121,6 +121,9 @@ struct InstructionPartModelTests {
         #expect(vc.part("PRT-cite")?.visibility == .private && vc.part("PRT-cite")?.latestVersion == 4)
         #expect(vc.usageCount == 44)
         #expect(old.blocks == nil && old.content == [.text("Be brief.")])
+        #expect(vc.part("PRT-cite")?.deleted == nil, "a server that doesn't say leaves it unset")
+        let gone = try decode(InstructionPartRef.self, #"{"partId":"PRT-x","name":"Tone","unavailable":true,"deleted":true,"text":"Be kind."}"#)
+        #expect(gone.deleted == true && gone.creatorName == nil)
     }
 
     @Test func thePartsAnswersDecode() throws {

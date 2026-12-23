@@ -21,18 +21,21 @@ struct PartBoxContent: Equatable {
     var name: String
     var owner: String
     var unavailable: Bool
+    /// The part no longer exists: only Remove is left.
+    var deleted: Bool
     var ownership: PartOwnership
     var latestVersion: Int?
     var text: String
 
     init(partId: String, ref: InstructionPartRef?) {
         name = ref?.name ?? ""
-        unavailable = ref?.unavailable == true
+        deleted = ref?.deleted == true
+        unavailable = ref?.unavailable == true || deleted
         ownership = PartOwnership.of(role: ref?.role, visibility: ref?.visibility)
         if ref == nil {
             owner = ""
         } else {
-            owner = unavailable ? PartLabels.unavailableOwner(creatorName: ref?.creatorName) : PartLabels.owner(ownership, creatorName: ref?.creatorName)
+            owner = unavailable ? PartLabels.unavailableOwner(creatorName: ref?.creatorName, deleted: deleted) : PartLabels.owner(ownership, creatorName: ref?.creatorName)
         }
         latestVersion = ref?.latestVersion
         text = ref?.text ?? ""

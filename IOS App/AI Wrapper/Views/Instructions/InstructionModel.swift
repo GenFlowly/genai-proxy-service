@@ -99,8 +99,10 @@ enum PartLabels {
         }
     }
 
-    /// A box whose part the reader can't see: "by maria · not shared with you".
-    static func unavailableOwner(creatorName: String?) -> String {
+    /// A box whose part the reader can't see: "by maria · not shared with you", or "no longer
+    /// available" once the part is gone.
+    static func unavailableOwner(creatorName: String?, deleted: Bool = false) -> String {
+        if deleted { return L("instructionsPage.partBox.noLongerAvailable") }
         guard let creatorName, !creatorName.isEmpty else { return L("instructionsPage.partBox.notShared") }
         return L("instructionsPage.partBox.byCreator", ["name": creatorName]) + " · " + L("instructionsPage.partBox.notShared")
     }

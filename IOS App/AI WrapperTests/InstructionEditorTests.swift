@@ -132,6 +132,16 @@ struct InstructionEditorTests {
         #expect(toasts.count == 1)
     }
 
+    @Test func aDeletedPartsBoxSaysSoAndKeepsItsText() {
+        let gone = InstructionPartRef(partId: "PRT-gone", name: "Tone", creatorName: "alex", unavailable: true, deleted: true, text: "Be kind.")
+        let model = editor([.part(partId: "PRT-gone", version: nil)], refs: [gone])
+        #expect(model.known["PRT-gone"]?.owner == "no longer available")
+        #expect(model.savedText(.part(partId: "PRT-gone", version: nil)) == "Be kind.")
+        let box = model.items.first { if case .box = $0.segment { return true }; return false }!
+        model.removeBox(box.id)
+        #expect(model.snapshot.blocks == [.text("Be kind.")])
+    }
+
     @Test func adjacentTextBlocksReadAsOneSlot() {
         let model = editor([.text("One."), .text("Two.")])
         #expect(model.items.map(\.segment) == [.text("One.\nTwo.")])

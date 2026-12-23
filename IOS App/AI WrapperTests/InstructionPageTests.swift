@@ -120,6 +120,10 @@ struct PartBoxStateTests {
         #expect(shared.owner == "by alex · shared")
         let gone = PartBoxContent(partId: "P4", ref: InstructionPartRef(partId: "P4", name: "Output format", unavailable: true, text: "Use bullet points."))
         #expect(gone.unavailable && gone.owner == "not shared with you" && gone.text == "Use bullet points.")
+        let unshared = PartBoxContent(partId: "P6", ref: InstructionPartRef(partId: "P6", name: "Risk", creatorName: "alex", unavailable: true, deleted: false, text: "Size small."))
+        #expect(unshared.unavailable && !unshared.deleted && unshared.owner == "by alex · not shared with you")
+        let deleted = PartBoxContent(partId: "P7", ref: InstructionPartRef(partId: "P7", name: "Tone", creatorName: "alex", unavailable: true, deleted: true, text: "Be kind."))
+        #expect(deleted.deleted && deleted.unavailable && deleted.owner == "no longer available")
         let unknown = PartBoxContent(partId: "P5", ref: nil)
         #expect(unknown.name.isEmpty && unknown.owner.isEmpty)
     }

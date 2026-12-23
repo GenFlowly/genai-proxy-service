@@ -883,6 +883,7 @@
 "instructionsPage.partBox.shared" = "shared";
 "instructionsPage.partBox.public" = "public";
 "instructionsPage.partBox.notShared" = "not shared with you";
+"instructionsPage.partBox.noLongerAvailable" = "no longer available";
 "instructionsPage.partBox.actions" = "Part actions";
 "instructionsPage.partBox.updateToLatest" = "Update to latest";
 "instructionsPage.partBox.openPart" = "Open the part";
@@ -955,7 +956,6 @@
 "instructionsPage.sheet.deleteInstruction" = "Delete instruction";
 "instructionsPage.sheet.deleteConfirm" = "Delete this instruction? Nobody can use it after this.";
 "instructionsPage.sheet.deleteFailed" = "Couldn't delete the instruction. Only its owner can.";
-"instructionsPage.sheet.more" = "More actions";
 "instructionsPage.sheet.partGone" = "{{name}} is gone, so its text is now part of the instruction. Commit again to save it.";
 "instructionsPage.sheet.readOnly" = "You can read this instruction. Ask its owner for edit access to change it.";
 "instructionsPage.sheet.cantOpen" = "This instruction couldn't open in the editor. Its text is below; reload the page to try again.";

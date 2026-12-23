@@ -260,11 +260,13 @@ nonisolated struct InstructionPartRef: Codable, Equatable, Hashable {
     var latestVersion: Int?
     /// The reader can't see the part (not shared with them, or deleted): `text` is what it rendered with.
     var unavailable: Bool?
+    /// The part no longer exists; nil from a server that doesn't say.
+    var deleted: Bool?
     /// The part text this instruction version rendered with.
     var text: String?
 
     init(partId: String, name: String, creatorName: String? = nil, visibility: PartVisibility? = nil, role: String? = nil,
-         version: Int? = nil, renderedVersion: Int? = nil, latestVersion: Int? = nil, unavailable: Bool? = nil, text: String? = nil) {
+         version: Int? = nil, renderedVersion: Int? = nil, latestVersion: Int? = nil, unavailable: Bool? = nil, deleted: Bool? = nil, text: String? = nil) {
         self.partId = partId
         self.name = name
         self.creatorName = creatorName
@@ -274,6 +276,7 @@ nonisolated struct InstructionPartRef: Codable, Equatable, Hashable {
         self.renderedVersion = renderedVersion
         self.latestVersion = latestVersion
         self.unavailable = unavailable
+        self.deleted = deleted
         self.text = text
     }
 }
