@@ -1,5 +1,5 @@
 import vm from 'vm';
-import { inPlaceScript, navigateTo, PageContents, pageUrl } from './navigation';
+import { inPlaceScript, navigateTo, OpenOptions, PageContents, pageUrl } from './navigation';
 
 const config = { startUrl: 'https://genflowly.com', appOrigins: ['https://genflowly.com', 'https://www.genflowly.com'] };
 
@@ -29,14 +29,14 @@ describe('inPlaceScript', () => {
    * Runs the script against a stand-in for the page's globals, its sessionStorage holding `stored`,
    * returning its value, what it did, and the page's globals after.
    */
-  function run(path: string, stored: Record<string, unknown> = {}, sessionStorage: { getItem: jest.Mock } = { getItem: jest.fn((key: string) => stored[key] ?? null) }) {
+  function run(path: string, stored: Record<string, unknown> = {}, sessionStorage: { getItem: jest.Mock } = { getItem: jest.fn((key: string) => stored[key] ?? null) }, options: OpenOptions = {}) {
     const page = {
       history: { pushState: jest.fn() },
       dispatchEvent: jest.fn(),
       PopStateEvent: class { constructor(readonly type: string) {} },
       sessionStorage,
     };
-    const value: unknown = vm.runInNewContext(inPlaceScript(path), page);
+    const value: unknown = vm.runInNewContext(inPlaceScript(path, options), page);
     return { value, pushState: page.history.pushState, dispatchEvent: page.dispatchEvent, getItem: sessionStorage.getItem, globals: Object.keys(page) };
   }
   const CHAT_KEY = 'unbiase:lastConversationPath:chat';
@@ -86,6 +86,16 @@ describe('inPlaceScript', () => {
     expect(run(path, { [key]: value }).pushState).toHaveBeenCalledWith({}, '', path);
   });
 
+  it.each(['/chat', '/build'])('starts a new chat on %s when the open is fresh: the bare page, nothing remembered read (UA-562)', (path) => {
+    const stored: Record<string, string> = { [CHAT_KEY]: '/chat/C1', [BUILD_KEY]: '/build/B1' };
+    const sessionStorage = { getItem: jest.fn((key: string) => stored[key] ?? null) };
+    const { pushState, getItem, dispatchEvent } = run(path, stored, sessionStorage, { fresh: true });
+    expect(pushState).toHaveBeenCalledWith({}, '', path);
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'popstate' }));
+    expect(getItem).not.toHaveBeenCalled();
+    expect(inPlaceScript(path, { fresh: true })).toBe(`history.pushState({}, '', ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent('popstate')); void 0;`);
+  });
+
   it('opens the bare page when the page keeps its storage to itself', () => {
     const { pushState } = run('/chat', {}, { getItem: jest.fn(() => { throw new Error('SecurityError'); }) });
     expect(pushState).toHaveBeenCalledWith({}, '', '/chat');
@@ -128,6 +138,13 @@ describe('navigateTo', () => {
     await navigateTo(page, '/build', config);
     expect(page.executeJavaScript).not.toHaveBeenCalled();
     expect(page.loadURL).toHaveBeenCalledWith('https://genflowly.com/build');
+  });
+
+  it('passes a fresh open on to the page (UA-562)', async () => {
+    const page = contents('https://genflowly.com/chat/C1');
+    await navigateTo(page, '/chat', config, { fresh: true });
+    expect(page.executeJavaScript).toHaveBeenCalledWith(inPlaceScript('/chat', { fresh: true }));
+    expect(page.loadURL).not.toHaveBeenCalled();
   });
 
   it("loads the page when the web app's page couldn't take it in place", async () => {

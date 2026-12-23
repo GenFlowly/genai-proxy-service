@@ -68,7 +68,7 @@ import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identi
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
 import { AppearanceMenu, buildMenuTemplate, IdentityMenu, PageMenu, SyncMenu } from './menu';
-import { navigateTo, pageUrl } from './navigation';
+import { navigateTo, OpenOptions, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardAppScheme, guardNavigation, isAllowedUrl, originOf, permissionHandler } from './security';
 import { AutoUpdaterLike, Updater, UpdateState } from './updater';
@@ -145,17 +145,17 @@ function showWindow(): void {
 }
 
 /**
- * Opens one of the web app's pages, from the Go menu, Settings… or the menu bar. The menus are made before the
+ * Opens one of the web app's pages, from a page's menu, Settings… or the menu bar. The menus are made before the
  * window, and the window may have been closed since, so it is looked up here and made again if gone.
  */
-function openPage(config: AppConfig, pagePath: string): void {
+function openPage(config: AppConfig, pagePath: string, options: OpenOptions = {}): void {
   const window = mainWindow;
   if (!window || window.isDestroyed()) {
     createMainWindow(config, pageUrl(pagePath, config.startUrl));
     return;
   }
   showWindow();
-  void navigateTo(window.webContents, pagePath, config).finally(() => refreshAppMenu?.());
+  void navigateTo(window.webContents, pagePath, config, options).finally(() => refreshAppMenu?.());
 }
 
 /** The path of the web app's page the window shows; null with no window or another page in it, such as sign-in. */
@@ -166,7 +166,7 @@ function currentPagePath(config: AppConfig): string | null {
   return isAllowedUrl(url, config.appOrigins) ? new URL(url).pathname : null;
 }
 
-/** The page the Go menu ticks and the appearance View offers (UA-521). */
+/** The page whose menu ticks its Open item, and the appearance View offers (UA-521). */
 function pageMenu(config: AppConfig): PageMenu {
   const setting = appearance;
   const appearanceMenu: AppearanceMenu | undefined = setting ? { current: setting.current, set: (value) => { setting.set(value); refreshAppMenu?.(); } } : undefined;
@@ -196,7 +196,7 @@ function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayA
 }
 
 function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: () => void): void {
-  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath), {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath, options) => openPage(config, pagePath, options), {
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
@@ -837,7 +837,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
   window.webContents.on('will-prevent-unload', (event) => {
     if (updater?.installing || quitRequested) event.preventDefault();
   });
-  // The Go menu's tick follows the page, whether the menu, a link or the page's router changed it (UA-521).
+  // The tick on the open page's menu follows the page, whether a menu, a link or the page's router changed it (UA-521).
   window.webContents.on('did-navigate', () => refreshAppMenu?.());
   window.webContents.on('did-navigate-in-page', () => refreshAppMenu?.());
   window.once('ready-to-show', () => presence.show(window));

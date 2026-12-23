@@ -4,8 +4,8 @@ import { spacePath } from './useSpace'
 
 /**
  * The conversation last open in each space, per tab (sessionStorage), so Chat's and Build's links
- * go back to it instead of starting a new chat. The Mac app's Go menu reads these keys inside the
- * page, so their names and values (/chat/<id>, /build/<id>) are shared with it.
+ * go back to it instead of starting a new chat. The Mac app's Open Chat and Open Build read these keys
+ * inside the page, so their names and values (/chat/<id>, /build/<id>) are shared with it.
  */
 const SPACES: readonly Space[] = ['chat', 'build']
 

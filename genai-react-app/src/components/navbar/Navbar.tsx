@@ -21,8 +21,8 @@ interface NavbarProps {
 
 /**
  * The strip along the top of every page: the page links, the theme and the account. Inside the Mac
- * app there is none: its native menu bar carries the pages (Go), Settings… and who is signed in, and
- * View › Appearance the theme, so the page starts right under the window's title bar (UA-521).
+ * app there is none: its native menu bar carries the pages (a menu each, UA-562), Settings… and who is
+ * signed in, and View › Appearance the theme, so the page starts right under the window's title bar (UA-521).
  */
 export default function Navbar({ menu = <NavbarMenu /> }: NavbarProps = {}): React.ReactElement | null {
     const { t } = useTranslation()

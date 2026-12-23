@@ -10,8 +10,8 @@ import { fixturePath } from '../fake-cli/fakeCli';
 import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, runnerState, screenshotOnFailure, tickedMenuItems, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
-/** The Go menu's items, in its order. */
-const GO_IDS = ['go-chat', 'go-build', 'go-memory', 'go-agents', 'go-instructions'];
+/** The Open items of the page menus, in their order (UA-562). */
+const OPEN_IDS = ['open-chat', 'open-build', 'open-memory', 'open-agents', 'open-instructions'];
 /**
  * Where the local web app calls our API (its REACT_APP_BACKEND_URL). The app is launched with the same origin, as the
  * runner signs in from the window's calls there.
@@ -246,8 +246,8 @@ interface Listed {
   title?: string | null;
 }
 
-/** UA-326 and UA-328 in the Mac app: Build in the navbar, and the Go menu changing the web app's page in place. */
-test.describe('Build in the navbar and the Go menu, live mode', () => {
+/** UA-326 and UA-328 in the Mac app: Build among the pages, and the page menus changing the web app's page in place (UA-562). */
+test.describe('Build among the pages and the page menus, live mode', () => {
   test.skip(!LIVE, 'set E2E_TARGET=local');
   test.skip(LIVE && !fs.existsSync(LIVE_PROFILE_DIR), `sign in once with \`npm run e2e:profile\` (${LIVE_PROFILE_DIR})`);
 
@@ -271,43 +271,44 @@ test.describe('Build in the navbar and the Go menu, live mode', () => {
   const markPage = () => page().evaluate(() => Object.assign(globalThis, { __p24SamePage: true }));
   const samePage = () => page().evaluate(() => (globalThis as { __p24SamePage?: boolean }).__p24SamePage === true);
 
-  test('1. the page has no navbar strip; Go has Build right after Chat and ticks it on /build, which shows the sidebar with Projects and Chats', async () => {
+  test("1. the page has no navbar strip; Build's menu comes right after Chat's and ticks Open Build on /build, which shows the sidebar with Projects and Chats", async () => {
     await page().goto(`${WEB}/chat`);
     await expectSignedIn(page());
-    expect(await menuLabels(app(), 'Go')).toEqual(['Chat', 'Build', 'Memory', 'Agents', 'Instructions']);
-    await expect.poll(() => tickedMenuItems(app(), GO_IDS)).toEqual(['go-chat']);
-    await clickMenuItem(app(), 'go-build');
+    expect(await app().evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.slice(3, 8).map((item) => item.label))).toEqual(['Chat', 'Build', 'Memory', 'Agents', 'Instructions']);
+    expect(await menuLabels(app(), 'Build')).toEqual(['Open Build', 'New Chat']);
+    await expect.poll(() => tickedMenuItems(app(), OPEN_IDS)).toEqual(['open-chat']);
+    await clickMenuItem(app(), 'open-build');
     await expect(page()).toHaveURL(`${WEB}/build`);
     await openChatSidebar(page());
     await expect(page().getByTestId('projects-widget')).toBeVisible({ timeout: 30_000 });
     await expect(page().getByTestId('chats-widget')).toBeVisible();
-    await expect.poll(() => tickedMenuItems(app(), GO_IDS)).toEqual(['go-build']);
-    await keepScreenshot(page(), 'build-page-go-tick-and-sidebar');
+    await expect.poll(() => tickedMenuItems(app(), OPEN_IDS)).toEqual(['open-build']);
+    await keepScreenshot(page(), 'build-page-open-tick-and-sidebar');
   });
 
-  test('2. Go → Build changes the page in place, and Go → Chat comes back', async () => {
+  test('2. Open Build changes the page in place, and Open Chat comes back', async () => {
     await openPage(page(), '/chat');
     await markPage();
-    await clickMenuItem(app(), 'go-build');
+    await clickMenuItem(app(), 'open-build');
     await expect(page()).toHaveURL(`${WEB}/build`);
     await openChatSidebar(page());
     await expect(page().getByTestId('projects-widget')).toBeVisible({ timeout: 30_000 });
-    expect(await samePage(), 'Go → Build changes the page without a reload').toBe(true);
-    await clickMenuItem(app(), 'go-chat');
+    expect(await samePage(), 'Open Build changes the page without a reload').toBe(true);
+    await clickMenuItem(app(), 'open-chat');
     await expect(page()).toHaveURL(`${WEB}/chat`);
-    expect(await samePage(), 'Go → Chat changes the page without a reload').toBe(true);
+    expect(await samePage(), 'Open Chat changes the page without a reload').toBe(true);
   });
 
-  test('2. the chat open on Chat is open again after Go → Build and Go → Chat', async () => {
+  test('2. the chat open on Chat is open again after Open Build and Open Chat', async () => {
     const chats = (await apiOf(page())('GET', '/conversations?space=chat&pageSize=5')).body.conversations as Listed[];
     const open = chats.find((chat) => chat.title?.trim());
     test.skip(!open, 'the account has no titled chat to keep open');
     await openPage(page(), `/chat/${open!.conversationId}`);
     await expect.poll(() => page().title(), { timeout: 30_000 }).toContain(open!.title!.trim());
     await markPage();
-    await clickMenuItem(app(), 'go-build');
+    await clickMenuItem(app(), 'open-build');
     await expect(page()).toHaveURL(`${WEB}/build`);
-    await clickMenuItem(app(), 'go-chat');
+    await clickMenuItem(app(), 'open-chat');
     await expect(page()).toHaveURL(new RegExp(`^${WEB}/chat`));
     expect(await samePage(), 'the round trip changes the page without a reload').toBe(true);
     await expect(page(), 'the chat open on Chat is open again').toHaveURL(`${WEB}/chat/${open!.conversationId}`);
@@ -569,7 +570,7 @@ routes:
     await page().goto(`${WEB}/chat/${encodeURIComponent(id)}`);
     await expect(page()).toHaveURL(`${WEB}/build/${encodeURIComponent(id)}`, { timeout: 30_000 });
     await openChatSidebar(page());
-    await expect.poll(() => tickedMenuItems(app(), GO_IDS)).toEqual(['go-build']);
+    await expect.poll(() => tickedMenuItems(app(), OPEN_IDS)).toEqual(['open-build']);
     await keepScreenshot(page(), 'chat-url-lands-on-build');
   });
 });

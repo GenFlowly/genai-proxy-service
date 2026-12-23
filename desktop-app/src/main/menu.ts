@@ -2,25 +2,38 @@ import type { MenuItemConstructorOptions } from 'electron';
 import type { HostIdentity } from '../facade/types';
 import { Appearance, APPEARANCES } from './appearance';
 import { identityLabel } from './identity';
+import type { OpenOptions } from './navigation';
 import { ExternalOpener, openOutside } from './security';
 import { DownloadProgress, percentDownloaded, UpdateAction, UpdateState } from './updater';
 
 export const SUPPORT_URL = 'https://genflowly.com/support';
 
-/** The web app's pages the Go menu opens, in its order, with their shortcuts. */
-export const GO_PAGES: readonly { id: string; label: string; path: string; accelerator: string }[] = [
-  { id: 'go-chat', label: 'Chat', path: '/chat', accelerator: 'CommandOrControl+1' },
-  { id: 'go-build', label: 'Build', path: '/build', accelerator: 'CommandOrControl+2' },
-  { id: 'go-memory', label: 'Memory', path: '/memory', accelerator: 'CommandOrControl+3' },
-  { id: 'go-agents', label: 'Agents', path: '/agents', accelerator: 'CommandOrControl+4' },
-  { id: 'go-instructions', label: 'Instructions', path: '/instructions', accelerator: 'CommandOrControl+5' },
+/**
+ * The web app's pages, each its own menu in the menu bar, in its order (UA-562): Open goes to the
+ * page with its shortcut, New starts something new there.
+ */
+export const PAGE_MENUS: readonly {
+  id: string;
+  label: string;
+  path: string;
+  accelerator: string;
+  create: { label: string; path: string; accelerator?: string };
+}[] = [
+  { id: 'chat', label: 'Chat', path: '/chat', accelerator: 'CommandOrControl+1', create: { label: 'New Chat', path: '/chat', accelerator: 'CommandOrControl+N' } },
+  { id: 'build', label: 'Build', path: '/build', accelerator: 'CommandOrControl+2', create: { label: 'New Chat', path: '/build' } },
+  { id: 'memory', label: 'Memory', path: '/memory', accelerator: 'CommandOrControl+3', create: { label: 'New Memory…', path: '/memory/new' } },
+  { id: 'agents', label: 'Agents', path: '/agents', accelerator: 'CommandOrControl+4', create: { label: 'New Agent…', path: '/agents/new' } },
+  { id: 'instructions', label: 'Instructions', path: '/instructions', accelerator: 'CommandOrControl+5', create: { label: 'New Instruction…', path: '/instructions/new' } },
 ];
+
+/** Opens one of the web app's pages; a fresh open of Chat or Build starts a new chat. */
+export type OpenPage = (path: string, options?: OpenOptions) => void;
 
 /** The web app's Settings page, which Settings… (⌘,) and the menu bar's Settings… open. */
 export const SETTINGS_PATH = '/settings';
 
-/** Whether a Go page is the one open: the path itself or a page under it, such as /chat/<id>. */
-export function isGoPageOpen(currentPath: string | null | undefined, pagePath: string): boolean {
+/** Whether a page is the one open: the path itself or a page under it, such as /chat/<id>. */
+export function isPageOpen(currentPath: string | null | undefined, pagePath: string): boolean {
   return currentPath === pagePath || (currentPath ?? '').startsWith(`${pagePath}/`);
 }
 
@@ -31,8 +44,8 @@ export interface AppearanceMenu {
 }
 
 /**
- * The web app's page the window shows, for the Go menu's tick, and the appearance. Without it the
- * Go items carry no tick and View is the standard menu.
+ * The web app's page the window shows, for the tick on its menu's Open item, and the appearance.
+ * Without it the Open items carry no tick and View is the standard menu.
  */
 export interface PageMenu {
   /** The path of the page open in the window; null when the window shows no page of the web app. */
@@ -62,6 +75,21 @@ export function viewMenu(appearance?: AppearanceMenu): MenuItemConstructorOption
       { role: 'zoomOut' },
       { type: 'separator' },
       { role: 'togglefullscreen' },
+    ],
+  };
+}
+
+/** A page's menu: Open, ticked while that page is open, and New, which always starts afresh. */
+export function menuForPage(spec: (typeof PAGE_MENUS)[number], openPage: OpenPage, page?: PageMenu): MenuItemConstructorOptions {
+  const { create } = spec;
+  return {
+    label: spec.label,
+    submenu: [
+      {
+        id: `open-${spec.id}`, label: `Open ${spec.label}`, accelerator: spec.accelerator, click: () => openPage(spec.path),
+        ...(page ? { type: 'checkbox' as const, checked: isPageOpen(page.path, spec.path) } : {}),
+      },
+      { id: `new-${spec.id}`, label: create.label, ...(create.accelerator ? { accelerator: create.accelerator } : {}), click: () => openPage(create.path, { fresh: true }) },
     ],
   };
 }
@@ -168,13 +196,15 @@ export function updateLine(state: UpdateState): string | null {
 }
 
 /**
- * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, Go opening the web app's
- * pages, and Help opening support in the default browser. With the updater, Check for Updates…
- * follows About, then the update item when there is one; with the identity, who the app is and
- * Sign In… or Sign Out come before Settings…. With the page, Go ticks the page that is open and
- * View offers Appearance: the web app's own navbar is gone inside the Mac app (UA-521).
+ * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, a menu for each of the web
+ * app's pages between View and Window, and Help opening support in the default browser. With the
+ * updater, Check for Updates… follows About, then the update item when there is one; with the
+ * identity, who the app is and Sign In… or Sign Out come before Settings…. With the page, the open
+ * page's Open item is ticked and View offers Appearance: the web app's own navbar is gone inside
+ * the Mac app (UA-521). A menu bar title can only open a menu, so each page is a menu of its own
+ * rather than an item in one (UA-562).
  */
-export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu): MenuItemConstructorOptions[] {
+export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: OpenPage, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu): MenuItemConstructorOptions[] {
   const updateItem = update && updateMenuItem(update);
   return [
     {
@@ -197,13 +227,7 @@ export function buildMenuTemplate(appName: string, opener: ExternalOpener, openP
     },
     { role: 'editMenu' },
     viewMenu(page?.appearance),
-    ...(openPage ? [{
-      label: 'Go',
-      submenu: GO_PAGES.map(({ id, label, path, accelerator }) => ({
-        id, label, accelerator, click: () => openPage(path),
-        ...(page ? { type: 'checkbox' as const, checked: isGoPageOpen(page.path, path) } : {}),
-      })),
-    }] : []),
+    ...(openPage ? PAGE_MENUS.map((spec) => menuForPage(spec, openPage, page)) : []),
     { role: 'windowMenu' },
     {
       role: 'help',
