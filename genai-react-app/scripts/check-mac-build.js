@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// The Mac build's index.html may reference its assets by relative path only: the app scheme serves
-// the build from a folder, where an absolute /static/ path points nowhere.
+// The Mac build's index.html must reference its assets by absolute path: the app scheme is a
+// standard scheme with a host, so /static/... resolves from the root on every route, where a
+// relative ./static/... resolves against the page's own path and breaks on a nested route such as
+// /build/:id (the logo and the lazy chunks go missing, and a cold load there is blank).
 const fs = require('fs');
 const path = require('path');
 
@@ -12,11 +14,15 @@ if (!fs.existsSync(indexFile)) {
 }
 
 const html = fs.readFileSync(indexFile, 'utf8');
-const absolute = html.match(/["'(]\/static\/[^"')]*/g) || [];
-if (absolute.length > 0) {
-    console.error(`${indexFile} references assets by absolute path; the Mac build needs PUBLIC_URL=. so they are relative:`);
-    absolute.forEach((ref) => console.error(`  ${ref.slice(1)}`));
+const relative = html.match(/["'(]\.\/static\/[^"')]*/g) || [];
+if (relative.length > 0) {
+    console.error(`${indexFile} references assets by relative path; the Mac build needs PUBLIC_URL=/ so they are absolute:`);
+    relative.forEach((ref) => console.error(`  ${ref.slice(1)}`));
     process.exit(1);
 }
-const relative = (html.match(/["'(]\.\/static\/[^"')]*/g) || []).length;
-console.log(`${path.relative(process.cwd(), indexFile)}: ${relative} relative asset reference(s), no absolute /static/ path.`);
+const absolute = (html.match(/["'(]\/static\/[^"')]*/g) || []).length;
+if (absolute === 0) {
+    console.error(`${indexFile} references no /static/ asset; the build looks wrong.`);
+    process.exit(1);
+}
+console.log(`${path.relative(process.cwd(), indexFile)}: ${absolute} absolute asset reference(s), no relative ./static/ path.`);
