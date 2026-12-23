@@ -281,6 +281,29 @@ export class DynamoDBStack extends cdk.Stack {
                     projectionType: dynamodb.ProjectionType.INCLUDE,
                     nonKeyAttributes: ['conversationId', 'title', 'createdAt', 'archivedAt'],
                 },
+                // The only Conversation index change in its deploy (one GSI
+                // creation per stack update), after buildUpdatedAtIndex is
+                // ACTIVE; the proxy's sync routes ship only after it is.
+                {
+                    // Sparse: only build-space rows carry buildCustomerId, and
+                    // only those written since the Build sync exists carry
+                    // syncSeq, the per-customer sequence number every
+                    // build-space write takes (BuildSyncSequenceRepository).
+                    // Serves the Mac app's pull, GET /api/v1/sync/build, in
+                    // one total order with the same projection as
+                    // buildUpdatedAtIndex; archived rows are the tombstones.
+                    indexName: 'syncIndex',
+                    partitionKey: {
+                        name: 'buildCustomerId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'syncSeq',
+                        type: dynamodb.AttributeType.NUMBER,
+                    },
+                    projectionType: dynamodb.ProjectionType.INCLUDE,
+                    nonKeyAttributes: ['conversationId', 'title', 'createdAt', 'archivedAt'],
+                },
             ],
         };
 

@@ -1,5 +1,6 @@
 package com.genflowly.repository
 
+import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_GSI_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
@@ -37,6 +38,8 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -620,6 +623,53 @@ class GraphRepository(
                 .build()
         )
         logger.info("Set graph $graphId category to $category")
+    }
+
+    /** Keeps the Mac app's own id of a live (v=0) graph it created offline, so a later push finds it. */
+    suspend fun setGraphSyncClientId(graphId: String, clientId: String) = withContext(Dispatchers.IO) {
+        dynamoDbClient.updateItem(
+            UpdateItemRequest.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .updateExpression("SET #sc = :sc")
+                .conditionExpression("attribute_exists(#id)")
+                .expressionAttributeNames(mapOf("#sc" to DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "#id" to GRAPH_ID_KEY))
+                .expressionAttributeValues(mapOf(":sc" to AttributeValue.builder().s(clientId).build()))
+                .build()
+        )
+        Unit
+    }
+
+    /** The write that numbers a live (v=0) graph row for the Mac app's sync, for BuildSyncSequenceRepository.allocate. */
+    fun syncStamp(graphId: String, seq: Long): TransactWriteItem =
+        TransactWriteItem.builder().update(
+            Update.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .updateExpression("SET #ss = :seq")
+                .conditionExpression("attribute_exists(#id)")
+                .expressionAttributeNames(mapOf("#ss" to DynamoDBConstants.SYNC_SEQ_KEY, "#id" to GRAPH_ID_KEY))
+                .expressionAttributeValues(mapOf(":seq" to AttributeValue.builder().n(seq.toString()).build()))
+                .build()
+        ).build()
+
+    /** The customer's live (v=0) graph rows, deleted ones included, as stored. */
+    suspend fun listCustomerGraphRows(customerId: String): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .indexName(CUSTOMER_GRAPHS_GSI_KEY)
+                .keyConditionExpression("#cid = :cid")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).items().toList()
     }
 
     /** Marks a live (v=0) System graph as imported from the bundled template [file]. */

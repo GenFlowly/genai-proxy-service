@@ -5,6 +5,7 @@ import com.genflowly.di.AppScope
 import com.genflowly.providers.S3Provider
 import com.genflowly.service.DesktopReleaseService
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
@@ -75,6 +76,16 @@ class DesktopReleaseRoutesTest {
             "https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600&X-Amz-Signature=abc",
             update["url"]!!.jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun `both routes answer with no Authorization header, and with a token the server doesn't know`() = testApplication {
+        setUp()
+        val noRedirects = createClient { followRedirects = false }
+        assertEquals(HttpStatusCode.OK, noRedirects.get("/api/v1/desktop/releases").status)
+        assertEquals(HttpStatusCode.Found, noRedirects.get("/api/v1/desktop/releases/download").status)
+        assertEquals(HttpStatusCode.OK, noRedirects.get("/api/v1/desktop/releases") { header(HttpHeaders.Authorization, "Bearer not-a-token") }.status)
+        assertEquals(HttpStatusCode.Found, noRedirects.get("/api/v1/desktop/releases/download") { header(HttpHeaders.Authorization, "Bearer not-a-token") }.status)
     }
 
     @Test

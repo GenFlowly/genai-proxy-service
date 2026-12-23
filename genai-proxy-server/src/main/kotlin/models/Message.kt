@@ -149,7 +149,9 @@ data class Message(
      * Read-only: populated when loading from DDB, ignored on create (the
      * provider always stamps its own value).
      */
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    /** The build sync sequence number this row took (BuildSyncSequenceRepository); null outside the build space. */
+    val syncSeq: Long? = null
 ) {
     /** [usageByModel] as the message APIs return it; null when the turn ran on one model. */
     fun costShares(): List<ModelCostShare>? = usageByModel.takeIf { it.isNotEmpty() }?.map { it.toCostShare() }

@@ -1,0 +1,17 @@
+package com.genflowly.messages
+
+/** The Mac app syncing its offline Build space with the account (BuildSyncActivity). */
+enum class SyncMessage(
+    override val english: String,
+    override val literals: Map<String, String> = emptyMap(),
+) : ServerMessage {
+    SYNC_BAD_ID("'{id}' in {table} isn't an id the Mac app makes (a UUID)."),
+    SYNC_TOO_LARGE("A sync push can carry at most {maxRows} rows per table and {maxBytes} MB in all."),
+    SYNC_CURSOR_INVALID("The sync cursor isn't one of this account's. Start the pull again."),
+    SYNC_BAD_ROW("A {table} row is missing {field} or carries it in a shape the server doesn't read."),
+    SYNC_UNKNOWN_PARENT("Message '{id}' names a parent the server doesn't have yet. Pull first, then push it again."),
+    SYNC_UNKNOWN_CONVERSATION("Message '{id}' belongs to a conversation the server doesn't have."),
+    SYNC_UNKNOWN_AGENT("Conversation '{id}' names an agent the server doesn't know."),
+    SYNC_AGENT_NOT_CODING("Agent '{id}' has a step that isn't a Coding agent step; only coding agents sync from the Mac."),
+    SYNC_AGENT_INVALID("Agent '{id}' can't be imported: {detail}"),
+}

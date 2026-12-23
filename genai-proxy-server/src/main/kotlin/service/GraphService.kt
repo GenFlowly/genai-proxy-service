@@ -98,6 +98,8 @@ class GraphService(
     private val versions: EntityVersionRepository? = null,
     /** The owner's saved test runs, deleted with the agent. */
     private val testRuns: com.genflowly.repository.AgentTestRunRepository? = null,
+    /** Numbers every Code agent commit and deletion for the Mac app's Build sync; null numbers nothing. */
+    private val buildSync: com.genflowly.repository.BuildSyncSequenceRepository? = null,
 ) {
 
     /** The System agents with their steps, as read at [readAt] (System.nanoTime) under the System agents [version]. */
@@ -359,8 +361,13 @@ class GraphService(
         }
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
+        val isCode = buildSync != null && AgentCategory.of(
+            graphRepository.getCustomerGraphNodes(nodeIds).map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
+            graph[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name,
+        ) == AgentCategory.CODE.name
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
         graphRepository.deleteCustomerGraph(graphId)
+        if (isCode) numberForSync(customerId, graphId)
         versions?.deleteItem(VersionedType.AGENT, graphId)
         runCatching { testRuns?.deleteAll(customerId, graphId) }
             .onFailure { logger.warn(it) { "Could not delete the test runs of agent $graphId" } }
@@ -914,7 +921,15 @@ class GraphService(
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to (current?.version ?: 0), "current" to (now ?: plan.version))
         }
         agentCommitted(plan.ownerId)
+        if (plan.snapshot.category == AgentCategory.CODE.name && plan.ownerId != SYSTEM_GRAPH_OWNER) numberForSync(plan.ownerId, plan.graphId)
         return true
+    }
+
+    /** Numbers a Code agent's live row for the Build sync, so the Mac's next pull carries it. Best effort. */
+    private suspend fun numberForSync(ownerId: String, graphId: String) {
+        val sequence = buildSync ?: return
+        runCatching { sequence.allocate(ownerId) { seq -> listOf(graphRepository.syncStamp(graphId, seq)) } }
+            .onFailure { logger.error(it) { "Build sync: could not number agent $graphId" } }
     }
 
     /** After a commit to one of [ownerId]'s agents: the client caches that list agents follow it. */

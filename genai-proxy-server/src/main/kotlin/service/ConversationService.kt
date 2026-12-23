@@ -600,7 +600,9 @@ class ConversationService(
             conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId)
             Metrics.count("conversation_late_message_dropped_total")
             logger.info("Dropped message ${updateSequenceMessage.messageId}: conversation ${message.conversationId} was deleted")
+            return updateSequenceMessage.messageId
         }
+        conversationRepository.recordBuildMessages(message.customerId, message.conversationId, listOf(updateSequenceMessage.messageId))
         return updateSequenceMessage.messageId
     }
 

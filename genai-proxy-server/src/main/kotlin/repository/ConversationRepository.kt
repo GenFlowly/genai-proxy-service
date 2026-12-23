@@ -8,6 +8,8 @@ import com.genflowly.DynamoDBConstants.CONVERSATION_ID_GSI_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_PINNED_GSI_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_PROJECT_GSI_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_SYNC_GSI_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_AGENT_ID_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.LAST_READ_AT_KEY
@@ -17,8 +19,11 @@ import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.PARENT_CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.PENDING_RUNS_KEY
 import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
+import com.genflowly.DynamoDBConstants.PIN_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
+import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.VENDORS_KEY
 import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
@@ -39,9 +44,14 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
 
 /**
  * One durable run generating a conversation's reply, tracked in the pendingRuns
@@ -134,7 +144,9 @@ private fun spaceOf(item: Map<String, AttributeValue>?): Space = Space.ofStored(
 class ConversationRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
-    private val usageRollupRepository: UsageRollupRepository
+    private val usageRollupRepository: UsageRollupRepository,
+    /** Numbers every build-space write for the Mac app's sync; null leaves build rows unnumbered. */
+    private val syncSequence: BuildSyncSequenceRepository? = null,
 ) {
 
     suspend fun createConversation(
@@ -161,6 +173,7 @@ class ConversationRepository(
                 .build()
 
             dynamoDbClient.putItem(putReq)
+            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId)
             logger.info("Created Conversation for ${conversation
                 .customerId} to DynamoDB")
         } catch (e: Exception) {
@@ -206,6 +219,7 @@ class ConversationRepository(
                     .item(item)
                     .build()
             )
+            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, SYNC_UPDATED_AT_KEY, PIN_UPDATED_AT_KEY)
             logger.info("Created forked Conversation ${conversation.conversationId} " +
                 "from $parentConversationId for ${conversation.customerId}")
             now
@@ -316,8 +330,9 @@ class ConversationRepository(
                     .conditionExpression("attribute_exists(#cid)")
                     .expressionAttributeNames(mapOf("#rd" to LAST_READ_AT_KEY, "#cid" to CONVERSATION_ID_KEY))
                     .expressionAttributeValues(mapOf(":now" to AttributeValue.builder().s(Instant.now().toString()).build()))
+                    .returningBuildRow()
                     .build()
-            )
+            ).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             true
         } catch (e: ConditionalCheckFailedException) {
             false
@@ -440,9 +455,10 @@ class ConversationRepository(
                 .conditionExpression("attribute_exists(#cid)")
                 .expressionAttributeNames(mapOf("#t" to "title", "#cid" to CONVERSATION_ID_KEY))
                 .expressionAttributeValues(mapOf(":title" to AttributeValue.builder().s(title).build()))
+                .returningBuildRow()
                 .build()
 
-            dynamoDbClient.updateItem(updateReq)
+            dynamoDbClient.updateItem(updateReq).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             // Title text is derived from the user's conversation — id only.
             logger.info("Updated title for conversation $conversationId")
         } catch (e: ConditionalCheckFailedException) {
@@ -469,8 +485,9 @@ class ConversationRepository(
                     .conditionExpression("attribute_exists($CONVERSATION_ID_KEY)")
                     .expressionAttributeNames(mapOf("#pa" to PINNED_AT_KEY))
                     .expressionAttributeValues(mapOf(":now" to AttributeValue.builder().s(Instant.now().toString()).build()))
+                    .returningBuildRow()
                     .build()
-            )
+            ).stampIfBuild(customerId, conversationId, PIN_UPDATED_AT_KEY)
             logger.info("Pinned conversation $conversationId for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to pin conversation $conversationId", e)
@@ -493,8 +510,9 @@ class ConversationRepository(
                     .updateExpression("REMOVE #pa")
                     .conditionExpression("attribute_exists($CONVERSATION_ID_KEY)")
                     .expressionAttributeNames(mapOf("#pa" to PINNED_AT_KEY))
+                    .returningBuildRow()
                     .build()
-            )
+            ).stampIfBuild(customerId, conversationId, PIN_UPDATED_AT_KEY)
             logger.info("Unpinned conversation $conversationId for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to unpin conversation $conversationId", e)
@@ -532,8 +550,9 @@ class ConversationRepository(
                         ":pid" to AttributeValue.builder().s(projectId).build(),
                         ":now" to AttributeValue.builder().s(Instant.now().toString()).build()
                     ))
+                    .returningBuildRow()
                     .build()
-            )
+            ).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             logger.info("Assigned conversation $conversationId to project $projectId for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to assign conversation $conversationId to project $projectId", e)
@@ -556,8 +575,9 @@ class ConversationRepository(
                     .updateExpression("REMOVE #pid")
                     .conditionExpression("attribute_exists($CONVERSATION_ID_KEY)")
                     .expressionAttributeNames(mapOf("#pid" to PROJECT_ID_KEY))
+                    .returningBuildRow()
                     .build()
-            )
+            ).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             logger.info("Unassigned conversation $conversationId from its project for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to unassign conversation $conversationId from its project", e)
@@ -1159,138 +1179,145 @@ class ConversationRepository(
      * @param preserveCreatedAt keep [Message.createdAt] instead of stamping now —
      * fork copies must keep the original turn's time, not the fork's.
      */
+    /** A message's row as stored; [preserveCreatedAt] keeps [Message.createdAt] instead of stamping now. */
+    private fun messageItem(message: Message, preserveCreatedAt: Boolean): Map<String, AttributeValue> =
+        withTimestamps(
+            mutableMapOf(
+                CONVERSATION_ID_KEY to AttributeValue.builder()
+                    .s(message.conversationId)
+                    .build(),
+
+                MESSAGE_ID_SORT_KEY to AttributeValue.builder()
+                    .s(message.messageId)
+                    .build(),
+
+                CUSTOMER_ID_KEY to AttributeValue.builder()
+                    .s(message.customerId)
+                    .build(),
+
+                "sequence" to AttributeValue.builder()
+                    .n(message.sequence?.toString() ?: "0")
+                    .build(),
+
+                "client" to AttributeValue.builder()
+                    .s(message.client)
+                    .build(),
+
+                "aiConfig" to aiConfigToAttributeValue(message.aiConfig),
+
+                "role" to AttributeValue.builder()
+                    .s(message.role)
+                    .build(),
+
+                "text" to AttributeValue.builder()
+                    .s(message.text)
+                    .build(),
+
+                "systemPrompt" to AttributeValue.builder()
+                    .s(message.systemPrompt)
+                    .build(),
+
+                "previousMessageId" to AttributeValue.builder()
+                    .s(message.previousMessageId ?: "")
+                    .build(),
+
+                "instructionId" to AttributeValue.builder()
+                    .s(message.instructionId ?: "")
+                    .build(),
+
+                "instructionVersion" to AttributeValue.builder()
+                    .s(message.instructionVersion ?: "")
+                    .build()
+            ).also { map ->
+                if (message.attachments.isNotEmpty()) {
+                    map["attachments"] = attachmentsToAttributeValue(message.attachments)
+                }
+                message.toolCallsJson?.let {
+                    map["toolCallsJson"] = AttributeValue.builder().s(it).build()
+                }
+                message.toolResultsJson?.let {
+                    map["toolResultsJson"] = AttributeValue.builder().s(it).build()
+                }
+                message.webSourcesJson?.let {
+                    map["webSourcesJson"] = AttributeValue.builder().s(it).build()
+                }
+                message.inputTokens?.let {
+                    map["inputTokens"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.outputTokens?.let {
+                    map["outputTokens"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.totalTokens?.let {
+                    map["totalTokens"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.tokensReadFromCache?.let {
+                    map["tokensReadFromCache"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.tokensWrittenToCache?.let {
+                    map["tokensWrittenToCache"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.reasoningTokens?.let {
+                    map["reasoningTokens"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.audioInputTokens?.let {
+                    map["audioInputTokens"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.audioOutputTokens?.let {
+                    map["audioOutputTokens"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                if (message.extraTokens.isNotEmpty()) {
+                    map["extraTokens"] = AttributeValue.builder()
+                        .m(message.extraTokens.mapValues { (_, n) -> AttributeValue.builder().n(n.toString()).build() })
+                        .build()
+                }
+                message.costUsd?.let {
+                    map["costUsd"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                message.reasoningCostUsd?.let {
+                    map["reasoningCostUsd"] = AttributeValue.builder().n(it.toString()).build()
+                }
+                if (message.usageByModel.isNotEmpty()) {
+                    map["usageByModelJson"] = AttributeValue.builder()
+                        .s(usageSharesJson.encodeToString(message.usageByModel.map { it.toCostShare() }))
+                        .build()
+                }
+                message.activityJson?.let {
+                    map["activityJson"] = AttributeValue.builder().s(it).build()
+                }
+                message.stopReason?.let {
+                    map["stopReason"] = AttributeValue.builder().s(it).build()
+                }
+                message.errorJson?.let {
+                    map["errorJson"] = AttributeValue.builder().s(it).build()
+                }
+                message.developerKeyId?.let {
+                    map["developerKeyId"] = AttributeValue.builder().s(it).build()
+                }
+                message.learnedFactsJson?.let {
+                    map["learnedFactsJson"] = AttributeValue.builder().s(it).build()
+                }
+                if (message.contextSnapshot) {
+                    map[CONTEXT_SNAPSHOT_FLAG] = AttributeValue.builder().bool(true).build()
+                }
+                message.forkedFromMessageId?.let {
+                    map[FORKED_FROM_MESSAGE_ID] = AttributeValue.builder().s(it).build()
+                }
+                message.syncSeq?.let {
+                    map[SYNC_SEQ_KEY] = AttributeValue.builder().n(it.toString()).build()
+                }
+            }
+        ).let { stamped ->
+            if (preserveCreatedAt && message.createdAt != null) {
+                stamped + ("createdAt" to AttributeValue.builder().s(message.createdAt).build())
+            } else stamped
+        }
+
     suspend fun createMessage(
         message: Message,
         preserveCreatedAt: Boolean = false
     ) = withContext(Dispatchers.IO) {
         try {
-            val item = withTimestamps(
-                mutableMapOf(
-                    CONVERSATION_ID_KEY to AttributeValue.builder()
-                        .s(message.conversationId)
-                        .build(),
-
-                    MESSAGE_ID_SORT_KEY to AttributeValue.builder()
-                        .s(message.messageId)
-                        .build(),
-
-                    CUSTOMER_ID_KEY to AttributeValue.builder()
-                        .s(message.customerId)
-                        .build(),
-
-                    "sequence" to AttributeValue.builder()
-                        .n(message.sequence?.toString() ?: "0")
-                        .build(),
-
-                    "client" to AttributeValue.builder()
-                        .s(message.client)
-                        .build(),
-
-                    "aiConfig" to aiConfigToAttributeValue(message.aiConfig),
-
-                    "role" to AttributeValue.builder()
-                        .s(message.role)
-                        .build(),
-
-                    "text" to AttributeValue.builder()
-                        .s(message.text)
-                        .build(),
-
-                    "systemPrompt" to AttributeValue.builder()
-                        .s(message.systemPrompt)
-                        .build(),
-
-                    "previousMessageId" to AttributeValue.builder()
-                        .s(message.previousMessageId ?: "")
-                        .build(),
-
-                    "instructionId" to AttributeValue.builder()
-                        .s(message.instructionId ?: "")
-                        .build(),
-
-                    "instructionVersion" to AttributeValue.builder()
-                        .s(message.instructionVersion ?: "")
-                        .build()
-                ).also { map ->
-                    if (message.attachments.isNotEmpty()) {
-                        map["attachments"] = attachmentsToAttributeValue(message.attachments)
-                    }
-                    message.toolCallsJson?.let {
-                        map["toolCallsJson"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.toolResultsJson?.let {
-                        map["toolResultsJson"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.webSourcesJson?.let {
-                        map["webSourcesJson"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.inputTokens?.let {
-                        map["inputTokens"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.outputTokens?.let {
-                        map["outputTokens"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.totalTokens?.let {
-                        map["totalTokens"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.tokensReadFromCache?.let {
-                        map["tokensReadFromCache"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.tokensWrittenToCache?.let {
-                        map["tokensWrittenToCache"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.reasoningTokens?.let {
-                        map["reasoningTokens"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.audioInputTokens?.let {
-                        map["audioInputTokens"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.audioOutputTokens?.let {
-                        map["audioOutputTokens"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    if (message.extraTokens.isNotEmpty()) {
-                        map["extraTokens"] = AttributeValue.builder()
-                            .m(message.extraTokens.mapValues { (_, n) -> AttributeValue.builder().n(n.toString()).build() })
-                            .build()
-                    }
-                    message.costUsd?.let {
-                        map["costUsd"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    message.reasoningCostUsd?.let {
-                        map["reasoningCostUsd"] = AttributeValue.builder().n(it.toString()).build()
-                    }
-                    if (message.usageByModel.isNotEmpty()) {
-                        map["usageByModelJson"] = AttributeValue.builder()
-                            .s(usageSharesJson.encodeToString(message.usageByModel.map { it.toCostShare() }))
-                            .build()
-                    }
-                    message.activityJson?.let {
-                        map["activityJson"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.stopReason?.let {
-                        map["stopReason"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.errorJson?.let {
-                        map["errorJson"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.developerKeyId?.let {
-                        map["developerKeyId"] = AttributeValue.builder().s(it).build()
-                    }
-                    message.learnedFactsJson?.let {
-                        map["learnedFactsJson"] = AttributeValue.builder().s(it).build()
-                    }
-                    if (message.contextSnapshot) {
-                        map[CONTEXT_SNAPSHOT_FLAG] = AttributeValue.builder().bool(true).build()
-                    }
-                    message.forkedFromMessageId?.let {
-                        map[FORKED_FROM_MESSAGE_ID] = AttributeValue.builder().s(it).build()
-                    }
-                }
-            ).let { stamped ->
-                if (preserveCreatedAt && message.createdAt != null) {
-                    stamped + ("createdAt" to AttributeValue.builder().s(message.createdAt).build())
-                } else stamped
-            }
+            val item = messageItem(message, preserveCreatedAt)
 
             val putReq = PutItemRequest.builder()
                 .tableName(MESSAGE_TABLE)
@@ -1386,9 +1413,316 @@ class ConversationRepository(
             developerKeyId = item["developerKeyId"]?.s(),
             contextSnapshot = item[CONTEXT_SNAPSHOT_FLAG]?.bool() == true,
             forkedFromMessageId = item[FORKED_FROM_MESSAGE_ID]?.s()?.takeIf { it.isNotBlank() },
-            createdAt = item["createdAt"]?.s()
+            createdAt = item["createdAt"]?.s(),
+            syncSeq = item[SYNC_SEQ_KEY]?.n()?.toLongOrNull()
         )
     }
+
+    // ─── Build sync ──────────────────────────────────────────────────────────
+
+    /** A build conversation's synced fields, as a Mac pushes them. */
+    data class BuildConversationSync(
+        val conversationId: String,
+        val title: String?,
+        val projectId: String?,
+        val lastReadAt: String?,
+        val agentId: String?,
+        val client: String,
+        val createdAt: String,
+        val updatedAt: String,
+    )
+
+    /** A page of build rows, each the table's whole row, and where the next page starts. */
+    class BuildRowsPage(val rows: List<Map<String, AttributeValue>>, val nextKey: Map<String, AttributeValue>?)
+
+    private fun requireSync(): BuildSyncSequenceRepository = syncSequence ?: error("Build sync is not configured")
+
+    /** Asks the update for the row as written, so a build row can be numbered; nothing when sync isn't configured. */
+    private fun UpdateItemRequest.Builder.returningBuildRow(): UpdateItemRequest.Builder =
+        if (syncSequence != null) returnValues(ReturnValue.ALL_NEW) else this
+
+    /** Numbers the row for the sync, setting [clocks] to now, when the update wrote a build row. */
+    private suspend fun UpdateItemResponse.stampIfBuild(customerId: String, conversationId: String, vararg clocks: String) {
+        if (syncSequence == null || spaceOf(attributes()) != Space.BUILD) return
+        stampBuildRow(customerId, conversationId, *clocks)
+    }
+
+    /** Numbers a build row for the sync, setting [clocks] to now. Best effort: the row's own write stands. */
+    private suspend fun stampBuildRow(customerId: String, conversationId: String, vararg clocks: String) {
+        val sequence = syncSequence ?: return
+        try {
+            val now = Instant.now().toString()
+            sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq, clocks.toSet(), now).asItem()) }
+        } catch (e: Exception) {
+            logger.error("Build sync: could not number conversation $conversationId", e)
+        }
+    }
+
+    private fun stampUpdate(customerId: String, conversationId: String, seq: Long, clocks: Set<String>, now: String): Update {
+        val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#ss" to SYNC_SEQ_KEY)
+        val values = mutableMapOf(":seq" to n(seq))
+        val sets = mutableListOf("#ss = :seq")
+        clocks.forEachIndexed { i, clock ->
+            names["#c$i"] = clock
+            values[":now"] = s(now)
+            sets += "#c$i = :now"
+        }
+        return Update.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(conversationKey(customerId, conversationId))
+            .updateExpression("SET ${sets.joinToString(", ")}")
+            .conditionExpression("attribute_exists(#cid)")
+            .expressionAttributeNames(names)
+            .expressionAttributeValues(values)
+            .build()
+    }
+
+    /**
+     * Writes a Mac's conversation row: created when the server has none; else its title, project,
+     * read mark and agent replace the server's when [row]'s updatedAt is later than the row's sync
+     * clock. False when the server's stood: the same or a later clock, or a deleted conversation.
+     * A row's activity time (updatedAt) is set at birth only; messages move it.
+     */
+    suspend fun upsertBuildConversation(customerId: String, row: BuildConversationSync): Boolean =
+        requireSync().allocate(customerId) { seq ->
+            val names = mutableMapOf(
+                "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#su" to SYNC_UPDATED_AT_KEY,
+                "#b" to BUILD_CUSTOMER_ID_KEY, "#ss" to SYNC_SEQ_KEY, "#cl" to "client", "#ca" to "createdAt", "#ua" to "updatedAt",
+                "#t" to "title", "#pid" to PROJECT_ID_KEY,
+            )
+            val values = mutableMapOf(
+                ":build" to s(Space.BUILD.wire), ":cid" to s(customerId), ":u" to s(row.updatedAt), ":seq" to n(seq),
+                ":cl" to s(row.client), ":ca" to s(row.createdAt),
+            )
+            val sets = mutableListOf(
+                "#sp = :build", "#b = :cid", "#su = :u", "#ss = :seq",
+                "#cl = if_not_exists(#cl, :cl)", "#ca = if_not_exists(#ca, :ca)", "#ua = if_not_exists(#ua, :u)",
+            )
+            val removes = mutableListOf<String>()
+            if (row.title != null) { values[":t"] = s(row.title); sets += "#t = :t" } else removes += "#t"
+            if (row.projectId != null) { values[":pid"] = s(row.projectId); sets += "#pid = :pid" } else removes += "#pid"
+            row.lastReadAt?.let { names["#rd"] = LAST_READ_AT_KEY; values[":rd"] = s(it); sets += "#rd = :rd" }
+            row.agentId?.let { names["#ag"] = CONVERSATION_AGENT_ID_KEY; values[":ag"] = s(it); sets += "#ag = :ag" }
+            val expression = "SET ${sets.joinToString(", ")}" + if (removes.isEmpty()) "" else " REMOVE ${removes.joinToString(", ")}"
+            listOf(
+                Update.builder()
+                    .tableName(CONVERSATION_TABLE)
+                    .key(conversationKey(customerId, row.conversationId))
+                    .updateExpression(expression)
+                    .conditionExpression("attribute_not_exists(#cid) OR (#sp = :build AND attribute_not_exists(#aa) AND (attribute_not_exists(#su) OR #su < :u))")
+                    .expressionAttributeNames(names)
+                    .expressionAttributeValues(values)
+                    .build()
+                    .asItem()
+            )
+        } != null
+
+    /**
+     * Pins ([pinnedAt]) or unpins (null) a build conversation as a Mac did at [updatedAt], when
+     * that is later than the pin's sync clock. False when the server's pin stood or there is no
+     * such live build conversation.
+     */
+    suspend fun setBuildPin(customerId: String, conversationId: String, pinnedAt: String?, updatedAt: String): Boolean =
+        requireSync().allocate(customerId) { seq ->
+            val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":u" to s(updatedAt), ":seq" to n(seq))
+            val expression = if (pinnedAt != null) {
+                values[":pa"] = s(pinnedAt)
+                "SET #pa = :pa, #pu = :u, #ss = :seq"
+            } else "SET #pu = :u, #ss = :seq REMOVE #pa"
+            listOf(
+                Update.builder()
+                    .tableName(CONVERSATION_TABLE)
+                    .key(conversationKey(customerId, conversationId))
+                    .updateExpression(expression)
+                    .conditionExpression("attribute_exists(#cid) AND #sp = :build AND attribute_not_exists(#aa) AND (attribute_not_exists(#pu) OR #pu < :u)")
+                    .expressionAttributeNames(mapOf(
+                        "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY,
+                        "#pa" to PINNED_AT_KEY, "#pu" to PIN_UPDATED_AT_KEY, "#ss" to SYNC_SEQ_KEY,
+                    ))
+                    .expressionAttributeValues(values)
+                    .build()
+                    .asItem()
+            )
+        } != null
+
+    /**
+     * Leaves a build conversation's row as its tombstone: archived at [deletedAt], numbered for
+     * the sync, with its title, pin, project, vendors, runs, read marks and agent gone. The
+     * messages go with the content deletion. False when there is no live build row by that id.
+     */
+    suspend fun tombstoneBuildConversation(customerId: String, conversationId: String, deletedAt: String): Boolean {
+        fun update(seq: Long?): Update {
+            val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":d" to s(deletedAt))
+            val sets = mutableListOf("#aa = :d", "#su = :d")
+            seq?.let { values[":seq"] = n(it); sets += "#ss = :seq" }
+            return Update.builder()
+                .tableName(CONVERSATION_TABLE)
+                .key(conversationKey(customerId, conversationId))
+                .updateExpression("SET ${sets.joinToString(", ")} REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
+                .conditionExpression("attribute_exists(#cid) AND #sp = :build AND attribute_not_exists(#aa)")
+                .expressionAttributeNames(mapOf(
+                    "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#su" to SYNC_UPDATED_AT_KEY,
+                    "#ss" to SYNC_SEQ_KEY, "#t" to "title", "#pa" to PINNED_AT_KEY, "#pid" to PROJECT_ID_KEY, "#v" to VENDORS_KEY,
+                    "#pr" to PENDING_RUNS_KEY, "#lr" to LAST_REPLY_AT_KEY, "#rd" to LAST_READ_AT_KEY, "#ag" to CONVERSATION_AGENT_ID_KEY,
+                ))
+                .expressionAttributeValues(values)
+                .build()
+        }
+        val sequence = syncSequence
+        if (sequence != null) return sequence.allocate(customerId) { seq -> listOf(update(seq).asItem()) } != null
+        return withContext(Dispatchers.IO) {
+            try {
+                val u = update(null)
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder().tableName(CONVERSATION_TABLE).key(u.key()).updateExpression(u.updateExpression())
+                        .conditionExpression(u.conditionExpression()).expressionAttributeNames(u.expressionAttributeNames())
+                        .expressionAttributeValues(u.expressionAttributeValues()).build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Inserts a Mac's message, keeping its createdAt and taking the next sync number with its
+     * conversation, whose activity moves to now and whose vendors learn the message's. False when
+     * the message is already there, or its conversation isn't a live build one.
+     */
+    suspend fun insertBuildMessage(customerId: String, message: Message): Boolean =
+        requireSync().allocate(customerId) { seq ->
+            val vendors = message.aiConfig.map { it.aiVendor.name }.toSet()
+            val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#ua" to "updatedAt", "#ss" to SYNC_SEQ_KEY)
+            val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":now" to s(Instant.now().toString()), ":seq" to n(seq))
+            var expression = "SET #ua = :now, #ss = :seq"
+            if (vendors.isNotEmpty()) {
+                names["#v"] = VENDORS_KEY
+                values[":vendors"] = AttributeValue.builder().ss(vendors).build()
+                expression += " ADD #v :vendors"
+            }
+            listOf(
+                Put.builder()
+                    .tableName(MESSAGE_TABLE)
+                    .item(messageItem(message.copy(syncSeq = seq), preserveCreatedAt = true))
+                    .conditionExpression("attribute_not_exists(#mid)")
+                    .expressionAttributeNames(mapOf("#mid" to MESSAGE_ID_SORT_KEY))
+                    .build()
+                    .let { TransactWriteItem.builder().put(it).build() },
+                Update.builder()
+                    .tableName(CONVERSATION_TABLE)
+                    .key(conversationKey(customerId, message.conversationId))
+                    .updateExpression(expression)
+                    .conditionExpression("attribute_exists(#cid) AND #sp = :build AND attribute_not_exists(#aa)")
+                    .expressionAttributeNames(names)
+                    .expressionAttributeValues(values)
+                    .build()
+                    .asItem(),
+            )
+        } != null
+
+    /**
+     * Numbers messages the server wrote into a build conversation (a reply, a fork's copies) and the
+     * conversation with them, so the Mac's next pull carries them. Nothing for a chat conversation.
+     * Best effort: the messages stand either way.
+     */
+    suspend fun recordBuildMessages(customerId: String, conversationId: String, messageIds: List<String>) {
+        val sequence = syncSequence ?: return
+        if (messageIds.isEmpty()) return
+        try {
+            val row = withContext(Dispatchers.IO) {
+                dynamoDbClient.getItem(
+                    GetItemRequest.builder().tableName(CONVERSATION_TABLE).key(conversationKey(customerId, conversationId))
+                        .projectionExpression("#sp").expressionAttributeNames(mapOf("#sp" to SPACE_KEY)).consistentRead(true).build()
+                ).item()
+            }
+            if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return
+            val now = Instant.now().toString()
+            messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { chunk ->
+                sequence.allocate(customerId) { seq ->
+                    chunk.map { messageId ->
+                        Update.builder()
+                            .tableName(MESSAGE_TABLE)
+                            .key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(messageId)))
+                            .updateExpression("SET #ss = :seq")
+                            .conditionExpression("attribute_exists(#mid)")
+                            .expressionAttributeNames(mapOf("#ss" to SYNC_SEQ_KEY, "#mid" to MESSAGE_ID_SORT_KEY))
+                            .expressionAttributeValues(mapOf(":seq" to n(seq)))
+                            .build()
+                            .asItem()
+                    } + stampUpdate(customerId, conversationId, seq, emptySet(), now).asItem()
+                }
+            }
+        } catch (e: Exception) {
+            logger.error("Build sync: could not number the messages of conversation $conversationId", e)
+        }
+    }
+
+    /** One conversation's whole row, read consistently; null when the customer has none by that id. */
+    suspend fun getConversationRow(customerId: String, conversationId: String): Map<String, AttributeValue>? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder().tableName(CONVERSATION_TABLE).key(conversationKey(customerId, conversationId)).consistentRead(true).build()
+        ).item()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * The customer's build rows numbered in ([since], [upper]], lowest number first, at most
+     * [limit]: the sync index's page, each row then read whole from the table.
+     */
+    suspend fun listBuildRowsBySequence(customerId: String, since: Long, upper: Long, limit: Int): BuildRowsPage = withContext(Dispatchers.IO) {
+        if (upper <= since) return@withContext BuildRowsPage(emptyList(), null)
+        val response = dynamoDbClient.query(
+            QueryRequest.builder()
+                .tableName(CONVERSATION_TABLE)
+                .indexName(CONVERSATION_SYNC_GSI_KEY)
+                .keyConditionExpression("#b = :cid AND #ss BETWEEN :from AND :to")
+                .expressionAttributeNames(mapOf("#b" to BUILD_CUSTOMER_ID_KEY, "#ss" to SYNC_SEQ_KEY))
+                .expressionAttributeValues(mapOf(":cid" to s(customerId), ":from" to n(since + 1), ":to" to n(upper)))
+                .scanIndexForward(true)
+                .limit(limit)
+                .build()
+        )
+        BuildRowsPage(wholeRows(customerId, response.items()), response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() })
+    }
+
+    /**
+     * Every build row of the customer, newest activity first, a page at a time from
+     * [CONVERSATION_BUILD_UPDATED_GSI_KEY]: a Mac's first pull reads the whole history this way.
+     */
+    suspend fun listBuildRowsByActivity(customerId: String, startKey: Map<String, AttributeValue>?, limit: Int): BuildRowsPage = withContext(Dispatchers.IO) {
+        val response = dynamoDbClient.query(
+            QueryRequest.builder()
+                .tableName(CONVERSATION_TABLE)
+                .indexName(CONVERSATION_BUILD_UPDATED_GSI_KEY)
+                .keyConditionExpression("#b = :cid")
+                .expressionAttributeNames(mapOf("#b" to BUILD_CUSTOMER_ID_KEY))
+                .expressionAttributeValues(mapOf(":cid" to s(customerId)))
+                .scanIndexForward(false)
+                .limit(limit)
+                .apply { startKey?.let { exclusiveStartKey(it) } }
+                .build()
+        )
+        BuildRowsPage(wholeRows(customerId, response.items()), response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() })
+    }
+
+    /** The table's rows behind index [items], in the index's order; a row gone since is left out. */
+    private suspend fun wholeRows(customerId: String, items: List<Map<String, AttributeValue>>): List<Map<String, AttributeValue>> {
+        val ids = items.mapNotNull { it[CONVERSATION_ID_KEY]?.s() }
+        if (ids.isEmpty()) return emptyList()
+        val byId = dynamoDbClient.batchGetWithRetry(
+            tableName = CONVERSATION_TABLE,
+            keys = ids.map { conversationKey(customerId, it) },
+            consistentRead = true,
+        ).associateBy { it[CONVERSATION_ID_KEY]?.s() }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    private fun conversationKey(customerId: String, conversationId: String) =
+        mapOf(CUSTOMER_ID_KEY to s(customerId), CONVERSATION_ID_KEY to s(conversationId))
+
+    private fun Update.asItem(): TransactWriteItem = TransactWriteItem.builder().update(this).build()
+    private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+    private fun n(value: Long): AttributeValue = AttributeValue.builder().n(value.toString()).build()
 
     private fun attachmentsToAttributeValue(
         attachments: List<com.genflowly.models.AttachmentRef>

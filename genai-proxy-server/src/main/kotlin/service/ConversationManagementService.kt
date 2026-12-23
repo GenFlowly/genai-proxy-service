@@ -210,9 +210,12 @@ class ConversationManagementService(
     ): DeleteResult {
         return when (conversationService.getConversationRole(conversationId, customerId)) {
             ShareRole.OWNER -> {
-                val parentId = conversationRepository.getConversationAttributes(conversationId, customerId)
-                    ?.parentConversationId
-                contentDeletionService.requestConversationDeletion(customerId, conversationId, parentId)
+                val attributes = conversationRepository.getConversationAttributes(conversationId, customerId)
+                // A build conversation's row stays as its tombstone, so every Mac's next pull drops it too.
+                if (attributes?.space == Space.BUILD) {
+                    conversationRepository.tombstoneBuildConversation(customerId, conversationId, Instant.now().toString())
+                }
+                contentDeletionService.requestConversationDeletion(customerId, conversationId, attributes?.parentConversationId)
                 DeleteResult.DELETED
             }
             ShareRole.EDIT, ShareRole.VIEW -> {
@@ -351,6 +354,7 @@ class ConversationManagementService(
                 preserveCreatedAt = true
             )
         }
+        conversationRepository.recordBuildMessages(callerCustomerId, fork.conversationId, newIdByOldId.values.toList())
         // Best effort: a fork without its snapshots rebuilds them from the
         // transcript at its next fold, and pins nothing until then.
         contextSnapshots?.let { service ->
