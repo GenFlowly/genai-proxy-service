@@ -83,6 +83,27 @@ class DynamoDbSchemaContractTest {
     }
 
     @Test
+    fun `the parts tables have the keys their repositories use`() {
+        val parts = DynamoDbLocal.schema.getValue(DynamoDBConstants.PART_TABLE)
+        assertEquals(listOf(DynamoDBConstants.PART_ID_KEY, DynamoDBConstants.PART_VERSION_KEY), parts.keySchema.map { it.attributeName })
+        val byCreator = parts.index(DynamoDBConstants.PART_CREATOR_GSI)
+        assertEquals(listOf(DynamoDBConstants.PART_CREATOR_KEY, DynamoDBConstants.PART_VERSION_KEY), byCreator.keySchema.map { it.attributeName })
+        assertEquals("ALL", byCreator.projection.projectionType)
+
+        val followers = DynamoDbLocal.schema.getValue(DynamoDBConstants.PART_FOLLOWERS_TABLE)
+        assertEquals(
+            listOf(DynamoDBConstants.PART_ID_KEY, DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY),
+            followers.keySchema.map { it.attributeName }
+        )
+        val byInstruction = followers.index(DynamoDBConstants.PART_FOLLOWERS_INSTRUCTION_GSI)
+        assertEquals(
+            listOf(DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY, DynamoDBConstants.PART_ID_KEY),
+            byInstruction.keySchema.map { it.attributeName }
+        )
+        assertEquals("ALL", byInstruction.projection.projectionType)
+    }
+
+    @Test
     fun `the build listing index has the keys and projection of the chat listing index`() {
         val conversation = DynamoDbLocal.schema.getValue(DynamoDBConstants.CONVERSATION_TABLE)
         val build = conversation.index(DynamoDBConstants.CONVERSATION_BUILD_UPDATED_GSI_KEY)

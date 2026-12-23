@@ -6,6 +6,9 @@
  *
  *   npm run ddb-schema          writes the file
  *   npm run ddb-schema:check    exits 1 when the committed file is stale (CI)
+ *
+ * Both fail when a table is missing from the stack's dynamoDbTableList (the
+ * proxy's IAM grants).
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -48,12 +51,26 @@ function tableSchema(properties: Json): Json {
     return schema;
 }
 
+/** Every table the stack defines must be in dynamoDbTableList, which FlyioIamStack grants the proxy. */
+function checkGranted(stack: DynamoDBStack, tableNames: string[]): void {
+    const granted = new Set(
+        stack.dynamoDbTableList.map((table) =>
+            literal((table.node.defaultChild as cdk.aws_dynamodb.CfnTable).tableName, 'dynamoDbTableList TableName')
+        )
+    );
+    const missing = tableNames.filter((name) => !granted.has(name));
+    if (missing.length > 0) {
+        throw new Error(`Not in dynamoDbTableList, so the proxy has no IAM grant on them: ${missing.join(', ')}`);
+    }
+}
+
 function render(): string {
     const outdir = fs.mkdtempSync(path.join(os.tmpdir(), 'ddb-schema-'));
     let template: Json;
+    let stack: DynamoDBStack;
     try {
         const app = new cdk.App({ outdir });
-        const stack = new DynamoDBStack(app, 'DynamoDBStack', {});
+        stack = new DynamoDBStack(app, 'DynamoDBStack', {});
         template = app.synth().getStackByName(stack.stackName).template;
     } finally {
         fs.rmSync(outdir, { recursive: true, force: true });
@@ -62,6 +79,7 @@ function render(): string {
         .filter((resource: Json) => resource.Type === 'AWS::DynamoDB::Table')
         .map((resource: Json) => tableSchema(resource.Properties))
         .sort((a, b) => a.TableName.localeCompare(b.TableName));
+    checkGranted(stack, tables.map((table) => table.TableName));
     return JSON.stringify({ tables }, null, 2) + '\n';
 }
 

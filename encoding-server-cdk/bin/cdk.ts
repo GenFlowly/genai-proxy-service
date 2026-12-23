@@ -44,6 +44,7 @@ const lambdaStack = new LambdaStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-Lam
     customerVectorDBConfigTableName: process.env.CUSTOMER_VECTOR_DB_CONFIG_TABLE_NAME || 'CustomerVectorDBConfig',
     customerNotesTableName: process.env.CUSTOMER_NOTES_TABLE_NAME || 'CustomerNotes',
     instructionsTableName: process.env.INSTRUCTIONS_TABLE_NAME || 'Instructions',
+    partsTableName: process.env.PARTS_TABLE_NAME || 'Parts',
     messageTableName: process.env.MESSAGE_TABLE_NAME || 'Message',
     conversationTableName: process.env.CONVERSATION_TABLE_NAME || 'Conversation',
     customerMemoryTableName: process.env.CUSTOMER_MEMORY_TABLE_NAME || 'CustomerMemory',

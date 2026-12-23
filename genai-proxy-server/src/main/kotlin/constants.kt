@@ -83,6 +83,27 @@ object DynamoDBConstants {
     const val INSTRUCTION_CATEGORY_KEY = "category"
     const val INSTRUCTION_CREATOR_GSI_KEY = "creatorIndexV2"
 
+    // Parts: named, versioned pieces of prompt text placed in instructions.
+    // Immutable (partId, version) rows, as Instructions.
+    const val PART_TABLE = "Parts"
+    const val PART_ID_KEY = "partId"
+    const val PART_CREATOR_KEY = "creator"
+    const val PART_NAME_KEY = "name"
+    const val PART_TEXT_KEY = "text"
+    const val PART_VERSION_KEY = "version"
+    const val PART_CREATOR_GSI = "creatorIndex"
+
+    // Which instructions place which part: PK partId, SK instructionId; the
+    // instruction side through instructionIdIndex. [PART_FOLLOWER_MODE_KEY] is
+    // "latest" or "pinned"; [PART_FOLLOWER_PENDING_RENDER_KEY] is the part
+    // version a re-render of the instruction still waits for.
+    const val PART_FOLLOWERS_TABLE = "PartFollowers"
+    const val PART_FOLLOWER_INSTRUCTION_ID_KEY = "instructionId"
+    const val PART_FOLLOWER_MODE_KEY = "mode"
+    const val PART_FOLLOWER_PINNED_VERSION_KEY = "pinnedVersion"
+    const val PART_FOLLOWER_PENDING_RENDER_KEY = "pendingRender"
+    const val PART_FOLLOWERS_INSTRUCTION_GSI = "instructionIdIndex"
+
     const val CUSTOMER_GRAPH_NODES_TABLE = "CustomerGraphNodes"
     const val NODE_ID_KEY = "nodeId"
     const val NODE_TYPE_KEY = "nodeType"

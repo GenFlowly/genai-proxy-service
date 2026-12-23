@@ -33,6 +33,7 @@ const template = Template.fromStack(
     customerVectorDBConfigTableName: 'CustomerVectorDBConfig',
     customerNotesTableName: 'CustomerNotes',
     instructionsTableName: 'Instructions',
+    partsTableName: 'Parts',
     messageTableName: 'Message',
     conversationTableName: 'Conversation',
     customerMemoryTableName: 'CustomerMemory',
@@ -101,16 +102,18 @@ function roleStatements(name: string): Statement[] {
     .map((s: Statement) => ({ ...s, Resource: resolve(s.Resource) }));
 }
 
-function usageTableActions(name: string): string[] {
+function tableActions(name: string, tableArn: string): string[] {
   return roleStatements(name)
     .filter(
       (s) =>
         s.Effect === 'Allow' &&
         !s.Condition &&
-        list(s.Resource as string | string[]).includes(USAGE_TABLE_ARN)
+        list(s.Resource as string | string[]).includes(tableArn)
     )
     .flatMap((s) => list(s.Action));
 }
+
+const usageTableActions = (name: string) => tableActions(name, USAGE_TABLE_ARN);
 
 // Lambdas whose Milvus calls or embedding calls are counted in the
 // customer's CustomerAIUsage rollup with an UpdateItem per write
@@ -143,3 +146,18 @@ for (const name of ['create-collections', 'purge-vectors']) {
     assert.equal(variables.CUSTOMER_API_USAGE_TABLE, 'CustomerAIUsage');
   });
 }
+
+const tableArn = (table: string) =>
+  `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${table}`;
+
+test('create-and-store may read and stamp Parts rows as it does Instructions rows', () => {
+  const parts = tableActions('create-and-store', tableArn('Parts')).sort();
+  assert.ok(
+    parts.includes('dynamodb:GetItem') && parts.includes('dynamodb:UpdateItem'),
+    parts.join(', ')
+  );
+  assert.deepEqual(
+    parts,
+    tableActions('create-and-store', tableArn('Instructions')).sort()
+  );
+});

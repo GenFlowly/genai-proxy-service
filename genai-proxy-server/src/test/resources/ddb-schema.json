@@ -1309,6 +1309,92 @@
       ]
     },
     {
+      "TableName": "PartFollowers",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "instructionId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "partId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "partId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "instructionId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "instructionIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "instructionId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "partId",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "Parts",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "creator",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "partId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "version",
+          "AttributeType": "N"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "partId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "version",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "creatorIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "creator",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "version",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
       "TableName": "PurgeJobs",
       "AttributeDefinitions": [
         {
