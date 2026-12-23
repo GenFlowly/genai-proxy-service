@@ -4,6 +4,7 @@ text, creates parts_{model} on its first write, replaces the part's earlier
 versions' chunks and stamps the indexed (partId, version) row."""
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -26,6 +27,57 @@ PART_TEXT = "Cite every claim with a source the reader can open"
 
 def word_chunks(text, encoder, chunking_type=None, chunking_technique=None, chunk_size=None, chunk_overlap=None):
     return text.split()
+
+
+class FakeMilvus:
+    """One collection's rows, with the delete filters the store step sends:
+    a batch's own ids, and a keyed item's chunks (of earlier versions)."""
+
+    _IDS = re.compile(r'^customer_id == "(?P<cid>[^"]+)" and \(id in \[(?P<ids>.*)\]\)$')
+    _KEYED = re.compile(
+        r'^customer_id == "(?P<cid>[^"]+)" and \((?P<field>\w+) == "(?P<key>[^"]+)"(?: and version < (?P<version>\d+))?\)$'
+    )
+
+    def __init__(self, rows=()):
+        self.rows = list(rows)
+
+    def has_collection(self, name):
+        return True
+
+    def insert(self, collection_name, data):
+        self.rows.extend(data)
+        return {"insert_count": len(data)}
+
+    def delete(self, collection_name, filter):
+        ids, keyed = self._IDS.match(filter), self._KEYED.match(filter)
+        if ids:
+            gone = {i.strip().strip('"') for i in ids["ids"].split(",")}
+            keep = lambda r: not (r["customer_id"] == ids["cid"] and r["id"] in gone)  # noqa: E731
+        elif keyed:
+            below = int(keyed["version"]) if keyed["version"] else None
+            keep = lambda r: not (r["customer_id"] == keyed["cid"] and r.get(keyed["field"]) == keyed["key"]  # noqa: E731
+                                  and (below is None or r["version"] < below))
+        else:
+            raise AssertionError(f"unexpected delete filter: {filter}")
+        before = len(self.rows)
+        self.rows = [r for r in self.rows if keep(r)]
+        return {"delete_count": before - len(self.rows)}
+
+
+class FakeDynamo:
+    """update_item on FakeTables, honouring attribute_exists conditions as DynamoDB does."""
+
+    def __init__(self, tables):
+        self.tables = tables
+
+    def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeValues, ConditionExpression=None):
+        key = {k: (v["S"] if "S" in v else int(v["N"])) for k, v in Key.items()}
+        row = self.tables.get_item(TableName, key)
+        if row is None and ConditionExpression and ConditionExpression.startswith("attribute_exists("):
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException", "Message": "missing"}}, "UpdateItem")
+        row = row if row is not None else dict(key)
+        row["is_synced_with_milvus"] = ExpressionAttributeValues[":val"]["BOOL"]
+        self.tables.put(TableName, row)
 
 
 def part_pointer(version=3):
@@ -129,6 +181,26 @@ class PartsPipelineTest(unittest.TestCase):
         self.assertEqual(summary["collection"], "parts_voyage_4_large")
         self.assertEqual(summary["inserted"], 11)
 
+    def test_concurrent_batches_of_one_encode_keep_each_others_chunks(self):
+        # The race the version-scoped delete closes: the Map state runs up to
+        # three batches of one encode at once, and a batch that deleted every
+        # chunk of the part would delete the sibling batches' fresh chunks.
+        long_text = " ".join(f"word{i}" for i in range(40))
+        self.tables.put("Parts", {"partId": "PRT-1", "version": 4, "creator": "CU1", "name": "Citations",
+                                  "text": long_text, "createdAt": "t4"})
+        stale = {"id": "PRT-1_0", "customer_id": "CU1", "part_key": "PRT-1", "version": 3, "note_value": "old"}
+        theirs = {"id": "PRT-1_0x", "customer_id": "CU2", "part_key": "PRT-1", "version": 1, "note_value": "x"}
+        milvus = FakeMilvus([stale, theirs])
+        first, second = self._plan(part_pointer(version=4))
+
+        self._store(first, milvus)
+        self._store(second, milvus)
+
+        mine = [r for r in milvus.rows if r["customer_id"] == "CU1"]
+        self.assertEqual(sorted(r["id"] for r in mine), sorted(f"PRT-1_{i}" for i in range(41)))
+        self.assertEqual({r["version"] for r in mine}, {4})
+        self.assertIn(theirs, milvus.rows)
+
     def test_earlier_versions_chunks_go_before_this_versions_are_inserted(self):
         milvus = self._milvus()
 
@@ -161,6 +233,26 @@ class PartsPipelineTest(unittest.TestCase):
             keyed_items.mark_synced(state, ["PRT-1_0"], dynamodb=ddb)
         self.assertEqual([c.kwargs["TableName"] for c in ddb.update_item.call_args_list], ["Parts-dev"])
 
+    def test_a_part_deleted_while_its_chunks_were_stored_is_not_recreated_as_a_bare_row(self):
+        # The race the conditional stamp closes: the part is deleted after
+        # its text was read and before its row is stamped; an unconditioned
+        # update would put back a row with only its keys and the sync flag,
+        # and the proxy would take it for the part's latest version.
+        read_text = create_and_store_lambda._reload_batch_chunks
+
+        def read_then_delete(*args):
+            chunks = read_text(*args)
+            del self.tables.rows["Parts"][("PRT-1", 3)]
+            return chunks
+
+        with mock.patch.object(create_and_store_lambda, "_reload_batch_chunks", side_effect=read_then_delete), \
+                mock.patch("handlers.keyed_items.count") as counted:
+            summary = self._store(self._plan()[0], FakeMilvus(), ddb=FakeDynamo(self.tables))
+
+        self.assertEqual(summary["inserted"], 11)
+        self.assertEqual(self.tables.rows["Parts"], {})
+        counted.assert_not_called()
+
     def test_a_part_deleted_while_it_was_stored_is_not_brought_back_or_counted_as_a_failure(self):
         ddb = mock.MagicMock()
         ddb.update_item.side_effect = ClientError(
@@ -178,7 +270,7 @@ class PartsPipelineTest(unittest.TestCase):
             self._store(self._plan()[0], self._milvus(), ddb=ddb)
         counted.assert_called_once_with("vector_store_ddb_writeback_failure_total", data_type="PART")
 
-    def test_instructions_keep_their_own_key_table_and_condition(self):
+    def test_instructions_get_the_same_version_scoped_delete_and_conditional_stamp(self):
         self.tables.put("Instructions", {"instructionId": "INS-1", "version": 2, "creator": "CU1", "name": "Coach",
                                          "instructions": "Be kind and brief"})
         pointer = {**part_pointer(), "data_type": "INSTRUCTION",
