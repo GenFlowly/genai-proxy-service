@@ -44,7 +44,8 @@ fun Route.registerBuildSyncRoutes(
         post(Routes.SYNC_BUILD, {
             tags("Sync")
             summary = "Push the Mac's offline Build changes"
-            description = "Body { parts[], instructions[], agents[], conversations[], messages[], projects[], pins[], tombstones[], jobs[] }: " +
+            description = "Body { parts[], instructions[], agents[], conversations[], messages[], projects[], pins[], tombstones[], jobs[], " +
+                "connectors[], localMcpServers[], codingPreferences[], macKeys[] }: " +
                 "every id a UUID the Mac made, or the server's id of a part (PRT-), an instruction (INS-) or a project (400 " +
                 "SYNC_BAD_ID), at most $MAX_SYNC_ROWS_PER_TABLE rows per table and ${MAX_SYNC_PUSH_BYTES / 1024 / 1024} MB in all (413 " +
                 "SYNC_TOO_LARGE). Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
@@ -53,8 +54,14 @@ fun Route.registerBuildSyncRoutes(
                 "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
                 "clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
                 "after their parent; tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
-                "audit record. Answers { cursor, agentIds, partIds, instructionIds, rejected[{table, id, code, params}], " +
-                "clamped[{table, id, updatedAt}] }; the same body twice changes nothing more."
+                "audit record. Connectors ({id, kind: mcp|openapi, label, ref, credentialRef, headers, tools | operations, " +
+                "updatedAt}), local MCP servers ({id: lms_…, name, command, args, secretNames, tools, toolsReportedAt, updatedAt}) " +
+                "and coding preferences ({scope, id, level, mcpServers, updatedAt}; tombstone id {scope}#{id}) go last, " +
+                "last-writer-wins by updatedAt with their own routes' checks; an mcp connector named like another server or tool " +
+                "is renamed, and an openapi one is named by its spec url, in connectorIds. macKeys [{deviceId, deviceName, " +
+                "localMcpServers[]}] replaces the servers that Mac holds every key of. Answers { cursor, agentIds, partIds, " +
+                "instructionIds, connectorIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}] }; the same " +
+                "body twice changes nothing more."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()
@@ -78,15 +85,21 @@ fun Route.registerBuildSyncRoutes(
                 "conversations[], messages[], projects[], pins[], tombstones[{table, id, deletedAt}], agents[{id, clientId, updatedAt, " +
                 "spec}], parts[] and instructions[] ({id, clientId, name, version, role, creatorName, updatedAt, snapshot}) }. Code " +
                 "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
-                "place. 400 SYNC_CURSOR_INVALID for a cursor that isn't this account's."
+                "place. settings { hash, connectors[], localMcpServers[], codingPreferences[] } is the whole of those three, " +
+                "answered when its hash isn't ?settingsHash: a row missing from it was removed. 400 SYNC_CURSOR_INVALID for a " +
+                "cursor that isn't this account's."
             request {
                 queryParameter<String>("since") { description = "The cursor to continue from"; required = false }
                 queryParameter<Int>("limit") { description = "Conversations per page"; required = false }
+                queryParameter<String>("settingsHash") { description = "The settings snapshot's hash the Mac has"; required = false }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val page = try {
-                sync.pull(customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]))
+                sync.pull(
+                    customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]),
+                    settingsHash = call.request.queryParameters["settingsHash"],
+                )
             } catch (e: InvalidInputException) {
                 return@get call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }

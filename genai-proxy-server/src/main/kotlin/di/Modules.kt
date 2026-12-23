@@ -227,7 +227,7 @@ fun appModule(): Module = module {
     }
     single {
         com.genflowly.service.ConnectorsService(
-            get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get()
+            get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get(), credentials = get(),
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get(), cacheVersionService = get()) }
@@ -305,6 +305,7 @@ fun appModule(): Module = module {
         com.genflowly.service.BuildSyncService(
             get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get(),
             parts = get(), instructions = get(), versioning = get(), syncChanges = get(),
+            connectors = get(), localServers = get(), codingPreferences = get(),
         )
     }
     single { GenerationRequestValidator(get()) }

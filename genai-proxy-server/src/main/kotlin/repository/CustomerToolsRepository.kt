@@ -30,7 +30,8 @@ class CustomerToolsRepository(
     private val logger: KLogger
 ) {
 
-    suspend fun saveCustomerTool(customerId: String, tool: CustomerTool) = withContext(Dispatchers.IO) {
+    /** [updatedAt] null stamps the row now; the Build sync passes the time the Mac changed it. */
+    suspend fun saveCustomerTool(customerId: String, tool: CustomerTool, updatedAt: String? = null) = withContext(Dispatchers.IO) {
         try {
             val now = Instant.now().toString()
             val item = mapOf(
@@ -57,7 +58,7 @@ class CustomerToolsRepository(
                 // createdAt is preserved by the caller across an overwrite; only
                 // updatedAt is stamped here, so an upsert keeps its birth date.
                 "createdAt" to AttributeValue.builder().s(tool.createdAt ?: now).build(),
-                "updatedAt" to AttributeValue.builder().s(now).build(),
+                "updatedAt" to AttributeValue.builder().s(updatedAt ?: now).build(),
             )
             dynamoDbClient.putItem(
                 PutItemRequest.builder()

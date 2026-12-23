@@ -67,15 +67,60 @@ class LocalMcpServerService(
         preferences.removeServer(customerId, McpServerRef(LOCAL, serverId))
     }
 
+    /**
+     * A server the Mac app pushed in a Build sync, under the [ID] it made: created, or changed when
+     * [updatedAt] is later than the server's (the last writer wins), with the same checks as [add].
+     * Answers whether it was written.
+     */
+    suspend fun sync(
+        customerId: String,
+        serverId: String,
+        request: SaveLocalMcpServerRequest,
+        tools: List<LocalMcpTool>,
+        toolsReportedAt: String?,
+        updatedAt: String,
+    ): Boolean {
+        val valid = validated(request)
+        val clean = validTools(tools)
+        val old = servers.get(customerId, serverId)
+        if (old != null && !Instant.parse(updatedAt).isAfter(runCatching { Instant.parse(old.updatedAt) }.getOrDefault(Instant.EPOCH))) return false
+        requireFreeName(customerId, valid.name, except = serverId)
+        servers.put(customerId, LocalMcpServer(
+            id = serverId, name = valid.name, command = valid.command, args = valid.args, secretNames = valid.secretNames,
+            tools = clean, toolsReportedAt = toolsReportedAt,
+            createdAt = old?.createdAt?.takeIf { it.isNotBlank() } ?: updatedAt, updatedAt = updatedAt,
+        ))
+        return true
+    }
+
+    /**
+     * What one Mac said in a Build sync's macKeys: it holds all the secrets of [serverIds] and of
+     * no other server of the account. A server's Macs change only where this one's entry does,
+     * so a sync that says the same again writes nothing.
+     */
+    suspend fun setMacKeys(customerId: String, deviceId: String, deviceName: String, serverIds: Set<String>, at: String) {
+        for (server in servers.list(customerId)) {
+            val known = server.macs.firstOrNull { it.id == deviceId }
+            when {
+                server.id in serverIds && known?.name != deviceName -> servers.setDevice(customerId, server.id, deviceId, deviceName, at)
+                server.id !in serverIds && known != null -> servers.removeDevice(customerId, server.id, deviceId)
+            }
+        }
+    }
+
     /** The tools the Mac app found when it first started the server, for Settings → Connectors to show. */
     suspend fun reportTools(customerId: String, serverId: String, tools: List<LocalMcpTool>): LocalMcpServer {
-        requireInput(tools.size <= MAX_TOOLS && tools.all { it.name.isNotBlank() && it.name.length <= 200 },
-            CodingMessage.LOCAL_MCP_SERVER_TOOLS_INVALID)
-        val clean = tools.map { LocalMcpTool(it.name.trim(), it.description?.take(2_000)) }
+        val clean = validTools(tools)
         if (!servers.setTools(customerId, serverId, clean, clock().toString())) {
             notFound(CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to serverId)
         }
         return get(customerId, serverId)
+    }
+
+    private fun validTools(tools: List<LocalMcpTool>): List<LocalMcpTool> {
+        requireInput(tools.size <= MAX_TOOLS && tools.all { it.name.isNotBlank() && it.name.length <= 200 },
+            CodingMessage.LOCAL_MCP_SERVER_TOOLS_INVALID)
+        return tools.map { LocalMcpTool(it.name.trim(), it.description?.take(2_000)) }
     }
 
     private fun validated(request: SaveLocalMcpServerRequest): SaveLocalMcpServerRequest {
@@ -102,6 +147,8 @@ class LocalMcpServerService(
     companion object {
         const val LOCAL = "local"
         const val CONNECTOR = "connector"
+        /** A local server's id, as [add] makes one and the Mac app does offline. */
+        val ID = Regex("lms_[0-9a-f]{32}")
         private const val MAX_TEXT = 1_000
         private const val MAX_TOOLS = 500
         private val SECRET_NAME = Regex("^[A-Z_][A-Z0-9_]{0,127}$")

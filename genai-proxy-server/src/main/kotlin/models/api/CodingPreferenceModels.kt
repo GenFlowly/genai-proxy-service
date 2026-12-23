@@ -40,7 +40,17 @@ data class CodingPreference(
     val name: String? = null,
     /** The MCP servers a coding agent may use here: connectors and local servers, none by default. */
     val mcpServers: List<McpServerRef> = emptyList(),
-)
+    /**
+     * When it last changed, which the Build sync's last writer wins by; empty on one saved before
+     * it was kept, whose [setAt] stands for it. Server-side only: the routes' shape is the runner
+     * API contract's (runner-api/preference.response.json), and the sync carries it itself.
+     */
+    @kotlinx.serialization.Transient
+    val updatedAt: String = "",
+) {
+    /** The time the sync compares: [updatedAt], or [setAt] for a preference saved before it. */
+    val changedAt: String get() = updatedAt.ifBlank { setAt }
+}
 
 /** An MCP server a coding preference allows: kind "connector" (Settings → Connectors) or "local" (on the Mac). */
 @Serializable

@@ -21,7 +21,13 @@ data class LocalMcpServer(
     val toolsReportedAt: String? = null,
     val createdAt: String = "",
     val updatedAt: String = "",
+    /** The Macs that hold all its secrets, as each one last said in a Build sync (macKeys), by name. */
+    val macs: List<MacRef> = emptyList(),
 )
+
+/** A Mac by its runner id and the name it goes by (its host name). */
+@Serializable
+data class MacRef(val id: String, val name: String)
 
 @Serializable
 data class SaveLocalMcpServerRequest(

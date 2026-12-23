@@ -35,8 +35,15 @@ import com.genflowly.models.PartBlock
 import com.genflowly.models.VersionedType
 import com.genflowly.models.Message
 import com.genflowly.models.VersionReason
+import com.genflowly.models.api.CodingScope
+import com.genflowly.models.api.ConnectorOperation
 import com.genflowly.models.api.EditorGraph
 import com.genflowly.models.api.EditorGraphNode
+import com.genflowly.models.api.LocalMcpServer
+import com.genflowly.models.api.LocalMcpTool
+import com.genflowly.models.api.McpConnectorTool
+import com.genflowly.models.api.McpServerRef
+import com.genflowly.models.api.SaveLocalMcpServerRequest
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.ConversationRepository
@@ -45,10 +52,13 @@ import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.utils.StoredTextScrub
+import com.genflowly.utils.isRunnerId
+import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
 import java.util.Base64
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -95,6 +105,13 @@ private val logger = KotlinLogging.logger {}
  * the account owns or has shared with it, and every part those instructions place: all of them
  * on the first page, then those the account's feed ([com.genflowly.repository.SyncChangeRepository])
  * numbers within the range.
+ *
+ * Connectors, Mac-run (local MCP) servers and coding preferences sync as settings: a push
+ * applies each row last-writer-wins by `updatedAt` through the same checks as their own routes,
+ * after everything else (a preference may name a chat, project, agent or server the same push
+ * made), and `macKeys` replaces what one Mac says it holds keys for. A pull answers all three as
+ * one snapshot, with its hash, whenever the hash differs from the one the Mac has (`settingsHash`):
+ * a row missing from it was removed.
  */
 class BuildSyncService(
     private val conversations: ConversationRepository,
@@ -111,6 +128,9 @@ class BuildSyncService(
     private val instructions: InstructionService? = null,
     private val versioning: VersioningService? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
+    private val connectors: ConnectorsService? = null,
+    private val localServers: LocalMcpServerService? = null,
+    private val codingPreferences: CodingPreferenceService? = null,
 ) {
 
     /** A row the push didn't take, and why; the rest of the push applied. */
@@ -126,12 +146,14 @@ class BuildSyncService(
         val clamped: List<Clamped>,
         val partIds: Map<String, String> = emptyMap(),
         val instructionIds: Map<String, String> = emptyMap(),
+        val connectorIds: Map<String, String> = emptyMap(),
     ) {
         fun toJson(): JsonObject = buildJsonObject {
             put("cursor", cursor)
             put("agentIds", JsonObject(agentIds.mapValues { JsonPrimitive(it.value) }))
             put("partIds", JsonObject(partIds.mapValues { JsonPrimitive(it.value) }))
             put("instructionIds", JsonObject(instructionIds.mapValues { JsonPrimitive(it.value) }))
+            put("connectorIds", JsonObject(connectorIds.mapValues { JsonPrimitive(it.value) }))
             put("rejected", buildJsonArray {
                 rejected.forEach { r ->
                     add(buildJsonObject {
@@ -160,7 +182,15 @@ class BuildSyncService(
         val pins = rows(PINS)
         val tombstones = rows(TOMBSTONES)
         val jobs = rows(JOBS)
+        val connectors = rows(CONNECTORS)
+        val localMcpServers = rows(LOCAL_MCP_SERVERS)
+        val codingPreferences = rows(CODING_PREFERENCES)
+        val macKeys = rows(MAC_KEYS)
     }
+
+    /** The ids [push]'s tombstones of [table] name. */
+    private fun deleted(push: Push, table: String): Set<String> =
+        push.tombstones.filter { it.string("table") == table }.mapNotNull { it.string("id") }.toSet()
 
     /** One push's bookkeeping. */
     private inner class PushContext(val customerId: String, val bearerToken: String?, graphRows: List<Map<String, AttributeValue>>) {
@@ -172,6 +202,8 @@ class BuildSyncService(
         }
         val parts = SyncIdMapper({ UUID_V4.matches(it) }) { clientId -> this@BuildSyncService.parts?.idForClient(customerId, clientId) }
         val instructions = SyncIdMapper({ UUID_V4.matches(it) }) { clientId -> this@BuildSyncService.instructions?.idForClient(customerId, clientId) }
+        /** A pushed connector's id, to the server's, where the server named it otherwise. */
+        val connectorIds = linkedMapOf<String, String>()
 
         /** [value] as an instant no later than [CLOCK_TOLERANCE] after now; null when it isn't a time. */
         fun clampedTime(table: String, id: String, value: String?, report: Boolean): String? {
@@ -214,10 +246,14 @@ class BuildSyncService(
         applyPins(context, push.pins.filterNot { it.string("id") in deletedConversations })
         applyMessages(context, push.messages)
         applyJobs(context, push.jobs)
+        applyConnectors(context, push.connectors.filterNot { it.string("id") in deleted(push, CONNECTORS) })
+        applyLocalServers(context, push.localMcpServers.filterNot { it.string("id") in deleted(push, LOCAL_MCP_SERVERS) })
+        applyMacKeys(context, push.macKeys)
+        applyCodingPreferences(context, push.codingPreferences.filterNot { preferenceKey(it) in deleted(push, CODING_PREFERENCES) })
 
         return PushResult(
             encode(Cursor.Changes(sequence.current(customerId))), context.agents.ids, context.rejected, context.clamped,
-            partIds = context.parts.ids, instructionIds = context.instructions.ids,
+            partIds = context.parts.ids, instructionIds = context.instructions.ids, connectorIds = context.connectorIds,
         )
     }
 
@@ -232,7 +268,7 @@ class BuildSyncService(
         push.projects.forEach { check(PROJECTS, it.string("id") ?: "", SERVER_PROJECT_ID) }
         push.parts.forEach { check(PARTS, it.string("id") ?: "", SERVER_PART_ID) }
         push.instructions.forEach { check(INSTRUCTIONS, it.string("id") ?: "", SERVER_INSTRUCTION_ID) }
-        push.tombstones.forEach { check(TOMBSTONES, it.string("id") ?: "", SERVER_ITEM_ID) }
+        push.tombstones.filterNot { it.string("table") in SETTINGS_TABLES }.forEach { check(TOMBSTONES, it.string("id") ?: "", SERVER_ITEM_ID) }
         push.messages.forEach {
             check(MESSAGES, it.string("id") ?: "")
             check(MESSAGES, it.string("conversationId") ?: "")
@@ -445,9 +481,153 @@ class BuildSyncService(
                         context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
                     }
                 }
+                CONNECTORS -> try {
+                    connectors?.deleteRemoteConnector(context.customerId, id)
+                } catch (_: com.genflowly.messages.NotFoundException) {
+                }
+                LOCAL_MCP_SERVERS -> try {
+                    localServers?.remove(context.customerId, id)
+                } catch (_: com.genflowly.messages.NotFoundException) {
+                }
+                CODING_PREFERENCES -> {
+                    val scope = CodingScope.fromCode(id.substringBefore('#', ""))
+                    val target = id.substringAfter('#', "")
+                    if (scope == null || target.isEmpty()) {
+                        context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "id"); continue
+                    }
+                    codingPreferences?.forget(context.customerId, scope, preferenceTarget(context, scope, target))
+                }
                 else -> context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "table")
             }
         }
+    }
+
+    // ─── Settings: connectors, Mac-run servers, coding preferences ────────────
+
+    /**
+     * The connectors, through [ConnectorsService]'s checks: an mcp one by its id, renamed when
+     * another server or tool has that name, and an openapi one by its spec url's slug; a
+     * renamed id goes back in `connectorIds`.
+     */
+    private suspend fun applyConnectors(context: PushContext, rows: List<JsonObject>) {
+        val connectors = connectors ?: return
+        for (row in rows) {
+            val id = row.string("id")?.takeIf { it.isNotBlank() && it.length <= MAX_SETTING_ID_LENGTH }
+                ?: context.badRow(CONNECTORS, row.string("id") ?: "", "id") ?: continue
+            val updatedAt = context.clampedTime(CONNECTORS, id, row.string("updatedAt"), report = true)
+                ?: context.badRow(CONNECTORS, id, "updatedAt") ?: continue
+            val ref = row.string("ref") ?: context.badRow(CONNECTORS, id, "ref") ?: continue
+            val credentialRef = (if (row["credentialRef"] == null || row["credentialRef"] is JsonNull) "" else row.string("credentialRef"))
+                ?: context.badRow(CONNECTORS, id, "credentialRef") ?: continue
+            val serverId = when (row.string("kind")) {
+                MCP -> {
+                    val headers = stringMap(row["headers"]) ?: context.badRow(CONNECTORS, id, "headers") ?: continue
+                    val tools = decoded(row["tools"], mcpToolsSerializer) ?: context.badRow(CONNECTORS, id, "tools") ?: continue
+                    settled(context, CONNECTORS, id) {
+                        connectors.syncMcp(context.customerId, id, row.string("label").orEmpty(), ref, credentialRef, headers, tools, updatedAt)
+                    }
+                }
+                OPENAPI -> {
+                    val operations = decoded(row["operations"], operationsSerializer) ?: context.badRow(CONNECTORS, id, "operations") ?: continue
+                    settled(context, CONNECTORS, id) {
+                        connectors.syncOpenApi(context.customerId, id, ref, credentialRef, operations, updatedAt)
+                    }
+                }
+                else -> context.badRow(CONNECTORS, id, "kind") ?: continue
+            }
+            if (serverId != null && serverId != id) context.connectorIds[id] = serverId
+        }
+    }
+
+    /** The Mac-run servers: each by the `lms_` id the Mac made, created or last-writer-wins. */
+    private suspend fun applyLocalServers(context: PushContext, rows: List<JsonObject>) {
+        val servers = localServers ?: return
+        for (row in rows) {
+            val id = row.string("id")?.takeIf { LocalMcpServerService.ID.matches(it) }
+                ?: context.badRow(LOCAL_MCP_SERVERS, row.string("id") ?: "", "id") ?: continue
+            val updatedAt = context.clampedTime(LOCAL_MCP_SERVERS, id, row.string("updatedAt"), report = true)
+                ?: context.badRow(LOCAL_MCP_SERVERS, id, "updatedAt") ?: continue
+            val name = row.string("name") ?: context.badRow(LOCAL_MCP_SERVERS, id, "name") ?: continue
+            val command = row.string("command") ?: context.badRow(LOCAL_MCP_SERVERS, id, "command") ?: continue
+            val args = stringList(row["args"]) ?: context.badRow(LOCAL_MCP_SERVERS, id, "args") ?: continue
+            val secretNames = stringList(row["secretNames"]) ?: context.badRow(LOCAL_MCP_SERVERS, id, "secretNames") ?: continue
+            val tools = decoded(row["tools"], localToolsSerializer) ?: context.badRow(LOCAL_MCP_SERVERS, id, "tools") ?: continue
+            val reportedAt = context.clampedTime(LOCAL_MCP_SERVERS, id, row.string("toolsReportedAt"), report = false)
+            settled(context, LOCAL_MCP_SERVERS, id) {
+                servers.sync(context.customerId, id, SaveLocalMcpServerRequest(name, command, args, secretNames), tools, reportedAt, updatedAt)
+            }
+        }
+    }
+
+    /** Each Mac's list of the Mac-run servers it holds every secret of; it replaces what that Mac said before. */
+    private suspend fun applyMacKeys(context: PushContext, rows: List<JsonObject>) {
+        val servers = localServers ?: return
+        for (row in rows) {
+            val deviceId = row.string("deviceId")?.takeIf { isRunnerId(it) }
+                ?: context.badRow(MAC_KEYS, row.string("deviceId") ?: "", "deviceId") ?: continue
+            val name = row.string("deviceName")?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_DEVICE_NAME_LENGTH }
+                ?: context.badRow(MAC_KEYS, deviceId, "deviceName") ?: continue
+            val held = stringList(row[LOCAL_MCP_SERVERS]) ?: context.badRow(MAC_KEYS, deviceId, LOCAL_MCP_SERVERS) ?: continue
+            servers.setMacKeys(context.customerId, deviceId, name, held.toSet(), context.now.toString())
+        }
+    }
+
+    /**
+     * The coding preferences, by `{scope}#{id}`: an agent's Mac id translated through this push's
+     * `agentIds`, and a connector it allows through `connectorIds`.
+     */
+    private suspend fun applyCodingPreferences(context: PushContext, rows: List<JsonObject>) {
+        val preferences = codingPreferences ?: return
+        for (row in rows) {
+            val key = preferenceKey(row)
+            val scopeCode = row.string("scope") ?: context.badRow(CODING_PREFERENCES, key, "scope") ?: continue
+            val target = row.string("id")?.takeIf { it.isNotBlank() } ?: context.badRow(CODING_PREFERENCES, key, "id") ?: continue
+            val updatedAt = context.clampedTime(CODING_PREFERENCES, key, row.string("updatedAt"), report = true)
+                ?: context.badRow(CODING_PREFERENCES, key, "updatedAt") ?: continue
+            val level = row.string("level") ?: context.badRow(CODING_PREFERENCES, key, "level") ?: continue
+            val servers = decoded(row["mcpServers"], serverRefsSerializer) ?: context.badRow(CODING_PREFERENCES, key, "mcpServers") ?: continue
+            val scope = CodingScope.fromCode(scopeCode)
+            val id = if (scope == null) target else preferenceTarget(context, scope, target)
+            val allowed = servers.map { if (it.kind == LocalMcpServerService.CONNECTOR) it.copy(id = context.connectorIds[it.id] ?: it.id) else it }
+            settled(context, CODING_PREFERENCES, key) { preferences.sync(context.customerId, scopeCode, id, level, allowed, updatedAt) }
+        }
+    }
+
+    /** Refuses a row of [table] for its [field] (SYNC_BAD_ROW); null, for the caller to skip the row. */
+    private fun PushContext.badRow(table: String, id: String, field: String): Nothing? {
+        reject(table, id, SyncMessage.SYNC_BAD_ROW, "table" to table, "field" to field)
+        return null
+    }
+
+    /** A coding preference's id in the push and its tombstones: `{scope}#{id}`. */
+    private fun preferenceKey(row: JsonObject): String = "${row.string("scope").orEmpty()}#${row.string("id").orEmpty()}"
+
+    /** What a preference names, as the server knows it: an agent's Mac id is the agent the server made from it. */
+    private suspend fun preferenceTarget(context: PushContext, scope: CodingScope, id: String): String =
+        if (scope == CodingScope.AGENT && UUID_V4.matches(id)) context.agents.serverId(id) ?: id else id
+
+    /** [block]'s answer, or null when it failed with a code, which refuses the row. */
+    private suspend fun <T> settled(context: PushContext, table: String, id: String, block: suspend () -> T): T? {
+        var result: T? = null
+        refusing(context, table, id) { result = block() }
+        return result
+    }
+
+    private fun stringList(value: JsonElement?): List<String>? = when (value) {
+        null, JsonNull -> emptyList()
+        is JsonArray -> value.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return null }
+        else -> null
+    }
+
+    private fun stringMap(value: JsonElement?): Map<String, String>? = when (value) {
+        null, JsonNull -> emptyMap()
+        is JsonObject -> value.mapValues { (_, v) -> (v as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null }
+        else -> null
+    }
+
+    private fun <T> decoded(value: JsonElement?, serializer: kotlinx.serialization.KSerializer<List<T>>): List<T>? = when (value) {
+        null, JsonNull -> emptyList()
+        else -> runCatching { settingsJson.decodeFromJsonElement(serializer, value) }.getOrNull()
     }
 
     /** Applies the projects; answers the ids the push and the server know, for the conversations' project refs. */
@@ -722,7 +902,7 @@ class BuildSyncService(
      * at most [limit] conversations a page, with the cursor to continue from.
      * @throws com.genflowly.messages.InvalidInputException SYNC_CURSOR_INVALID for a cursor that isn't this account's.
      */
-    suspend fun pull(customerId: String, since: String?, limit: Int): JsonObject {
+    suspend fun pull(customerId: String, since: String?, limit: Int, settingsHash: String? = null): JsonObject {
         val cursor = decode(customerId, since) ?: Cursor.History(sequence.current(customerId), null)
         val out = PullPage()
         val next: Cursor
@@ -751,7 +931,47 @@ class BuildSyncService(
                 out.hasMore = page.nextKey != null
             }
         }
-        return out.toJson(encode(next))
+        return out.toJson(encode(next)).let { page ->
+            val settings = settings(customerId)?.takeIf { it["hash"]?.let { h -> (h as JsonPrimitive).content } != settingsHash }
+            if (settings == null) page else JsonObject(page + ("settings" to settings))
+        }
+    }
+
+    /**
+     * The account's connectors, Mac-run servers and coding preferences as one snapshot, each list
+     * in id order, and the SHA-256 (hex) of the three as `hash`; null unless all three are wired.
+     */
+    private suspend fun settings(customerId: String): JsonObject? {
+        val connectors = connectors ?: return null
+        val servers = localServers ?: return null
+        val preferences = codingPreferences ?: return null
+        val body = buildJsonObject {
+            put(CONNECTORS, JsonArray(connectors.synced(customerId)))
+            put(LOCAL_MCP_SERVERS, JsonArray(servers.list(customerId).sortedBy { it.id }.map { localServerJson(it) }))
+            put(CODING_PREFERENCES, JsonArray(preferences.synced(customerId).map { preference ->
+                buildJsonObject {
+                    put("scope", preference.scope)
+                    put("id", preference.id)
+                    put("level", preference.level)
+                    put("mcpServers", buildJsonArray { preference.mcpServers.forEach { add(buildJsonObject { put("kind", it.kind); put("id", it.id) }) } })
+                    put("updatedAt", preference.changedAt)
+                }
+            }))
+        }
+        val hash = MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray()).joinToString("") { "%02x".format(it) }
+        return JsonObject(mapOf("hash" to JsonPrimitive(hash)) + body)
+    }
+
+    private fun localServerJson(server: LocalMcpServer): JsonObject = buildJsonObject {
+        put("id", server.id)
+        put("name", server.name)
+        put("command", server.command)
+        put("args", JsonArray(server.args.map { JsonPrimitive(it) }))
+        put("secretNames", JsonArray(server.secretNames.map { JsonPrimitive(it) }))
+        put("tools", buildJsonArray { server.tools.forEach { add(buildJsonObject { put("name", it.name); put("description", it.description) }) } })
+        put("toolsReportedAt", server.toolsReportedAt)
+        put("updatedAt", server.updatedAt)
+        put("macs", buildJsonArray { server.macs.forEach { add(buildJsonObject { put("id", it.id); put("name", it.name) }) } })
     }
 
     /** Every part and instruction the account's Mac keeps, and the parts those instructions place. */
@@ -986,7 +1206,21 @@ class BuildSyncService(
         const val JOBS = "jobs"
         const val PARTS = "parts"
         const val INSTRUCTIONS = "instructions"
-        val TABLES = listOf(PARTS, INSTRUCTIONS, AGENTS, CONVERSATIONS, MESSAGES, PROJECTS, PINS, TOMBSTONES, JOBS)
+        const val CONNECTORS = "connectors"
+        const val LOCAL_MCP_SERVERS = "localMcpServers"
+        const val CODING_PREFERENCES = "codingPreferences"
+        const val MAC_KEYS = "macKeys"
+        val TABLES = listOf(
+            PARTS, INSTRUCTIONS, AGENTS, CONVERSATIONS, MESSAGES, PROJECTS, PINS, TOMBSTONES, JOBS,
+            CONNECTORS, LOCAL_MCP_SERVERS, CODING_PREFERENCES, MAC_KEYS,
+        )
+        /** The tables the pull answers as the settings snapshot; their tombstones name their own ids. */
+        private val SETTINGS_TABLES = setOf(CONNECTORS, LOCAL_MCP_SERVERS, CODING_PREFERENCES)
+        private const val MCP = "mcp"
+        private const val OPENAPI = "openapi"
+        private const val MAX_SETTING_ID_LENGTH = 128
+        /** A Mac's name as the person sees it: its host name. */
+        private const val MAX_DEVICE_NAME_LENGTH = 128
 
         /** How far ahead of the server's clock a row's time may be before it is clamped. */
         val CLOCK_TOLERANCE: Duration = Duration.ofMinutes(5)
@@ -1008,5 +1242,10 @@ class BuildSyncService(
         private val SERVER_ITEM_ID = Regex("${SERVER_PROJECT_ID.pattern}|${SERVER_PART_ID.pattern}|${SERVER_INSTRUCTION_ID.pattern}")
         private val JOB_ID = Regex("[A-Za-z0-9_-]{1,128}")
         private val cursorSerializer = MapSerializer(String.serializer(), String.serializer())
+        private val settingsJson = Json { ignoreUnknownKeys = true }
+        private val mcpToolsSerializer = ListSerializer(McpConnectorTool.serializer())
+        private val operationsSerializer = ListSerializer(ConnectorOperation.serializer())
+        private val localToolsSerializer = ListSerializer(LocalMcpTool.serializer())
+        private val serverRefsSerializer = ListSerializer(McpServerRef.serializer())
     }
 }
