@@ -48,6 +48,10 @@ _VENDOR_PREFIXED = re.compile(
 )
 _MASKED_WITH_TAIL = re.compile(r"(?<![" + _KEY + r"])[" + _KEY + r"]*+(?:\*{2,}|…|\.{3,})[" + _KEY + r"]++")
 _MASKED_WITH_HEAD = re.compile(r"(?<![" + _KEY + r"])[" + _KEY + r"]{2,}+\*{2,}+")
+# Log lines carry markdown, whose bold is exactly two asterisks ("**For every pitch**"), so a
+# masked key there needs three or more ("xa***yz", "sk-********abcd") or an ellipsis.
+_MASKED_WITH_TAIL_LOG = re.compile(r"(?<![" + _KEY + r"])[" + _KEY + r"]*+(?:\*{3,}|…|\.{3,})[" + _KEY + r"]++")
+_MASKED_WITH_HEAD_LOG = re.compile(r"(?<![" + _KEY + r"])[" + _KEY + r"]{2,}+\*{3,}+")
 _LONG_RUN = re.compile(r"(?<![" + _KEY + r"+/])[" + _KEY + r"+/]{20,}+=*+")
 _SECRET_RUN = re.compile(r"(?<![" + _KEY + r"+/])[" + _KEY + r"+/]{32,}+=*+")
 _PLAIN_WORDS = re.compile(r"[a-z]+(?:[_/\-][a-z]+)+")
@@ -92,8 +96,8 @@ def redact(text, *secrets, max_length: int | None = None, strict: bool = False) 
     out = _BEARER.sub(f"Bearer {MARKER}", out)
     out = _JWT.sub(MARKER, out)
     out = _VENDOR_PREFIXED.sub(MARKER, out)
-    out = _MASKED_WITH_TAIL.sub(MARKER, out)
-    out = _MASKED_WITH_HEAD.sub(MARKER, out)
+    out = (_MASKED_WITH_TAIL if strict else _MASKED_WITH_TAIL_LOG).sub(MARKER, out)
+    out = (_MASKED_WITH_HEAD if strict else _MASKED_WITH_HEAD_LOG).sub(MARKER, out)
     if strict:
         out = _LONG_RUN.sub(lambda m: m.group(0) if _PLAIN_WORDS.fullmatch(m.group(0)) else MARKER, out)
         out = _WHITESPACE.sub(" ", out).strip()

@@ -43,6 +43,10 @@ object SecretRedaction {
     )
     private val MASKED_WITH_TAIL = Regex("(?<![$KEY_CHARS])[$KEY_CHARS]*+(?:\\*{2,}|\\u2026|\\.{3,})[$KEY_CHARS]++")
     private val MASKED_WITH_HEAD = Regex("(?<![$KEY_CHARS])[$KEY_CHARS]{2,}+\\*{2,}+")
+    // Log lines carry markdown, whose bold is exactly two asterisks ("**For every pitch**"), so a
+    // masked key there needs three or more ("xa***yz", "sk-********abcd") or an ellipsis.
+    private val MASKED_WITH_TAIL_LOG = Regex("(?<![$KEY_CHARS])[$KEY_CHARS]*+(?:\\*{3,}|\\u2026|\\.{3,})[$KEY_CHARS]++")
+    private val MASKED_WITH_HEAD_LOG = Regex("(?<![$KEY_CHARS])[$KEY_CHARS]{2,}+\\*{3,}+")
     private val LONG_RUN = Regex("(?<![$KEY_CHARS+/])[$KEY_CHARS+/]{20,}+=*+")
     private val SECRET_RUN = Regex("(?<![$KEY_CHARS+/])[$KEY_CHARS+/]{32,}+=*+")
     private val PLAIN_WORDS = Regex("[a-z]+(?:[_/\\-][a-z]+)+")
@@ -62,7 +66,7 @@ object SecretRedaction {
         for (secret in secrets) {
             if (secret != null && secret.length >= MIN_SECRET_LENGTH) out = out.replace(secret, MARKER)
         }
-        out = patterns(out)
+        out = patterns(out, forLog = false)
         out = LONG_RUN.replace(out) { if (PLAIN_WORDS.matches(it.value)) it.value else MARKER }
         return out.replace(WHITESPACE, " ").trim().take(maxLength).trim().takeIf { it.isNotEmpty() }
     }
@@ -76,19 +80,19 @@ object SecretRedaction {
      */
     fun redactLog(text: String?): String? {
         if (text.isNullOrEmpty()) return null
-        var out = patterns(text)
+        var out = patterns(text, forLog = true)
         out = SECRET_RUN.replace(out) { if (looksLikeSecret(it.value)) MARKER else it.value }
         return out.takeIf { it != text }
     }
 
-    private fun patterns(text: String): String {
+    private fun patterns(text: String, forLog: Boolean): String {
         var out = LABELLED.replace(text) { "${it.groupValues[1]}${it.groupValues[2]}$MARKER" }
         out = QUERY_PARAM.replace(out) { "${it.groupValues[1]}$MARKER" }
         out = BEARER.replace(out, "Bearer $MARKER")
         out = JWT.replace(out, MARKER)
         out = VENDOR_PREFIXED.replace(out, MARKER)
-        out = MASKED_WITH_TAIL.replace(out, MARKER)
-        return MASKED_WITH_HEAD.replace(out, MARKER)
+        out = (if (forLog) MASKED_WITH_TAIL_LOG else MASKED_WITH_TAIL).replace(out, MARKER)
+        return (if (forLog) MASKED_WITH_HEAD_LOG else MASKED_WITH_HEAD).replace(out, MARKER)
     }
 
     private fun looksLikeSecret(run: String): Boolean {

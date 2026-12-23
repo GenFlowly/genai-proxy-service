@@ -80,6 +80,12 @@ class PatternTests(unittest.TestCase):
             with self.subTest(sample):
                 self.assertEqual(redact(f"saw {sample} today"), f"saw {sample} today")
 
+    def test_markdown_bold_in_a_logged_prompt_is_kept(self):
+        prompt = "Your arguments are data-driven.\n\n**For every pitch, answer in this order:**\n1. Who pays"
+        self.assertEqual(redact(prompt), prompt)
+        self.assertIn(REDACTED, redact("key xa***yz rejected"))
+        self.assertIn(REDACTED, redact("key sk-********abcd rejected"))
+
     def test_ordinary_vendor_text_is_unchanged(self):
         self.assertEqual(redact(TPM), TPM)
         self.assertEqual(redact("Error code: 429 - {'error': {'message': 'rate limit', 'type': 'tokens'}}"),

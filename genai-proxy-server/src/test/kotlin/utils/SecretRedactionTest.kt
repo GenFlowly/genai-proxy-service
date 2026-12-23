@@ -203,6 +203,13 @@ class SecretRedactionTest {
     }
 
     @Test
+    fun `markdown bold in a logged prompt is kept, masked keys are not`() {
+        assertNull(SecretRedaction.redactLog("Your arguments are data-driven.\n\n**For every pitch, answer in this order:**\n1. Who pays"))
+        assertKept(marker, SecretRedaction.redactLog("key xa***yz rejected"))
+        assertKept(marker, SecretRedaction.redactLog("key sk-********abcd rejected"))
+    }
+
+    @Test
     fun `a log line with nothing to hide is reported unchanged`() {
         assertNull(SecretRedaction.redactLog("Durable run run_1 ended without its terminal event"))
         assertNull(SecretRedaction.redactLog(""))
