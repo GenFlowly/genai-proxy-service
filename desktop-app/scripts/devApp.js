@@ -69,11 +69,12 @@ function prepareDevApp({ electronApp, icon, devDir, name = appName(TARGET), sign
 }
 
 /**
- * The app's environment: hidden (UA-466) unless GENFLOWLY_VISIBLE=1 asks for the window. A run
- * from here is mostly a test on a Mac someone is working at, so nothing of it is seen by default.
+ * The app's environment. `npm start` is a person's launch, so the window shows as always; a test
+ * passes GENFLOWLY_HIDDEN=1 (UA-466) and nothing of the run is seen. The test harness and the
+ * packaged smokes set it themselves.
  */
 function appEnv(env) {
-  return env.GENFLOWLY_VISIBLE === '1' ? { ...env } : { ...env, GENFLOWLY_HIDDEN: '1' };
+  return { ...env };
 }
 
 function electronAppPath() {

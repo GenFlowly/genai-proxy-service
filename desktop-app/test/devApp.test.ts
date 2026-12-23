@@ -82,9 +82,9 @@ describe('the dev app', () => {
 });
 
 describe("the dev app's environment", () => {
-  it('runs the app hidden unless GENFLOWLY_VISIBLE=1 asks for the window (UA-466)', () => {
-    expect(appEnv({ PATH: '/bin' })).toEqual({ PATH: '/bin', GENFLOWLY_HIDDEN: '1' });
-    expect(appEnv({ PATH: '/bin', GENFLOWLY_VISIBLE: '1' })).toEqual({ PATH: '/bin', GENFLOWLY_VISIBLE: '1' });
+  it('shows the window for a person and hides it only when a test asks (UA-466)', () => {
+    expect(appEnv({ PATH: '/bin' })).toEqual({ PATH: '/bin' });
+    expect(appEnv({ PATH: '/bin', GENFLOWLY_HIDDEN: '1' })).toEqual({ PATH: '/bin', GENFLOWLY_HIDDEN: '1' });
   });
 });
 
