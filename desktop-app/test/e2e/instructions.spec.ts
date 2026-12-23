@@ -7,7 +7,7 @@ import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { BuildStore } from '../../src/store/buildStore';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshotOnFailure } from './app';
-import { approveRun, bundledAgent, FakeAgent, fakeCliEnv, hasWebBuild, pageReady, rows, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { approveRun, bundledAgent, facadeCalls, FakeAgent, fakeCliEnv, hasWebBuild, launchLog, pageReady, rows, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
  * A Build turn with an instruction picked (UA-547), CI mode: the real Mac web build on the app
@@ -147,4 +147,71 @@ test.describe('A Build turn with an instruction picked (UA-547), CI mode', () =>
       expect(usage).toMatchObject({ status: 200, body: { usageCount: 1, omitted: 0, conversations: [{ conversationId }] } });
     });
   }
+
+  test('as This Mac the facade writes an instruction with a part, commits it, changes the part, and the follower gets its automatic version; a turn runs on it (UA-545)', async () => {
+    test.setTimeout(TURN_MS + 60_000);
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-instructions-'));
+    const repo = gitRepo();
+    const record = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-cli-input-')), 'starts.jsonl');
+    cleanups.push(profile, repo, path.dirname(record));
+    launched = await launchApp({
+      userDataDir: profile,
+      env: { GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, ...fakeCliEnv('codex', 'happy-path'), FAKE_CLI_RECORD_INPUT: record },
+    });
+    const { app, window } = launched;
+    await pageReady(window);
+
+    const flow = await window.evaluate(async (auth) => {
+      const api = async (method: string, path: string, body?: unknown) => {
+        const r = await fetch(`/api/v1${path}`, { method, headers: { 'content-type': 'application/json', ...auth }, ...(body !== undefined && { body: JSON.stringify(body) }) });
+        const text = await r.text();
+        return { status: r.status, body: text ? JSON.parse(text) : null };
+      };
+      const part = await api('POST', '/part', { name: 'Citations', text: 'Cite sources.' });
+      const draft = await api('POST', '/instruction/draft', { name: 'Analyst', blocks: [{ type: 'text', text: 'You are an analyst.' }, { type: 'part', partId: part.body.id, version: null }] });
+      const id = draft.body.id;
+      const firstDraft = await api('GET', `/versioning/instructions/${id}/draft`);
+      const first = await api('POST', `/versioning/instructions/${id}/commit`, { rev: firstDraft.body.draft.rev, message: 'First' });
+      const v1 = await api('GET', `/instruction/version?instructionId=${id}&version=1`);
+      const partDraft = await api('PUT', `/versioning/parts/${part.body.id}/draft`, { baseVersion: 1, rev: null, snapshot: { name: 'Citations', text: 'Cite every source with a link.' } });
+      const partCommit = await api('POST', `/versioning/parts/${part.body.id}/commit`, { rev: partDraft.body.draft.rev });
+      const versions = await api('GET', `/versioning/instructions/${id}/versions`);
+      const v2 = await api('GET', `/instruction/version?instructionId=${id}&version=2`);
+      const list = await api('GET', '/instructions');
+      const parts = await api('GET', '/parts?scope=mine');
+      const followers = await api('GET', `/parts/${part.body.id}/followers`);
+      return { partId: part.body.id, id, statuses: [part, draft, firstDraft, first, v1, partDraft, partCommit, versions, v2, list, parts, followers].map((r) => r.status), first: first.body, v1: v1.body, partCommit: partCommit.body, versions: versions.body, v2: v2.body, list: list.body, parts: parts.body, followers: followers.body };
+    }, AUTH);
+    expect(flow.statuses).toEqual(Array(12).fill(200));
+    expect(flow.first).toEqual({ version: 1 });
+    expect(flow.v1).toMatchObject({ version: 1, instruction: 'You are an analyst.\n\nCite sources.', parts: [{ partId: flow.partId, name: 'Citations', renderedVersion: 1, latestVersion: 1 }] });
+    expect(flow.partCommit).toEqual({ version: 2 });
+    expect(flow.versions).toMatchObject({ publishedVersion: 2, versions: [{ version: 2, reason: 'PART_UPDATED', details: { partId: flow.partId, from: '1', to: '2' } }, { version: 1, reason: 'CREATED', message: 'First' }] });
+    expect(flow.v2).toMatchObject({ version: 2, instruction: 'You are an analyst.\n\nCite every source with a link.', parts: [{ renderedVersion: 2, latestVersion: 2 }] });
+    expect(flow.list).toMatchObject({ instructions: [{ id: flow.id, version: 2, usageCount: 0 }] });
+    expect(flow.parts).toMatchObject({ parts: [{ id: flow.partId, version: 2 }], nextCursor: null });
+    expect(flow.followers).toEqual({ followers: [{ instructionId: flow.id, name: 'Analyst', mode: 'latest', pinnedVersion: null }], hidden: 0, failed: [] });
+    expect(await rows(app, 'select version, pending_sync from build_instructions')).toEqual([{ version: 2, pending_sync: 1 }]);
+    expect(await rows(app, 'select version from build_instruction_versions order by version')).toEqual([{ version: 1 }, { version: 2 }]);
+
+    // A Build turn picks it at its latest: the CLI is given the re-rendered text.
+    const prompt = 'Review the README with the analyst';
+    const turn = window.evaluate(async ({ auth, prompt, instructionId }) => {
+      const r = await fetch('/api/v1/generate-text-stream', {
+        method: 'POST', headers: { 'content-type': 'application/json', ...auth },
+        body: JSON.stringify({ aiConfig: { aiVendor: 'coding' }, prompt: { prompt, attachments: [], instructionId, instructionVersion: '2' }, agentId: 'bundled:codex', conversationId: null, client: 'web' }),
+      });
+      return { status: r.status, frames: (await r.text()).split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line) as Record<string, unknown>) };
+    }, { auth: AUTH, prompt, instructionId: flow.id });
+    await approveRun(app, 'codex');
+    const result = await turn;
+    expect(result.frames.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
+    expect(givenInstructions('codex', jobRunInput(record, prompt))).toContain('You are an analyst.\n\nCite every source with a link.');
+
+    // Nothing in the flow was refused or forwarded.
+    const calls = (await facadeCalls(app)).filter((call) => call.path.startsWith('/v1/part') || call.path.startsWith('/v1/instruction') || call.path.startsWith('/v1/versioning') || call.path === '/v1/generate-text-stream');
+    expect(calls.length).toBeGreaterThanOrEqual(13);
+    expect(calls.filter((call) => call.status >= 400 || call.class !== 'local')).toEqual([]);
+    expect((await launchLog(app)).filter((line) => line.event === 'app scheme request refused')).toEqual([]);
+  });
 });

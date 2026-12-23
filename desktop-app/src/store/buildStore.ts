@@ -1625,7 +1625,7 @@ export class BuildStore {
     return this.itemVersions('instruction', partition, instructionId);
   }
 
-  /** Keeps an account instruction's version under the server's own number, as fetched; false when that number is already kept. */
+  /** Keeps an instruction's version under its own number (a commit's, or the server's for a fetched one); false when that number is already kept. */
   keepInstructionVersion(partition: Partition, instructionId: string, version: number, record: unknown): boolean {
     return this.keepItemVersion('instruction', partition, instructionId, version, record);
   }
@@ -1670,6 +1670,11 @@ export class BuildStore {
     return this.itemVersions('part', partition, partId);
   }
 
+  /** Keeps a part's version under the number its commit gave it; false when that number is already kept. */
+  keepPartVersion(partition: Partition, partId: string, version: number, record: unknown): boolean {
+    return this.keepItemVersion('part', partition, partId, version, record);
+  }
+
   /** The live instructions holding a part, oldest first (the order a re-render goes in, design rule 7), with how each follows it. */
   followersOf(partition: Partition, partId: string): PartFollower[] {
     return this.db.prepare(`select f.instruction_id, f.mode, f.pinned_version, i.name from build_part_followers f
@@ -1691,6 +1696,20 @@ export class BuildStore {
       join build_conversations c on c.account_id = u.account_id and c.id = u.conversation_id
       where u.account_id = ? and u.instruction_id = ? and c.deleted_at is null order by u.first_used_at desc, u.conversation_id`).all(partition, instructionId)
       .map((row) => ({ conversationId: String(row.conversation_id), title: str(row.title), firstUsedAt: String(row.first_used_at) }));
+  }
+
+  /** Per instruction, how many live conversations used it and when one last did (the list's usageCount and lastUsedAt). */
+  instructionUsageTotals(partition: Partition): Map<string, { count: number; lastUsedAt: string }> {
+    const rows = this.db.prepare(`select u.instruction_id, count(*) as n, max(u.first_used_at) as last from build_instruction_usage u
+      join build_conversations c on c.account_id = u.account_id and c.id = u.conversation_id
+      where u.account_id = ? and c.deleted_at is null group by u.instruction_id`).all(partition);
+    return new Map(rows.map((row) => [String(row.instruction_id), { count: Number(row.n), lastUsedAt: String(row.last) }]));
+  }
+
+  /** The instructions most recently used in a new conversation, most recent first (InstructionRepository.getRecentlyUsedInstructionIds). */
+  recentInstructionIds(partition: Partition, limit: number): string[] {
+    return this.db.prepare(`select instruction_id, max(first_used_at) as last from build_instruction_usage where account_id = ?
+      group by instruction_id order by last desc, instruction_id limit ?`).all(partition, Math.max(1, limit)).map((row) => String(row.instruction_id));
   }
 
   private putItem(kind: ItemKind, partition: Partition, input: NewItem): StoredItem {

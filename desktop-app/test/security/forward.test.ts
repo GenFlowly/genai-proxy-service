@@ -103,9 +103,9 @@ describe('a forwarded request (probe 2)', () => {
 
   it('forwards nothing as This Mac or with a cached account: no call leaves, with or without a token held', async () => {
     const local = setup({ identity: { mode: 'local', user: { id: 'local', name: 'This Mac' } }, token: null });
-    expect((await local.facade(pageRequest('/v1/instructions'))).status).toBe(401);
+    expect((await local.facade(pageRequest('/v1/memories'))).status).toBe(401);
     const cached = setup({ identity: { mode: 'cached', user: { id: 'cus_1', name: 'Ada' } } });
-    expect((await cached.facade(pageRequest('/v1/instructions'))).status).toBe(503);
+    expect((await cached.facade(pageRequest('/v1/memories'))).status).toBe(503);
     expect([...local.calls, ...cached.calls]).toEqual([]);
   });
 

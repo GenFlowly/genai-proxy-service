@@ -5,6 +5,9 @@ import { StartTestRun, agentsEditHandlers } from './agentsEdit';
 import { ActiveRun, conversationHandlers } from './conversations';
 import { emptyHandlers } from './empties';
 import { instructionHandlers } from './instructions';
+import { Items, VERSIONED_INSTRUCTIONS, VERSIONED_PARTS } from './items';
+import { itemVersioningHandlers } from './itemVersioning';
+import { partHandlers } from './parts';
 import { mcpServerHandlers } from './mcpServers';
 import { preferenceHandlers } from './preferences';
 import { projectHandlers } from './projects';
@@ -22,20 +25,36 @@ export interface HandlerOptions {
 
 /**
  * Every local handler, by name, for the facade's route table to register in one call. The names
- * are `<area>.<action>`: conversations, projects, preferences, mcp, agents, versioning, instructions and empties.
+ * are `<area>.<action>`: conversations, projects, preferences, mcp, agents, versioning, instructions, parts and empties.
  */
 export function buildHandlers(store: BuildStore, options: HandlerOptions = {}): Record<string, Handler> {
   const catalog = options.catalog ?? new AgentCatalog(store, loadBundledAgents(options.bundledAgentsDir));
+  const items = new Items(store);
   return {
     ...conversationHandlers(store, { activeRun: options.activeRun }),
     ...projectHandlers(store),
     ...preferenceHandlers(store, (partition, id) => catalog.name(partition, id)),
     ...mcpServerHandlers(store),
     ...agentHandlers(catalog),
-    ...agentsEditHandlers(store, { catalog, startTestRun: options.startTestRun }),
-    ...instructionHandlers(store),
+    ...versioningByType(agentsEditHandlers(store, { catalog, startTestRun: options.startTestRun }), itemVersioningHandlers(items)),
+    ...instructionHandlers(store, items),
+    ...partHandlers(store, items),
     ...emptyHandlers(),
   };
+}
+
+/**
+ * The versioning routes (`/versioning/:type/...`) for every kind kept here: an instruction's or a
+ * part's go to their handlers, every other type to the agents' (which refuse a kind this Mac
+ * doesn't keep, since it needs the account).
+ */
+function versioningByType(agents: Record<string, Handler>, items: Record<string, Handler>): Record<string, Handler> {
+  const out: Record<string, Handler> = { ...agents };
+  for (const [name, handler] of Object.entries(items)) {
+    const agentsHandler = agents[name];
+    out[name] = (request, params) => (params.type === VERSIONED_INSTRUCTIONS || params.type === VERSIONED_PARTS ? handler : agentsHandler)(request, params);
+  }
+  return out;
 }
 
 export { AgentCatalog, loadBundledAgents } from './agents';
@@ -44,6 +63,9 @@ export type { AgentsEditDeps, StartTestRun } from './agentsEdit';
 export { conversationHandlers } from './conversations';
 export type { ActiveRun, ConversationHandlerOptions } from './conversations';
 export { emptyHandlers } from './empties';
+export { itemVersioningHandlers } from './itemVersioning';
+export { Items } from './items';
+export { partHandlers } from './parts';
 export { fetchInstruction, instructionHandlers, pickInstruction } from './instructions';
 export type { PickedInstruction } from './instructions';
 export { mcpServerHandlers } from './mcpServers';
