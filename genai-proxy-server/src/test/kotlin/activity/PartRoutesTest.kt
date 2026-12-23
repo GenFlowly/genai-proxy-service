@@ -9,10 +9,14 @@ import com.genflowly.messages.PartMessage
 import com.genflowly.models.PartScope
 import com.genflowly.models.PartVisibility
 import com.genflowly.models.ShareRole
+import com.genflowly.models.VersionedType
+import com.genflowly.models.api.DraftResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.PartService
+import com.genflowly.service.PartSnapshot
+import com.genflowly.service.VersioningService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -46,6 +50,7 @@ class PartRoutesTest {
     private val sub = "auth0|abc"
     private val azp = "client-1"
     private val parts = mockk<PartService>()
+    private val versioning = mockk<VersioningService>()
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
 
     private val part = PartResponse(
@@ -63,7 +68,7 @@ class PartRoutesTest {
             }
             bearer("apiKey") { authenticate { null } }
         }
-        routing { registerPartRoutes(parts, profiles) }
+        routing { registerPartRoutes(parts, versioning, profiles) }
         coEvery { profiles.getCustomerIdForToken(sub, azp) } returns "CU-1"
         coEvery { profiles.hasAiDataConsent(sub, azp) } returns consent
     }
@@ -103,12 +108,13 @@ class PartRoutesTest {
             bearer("auth0") { authenticate { null } }
             bearer("apiKey") { authenticate { null } }
         }
-        routing { registerPartRoutes(parts, profiles) }
+        routing { registerPartRoutes(parts, versioning, profiles) }
 
         listOf("/api/v1/parts", "/api/v1/parts/PRT-1", "/api/v1/parts/PRT-1/version?version=1").forEach {
             assertEquals(HttpStatusCode.Unauthorized, client.get(it).status, it)
         }
         assertEquals(HttpStatusCode.Unauthorized, client.post("/api/v1/part").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.post("/api/v1/part/draft").status)
         assertEquals(HttpStatusCode.Unauthorized, client.delete("/api/v1/parts/PRT-1").status)
     }
 
@@ -158,5 +164,37 @@ class PartRoutesTest {
         val body = used.bodyAsText()
         assertEquals(HttpStatusCode.Conflict to "PART_IN_USE", code(used, body))
         assertEquals("Research", Json.parseToJsonElement(body).jsonObject["params"]!!.jsonObject["names"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `starting a part as a draft mints its id and saves the draft, with the AI-data consent`() = testApplication {
+        setUp()
+        coEvery { parts.newId() } returns "PRT-new"
+        coEvery { versioning.startDraft("CU-1", VersionedType.PART, "PRT-new", PartSnapshot("Tone", "").toJson()) } returns
+            DraftResponse(publishedVersion = 0)
+
+        val response = client.post("/api/v1/part/draft") {
+            bearerAuth("t")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"Tone"}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("PRT-new", Json.parseToJsonElement(response.bodyAsText()).jsonObject["id"]?.jsonPrimitive?.content)
+        coVerify { versioning.startDraft("CU-1", VersionedType.PART, "PRT-new", any()) }
+    }
+
+    @Test
+    fun `starting a part without the AI-data consent saves nothing`() = testApplication {
+        setUp(consent = false)
+
+        val response = client.post("/api/v1/part/draft") {
+            bearerAuth("t")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"Tone"}""")
+        }
+
+        assertEquals(428, response.status.value)
+        coVerify(exactly = 0) { versioning.startDraft(any(), any(), any(), any()) }
     }
 }

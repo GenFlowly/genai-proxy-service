@@ -35,13 +35,17 @@ data class PartSnapshot(val name: String = "", val text: String = "") {
 /**
  * Parts in the versioning system. The published copy is the latest row in
  * Parts (instructions pin those numbers); a commit adds the next row. The
- * creator and people it's shared with to edit each keep a draft.
+ * creator and people it's shared with to edit each keep a draft. A new part
+ * is its author's draft alone (version 0) until the first commit makes v1.
  */
 class PartVersionAdapter(private val parts: PartService) : VersionedAdapter {
     override val type = VersionedType.PART
 
     override suspend fun published(customerId: String, id: String): Published? {
-        val (latest, access) = parts.latestFor(customerId, id) ?: return null
+        val (latest, access) = parts.latestFor(customerId, id)
+            ?: return parts.unpublishedDraft(customerId, id)?.let {
+                Published(ownerId = customerId, version = 0, snapshot = PartSnapshot().toJson(), editable = true)
+            }
         return Published(
             ownerId = latest.creator,
             version = latest.version,
@@ -67,8 +71,12 @@ class PartVersionAdapter(private val parts: PartService) : VersionedAdapter {
         bearerToken: String?,
     ): Publication {
         val draft = PartSnapshot.from(snapshot)
-        val current = published?.let { parts.versionOf(id, it.version) } ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
-        val next = parts.nextVersion(current, draft.name, draft.text, version)
+        val next = when (published?.version) {
+            null -> invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
+            0 -> parts.firstRow(id, authorId, draft.name, draft.text)
+            else -> parts.versionOf(id, published.version)?.let { parts.nextVersion(it, draft.name, draft.text, version) }
+                ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
+        }
         return Publication(items = listOf(parts.versionPut(next)), snapshot = PartSnapshot.of(next).toJson())
     }
 

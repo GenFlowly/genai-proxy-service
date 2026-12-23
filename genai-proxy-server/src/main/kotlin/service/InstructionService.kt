@@ -16,6 +16,7 @@ import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import com.genflowly.models.api.DraftInfo
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
@@ -135,7 +136,7 @@ class InstructionService(
         blocks: List<InstructionBlock>? = null,
     ): InstructionResponse {
         val latestOfExisting = existingInstructionId?.let { instructionRepository.getLatestInstructionVersion(it) }
-        val instructionId = if (existingInstructionId != null && latestOfExisting == null) existingInstructionId else "INS-${UUID.randomUUID()}"
+        val instructionId = if (existingInstructionId != null && latestOfExisting == null) existingInstructionId else newId()
         val creator = customerId
         val role = ShareRole.OWNER
         val version = 1
@@ -191,6 +192,45 @@ class InstructionService(
         return responseOf(newInstruction.copy(createdAt = java.time.Instant.now().toString()), role, customerId)
     }
 
+    fun newId(): String = "INS-${UUID.randomUUID()}"
+
+    /** [customerId]'s draft of [instructionId] when that is all there is of it: a new instruction before its v1. */
+    suspend fun unpublishedDraft(customerId: String, instructionId: String): EntityVersionRepository.DraftRow? {
+        if (instructionRepository.getLatestInstructionVersion(instructionId, consistent = true) != null) return null
+        return versions?.getDraft(VersionedType.INSTRUCTION, instructionId, customerId)?.takeIf { it.baseVersion == 0 }
+    }
+
+    /** v1 of [instructionId] as [authorId] commits its first draft, [composed] from its blocks. */
+    fun firstVersion(authorId: String, instructionId: String, name: String, composed: InstructionComposer.Composed) =
+        com.genflowly.models.Instruction(
+            id = instructionId,
+            creator = authorId,
+            name = name.trim().ifBlank { fallbackName(composed.text) },
+            instructions = composed.text,
+            version = 1,
+            blocks = composed.blocks,
+            frozen = composed.frozen,
+        )
+
+    /**
+     * Generates the persona (icon, colour, category, tags) of [instructionId]
+     * v[version], whose text is [text], on [customerId]'s keys after the save
+     * has answered, and stores it on that version's row. A failed generation
+     * leaves the row as it is.
+     */
+    fun refreshPersonaAsync(customerId: String, instructionId: String, version: Int, text: String) {
+        appScope.launch {
+            val persona = personaOrNull(text, customerId) ?: return@launch
+            try {
+                instructionRepository.updatePersona(instructionId, version, persona)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Couldn't store the persona of $instructionId v$version" }
+            }
+        }
+    }
+
     /** Async push of an instruction version into the embedding pipeline. */
     private fun encodeInstructionAsync(
         customerId: String,
@@ -227,8 +267,9 @@ class InstructionService(
     }
 
     /**
-     * Generates persona metadata (icon, color, tags, category — and the name
-     * unless one was provided) via AI, then creates the instruction/version.
+     * Creates the instruction/version, named [instructionName] (or as the
+     * copied one, or after its first line), then generates its persona
+     * metadata (icon, color, tags, category) via AI after it answers.
      */
     suspend fun createInstructionWithGeneratedPersona(
         customerId: String,
@@ -238,27 +279,27 @@ class InstructionService(
         bearerToken: String? = null,
         blocks: List<InstructionBlock>? = null,
     ): InstructionResponse {
-        val generatedPersona = personaOrNull(blocks?.let { InstructionRenderer.render(it) } ?: instruction, customerId)
         val previous = existingInstructionId?.let { id ->
             instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) }
         }
         val effectiveName = instructionName?.takeIf { it.isNotBlank() }
-            ?: generatedPersona?.name
             ?: previous?.name
             ?: fallbackName(blocks?.let { InstructionRenderer.render(it) } ?: instruction)
 
-        return createInstruction(
+        val created = createInstruction(
             customerId = customerId,
             instructionName = effectiveName,
             instruction = instruction,
             existingInstructionId = existingInstructionId,
-            icon = generatedPersona?.icon ?: previous?.icon,
-            color = generatedPersona?.color ?: previous?.color,
-            tags = generatedPersona?.tags ?: previous?.tags,
-            category = generatedPersona?.category ?: previous?.category,
+            icon = previous?.icon,
+            color = previous?.color,
+            tags = previous?.tags,
+            category = previous?.category,
             bearerToken = bearerToken,
             blocks = blocks,
         )
+        refreshPersonaAsync(customerId, created.id, created.version, created.instruction)
+        return created
     }
 
     /**
@@ -294,8 +335,8 @@ class InstructionService(
 
     /**
      * [current]'s next version as [authorId] commits it, [composed] from its
-     * blocks: the persona is generated (the name too when none is given), and
-     * a shared instruction must pass the content rules.
+     * blocks, keeping its persona (the commit refreshes it after it answers:
+     * [refreshPersonaAsync]). A shared instruction must pass the content rules.
      */
     suspend fun nextVersion(
         authorId: String,
@@ -305,23 +346,20 @@ class InstructionService(
         version: Int,
     ): com.genflowly.models.Instruction {
         val text = composed.text
-        val shared = shareRepository.getSharesForEntity(current.id).isNotEmpty()
-        if (shared) ensureInstructionIsShareable(current.id, name.ifBlank { current.name }, text)
-        val persona = personaOrNull(text, authorId)
         val next = com.genflowly.models.Instruction(
             id = current.id,
             creator = current.creator,
-            name = name.trim().ifBlank { null } ?: persona?.name ?: current.name.ifBlank { fallbackName(text) },
+            name = name.trim().ifBlank { null } ?: current.name.ifBlank { fallbackName(text) },
             instructions = text,
             version = version,
-            icon = persona?.icon ?: current.icon,
-            color = persona?.color ?: current.color,
-            tags = persona?.tags ?: current.tags,
-            category = persona?.category ?: current.category,
+            icon = current.icon,
+            color = current.color,
+            tags = current.tags,
+            category = current.category,
             blocks = composed.blocks,
             frozen = composed.frozen,
         )
-        if (shared && next.name != name) ensureInstructionIsShareable(current.id, next.name, text)
+        if (shareRepository.getSharesForEntity(current.id).isNotEmpty()) ensureInstructionIsShareable(current.id, next.name, text)
         return next
     }
 
@@ -371,8 +409,28 @@ class InstructionService(
         }
     }
 
-    suspend fun getCustomerInstructions(customerId: String): GetCustomerInstructionListResponse =
-        GetCustomerInstructionListResponse(instructions = accessibleInstructions(customerId).map { it.second })
+    /** Every version the customer can access; with [withDrafts], their new instructions that are only a draft, as version 0, first. */
+    suspend fun getCustomerInstructions(customerId: String, withDrafts: Boolean = false): GetCustomerInstructionListResponse {
+        val drafts = if (withDrafts && customerId != PUBLIC_CUSTOMER_ID) unpublishedDrafts(customerId) else emptyList()
+        return GetCustomerInstructionListResponse(instructions = drafts + accessibleInstructions(customerId).map { it.second })
+    }
+
+    private suspend fun unpublishedDrafts(customerId: String): List<InstructionResponse> =
+        versions?.draftIdsOf(customerId, VersionedType.INSTRUCTION).orEmpty().mapNotNull { id ->
+            val draft = unpublishedDraft(customerId, id) ?: return@mapNotNull null
+            val snapshot = runCatching { InstructionSnapshot.from(jsonParser.parseToJsonElement(draft.snapshot)) }.getOrNull()
+                ?: return@mapNotNull null
+            InstructionResponse(
+                id = id,
+                version = 0,
+                name = snapshot.name,
+                instruction = InstructionRenderer.render(snapshot.content),
+                role = ShareRole.OWNER,
+                blocks = snapshot.content,
+                parts = composer.describe(customerId, snapshot.content, emptyMap()),
+                draft = DraftInfo(draft.baseVersion, draft.updatedAt),
+            )
+        }.sortedByDescending { it.draft?.updatedAt }
 
     /** Every accessible version, sorted by id and version desc, with the stored row it came from. */
     private suspend fun accessibleInstructions(customerId: String): List<Pair<com.genflowly.models.Instruction, InstructionResponse>> {

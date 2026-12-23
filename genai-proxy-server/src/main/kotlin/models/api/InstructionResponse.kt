@@ -22,6 +22,8 @@ data class InstructionResponse(
     val blocks: List<InstructionBlock> = emptyList(),
     /** One per part block, as the caller sees that part. */
     val parts: List<InstructionPartResponse> = emptyList(),
+    /** On the list: the caller's draft. With [version] 0 the instruction is only that draft. */
+    val draft: DraftInfo? = null,
 )
 
 /** A part box as the reader sees it, so a client can draw it without asking for the part. */

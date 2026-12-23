@@ -9,7 +9,9 @@ import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
+import com.genflowly.models.api.CreateInstructionDraftRequest
 import com.genflowly.models.api.CreateInstructionRequest
+import com.genflowly.models.api.CreatedDraftResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.models.ShareRole
@@ -36,6 +38,35 @@ fun Route.registerCreateInstructionRoutes(
     versioningService: VersioningService,
 ) {
     authenticate("auth0", "apiKey") {
+        post(Routes.CREATE_INSTRUCTION_DRAFT, {
+            tags("Instructions")
+            summary = "Start a new instruction as a draft"
+            description = "Mints the instruction's id and saves your draft of it (version 0, which only you see). " +
+                "Its first commit through /versioning/instructions makes v1; discarding the draft deletes it."
+            request { body<CreateInstructionDraftRequest> { required = true } }
+            response {
+                code(HttpStatusCode.OK) { body<CreatedDraftResponse>() }
+                code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
+            }
+        }) {
+            try {
+                val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+                if (!call.ensureAiDataConsent(customerProfileService)) return@post
+                val request = call.receive<CreateInstructionDraftRequest>()
+                val id = instructionService.newId()
+                versioningService.startDraft(
+                    customerId, VersionedType.INSTRUCTION, id, InstructionSnapshot(request.name.orEmpty(), blocks = request.blocks).toJson(),
+                )
+                call.respond(CreatedDraftResponse(id))
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            } catch (e: ConflictException) {
+                call.respondError(HttpStatusCode.Conflict, e, VersionMessage.VERSION_DRAFT_CHANGED)
+            } catch (e: Exception) {
+                call.respondInternalError(e)
+            }
+        }
+
         post(Routes.CREATE_INSTRUCTION, {
             tags("Instructions")
             summary = "Create or update an instruction"

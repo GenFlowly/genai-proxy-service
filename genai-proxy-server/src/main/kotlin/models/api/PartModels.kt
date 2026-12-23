@@ -16,6 +16,8 @@ data class PartResponse(
     val visibility: PartVisibility,
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    /** On the list: the caller's draft. With [version] 0 the part is only that draft. */
+    val draft: DraftInfo? = null,
 )
 
 @Serializable
@@ -23,6 +25,13 @@ data class PartListResponse(
     val parts: List<PartResponse>,
     /** Pass as `cursor` for the next page; null on the last one. */
     val nextCursor: String? = null,
+)
+
+/** POST /part/draft: a new part, its author's draft alone until its first commit. */
+@Serializable
+data class CreatePartDraftRequest(
+    val name: String? = null,
+    val text: String? = null,
 )
 
 /** POST /part: v1 of a new part; [fromInstructionId] when it is made from text selected in that instruction. */

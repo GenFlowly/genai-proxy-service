@@ -15,6 +15,7 @@ import com.genflowly.models.PartVisibility
 import com.genflowly.models.ShareRole
 import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
+import com.genflowly.models.api.DraftInfo
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.repository.CustomerProfileRepository
@@ -25,6 +26,7 @@ import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
 import java.time.Instant
 import java.util.UUID
+import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
@@ -64,19 +66,17 @@ class PartService(
 
     /** v1 of a new part and the writes that store it with its CREATED version, for a caller's transaction. */
     fun newPart(customerId: String, name: String, text: String, fromInstructionId: String? = null): Pair<Part, List<TransactWriteItem>> {
-        val (cleanName, cleanText) = validated(name, text)
-        return firstVersion(newId(), customerId, cleanName, cleanText, fromInstructionId)
+        return firstVersion(newId(), customerId, name, text, fromInstructionId)
     }
 
     /** v1 of [id] as [creator] made it and the writes that store it with its CREATED version. */
-    fun firstVersion(id: String, creator: String, name: String, text: String, fromInstructionId: String? = null): Pair<Part, List<TransactWriteItem>> {
-        val now = Instant.now().toString()
-        val part = Part(id, creator, name, text, version = 1, createdAt = now, updatedAt = now)
+    private fun firstVersion(id: String, creator: String, name: String, text: String, fromInstructionId: String? = null): Pair<Part, List<TransactWriteItem>> {
+        val part = firstRow(id, creator, name, text)
         val row = VersionRow(
             version = 1,
             ownerId = creator,
             authorId = creator,
-            createdAt = now,
+            createdAt = part.createdAt!!,
             reason = VersionReason.CREATED.name,
             details = fromInstructionId?.let { mapOf("fromInstruction" to it) }.orEmpty(),
             snapshot = PartSnapshot.of(part).toJson().toString(),
@@ -84,7 +84,20 @@ class PartService(
         return part to listOf(parts.versionPut(part), versions.versionPut(VersionedType.PART, id, row))
     }
 
+    /** v1 of [id], made by [creator] with [name] and [text], which must make a part. */
+    fun firstRow(id: String, creator: String, name: String, text: String): Part {
+        val (cleanName, cleanText) = validated(name, text)
+        val now = Instant.now().toString()
+        return Part(id, creator, cleanName, cleanText, version = 1, createdAt = now, updatedAt = now)
+    }
+
     fun newId(): String = "$ID_PREFIX${UUID.randomUUID()}"
+
+    /** [customerId]'s draft of [partId] when that is all there is of it: a new part before its v1. */
+    suspend fun unpublishedDraft(customerId: String, partId: String): EntityVersionRepository.DraftRow? {
+        if (parts.getLatestVersion(partId, consistent = true) != null) return null
+        return versions.getDraft(VersionedType.PART, partId, customerId)?.takeIf { it.baseVersion == 0 }
+    }
 
     /** [name] trimmed and [text], when they make a part; throws the reason otherwise. */
     fun validated(name: String, text: String): Pair<String, String> {
@@ -131,15 +144,29 @@ class PartService(
     suspend fun listParts(customerId: String, scope: PartScope, cursor: String?, limit: Int): PartListResponse {
         val start = cursor?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: invalidInput(GeneralMessage.INVALID_REQUEST) } ?: 0
         val size = limit.coerceIn(1, MAX_PAGE)
-        val listed = listed(customerId, scope)
-            .sortedWith(compareByDescending<Pair<Part, ShareRole>> { it.first.createdAt.orEmpty() }.thenBy { it.first.id })
+        val drafts = if (scope == PartScope.MINE || scope == PartScope.ALL) unpublishedDrafts(customerId) else emptyList()
+        val listed = (drafts.map { it.first to ShareRole.OWNER } + listed(customerId, scope))
+            .sortedWith(compareByDescending<Pair<Part, ShareRole>> { it.first.updatedAt ?: it.first.createdAt.orEmpty() }.thenBy { it.first.id })
+        val draftOf = drafts.associate { (part, draft) -> part.id to DraftInfo(draft.baseVersion, draft.updatedAt) }
         val page = listed.drop(start).take(size)
         val names = mutableMapOf<String, String?>()
         return PartListResponse(
-            parts = page.map { (part, role) -> responseOf(part, Access(role, visibilityOf(part.id)), names) },
+            parts = page.map { (part, role) ->
+                val visibility = if (part.id in draftOf) PartVisibility.PRIVATE else visibilityOf(part.id)
+                responseOf(part, Access(role, visibility), names).copy(draft = draftOf[part.id])
+            },
             nextCursor = (start + size).takeIf { it < listed.size }?.toString(),
         )
     }
+
+    /** [customerId]'s new parts that are only a draft, as version 0 of what the draft holds. */
+    private suspend fun unpublishedDrafts(customerId: String): List<Pair<Part, EntityVersionRepository.DraftRow>> =
+        versions.draftIdsOf(customerId, VersionedType.PART).mapNotNull { id ->
+            val draft = unpublishedDraft(customerId, id) ?: return@mapNotNull null
+            val snapshot = runCatching { PartSnapshot.from(Json.parseToJsonElement(draft.snapshot)) }.getOrNull()
+                ?: return@mapNotNull null
+            Part(id, customerId, snapshot.name, snapshot.text, version = 0, updatedAt = draft.updatedAt) to draft
+        }
 
     private suspend fun listed(customerId: String, scope: PartScope): List<Pair<Part, ShareRole>> {
         val mine = if (scope == PartScope.MINE || scope == PartScope.ALL) {

@@ -232,4 +232,38 @@ class PartVersionsTest {
         assertEquals(mapOf("names" to "Mine, Theirs", "count" to "3"), e.params)
         assertEquals(1, parts.rows.size)
     }
+
+    @Test
+    fun `a new part is its author's draft alone until its first commit makes v1`() = runTest {
+        val id = service.newId()
+        versioning.startDraft(owner, VersionedType.PART, id, draft("Cite every claim.", name = "Citations"))
+
+        assertEquals(0, versioning.history(owner, VersionedType.PART, id, null, 10).publishedVersion)
+        assertFailsWith<NotFoundException> { versioning.draft(stranger, VersionedType.PART, id) }
+        assertNull(service.getPart(owner, id))
+        val listed = service.listParts(owner, PartScope.MINE, null, 50).parts.single()
+        assertEquals(Triple(id, 0, 0), Triple(listed.id, listed.version, listed.draft!!.baseVersion))
+        assertTrue(service.listParts(owner, PartScope.LIBRARY, null, 50).parts.isEmpty())
+
+        val rev = versioning.draft(owner, VersionedType.PART, id).draft!!.rev
+        assertEquals(1, versioning.commit(owner, VersionedType.PART, id, CommitRequest(rev)).version)
+
+        assertEquals(owner to "Cite every claim.", parts.rows.getValue(id to 1).let { it.creator to it.text })
+        assertEquals(listOf("CREATED"), store.versionsOf(VersionedType.PART, id).map { it.reason })
+        assertNull(service.listParts(owner, PartScope.MINE, null, 50).parts.single().draft)
+    }
+
+    @Test
+    fun `a new part's first commit needs a name, and discarding its draft deletes it`() = runTest {
+        val id = service.newId()
+        val started = versioning.startDraft(owner, VersionedType.PART, id, draft("Cite every claim.", name = ""))
+
+        assertEquals(PartMessage.PART_NAME_BLANK, assertFailsWith<InvalidInputException> {
+            versioning.commit(owner, VersionedType.PART, id, CommitRequest(started.draft!!.rev))
+        }.serverMessage)
+        versioning.discardDraft(owner, VersionedType.PART, id, started.draft!!.rev)
+
+        assertFailsWith<NotFoundException> { versioning.history(owner, VersionedType.PART, id, null, 10) }
+        assertTrue(service.listParts(owner, PartScope.MINE, null, 50).parts.isEmpty())
+    }
 }

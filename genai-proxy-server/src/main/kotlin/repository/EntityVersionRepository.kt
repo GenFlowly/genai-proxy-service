@@ -118,6 +118,21 @@ class EntityVersionRepository(
         ).items().map(::versionRow)
     }
 
+    /** The ids of the [type] items [customerId] keeps a draft of. */
+    suspend fun draftIdsOf(customerId: String, type: VersionedType): List<String> = withContext(Dispatchers.IO) {
+        val prefix = "${type.name}#"
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(ENTITY_VERSIONS_TABLE)
+                .indexName(ENTITY_VERSIONS_GSI)
+                .keyConditionExpression("#c = :c AND begins_with(#k, :p)")
+                .filterExpression("#v = :d")
+                .expressionAttributeNames(mapOf("#c" to CUSTOMER_ID_KEY, "#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY))
+                .expressionAttributeValues(mapOf(":c" to s(customerId), ":p" to s(prefix), ":d" to s(draftKey(customerId))))
+                .build()
+        ).items().mapNotNull { it[ENTITY_KEY]?.s()?.removePrefix(prefix) }.toList()
+    }
+
     suspend fun getDraft(type: VersionedType, id: String, customerId: String): DraftRow? = withContext(Dispatchers.IO) {
         dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId))).build()

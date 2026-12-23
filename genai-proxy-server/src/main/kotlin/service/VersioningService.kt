@@ -32,7 +32,11 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 private val logger = KotlinLogging.logger {}
 
-/** An item as published: what chats and the apps run, and whether the caller may change it. */
+/**
+ * An item as published: what chats and the apps run, and whether the caller
+ * may change it. [version] 0 is a new item only its author's draft holds:
+ * its first commit publishes v1.
+ */
 data class Published(
     val ownerId: String,
     val version: Int,
@@ -165,6 +169,15 @@ class VersioningService(
         return published to repo.getDraft(type, id, customerId)
     }
 
+    /** Starts [customerId]'s draft of a new item [id] with [snapshot]: version 0, which nobody else sees, until its first commit. */
+    suspend fun startDraft(customerId: String, type: VersionedType, id: String, snapshot: JsonElement): DraftResponse {
+        val text = adapter(type).normalize(snapshot).toString()
+        requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
+        val saved = repo.saveDraft(type, id, customerId, 0, text, expectedRev = null) ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        logger.info { "Started a draft of new ${type.name} $id for $customerId" }
+        return DraftResponse(publishedVersion = 0, draft = draftSummary(saved), snapshot = parse(saved.snapshot))
+    }
+
     suspend fun saveDraft(
         customerId: String, type: VersionedType, id: String, req: SaveDraftRequest, admin: Boolean = false,
     ): DraftResponse {
@@ -215,7 +228,8 @@ class VersioningService(
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to published.version)
         }
         val snapshot = parse(draft.snapshot)
-        if (canonical(adapter.comparable(snapshot)) == canonical(adapter.comparable(published.snapshot))) {
+        val created = published.version == 0
+        if (!created && canonical(adapter.comparable(snapshot)) == canonical(adapter.comparable(published.snapshot))) {
             repo.deleteDraft(type, id, customerId, draft.rev)
             invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
         }
@@ -224,6 +238,7 @@ class VersioningService(
         val publication = adapter.publish(customerId, id, published, snapshot, next, bearerToken)
         val reason = when {
             admin -> VersionReason.ADMIN
+            created -> VersionReason.CREATED
             draft.restoredFrom != null -> VersionReason.RESTORED
             else -> VersionReason.COMMITTED
         }
@@ -297,7 +312,7 @@ class VersioningService(
      * it is, so numbers only go up.
      */
     suspend fun adopt(adapter: VersionedAdapter, id: String, published: Published) {
-        if (repo.hasVersion(adapter.type, id, published.version)) return
+        if (published.version == 0 || repo.hasVersion(adapter.type, id, published.version)) return
         adapter.legacyVersions(id, published).forEach { repo.putVersionIfAbsent(adapter.type, id, it) }
     }
 

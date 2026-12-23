@@ -66,13 +66,17 @@ data class InstructionSnapshot(
  * Instructions in the versioning system. The published copy is the latest
  * row in Instructions (agents pin those numbers); a commit adds the next row,
  * its blocks rendered into the text every reader uses. The owner and people
- * it's shared with to edit each keep a draft.
+ * it's shared with to edit each keep a draft. A new instruction is its
+ * author's draft alone (version 0) until the first commit makes v1.
  */
 class InstructionVersionAdapter(private val instructions: InstructionService) : VersionedAdapter {
     override val type = VersionedType.INSTRUCTION
 
     override suspend fun published(customerId: String, id: String): Published? {
-        val (latest, role) = instructions.latestFor(customerId, id) ?: return null
+        val (latest, role) = instructions.latestFor(customerId, id)
+            ?: return instructions.unpublishedDraft(customerId, id)?.let {
+                Published(ownerId = customerId, version = 0, snapshot = InstructionSnapshot().toJson(), editable = true)
+            }
         return Published(
             ownerId = latest.creator,
             version = latest.version ?: 1,
@@ -97,19 +101,26 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         bearerToken: String?,
     ): Publication {
         val draft = InstructionSnapshot.from(snapshot)
-        val current = published?.let { instructions.versionOf(id, it.version) }
-            ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
-        val base = InstructionSnapshot.of(current)
-        if (draft.blocks == null && base.hasParts()) conflict(InstructionMessage.INSTRUCTION_HAS_PARTS)
+        val current = when (published?.version) {
+            null -> invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
+            0 -> null
+            else -> instructions.versionOf(id, published.version) ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
+        }
+        val base = current?.let(InstructionSnapshot::of)
+        if (draft.blocks == null && base?.hasParts() == true) conflict(InstructionMessage.INSTRUCTION_HAS_PARTS)
         val composed = instructions.compose(authorId, id, draft.content, base)
         requireInput(composed.text.isNotBlank(), InstructionMessage.INSTRUCTION_TEXT_BLANK)
-        val next = instructions.nextVersion(authorId, current, draft.name, composed, version)
+        val next = current?.let { instructions.nextVersion(authorId, it, draft.name, composed, version) }
+            ?: instructions.firstVersion(authorId, id, draft.name, composed)
         val snapshotText = InstructionSnapshot.of(next).toJson()
         requireInput(snapshotText.toString().length <= VersioningService.MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
         return Publication(
             items = composed.writes + instructions.versionPut(next),
             snapshot = snapshotText,
-            afterCommit = { instructions.indexVersion(authorId, next, bearerToken) },
+            afterCommit = {
+                instructions.indexVersion(authorId, next, bearerToken)
+                instructions.refreshPersonaAsync(authorId, id, version, next.instructions)
+            },
         )
     }
 

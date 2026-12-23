@@ -9,6 +9,7 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
+import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.InstructionBlocksJson
 import com.genflowly.models.TextBlock
 import java.util.concurrent.ConcurrentHashMap
@@ -144,6 +145,40 @@ class InstructionRepository(
             itemMap[DynamoDBConstants.INSTRUCTION_FROZEN_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeFrozen(instruction.frozen)).build()
         }
         return withTimestamps(itemMap)
+    }
+
+    /**
+     * Stores [persona]'s icon, colour, category and tags on [id] v[version],
+     * generated after the version was saved; its text is untouched.
+     */
+    suspend fun updatePersona(id: String, version: Int, persona: GeneratedPersona) = withContext(Dispatchers.IO) {
+        val values = buildMap {
+            put(DynamoDBConstants.INSTRUCTION_ICON_KEY, AttributeValue.builder().s(persona.icon).build())
+            put(DynamoDBConstants.INSTRUCTION_COLOR_KEY, AttributeValue.builder().s(persona.color).build())
+            put(DynamoDBConstants.INSTRUCTION_CATEGORY_KEY, AttributeValue.builder().s(persona.category).build())
+            if (persona.tags.isNotEmpty()) {
+                put(DynamoDBConstants.INSTRUCTION_TAGS_KEY, AttributeValue.builder().l(persona.tags.map { AttributeValue.builder().s(it).build() }).build())
+            }
+        }
+        val names = values.keys.mapIndexed { i, key -> "#a$i" to key }.toMap()
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(INSTRUCTION_TABLE)
+                    .key(mapOf(
+                        INSTRUCTION_ID_KEY to AttributeValue.builder().s(id).build(),
+                        INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(version.toString()).build()
+                    ))
+                    .updateExpression("SET " + names.keys.joinToString(", ") { "$it = :${it.drop(1)}" })
+                    .conditionExpression("attribute_exists(#id)")
+                    .expressionAttributeNames(names + ("#id" to INSTRUCTION_ID_KEY))
+                    .expressionAttributeValues(names.entries.associate { (alias, key) -> ":${alias.drop(1)}" to values.getValue(key) })
+                    .build()
+            )
+            instructionCache.remove("$id#$version")
+        } catch (e: ConditionalCheckFailedException) {
+            logger.info("Instruction $id v$version is gone; its persona isn't stored")
+        }
     }
 
     suspend fun saveInstruction(instruction: com.genflowly.models.Instruction) = withContext(Dispatchers.IO) {

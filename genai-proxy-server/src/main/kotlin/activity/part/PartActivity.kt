@@ -12,13 +12,18 @@ import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.PartScope
+import com.genflowly.models.VersionedType
+import com.genflowly.models.api.CreatePartDraftRequest
 import com.genflowly.models.api.CreatePartRequest
+import com.genflowly.models.api.CreatedDraftResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.PartService
+import com.genflowly.service.PartSnapshot
+import com.genflowly.service.VersioningService
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
@@ -33,12 +38,30 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 
-/** Parts: create, list, read and delete. Drafts and commits go through the versioning routes as `parts`. */
+/** Parts: start, create, list, read and delete. Drafts and commits go through the versioning routes as `parts`. */
 fun Route.registerPartRoutes(
     partService: PartService,
+    versioningService: VersioningService,
     customerProfileService: CustomerProfileService,
 ) {
     authenticate("auth0", "apiKey") {
+        post(Routes.CREATE_PART_DRAFT, {
+            tags("Parts")
+            summary = "Start a new part as a draft"
+            description = "Mints the part's id and saves your draft of it (version 0, which only you see). Its first " +
+                "commit through /versioning/parts makes v1; discarding the draft deletes it."
+            request { body<CreatePartDraftRequest> { required = true } }
+            responses<CreatedDraftResponse>()
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                if (!call.ensureAiDataConsent(customerProfileService)) return@parts
+                val request = call.receive<CreatePartDraftRequest>()
+                val id = partService.newId()
+                versioningService.startDraft(customerId, VersionedType.PART, id, PartSnapshot(request.name.orEmpty(), request.text.orEmpty()).toJson())
+                call.respond(CreatedDraftResponse(id))
+            }
+        }
+
         post(Routes.CREATE_PART, {
             tags("Parts")
             summary = "Create a part"

@@ -26,7 +26,8 @@ fun Route.registerGetCustomerInstructionListRoutes(
         get(Routes.GET_CUSTOMER_INSTRUCTIONS, {
             tags("Instructions")
             summary = "List instructions"
-            description = "Returns the customer's instructions (own and shared). Authentication is " +
+            description = "Returns the customer's instructions (own and shared), and their new ones that are " +
+                    "only a draft as version 0 with `draft` set. Authentication is " +
                     "optional: unauthenticated callers receive the public instruction set."
             response {
                 code(HttpStatusCode.OK) {
@@ -42,7 +43,7 @@ fun Route.registerGetCustomerInstructionListRoutes(
             try {
                 val customerId = call.getAuthenticatedCustomerId(customerProfileService) ?: "PUBLIC"
 
-                val response = instructionService.getCustomerInstructions(customerId)
+                val response = instructionService.getCustomerInstructions(customerId, withDrafts = true)
                 call.respond(response)
 
             } catch (e: Exception) {

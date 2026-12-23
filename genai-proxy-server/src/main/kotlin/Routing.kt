@@ -165,6 +165,7 @@ object Routes {
     const val GET_CONVERSATION = "$API_V1/chat"
     const val GET_CONVERSATION_META = "$API_V1/chat/meta"
     const val CREATE_INSTRUCTION = "$API_V1/instruction"
+    const val CREATE_INSTRUCTION_DRAFT = "$API_V1/instruction/draft"
     const val CREATE_INSTRUCTION_SHARE = "$API_V1/instruction/share"
     const val GET_INSTRUCTION_SHARED_USERS = "$API_V1/instruction/shared"
     const val DELETE_INSTRUCTION = "$API_V1/instruction/{instructionId}"
@@ -174,6 +175,7 @@ object Routes {
     const val GET_CUSTOMER_INSTRUCTION_VERSION = "$API_V1/instruction/version"
     const val INSTRUCTION_USAGE = "$API_V1/instruction/{instructionId}/usage"
     const val CREATE_PART = "$API_V1/part"
+    const val CREATE_PART_DRAFT = "$API_V1/part/draft"
     const val PARTS = "$API_V1/parts"
     const val PART = "$API_V1/parts/{partId}"
     const val PART_VERSION = "$API_V1/parts/{partId}/version"
@@ -429,7 +431,7 @@ fun Application.configureRouting(
         registerGetInstructionVersionRoutes(instructionService, customerProfileService)
         registerGetInstructionSharedUsersRoutes(instructionService, customerProfileService)
         registerGetInstructionUsageRoutes(instructionUsageService, customerProfileService)
-        partService?.let { registerPartRoutes(it, customerProfileService) }
+        partService?.let { registerPartRoutes(it, versioningService, customerProfileService) }
         registerCreateConversationTitleRoutes(
             conversationManagementService, customerProfileService,
             logContent = !appConfig.isProduction
