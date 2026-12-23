@@ -2,18 +2,23 @@ package com.genflowly.activity
 
 import com.genflowly.activity.sync.MAX_SYNC_PUSH_BYTES
 import com.genflowly.activity.sync.registerBuildSyncRoutes
+import com.genflowly.di.AppScope
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.providers.S3Provider
 import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DesktopReleaseService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
@@ -24,6 +29,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.confirmVerified
 import io.mockk.mockk
 import io.mockk.slot
@@ -34,32 +40,49 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
  * The Build sync routes over a mocked BuildSyncService: the sign-in, the size caps, the body
- * checks and the reply passed through. What a push does to the rows is BuildSyncServiceTest.
+ * checks, the reply passed through, and the Mac app's minimum version (426 before anything
+ * else). What a push does to the rows is BuildSyncServiceTest.
  */
 class BuildSyncRoutesTest {
 
     private val sync = mockk<BuildSyncService>()
+    private val store = mockk<S3Provider>()
+    private val scope = AppScope()
+    private val runner = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
     private val conversation = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a6b"
-    private fun ApplicationTestBuilder.setUp() {
+    private val chrome = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.7339.41 Safari/537.36"
+    private fun mac(version: String) = "$chrome GenflowlyDesktop/$version runner/$runner"
+
+    init {
+        coEvery { store.getText("releases.json") } returns """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[
+            {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"","zip":"0.2.1/a.zip","dmg":"0.2.1/a.dmg"}]}"""
+    }
+
+    @AfterTest
+    fun tearDown() = scope.shutdown()
+
+    private fun ApplicationTestBuilder.setUp(releases: DesktopReleaseService? = null) {
         install(ContentNegotiation) { json() }
         install(Authentication) {
             bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
             bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
         }
-        routing { registerBuildSyncRoutes(sync, mockk<CustomerProfileService>(relaxed = true)) }
+        routing { registerBuildSyncRoutes(sync, mockk<CustomerProfileService>(relaxed = true), releases) }
     }
 
     private suspend fun HttpResponse.json(): JsonObject = Json.parseToJsonElement(bodyAsText()).jsonObject
     private suspend fun HttpResponse.code(): String? = json()["code"]?.jsonPrimitive?.content
 
-    private suspend fun ApplicationTestBuilder.push(body: String, signedIn: Boolean = true) =
+    private suspend fun ApplicationTestBuilder.push(body: String, userAgent: String? = null, signedIn: Boolean = true) =
         client.post("/api/v1/sync/build") {
             if (signedIn) bearerAuth("CU-A")
+            userAgent?.let { header(HttpHeaders.UserAgent, it) }
             contentType(ContentType.Application.Json)
             setBody(body)
         }
@@ -145,5 +168,27 @@ class BuildSyncRoutesTest {
         val response = client.get("/api/v1/sync/build?since=theirs") { bearerAuth("CU-A") }
         assertEquals(HttpStatusCode.BadRequest, response.status)
         assertEquals("SYNC_CURSOR_INVALID", response.code())
+    }
+
+    @Test
+    fun `a Mac app below the minimum version hears 426 on both routes before anything else, a current one syncs`() = testApplication {
+        setUp(DesktopReleaseService(store, scope))
+        coEvery { sync.push("CU-A", any()) } returns BuildSyncService.PushResult("c1", emptyMap(), emptyList(), emptyList())
+        coEvery { sync.pull("CU-A", null, 50) } returns buildJsonObject { put("cursor", "c1"); put("hasMore", false) }
+
+        val outdatedPush = push("{}", userAgent = mac("0.1.9"))
+        assertEquals(HttpStatusCode.UpgradeRequired, outdatedPush.status)
+        assertEquals("DESKTOP_UPDATE_REQUIRED", outdatedPush.code())
+        assertEquals("0.2.0", outdatedPush.json()["params"]!!.jsonObject["minimumVersion"]!!.jsonPrimitive.content)
+        val outdatedPull = client.get("/api/v1/sync/build") { bearerAuth("CU-A"); header(HttpHeaders.UserAgent, mac("0.1.9")) }
+        assertEquals(HttpStatusCode.UpgradeRequired, outdatedPull.status)
+        assertEquals("DESKTOP_UPDATE_REQUIRED", outdatedPull.code())
+        val signedOut = push("{}", userAgent = mac("0.1.9"), signedIn = false)
+        assertEquals(HttpStatusCode.UpgradeRequired, signedOut.status)
+        coVerify(exactly = 0) { sync.push(any(), any()) }
+        coVerify(exactly = 0) { sync.pull(any(), any(), any()) }
+
+        assertEquals(HttpStatusCode.OK, push("{}", userAgent = mac("0.2.1")).status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/v1/sync/build") { bearerAuth("CU-A"); header(HttpHeaders.UserAgent, mac("0.2.0")) }.status)
     }
 }
