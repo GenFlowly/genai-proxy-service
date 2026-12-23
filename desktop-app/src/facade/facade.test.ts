@@ -241,12 +241,32 @@ describe('the facade', () => {
       expect(JSON.parse(seen.body)).toEqual({ title: 'T' });
     });
 
-    it('sends a public route with no token at all, whoever the app is', async () => {
-      await call('GET', '/v1/desktop/releases');
+    it.each<[string, HostIdentity]>([
+      ['/v1/desktop/releases', LOCAL],
+      ['/v1/desktop/releases', CACHED],
+      ['/v1/desktop/releases', SIGNED_IN],
+      ['/v1/desktop/releases/download', LOCAL],
+      ['/v1/desktop/releases/download', CACHED],
+      ['/v1/desktop/releases/download', SIGNED_IN],
+      ['/v1/desktop/releases/download?model=granite-embedding&version=1.2.0', LOCAL],
+      ['/v1/desktop/releases/download?model=granite-embedding&version=1.2.0', CACHED],
+      ['/v1/desktop/releases/download?model=granite-embedding&version=1.2.0', SIGNED_IN],
+    ])('sends the public route %s as %j to our API with no Authorization header at all, the query kept (UA-464)', async (pathAndQuery, who) => {
+      identity = who;
+      const response = await call('GET', pathAndQuery);
+      expect(response.status).toBe(200);
+      expect(api.seen).toHaveLength(1);
+      expect(api.seen[0].url).toBe(`/api${pathAndQuery}`);
       expect(api.seen[0].headers.authorization).toBeUndefined();
+      expect(Object.keys(api.seen[0].headers).filter((h) => /auth|cookie|token/i.test(h))).toEqual([]);
+      expect(await response.json()).toEqual({ echoed: `/api${pathAndQuery}` });
+    });
+
+    it('sends a public route with no token even when the page sends none of its own and the app has one', async () => {
       identity = SIGNED_IN;
-      await call('GET', '/v1/desktop/releases/download');
-      expect(api.seen[1].headers.authorization).toBeUndefined();
+      const bare = await createFacade(options())(new Request(`${ORIGIN}/api/v1/desktop/releases`));
+      expect(bare.status).toBe(200);
+      expect(api.seen[0].headers.authorization).toBeUndefined();
     });
 
     it('streams a forwarded answer back as it comes, status and headers included', async () => {
