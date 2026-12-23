@@ -63,7 +63,7 @@ export interface PullPage {
   agents?: unknown[];
 }
 
-type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) =>
+type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>
   Promise<{ status: number; text(): Promise<string> }>;
 
 export interface SyncClientOptions {
@@ -127,11 +127,13 @@ export class SyncClient {
     if (!token) return { status: 401, body: null };
     let response;
     try {
+      // The token goes to our API origin and nowhere else: a redirect is never followed (UA-465), and reads as a refusal.
       response = await this.fetchImpl(`${this.options.apiOrigin}${path}`, {
         method,
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': this.options.userAgent },
         ...(body !== undefined && { body }),
         signal: AbortSignal.timeout(this.timeoutMs),
+        redirect: 'manual',
       });
     } catch (error) {
       throw new Unreachable((error as Error).name === 'TimeoutError' ? 'timed out' : 'no connection');
