@@ -67,11 +67,52 @@ function responseOf(message: Message) {
   };
 }
 
+/** A run the Mac is in the middle of for a conversation, as the orchestrator reports it (LocalOrchestrator.activeRun). */
+export interface ActiveRun {
+  runId: string;
+  responseMessageId: string;
+  vendor: string;
+  model: string | null;
+}
+
+/**
+ * The proxy's in-flight placeholder for a run still generating (ConversationService.getConversationHistory):
+ * the response message id and run the page reattaches to, with no text yet.
+ */
+function inFlightResponse(conversationId: string, run: ActiveRun) {
+  return {
+    text: '',
+    aiVendor: run.vendor,
+    model: run.model,
+    conversationId,
+    messageId: run.responseMessageId,
+    inFlight: true,
+    runId: run.runId,
+    inputTokens: null,
+    outputTokens: null,
+    totalTokens: null,
+    tokensReadFromCache: null,
+    reasoningTokens: null,
+    costUsd: null,
+    reasoningCostUsd: null,
+    usageByModel: null,
+    stopReason: null,
+    error: null,
+    activity: null,
+    toolCalls: null,
+    webSources: null,
+    learnedFacts: [],
+    generatedAttachments: [],
+  };
+}
+
 /**
  * The proxy's GetConversationResponse (ConversationService.getConversationHistory): each user
- * message opens a turn, the assistant messages after it are its responses.
+ * message opens a turn, the assistant messages after it are its responses. A run the Mac is in the
+ * middle of adds the in-flight placeholder to the last turn and names itself as `pendingRunId`,
+ * so a page reloaded mid-run reattaches to it (UA-453); one whose reply already landed is skipped.
  */
-export function conversationHistory(request: FacadeRequest, conversation: Conversation, messages: Message[]) {
+export function conversationHistory(request: FacadeRequest, conversation: Conversation, messages: Message[], active: ActiveRun | null = null) {
   const sender = request.identity.mode === 'none' ? null : {
     customerId: request.partition,
     name: request.identity.user.name ?? null,
@@ -93,12 +134,14 @@ export function conversationHistory(request: FacadeRequest, conversation: Conver
       promptMessageId: message.id,
     });
   }
+  const last = promptAndResponseList.at(-1) as { responses: { messageId: string }[] } | undefined;
+  if (active && last && !last.responses.some((r) => r.messageId === active.responseMessageId)) last.responses.push(inFlightResponse(conversation.id, active));
   return {
     promptAndResponseList,
     title: conversation.title,
     role: 'OWNER',
     vendorTotals: [],
-    pendingRunId: null,
+    pendingRunId: active && last ? active.runId : null,
     space: 'build',
     contentWithheld: false,
   };
@@ -115,7 +158,12 @@ export function titleFromPrompt(prompt: string | null | undefined): string | nul
  * The Build page's conversation routes, answered from the Build store (UA-450, design rule 8).
  * Every answer is the proxy's shape; the page can't tell them apart.
  */
-export function conversationHandlers(store: BuildStore): Record<string, Handler> {
+export interface ConversationHandlerOptions {
+  /** The run the Mac is in the middle of for a conversation, for the history read's in-flight placeholder. */
+  activeRun?: (conversationId: string) => ActiveRun | null;
+}
+
+export function conversationHandlers(store: BuildStore, options: ConversationHandlerOptions = {}): Record<string, Handler> {
   const conversationOf = (request: FacadeRequest, params: RouteParams) => {
     const id = param(request, params, 'conversationId');
     return { id, conversation: id ? store.conversation(request.partition, id) : null };
@@ -139,7 +187,7 @@ export function conversationHandlers(store: BuildStore): Record<string, Handler>
       const { id, conversation } = conversationOf(request, params);
       if (!id) return refuse(400, 'MISSING_PARAMETER', { name: 'conversationId' });
       if (!conversation) return refuse(403, 'ACCESS_DENIED');
-      return json(conversationHistory(request, conversation, store.messages(request.partition, id)));
+      return json(conversationHistory(request, conversation, store.messages(request.partition, id), options.activeRun?.(id) ?? null));
     },
 
     /** DELETE /conversation/:conversationId: a tombstone; the sync engine deletes the server's copy. */

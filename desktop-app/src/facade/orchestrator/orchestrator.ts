@@ -28,6 +28,11 @@ export interface OrchestratorOptions {
   jobs: LocalJobApi;
   /** Ends the CLI of a job the loop is running (JobLoop.stopJobs): Stop, or the time limit. */
   stopJob: (jobId: string) => void;
+  /**
+   * The sync engine's pull before a local turn on a conversation the server has run turns of
+   * (SyncEngine.pullBeforeTurn), called while signed in; without it the turn starts at once.
+   */
+  pullBeforeTurn?: (conversationId: string) => Promise<void>;
   now?: () => Date;
   newId?: () => string;
   timers?: StreamTimers;
@@ -59,6 +64,8 @@ interface Turn {
   responseMessageId: string;
   generationId: string | null;
   prompt: string;
+  vendor: string;
+  model: string | null;
   stream: TurnStream;
   log: CodingTurnLog;
   events: ActivityEvent[];
@@ -171,18 +178,60 @@ export class LocalOrchestrator {
     this.log = options.log ?? (() => undefined);
   }
 
-  /** The run a conversation is in the middle of, for a history read that wants to reattach, or null. */
-  activeRun(conversationId: string): { runId: string; responseMessageId: string } | null {
+  /**
+   * The run a conversation is in the middle of, for a history read that wants to reattach, or
+   * null: the run, the response message it will write, and the vendor and model it runs under.
+   */
+  activeRun(conversationId: string): { runId: string; responseMessageId: string; vendor: string; model: string | null } | null {
     const turn = this.byConversation.get(conversationId);
-    return turn ? { runId: turn.runId, responseMessageId: turn.responseMessageId } : null;
+    return turn ? { runId: turn.runId, responseMessageId: turn.responseMessageId, vendor: turn.vendor, model: turn.model } : null;
+  }
+
+  /** Whether this run is one the Mac is running now. */
+  knowsRun(runId: string): boolean {
+    return this.turns.has(runId);
+  }
+
+  /** Whether this response message id, or the client's generation id, names a turn the Mac is running now. */
+  knowsResponseMessage(id: string): boolean {
+    return this.byGeneration.has(id);
   }
 
   /** POST /generate-text-stream */
   async generate(request: FacadeRequest): Promise<Response> {
-    const { identity, partition } = request;
-    if (identity.mode === 'none') return forward();
+    if (request.identity.mode === 'none') return forward();
     const body = (await bodyOf(request)) as GenerateBody | null;
     if (!body || !body.prompt || !isString(body.prompt.prompt) || !body.aiConfig || !isString(body.aiConfig.aiVendor)) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    return this.start(request, body);
+  }
+
+  /**
+   * Try it on a local agent (agentsEdit.ts's StartTestRun): the generate stream for the agent on
+   * the prompt with no conversation, as the page's Try it sends it. The vendor is the request's
+   * when it names one, else the CLI of the agent's first coding step.
+   */
+  async testRun(spec: Pick<AgentSpec, 'graphId' | 'nodes'>, prompt: string, request: FacadeRequest): Promise<Response> {
+    if (request.identity.mode === 'none') return forward();
+    const given = (await bodyOf(request)) ?? {};
+    const aiConfig = given.aiConfig && typeof given.aiConfig === 'object' ? (given.aiConfig as { aiVendor?: unknown; model?: unknown }) : {};
+    const firstStep = spec.nodes.find((n) => n.nodeType === CODING_AGENT_NODE_TYPE);
+    const stepCli = firstStep ? parseConfig(firstStep).agent : null;
+    const vendor = isString(aiConfig.aiVendor) && aiConfig.aiVendor ? aiConfig.aiVendor : isString(given.vendor) && given.vendor ? given.vendor : isString(stepCli) && stepCli ? stepCli : 'coding';
+    const model = isString(aiConfig.model) ? aiConfig.model : isString(given.model) ? given.model : null;
+    return this.start(request, {
+      aiConfig: { aiVendor: vendor, model },
+      prompt: { prompt, attachments: [] },
+      agentId: spec.graphId,
+      conversationId: null,
+      client: isString(given.client) ? given.client : 'web',
+      testRun: true,
+    });
+  }
+
+  /** The turn, once the request is known to be a generate request (GenerateBody). */
+  private async start(request: FacadeRequest, body: GenerateBody): Promise<Response> {
+    const { identity, partition } = request;
+    if (identity.mode === 'none') return forward();
     const testRun = body.testRun === true;
     const agentId = isString(body.agentId) && body.agentId ? body.agentId : null;
     const agent = agentId ? this.options.agents.get(partition, agentId) : null;
@@ -208,13 +257,7 @@ export class LocalOrchestrator {
 
     // One job per turn whatever the turn's vendors (coding_jobs turn_key): a second request for the same prompt gets the server's answer.
     const active = conversationId ? this.byConversation.get(conversationId) : null;
-    if (active && active.prompt === prompt && !active.stream.isEnded) {
-      const taken = new TurnStream(active.runId, { timers: this.timers, keepAliveMs: this.options.keepAliveMs });
-      const error = turnError('CODING_AGENT_ONE_MODEL');
-      taken.push(errFrame(error));
-      taken.end('error', error);
-      return this.withHeaders(taken.response(0), { conversationId: active.conversationId, messageId: null, responseMessageId: active.responseMessageId, vendor });
-    }
+    if (active && active.prompt === prompt && !active.stream.isEnded) return this.oneModelAnswer(active, vendor);
 
     let conversation: { id: string } | null = null;
     let userMessageId: string | null = null;
@@ -222,6 +265,17 @@ export class LocalOrchestrator {
       if (conversationId) {
         const found = this.options.store.conversation(partition, conversationId);
         if (!found) return refuse(403, 'ACCESS_DENIED');
+        // A conversation the server has run turns of is brought up to date first, while signed in (design rule 15).
+        if (found.origin === 'server' && identity.mode === 'signedIn' && this.options.pullBeforeTurn) {
+          try {
+            await this.options.pullBeforeTurn(found.id);
+          } catch (failure) {
+            this.log('pull before turn failed', { conversationId: found.id, message: (failure as Error).message });
+          }
+          // Another request for the same prompt may have started the turn while the pull ran.
+          const meanwhile = this.byConversation.get(found.id);
+          if (meanwhile && meanwhile.prompt === prompt && !meanwhile.stream.isEnded) return this.oneModelAnswer(meanwhile, vendor);
+        }
         if (found.agentId !== agent.graphId) this.options.store.updateConversation(partition, found.id, { agentId: agent.graphId });
         conversation = found;
       } else {
@@ -242,6 +296,8 @@ export class LocalOrchestrator {
       responseMessageId: this.newId(),
       generationId,
       prompt,
+      vendor,
+      model,
       stream: new TurnStream(runId, { timers: this.timers, keepAliveMs: this.options.keepAliveMs, elapsed: () => Date.now() - startedAt }),
       log: new CodingTurnLog(() => Date.now() - startedAt, steps.map((s) => ({ node: s.node.nodeId, name: s.node.name }))),
       events: [],
@@ -265,6 +321,15 @@ export class LocalOrchestrator {
     };
     void this.run(turn, agent, steps, context, { preference, workspace, vendor, model, previousMessageId: userMessageId });
     return this.withHeaders(turn.stream.response(0), { conversationId: turn.conversationId, messageId: userMessageId, responseMessageId: turn.responseMessageId, vendor });
+  }
+
+  /** The second request of a multi-vendor turn: the one-model answer, as the server gives it. */
+  private oneModelAnswer(active: Turn, vendor: string): Response {
+    const taken = new TurnStream(active.runId, { timers: this.timers, keepAliveMs: this.options.keepAliveMs });
+    const error = turnError('CODING_AGENT_ONE_MODEL');
+    taken.push(errFrame(error));
+    taken.end('error', error);
+    return this.withHeaders(taken.response(0), { conversationId: active.conversationId, messageId: null, responseMessageId: active.responseMessageId, vendor });
   }
 
   /** POST /generations/cancel?responseMessageId=: the client's generation id or the response message id. */
