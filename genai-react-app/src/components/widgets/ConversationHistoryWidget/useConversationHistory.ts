@@ -28,6 +28,7 @@ import {
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
+import { lacksAccount } from '../../../utils/macBridge'
 import {
     loadHistoryCache,
     saveHistoryCache,
@@ -74,7 +75,10 @@ export interface ProjectBucket {
  */
 export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?: () => void; space?: Space } = {}) {
     const { t } = useTranslation()
-    const { getAccessTokenSilently, isAuthenticated, customerId } = useAuth()
+    const { getAccessTokenSilently, isAuthenticated, customerId, hostIdentity } = useAuth()
+    // Chat's lists live on the server, with the account: as this Mac or a cached account there is
+    // nothing to ask for, and the lists stay empty rather than failing
+    const canList = isAuthenticated && !(space === 'chat' && lacksAccount(hostIdentity))
     const {
         conversationId,
         conversationSpace,
@@ -142,7 +146,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     const [pageRetries, setPageRetries] = useState(0)
 
     const fetchPage = useCallback(async (startKey?: string | null) => {
-        if (!isAuthenticated) return
+        if (!canList) return
         setIsLoading(true)
         setError(false)
         try {
@@ -158,7 +162,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } finally {
             setIsLoading(false)
         }
-    }, [isAuthenticated, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, space])
 
     // The whole pinned list, page by page (one page for nearly everyone); the
     // server is the source of truth for which conversations belong in the
@@ -166,7 +170,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // yet. `requestedAt` is taken before the first page: a pin confirmed while
     // any page was on its way may be missing from the list.
     const fetchPinned = useCallback(async () => {
-        if (!isAuthenticated) return
+        if (!canList) return
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
@@ -185,12 +189,12 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             // Keep whatever pinned state we already have (cache or optimistic);
             // a failed pinned refresh must not take down the history list
         }
-    }, [isAuthenticated, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, space])
 
     // The user's projects; they render in the Projects widget even while
     // empty, so a project is visible from the moment it is created
     const fetchProjects = useCallback(async () => {
-        if (!isAuthenticated) return
+        if (!canList) return
         try {
             const token = await getAccessTokenSilently()
             const resp = await getProjects(token, space)
@@ -199,7 +203,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             // Keep whatever projects state we already have; a failed projects
             // refresh must not take down the history list
         }
-    }, [isAuthenticated, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, space])
 
     // Ids of the conversations assigned to a project THIS session, keyed by
     // projectId. A members fetch landing right after an assignment can predate
@@ -212,7 +216,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // Fetches a project's members from [startKey] through its last page, so an
     // expanded project always shows all of them (there is no Load more row)
     const fetchProjectConversations = useCallback(async (projectId: string, startKey?: string | null) => {
-        if (!isAuthenticated) return
+        if (!canList) return
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
@@ -241,7 +245,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             // Keep the cached members; a failed project refresh must not take
             // down the sidebar
         }
-    }, [isAuthenticated, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, space])
 
     // Fetch a project's members at most once per mount; expanding it again
     // reuses the loaded list (mutations keep it patched locally)

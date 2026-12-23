@@ -2945,6 +2945,8 @@
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_MISSING_REWORDED" = "The server's tools have changed since you approved them (no longer offered: {{missing}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_ADDED_REWORDED" = "The server's tools have changed since you approved them (newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED_REWORDED" = "The server's tools have changed since you approved them (no longer offered: {{missing}}; newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
+"serverMessages.LOGIN_REQUIRED" = "Sign in to use {{feature}}.";
+"serverMessages.OFFLINE" = "You're offline, and {{feature}} needs the server.";
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";
 "agentsPage.detailsSheet.viewSteps" = "View steps";

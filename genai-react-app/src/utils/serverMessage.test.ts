@@ -2,11 +2,14 @@ import fs from 'fs'
 import path from 'path'
 import en from '../i18n/locales/en/translation.json'
 import type { ActivityEvent } from '@genflowly/component-library'
-import { localTime, serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
+import { featureName, localTime, serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
 
 const repo = path.resolve(__dirname, '../../..')
 
-/** Every code the server can send: the proxy's message enums and the retrieval server's catalogs. */
+/**
+ * Every code the server can send: the proxy's message enums, the retrieval server's catalogs,
+ * and the Mac app's facade codes (desktop-app/src/facade/types.ts), which answer in its place.
+ */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
     const kotlin = fs
@@ -17,7 +20,9 @@ function serverCodes(): string[] {
     const retrieval = ['retrieval-server/graph/messages.py', 'retrieval-server/graph_tools/messages.py']
         .map((file) => fs.readFileSync(path.join(repo, file), 'utf8'))
         .flatMap((text) => Array.from(text.matchAll(/^ {4}"([A-Z][A-Z0-9_]+)":/gm), (m) => m[1]))
-    return [...kotlin, ...retrieval]
+    const facade = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/types.ts'), 'utf8')
+    const facadeCodes = Array.from(facade.matchAll(/^ {2}([A-Z][A-Z0-9_]+): '\1',$/gm), (m) => m[1])
+    return [...kotlin, ...retrieval, ...facadeCodes]
 }
 
 describe('serverMessageText', () => {
@@ -49,6 +54,14 @@ describe('serverMessageText', () => {
     it('falls back to the caller text when the response says nothing', () => {
         expect(serverMessageText(null, 'Save failed')).toBe('Save failed')
         expect(serverMessageText({}, 'Save failed')).toBe('Save failed')
+    })
+
+    it("names a refusal's feature in the app's words, and keeps a feature it has no name for", () => {
+        expect(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'llm-steps' } })).toBe('Sign in to use agents with LLM steps.')
+        expect(serverMessageText({ code: 'OFFLINE', params: { feature: 'connectors' } })).toBe("You're offline, and connectors needs the server.")
+        expect(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'time-travel' } })).toBe('Sign in to use time-travel.')
+        expect(featureName('memories')).toBe('memories')
+        expect(featureName('nothing-known')).toBe('nothing-known')
     })
 
     it('fills a literal example the template keeps out of its own placeholders', () => {

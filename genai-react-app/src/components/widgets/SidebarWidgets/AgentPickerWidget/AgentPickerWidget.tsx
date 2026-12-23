@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { useCustomerAgents } from '../../../../hooks/queries/useCustomerAgents'
 import { saveAIConfigPreferences } from '../../../../services/saveAIConfigService'
 import { useToast } from '../../../../context/ToastContext'
-import { Agent } from '../../../../models/agents.models'
+import { Agent, hasServerStep } from '../../../../models/agents.models'
+import { lacksAccount } from '../../../../utils/macBridge'
 import styles from './AgentPickerWidget.module.scss'
 import { SidebarWidget } from '@genflowly/component-library'
 import { ICONS } from '../../../../constants/icons'
@@ -27,7 +28,12 @@ export default function AgentPickerWidget({ 'data-testid': testId }: { 'data-tes
     const building = space === 'build'
     const pick = (building ? ai.selectedCodeAgentId : ai.selectedAgentId) ?? null
     const setPick = building ? ai.setSelectedCodeAgentId : ai.setSelectedAgentId
-    const { getAccessTokenSilently, isSignedOut } = auth
+    const { getAccessTokenSilently, isSignedOut, hostIdentity } = auth
+    // Build as this Mac or a cached account: an agent's steps beyond the Coding agent step run
+    // on the server, so each such agent says what it waits for; picking one is still allowed
+    const serverBadge = building && lacksAccount(hostIdentity)
+        ? t(hostIdentity?.mode === 'local' ? 'sidebar.agentPickerWidget.signInBadge' : 'sidebar.agentPickerWidget.offlineBadge')
+        : null
     const { showToast } = useToast()
 
     // Shared query (one /agents request per login at most): the cached copy
@@ -73,9 +79,15 @@ export default function AgentPickerWidget({ 'data-testid': testId }: { 'data-tes
         const badges = [
             agent.isSystem ? t('sidebar.agentPickerWidget.systemBadge') : null,
             agent.graphId === defaultId ? t('sidebar.agentPickerWidget.defaultBadge') : null,
+            serverBadge && hasServerStep(agent) ? serverBadge : null,
         ].filter(Boolean)
         return badges.length ? `${agent.name} (${badges.join(', ')})` : agent.name
     }
+
+    const selected = agents.find(agent => agent.graphId === defaultId)
+    const serverHint = serverBadge && selected && hasServerStep(selected)
+        ? t(hostIdentity?.mode === 'local' ? 'sidebar.agentPickerWidget.needsSignIn' : 'sidebar.agentPickerWidget.needsServer')
+        : null
 
     const isEmpty = !isSignedOut && !loadFailed && agents.length === 0
 
@@ -110,6 +122,9 @@ export default function AgentPickerWidget({ 'data-testid': testId }: { 'data-tes
                         </option>
                     ))}
                 </select>
+            )}
+            {serverHint && (
+                <span className={styles.hintText} data-testid="agent-picker-server-hint">{serverHint}</span>
             )}
         </SidebarWidget>
     )

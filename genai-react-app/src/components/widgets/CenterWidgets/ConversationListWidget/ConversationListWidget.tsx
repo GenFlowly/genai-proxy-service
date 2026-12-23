@@ -20,6 +20,8 @@ import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
 import { useCodeAgentNeeded } from '../../../../hooks/useSpaceAgents'
 import InstructionPickerModal from '../../../common/InstructionPickerModal/InstructionPickerModal'
 import CodeAgentNeeded from '../../../common/CodeAgentNeeded/CodeAgentNeeded'
+import ChatNeedsAccount from '../../../common/ChatNeedsAccount/ChatNeedsAccount'
+import { lacksAccount } from '../../../../utils/macBridge'
 import NewChatProjectHint from './NewChatProjectHint'
 import InstructionChip from './InstructionChip'
 import ConversationNote from './ConversationNote'
@@ -44,8 +46,10 @@ export default function ConversationListWidget() {
         customerPicture,
         user,
         aiVendorAPIKeyStatusList,
-        getAccessTokenSilently
+        getAccessTokenSilently,
+        hostIdentity,
     } = useAuth()
+    const space = useSpace()
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
     const { isChatSidebarExpanded, isAiDockExpanded } = useLayout()
     const { showToast } = useToast()
@@ -53,7 +57,10 @@ export default function ConversationListWidget() {
     const [isPickerOpen, setPickerOpen] = useState(false)
     // A Build chat can't start without a Code agent: the note takes the composer's place
     const codeAgentNeeded = useCodeAgentNeeded()
-    const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded
+    // Chat as this Mac or a cached account runs on the server, with the account: the sign-in panel
+    // takes the composer's place
+    const chatNeedsAccount = space === 'chat' && lacksAccount(hostIdentity)
+    const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded && !chatNeedsAccount
     const { awaitingInputs, submitRunAnswer, stopRun } = useRunHitl()
     const navigate = useNavigate()
 
@@ -66,7 +73,6 @@ export default function ConversationListWidget() {
 
     // A source citing a past conversation opens it at the cited reply, which
     // the widget shows in place of the latest once the conversation is open.
-    const space = useSpace()
     const openSource = useCallback((source: WebSource) => {
         const route = citedConversationRoute(source, space)
         if (route) navigate(route.path, { state: route.state })
@@ -165,14 +171,19 @@ export default function ConversationListWidget() {
     const codeAgentNote = codeAgentNeeded && (
         <ConversationNote data-testid="conversation-code-agent-needed"><CodeAgentNeeded /></ConversationNote>
     )
+    const accountNote = chatNeedsAccount && (
+        <ConversationNote data-testid="conversation-chat-needs-account"><ChatNeedsAccount /></ConversationNote>
+    )
+    const noteOnly = (codeAgentNeeded || chatNeedsAccount) && !conversation.conversationId
 
     return (
         <>
-            {codeAgentNeeded && !conversation.conversationId ? codeAgentNote : (
+            {noteOnly ? (codeAgentNote || accountNote) : (
                 <ConversationWidgetProvider value={value}>
                     <ConversationWidget />
                     <NewChatProjectHint />
                     {codeAgentNote}
+                    {accountNote}
                 </ConversationWidgetProvider>
             )}
             <InstructionPickerModal

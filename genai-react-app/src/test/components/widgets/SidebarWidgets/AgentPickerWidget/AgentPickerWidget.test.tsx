@@ -26,6 +26,7 @@ jest.mock('@genflowly/component-library', () => ({
 }));
 
 let path = '/chat';
+let mockHostIdentity: any = null;
 const renderPicker = () =>
     render(withQueryClient(<MemoryRouter initialEntries={[path]}><AgentPickerWidget /></MemoryRouter>));
 
@@ -70,6 +71,7 @@ describe('AgentPickerWidget', () => {
                 getAccessTokenSilently: mockGetAccessTokenSilently,
                 customerId: effectiveCustomerId,
                 isAuthenticated: true,
+                hostIdentity: mockHostIdentity,
             },
         });
         mockUseAuth.mockReturnValue({
@@ -84,6 +86,7 @@ describe('AgentPickerWidget', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         path = '/chat';
+        mockHostIdentity = null;
         testSeq += 1;
         mockUseToast.mockReturnValue({ showToast: mockShowToast });
         mockSavePreferences.mockResolvedValue(undefined);
@@ -334,6 +337,55 @@ describe('AgentPickerWidget', () => {
                 agent({ graphId: 'GRP-CODE-B', name: 'Coder B', category: 'CODE', nodes: [CODING_NODE] }),
             ],
         };
+
+        describe('as this Mac or a cached account', () => {
+            const LLM_NODE = { nodeId: 'N2', nodeType: 'GENERATION', name: 'Plan', config: '{}' };
+            const mixed = {
+                agents: [
+                    agent({ graphId: 'GRP-CODE-A', name: 'Coder A', nodes: [CODING_NODE] }),
+                    agent({ graphId: 'GRP-CODE-P', name: 'Planner', nodes: [LLM_NODE, CODING_NODE] }),
+                ],
+            };
+
+            it('marks the agents with server steps "Sign in" as this Mac, and says so for the one picked', async () => {
+                mockHostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
+                mockGetCustomerAgents.mockResolvedValue(mixed);
+                setup(null, undefined, 'GRP-CODE-P');
+
+                renderPicker();
+
+                expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent('Planner (Default, Sign in)');
+                expect(screen.getByTestId('agent-option-GRP-CODE-A')).toHaveTextContent(/^Coder A$/);
+                expect(screen.getByTestId('agent-picker-server-hint')).toHaveTextContent('Sign in to use them.');
+            });
+
+            it('marks them "Offline" with a cached account', async () => {
+                mockHostIdentity = { mode: 'cached', user: { id: 'c-9', name: 'Ada' } };
+                mockGetCustomerAgents.mockResolvedValue(mixed);
+                setup(null, undefined, 'GRP-CODE-P');
+
+                renderPicker();
+
+                expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent('Planner (Default, Offline)');
+                expect(screen.getByTestId('agent-picker-server-hint')).toHaveTextContent("can't be reached right now");
+            });
+
+            it('says nothing under an agent with the Coding agent step alone, and nothing at all when signed in', async () => {
+                mockHostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
+                mockGetCustomerAgents.mockResolvedValue(mixed);
+                setup(null, undefined, 'GRP-CODE-A');
+                const { unmount } = renderPicker();
+                expect(await screen.findByTestId('agent-option-GRP-CODE-A')).toHaveTextContent(/^Coder A \(Default\)$/);
+                expect(screen.queryByTestId('agent-picker-server-hint')).not.toBeInTheDocument();
+                unmount();
+
+                mockHostIdentity = { mode: 'signedIn', user: { id: 'c-9', name: 'Ada' } };
+                setup(null, undefined, 'GRP-CODE-P');
+                renderPicker();
+                expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent(/^Planner \(Default\)$/);
+                expect(screen.queryByTestId('agent-picker-server-hint')).not.toBeInTheDocument();
+            });
+        });
 
         it('lists only Code agents, and runs the first one until one is picked', async () => {
             mockGetCustomerAgents.mockResolvedValue(agents);

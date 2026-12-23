@@ -87,12 +87,18 @@ function streamError(message: ServerMessage): StreamGenerationError {
 }
 
 /**
- * The session is over: a 401, or a 403 that names no server message code. A
- * 403 that does is the server refusing this turn (a conversation the person
- * can't write to), shown like any other failure.
+ * The host's refusals of a turn under a host identity: the account is needed, or the server
+ * can't be reached. Neither ends a session, since the page holds none; each is shown as written.
+ */
+const HOST_REFUSAL_CODES = ['LOGIN_REQUIRED', 'OFFLINE'];
+
+/**
+ * The session is over: a 401 that is no host refusal, or a 403 that names no server message
+ * code. A 403 that does is the server refusing this turn (a conversation the person can't
+ * write to), shown like any other failure.
  */
 async function isSessionFailure(response: Response): Promise<boolean> {
-    if (response.status === 401) return true;
+    if (response.status === 401) return !HOST_REFUSAL_CODES.includes((await serverMessageOf(response))?.code ?? '');
     return response.status === 403 && !(await serverMessageOf(response))?.code;
 }
 
@@ -269,7 +275,7 @@ export async function generateTextStream(
             }
             reason = (reason || '').trim();
             // Written for the person who sent it, so it needs no status code.
-            if ((code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal) && reason) throw new Error(reason);
+            if ((code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal || HOST_REFUSAL_CODES.includes(String(code))) && reason) throw new Error(reason);
             throw new Error(
                 reason
                     ? `${reason} (HTTP ${response.status})`

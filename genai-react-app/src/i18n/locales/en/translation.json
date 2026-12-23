@@ -950,6 +950,11 @@
             "done": "Done",
             "justNow": "Just now"
         },
+        "accountPanel": {
+            "title": "Chat needs your Unbiase AI account",
+            "body": "Build runs on this Mac. Chat runs on the server, with your account.",
+            "signIn": "Sign in"
+        },
         "approval": {
             "approve": "Approve",
             "askForChanges": "Ask for changes",
@@ -2628,7 +2633,11 @@
             "defaultBadge": "Default",
             "failedToSave": "Could not save agent preference",
             "noCodeAgents": "Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.",
-            "openCodeAgents": "Make one in Agents"
+            "openCodeAgents": "Make one in Agents",
+            "signInBadge": "Sign in",
+            "offlineBadge": "Offline",
+            "needsSignIn": "This agent has steps that run on the server. Sign in to use them.",
+            "needsServer": "This agent has steps that run on the server, which can't be reached right now."
         }
     },
     "toasts": {
@@ -3557,7 +3566,23 @@
         "VERSION_CHANGED_SINCE_DRAFT": "v{{current}} was committed after your draft started from v{{base}}. Restore v{{current}} or discard your draft to continue.",
         "VERSION_DRAFT_CHANGED": "Your draft was saved somewhere else since you opened it. Reload to see it.",
         "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
-        "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit."
+        "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
+        "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
+        "OFFLINE": "You're offline, and {{feature}} needs the server."
+    },
+    "serverMessageParams": {
+        "feature": {
+            "llm-steps": "agents with LLM steps",
+            "steps": "agents with LLM steps",
+            "connectors": "connectors",
+            "web-search": "web search",
+            "chat": "Chat",
+            "memories": "memories",
+            "attachments": "attachments",
+            "account": "account settings",
+            "search": "search",
+            "sync": "sync"
+        }
     },
     "versionDraft": {
         "current": "v{{version}}",

@@ -75,6 +75,7 @@ function setupMocks({
     activeId = undefined as string | undefined,
     pendingProjectId = null as string | null,
     conversationSpace = undefined as 'chat' | 'build' | null | undefined,
+    hostIdentity = null as unknown,
 } = {}) {
     mockParams = { conversationId: activeId }
     mockGetAccessTokenSilently.mockResolvedValue('mock-token')
@@ -82,6 +83,7 @@ function setupMocks({
         isAuthenticated,
         customerId: 'cust-1',
         getAccessTokenSilently: mockGetAccessTokenSilently,
+        hostIdentity,
     })
     ;(useConversation as jest.Mock).mockReturnValue({
         conversationId,
@@ -107,6 +109,32 @@ describe('ConversationHistoryComponent', () => {
         mockGetPinnedConversations.mockResolvedValue({ conversations: [] })
         mockGetProjects.mockResolvedValue({ projects: [] })
         mockGetProjectConversations.mockResolvedValue({ conversations: [], lastEvaluatedKey: null })
+    })
+
+    describe('as this Mac or a cached account', () => {
+        const LOCAL = { mode: 'local', user: { id: 'local', name: 'This Mac' } }
+
+        test.each([
+            ['local', LOCAL],
+            ['cached', { mode: 'cached', user: { id: 'c-9', name: 'Ada' } }],
+        ])("%s: Chat's lists ask the server for nothing and stay empty, with no error", async (_mode, hostIdentity) => {
+            setupMocks({ hostIdentity })
+            render(<ConversationHistoryComponent />)
+            await act(async () => { await Promise.resolve() })
+            expect(mockGetCustomerConversations).not.toHaveBeenCalled()
+            expect(mockGetPinnedConversations).not.toHaveBeenCalled()
+            expect(mockGetProjects).not.toHaveBeenCalled()
+            expect(screen.queryByTestId('conv-history-item-conv-1')).not.toBeInTheDocument()
+            expect(screen.queryByText(/could not load|failed/i)).not.toBeInTheDocument()
+        })
+
+        test("Build's lists are asked for as always: they live on this Mac", async () => {
+            mockPathname = '/build'
+            setupMocks({ hostIdentity: LOCAL })
+            render(<ConversationHistoryComponent />)
+            expect(await screen.findByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            expect(mockGetCustomerConversations).toHaveBeenCalledWith('mock-token', expect.any(Number), null, 'build')
+        })
     })
 
     describe('mobile menu', () => {

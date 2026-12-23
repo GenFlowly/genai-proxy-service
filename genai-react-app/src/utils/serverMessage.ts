@@ -42,6 +42,9 @@ export function keyStatusText(status: { code?: string | null; params?: Record<st
 /** Params that carry a UTC instant (ISO-8601), shown in the person's local time. */
 const INSTANT_PARAMS = ['resetsAt']
 
+/** Params that name a feature by its code (`llm-steps`), shown by the app's name for it. */
+const FEATURE_PARAMS = ['feature']
+
 function localParams(params: Record<string, string> | null | undefined): Record<string, string> {
     if (!params) return {}
     let local = params
@@ -49,7 +52,17 @@ function localParams(params: Record<string, string> | null | undefined): Record<
         const value = params[name]
         if (value) local = { ...local, [name]: localTime(value) }
     }
+    for (const name of FEATURE_PARAMS) {
+        const value = params[name]
+        if (value) local = { ...local, [name]: featureName(value) }
+    }
     return local
+}
+
+/** The app's name for a feature code (`serverMessageParams.feature.<code>` in translation.json), or the code itself. */
+export function featureName(code: string): string {
+    const key = `serverMessageParams.feature.${code}`
+    return i18n.exists(key) ? i18n.t(key) : code
 }
 
 /**
