@@ -114,6 +114,8 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
 let tray: Tray | null = null;
 // The web app's window; the run dialog and the secret window are others.
 let mainWindow: BrowserWindow | null = null;
+/** Set once a quit is under way: a page's beforeunload no longer holds a window open. */
+let quitRequested = false;
 // Read by the main window, whose page mustn't keep it open while a restart installs an update.
 let updater: Updater | null = null;
 // Who the app is; the window's sign-in goes through it (UA-446). Left null on the live site, where the page signs in itself and the menus show the runner alone.
@@ -706,6 +708,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   log.write('started', { runnerId, version: app.getVersion(), hidden: presence.hidden });
   let quitting = false;
   app.on('before-quit', (event) => {
+    quitRequested = true;
     if (quitting) return;
     quitting = true;
     event.preventDefault();
@@ -806,9 +809,10 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     // -3 is an aborted load, such as a redirect during sign-in.
     if (isMainFrame && errorCode !== -3) void window.loadURL(loadErrorPage(config.startUrl, description));
   });
-  // Restarting to install an update closes every window: a page's beforeunload mustn't stop it halfway.
+  // Restarting to install an update, or quitting, closes every window: a page's beforeunload (the
+  // agent editor's unsaved-changes guard) mustn't leave the app half-closed with nothing on screen.
   window.webContents.on('will-prevent-unload', (event) => {
-    if (updater?.installing) event.preventDefault();
+    if (updater?.installing || quitRequested) event.preventDefault();
   });
   window.once('ready-to-show', () => presence.show(window));
   window.on('closed', () => {

@@ -42,10 +42,8 @@ jobs:
       - name: Unit tests with coverage
         run: npm run test:coverage
 
-      - name: End-to-end tests (CI mode)
-        run: npm run e2e
-
-      # release:check builds the production target, which needs the web app's Mac build (UA-443, UA-444).
+      # The offline and signed-in sync suites open the web app's Mac build from the app scheme, and
+      # release:check packages it into the production target (UA-443, UA-444, UA-466).
       - name: GitHub Packages token
         uses: ./.github/actions/github-packages-token
         with:
@@ -57,6 +55,11 @@ jobs:
         run: |
           npm install
           npm run build:mac:production
+
+      - name: End-to-end tests (CI mode)
+        env:
+          E2E_WEB_BUILD: ${{ github.workspace }}/genai-react-app/build-mac
+        run: npm run e2e
 
       # The runner is Intel, so `npm ci` installs sharp's x64 packages only; the Apple silicon release
       # needs its arm64 ones (scripts/package.js checkNativeBinaries). They are added at
