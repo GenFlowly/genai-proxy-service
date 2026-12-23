@@ -11,6 +11,7 @@ import com.genflowly.models.api.McpServerRef
 import com.genflowly.models.api.SaveLocalMcpServerRequest
 import com.genflowly.repository.CodingPreferenceRepository
 import com.genflowly.repository.LocalMcpServerRepository
+import com.genflowly.utils.CredentialHeaders
 import java.time.Instant
 import java.util.UUID
 
@@ -83,6 +84,9 @@ class LocalMcpServerService(
         val command = request.command.trim()
         requireInput(command.length in 1..MAX_TEXT, CodingMessage.LOCAL_MCP_SERVER_COMMAND_INVALID)
         requireInput(request.args.size <= 64 && request.args.all { it.length <= MAX_TEXT }, CodingMessage.LOCAL_MCP_SERVER_ARGS_INVALID)
+        // A key goes in the Mac's Keychain under a secret name: an argument is stored here and
+        // shown wherever the server is, and a command run beside the server can read it.
+        requireInput(request.args.none { CredentialHeaders.holdsPlainSecret(it) }, CodingMessage.LOCAL_MCP_SERVER_ARG_SECRET)
         val secretNames = request.secretNames.map { it.trim() }.distinct()
         // The message never repeats what was sent: a value typed where a name goes must not come back.
         requireInput(secretNames.size <= 32 && secretNames.all { SECRET_NAME.matches(it) }, CodingMessage.LOCAL_MCP_SERVER_SECRET_NAME_INVALID)
