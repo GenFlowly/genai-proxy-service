@@ -1,6 +1,6 @@
 import type { Device } from '../../connectors/device';
 import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
-import { HeldConnectors } from '../../connectors/held';
+import { BUILT_IN_TOOL_TYPES, HeldConnectors } from '../../connectors/held';
 import { checkServerUrl, ConnectorCallError, discoverTools, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
 import { ConnectorError } from '../../connectors/messages';
 import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
@@ -215,12 +215,27 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
   const log = deps.log ?? (() => undefined);
   const here = (holds: boolean): Device[] => (holds && device.id ? [device] : []);
   const holdsAllSecrets = async (server: LocalMcpServer) => (await Promise.all(server.secretNames.map((name) => localSecrets.has(server.id, name)))).every(Boolean);
+  /** The other Macs the account says hold a server's secrets, as the last sync had them. */
+  const elsewhere = (server: LocalMcpServer): Device[] => server.macs.filter((m) => m.id !== device.id);
 
   /** The partition's connectors as this Mac knows them, in the cloud's order. */
   const localList = async (partition: Partition): Promise<ListedConnector[]> => {
     const remote = store.connectors(partition).map((c) => remoteConnectorOf(c, here(held.holdsKey(c))));
-    const locals = await Promise.all(store.localServers(partition).map(async (s) => localConnectorOf(s, here(await holdsAllSecrets(s)))));
+    const locals = await Promise.all(store.localServers(partition).map(async (s) => localConnectorOf(s, [...elsewhere(s), ...here(await holdsAllSecrets(s))])));
     return [...remote, ...locals].sort(byLabel);
+  };
+
+  /** This Mac's copy of a removed connector's key goes, unless a connector here still uses it or it is a built-in tool's. */
+  const forgetKey = async (credentialRef: string) => {
+    if (credentialRef && !BUILT_IN_TOOL_TYPES.has(credentialRef) && !store.credentialRefInUse(credentialRef)) await keys.delete(credentialRef);
+  };
+
+  /** The key a connector only the cloud has names, from the cloud's list; empty when it names none or can't be found. */
+  const cloudCredentialRef = async (id: string): Promise<string> => {
+    const reply = await deps.server?.('GET', '/v1/connectors');
+    const body = reply?.ok ? ((await reply.json().catch(() => null)) as { connectors?: { id?: unknown; kind?: unknown; credentialRef?: unknown }[] } | null) : null;
+    const entry = Array.isArray(body?.connectors) ? body!.connectors!.find((c) => c && c.id === id && c.kind !== 'local') : undefined;
+    return entry && isString(entry.credentialRef) ? entry.credentialRef : '';
   };
 
   /** The names the cloud holds a key under, for a cloud that doesn't say `cloud` on its connectors itself; null when it can't say. */
@@ -376,11 +391,22 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       const id = params.id ?? '';
       const connector = store.connector(partition, id);
       const server = connector ? null : store.localServer(partition, id);
-      if (!connector && !server) return hostOnly(request) ? refuse(404, 'CONNECTOR_NOT_FOUND', { id }) : forward();
+      if (!connector && !server) {
+        if (hostOnly(request)) return refuse(404, 'CONNECTOR_NOT_FOUND', { id });
+        // Signed in, one only the cloud has: the cloud removes it, and this Mac its copy of the key.
+        const credentialRef = await cloudCredentialRef(id);
+        const cloud = await deps.server?.('DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
+        if (!cloud) return forward();
+        if (cloud.ok) {
+          await forgetKey(credentialRef);
+          log('connector removed', { connector: id });
+        }
+        return cloud;
+      }
       let answer: { id: string; removed: number; rowsDeleted: number };
       if (connector) {
         store.deleteConnector(partition, id);
-        if (connector.credentialRef && !store.connectors(partition).some((c) => c.credentialRef === connector.credentialRef)) await keys.delete(connector.credentialRef);
+        await forgetKey(connector.credentialRef);
         const count = connector.kind === 'mcp' ? connector.tools.length : connector.operations.length;
         answer = { id, removed: count, rowsDeleted: connector.kind === 'mcp' ? 1 : count };
       } else {

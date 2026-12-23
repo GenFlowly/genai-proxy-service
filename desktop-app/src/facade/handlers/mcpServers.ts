@@ -19,6 +19,7 @@ export function serverOf(server: LocalMcpServer) {
     secretNames: server.secretNames,
     tools: server.tools,
     toolsReportedAt: server.toolsReportedAt,
+    macs: server.macs,
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
   };

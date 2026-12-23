@@ -62,6 +62,19 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect((listed.body as { connectors: { id: string; macs: unknown[] }[] }).connectors.map((c) => [c.id, c.macs])).toEqual([['lms_1', [DEVICE]], ['lms_2', [DEVICE]]]);
     });
 
+    it('lists the other Macs the last sync said hold a Mac-run server\'s secrets, and this Mac as it is now (UA-573)', async () => {
+      const work = { id: 'runner-2', name: 'Work Mac' };
+      t.store.createLocalServer('cus_1', { id: 'lms_1', name: 'Browser', command: 'npx', args: [], secretNames: ['TOKEN'] });
+      t.store.applySettings('cus_1', { hash: 'h', localMcpServers: [
+        { id: 'lms_1', name: 'Browser', command: 'npx', updatedAt: '2026-01-01T00:00:00Z', macs: [work, { id: DEVICE.id, name: 'Old name' }] },
+      ] });
+      const cached = { mode: 'cached' as const, user: { id: 'cus_1', name: 'Neel K' } };
+      const macsOf = async () => ((await send('connectors.list', { identity: cached, partition: 'cus_1' })).body as { connectors: { macs: unknown[] }[] }).connectors[0].macs;
+      expect(await macsOf()).toEqual([work]);
+      await mcpSecrets(vault).set('lms_1', 'TOKEN', 'x');
+      expect(await macsOf()).toEqual([work, DEVICE]);
+    });
+
     it('lists a remote connector here, on this Mac while its key is in the vault or it needs none', async () => {
       t.store.putConnector('local', { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: '', tools: [{ name: 'a', description: '' }] });
       t.store.putConnector('local', { id: 'github', kind: 'mcp', label: 'GitHub', ref: 'https://github.example/mcp', credentialRef: 'GITHUB', headers: MCP_AUTH, tools: [{ name: 'a', description: '' }, { name: 'b', description: '' }] });
@@ -232,7 +245,32 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(t.store.connector('cus_1', 'wiki')).toBeNull();
       expect(await send('connectors.delete', { method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }, { id: 'lms_9' })).toEqual({ status: 200, body: { id: 'lms_9', removed: 0, rowsDeleted: 1 } });
       expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['DELETE /v1/connectors/wiki', 'DELETE /v1/connectors/lms_9']);
+      handlers = build({ server: async () => null });
       expect(isForward(await handlers['connectors.delete'](fakeRequest({ method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }), { id: 'github' }))).toBe(true);
+    });
+
+    it("removes one only the cloud has there, and this Mac's copy of its key with it, unless a connector here uses it or it is a built-in tool's (UA-573)", async () => {
+      const { server, calls } = fakeServer({
+        'GET /v1/connectors': () => jsonResponse({ connectors: [
+          { id: 'github', kind: 'mcp', label: 'GitHub', credentialRef: 'GITHUB' }, { id: 'shared', kind: 'mcp', label: 'Shared', credentialRef: 'SHARED' },
+          { id: 'search', kind: 'mcp', label: 'Search', credentialRef: 'WEB_SEARCH' },
+        ] }),
+        'DELETE /v1/connectors/github': () => jsonResponse({ id: 'github', removed: 2, rowsDeleted: 1 }),
+        'DELETE /v1/connectors/shared': () => jsonResponse({ id: 'shared', removed: 1, rowsDeleted: 1 }),
+        'DELETE /v1/connectors/search': () => jsonResponse({ id: 'search', removed: 1, rowsDeleted: 1 }),
+      });
+      handlers = build({ server });
+      for (const ref of ['GITHUB', 'SHARED', 'WEB_SEARCH']) await connectorKeys(vault).set(ref, { token: 'x' });
+      t.store.putConnector('local', { id: 'mine', kind: 'mcp', label: 'Mine', ref: 'https://mine.example/mcp', credentialRef: 'SHARED', tools: [{ name: 'a', description: '' }] });
+      for (const id of ['github', 'shared', 'search']) expect((await send('connectors.delete', { method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }, { id })).status).toBe(200);
+      expect(connectorKeys(vault).refs().sort()).toEqual(['SHARED', 'WEB_SEARCH']);
+      expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/v1/connectors/github', '/v1/connectors/shared', '/v1/connectors/search']);
+
+      const refused = fakeServer({ 'GET /v1/connectors': () => jsonResponse({ connectors: [{ id: 'shared', kind: 'mcp', credentialRef: 'SHARED' }] }), 'DELETE /v1/connectors/shared': () => jsonResponse({ code: 'CONNECTOR_NOT_FOUND' }, 404) });
+      handlers = build({ server: refused.server });
+      t.store.deleteConnector('local', 'mine');
+      expect(await send('connectors.delete', { method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }, { id: 'shared' })).toMatchObject({ status: 404, body: { code: 'CONNECTOR_NOT_FOUND' } });
+      expect(connectorKeys(vault).has('SHARED')).toBe(true);
     });
 
     it("keeps its own copy of a key, seals it for the account and tool with the cloud's key, and sends only the sealed one", async () => {

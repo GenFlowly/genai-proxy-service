@@ -35,7 +35,7 @@ import { BuildStoreTooNewError } from '../store/migrations';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
-import { accountOrLocal, LocalCall, RunnerApi, ServerLists } from '../runner/api';
+import { LocalCall, onThisMac, RunnerApi, ServerLists } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
 import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
@@ -56,7 +56,7 @@ import { ModelDownloader } from '../search/download/modelDownloader';
 import type { EmbedWorkerHandle, FromEmbedWorker, ToEmbedWorker } from '../search/embedWorkerProtocol';
 import { SearchService } from '../search/searchService';
 import { SyncClient } from '../sync/syncClient';
-import { SyncEngine } from '../sync/syncEngine';
+import { SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
@@ -274,6 +274,22 @@ function localSecrets(log: RunnerLog, vault: Secrets): { secrets: SecretStore; n
   return { secrets: after(moving, store), names };
 }
 
+/** The MCP secrets with every keep and removal heard, once done. */
+function noticed({ secrets, names }: { secrets: SecretStore; names: SecretNames }, changed: () => void): { secrets: SecretStore; names: SecretNames } {
+  const set = (store: SecretNames) => async (serverId: string, name: string, value: string) => {
+    await store.set(serverId, name, value);
+    changed();
+  };
+  const remove = (store: SecretNames) => async (serverId: string, name: string) => {
+    await store.delete(serverId, name);
+    changed();
+  };
+  return {
+    secrets: { get: (serverId, name) => secrets.get(serverId, name), has: (serverId, name) => secrets.has(serverId, name), set: set(secrets), delete: remove(secrets) },
+    names: { has: (serverId, name) => names.has(serverId, name), set: set(names), delete: remove(names) },
+  };
+}
+
 /**
  * An import worker: a utility process running importWorker.js for one vendor. An unpackaged app
  * under test can hold each worker's start back with GENFLOWLY_TEST_IMPORT_DELAY_MS, for an import
@@ -423,7 +439,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, vaul
  * the identity's token. Its status goes to the menu bar and the page; an attach offer after a
  * sign-in opens the Account page when the window shows anything else.
  */
-function startSync(config: AppConfig, identityService: IdentityService, runnerId: string, log: RunnerLog, store: BuildStore): SyncEngine {
+function startSync(config: AppConfig, identityService: IdentityService, runnerId: string, log: RunnerLog, store: BuildStore, mac: ThisMac): SyncEngine {
   const client = new SyncClient({
     apiOrigin: config.apiOrigin,
     token: () => identityService.accessToken(),
@@ -433,6 +449,7 @@ function startSync(config: AppConfig, identityService: IdentityService, runnerId
   const engine = new SyncEngine({
     store,
     client,
+    mac,
     identity: {
       state: () => identityService.state,
       onChange: (listener) => identityService.onChange(listener),
@@ -487,7 +504,6 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     identityService.stop();
     return null;
   }
-  const sync = startSync(config, identityService, runnerId, log, store);
   // Remote connectors this Mac holds (P-UA-41): the store's, their keys in the vault's `connector` namespace; runs call them from the app.
   const keys = connectorKeys(vault);
   const heldConnectors = new HeldConnectors(store, keys);
@@ -502,15 +518,33 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => identityService.token(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
-  // Signed in, the connectors and local servers are our API's; as This Mac or cached, the Build store's, through the facade.
-  const lists = accountOrLocal(api, localCall, () => identityService.state.mode === 'signedIn');
+  // The connectors and Mac-run servers as the page has them, through the facade in every mode: sync carries the store's to the account.
+  const lists = onThisMac(localCall, {
+    api,
+    signedIn: () => identityService.state.mode === 'signedIn',
+    knows: (serverId) => {
+      const partition = partitionOf(identityService.state);
+      return !!partition && store.knowsLocalServer(partition, serverId);
+    },
+  });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
-  const { secrets, names: secretNames } = localSecrets(log, vault);
+  // A Mac-run server's secret kept or removed here changes which servers this Mac holds every secret of, which sync tells the account.
+  let secretsChanged = (): void => undefined;
+  const { secrets, names: secretNames } = noticed(localSecrets(log, vault), () => secretsChanged());
+  const sync = startSync(config, identityService, runnerId, log, store, {
+    device: () => device,
+    holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
+    forgetSecrets: async (serverId, names) => {
+      for (const name of names) await secrets.delete(serverId, name);
+    },
+    keys,
+  });
+  secretsChanged = () => sync.secretsChanged();
   const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath), store);
   // The embedding models the feed offers, downloaded into the user data folder (UA-475); the one in use can't be removed.
   const downloader = new ModelDownloader({
