@@ -10,6 +10,7 @@ import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
 import { ServerMessageError, serverMessageText } from '../../../utils/serverMessage'
 import { ModerationError } from '../../../services/moderationService'
 import { PartFollowersResponse } from '../../../models/part.models'
+import { editorView, typeInEditor } from '../../utils/codeMirror'
 import { CITATIONS_TEXT, desktop, mockAuth, part, phone, renderAt, seedStore } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -23,7 +24,7 @@ jest.mock('../../../context/ConversationContext', () => ({ useConversation: () =
 jest.mock('../../../hooks/queries/useCustomerAgents', () => ({ useCustomerAgents: jest.fn() }))
 jest.mock('@genflowly/component-library', () => {
     const actual = jest.requireActual('@genflowly/component-library')
-    return { ...actual, BlockEditor: jest.requireActual('../../utils/fakeBlockEditor').default }
+    return { ...actual, BlockEditor: jest.requireActual('../../utils/blockEditorSpy').default }
 })
 jest.mock('../../../components/common/ShareModal/ShareModal', () => function MockShareModal(props: any) {
     if (!props.isOpen) return null
@@ -91,13 +92,13 @@ describe('the part page', () => {
     test('its name and text on the sheet; an edit saves the part\'s draft and Commit makes the next version', async () => {
         renderAt('/instructions/parts/PRT-CIT')
         expect(await screen.findByTestId('part-sheet-title')).toHaveValue('Citations')
-        expect(screen.getByTestId('part-sheet-editor-text-0')).toHaveValue(CITATIONS_TEXT)
+        expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toBe(CITATIONS_TEXT)
         expect(screen.getByTestId('sub-bar-title')).toHaveTextContent('Parts › Citations')
         expect(screen.getByTestId('part-version')).toHaveTextContent('v4')
         expect(screen.getByTestId('part-sheet-meta')).toHaveTextContent('v4 · committed Nov 30, 2026 · created by nkrt')
         expect(screen.getByTestId('parts-row-mine')).toHaveAttribute('aria-current', 'page')
 
-        await userEvent.type(screen.getByTestId('part-sheet-editor-text-0'), '\n5. Never cite a chat.')
+        typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), '\n5. Never cite a chat.')
         await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledWith('tok', 'parts', 'PRT-CIT', expect.objectContaining({
             baseVersion: 4, snapshot: { name: 'Citations', text: `${CITATIONS_TEXT}\n5. Never cite a chat.` },
         })), { timeout: 3000 })
@@ -166,7 +167,7 @@ describe('the part page', () => {
         ;(partService.getPartFollowers as jest.Mock).mockResolvedValue({ followers: [FOLLOWERS.followers[0]], hidden: 0, failed: [] })
         renderAt('/instructions/parts/PRT-CIT')
         await screen.findByTestId('part-follower-INS-VC')
-        await userEvent.click(screen.getByTestId('part-menu'))
+        await userEvent.click(screen.getByTestId('part-more'))
         await userEvent.click(await screen.findByTestId('part-menu-delete'))
         const dialog = screen.getByTestId('delete-part-dialog')
         expect(within(dialog).getByTestId('delete-part-freezing')).toHaveTextContent('Early-Stage AI/Tech VC uses it. Its box there becomes text, so nothing in it is lost.')
@@ -181,7 +182,7 @@ describe('the part page', () => {
         ;(partService.deletePart as jest.Mock).mockRejectedValue(new ServerMessageError(serverMessageText(body), 409, body.code, body.params))
         renderAt('/instructions/parts/PRT-CIT')
         await screen.findByTestId('part-follower-INS-VC')
-        await userEvent.click(screen.getByTestId('part-menu'))
+        await userEvent.click(screen.getByTestId('part-more'))
         await userEvent.click(await screen.findByTestId('part-menu-delete'))
         await userEvent.click(screen.getByTestId('delete-part-confirm'))
         expect(await screen.findByTestId('delete-part-blocked')).toHaveTextContent(serverMessageText(body))
@@ -195,7 +196,7 @@ describe('the part page', () => {
         ;(partService.deletePart as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText(body), 409, body.code, body.params))
         renderAt('/instructions/parts/PRT-CIT')
         await screen.findByTestId('part-used-in')
-        await userEvent.click(screen.getByTestId('part-menu'))
+        await userEvent.click(screen.getByTestId('part-more'))
         await userEvent.click(await screen.findByTestId('part-menu-delete'))
         expect(screen.queryByTestId('delete-part-freezing')).not.toBeInTheDocument()
         await userEvent.click(screen.getByTestId('delete-part-confirm'))
@@ -214,7 +215,7 @@ describe('the part page', () => {
         expect(screen.getByTestId('part-details-creator')).toHaveTextContent('alex')
         expect(screen.getByTestId('parts-row-shared')).toHaveAttribute('aria-current', 'page')
         await waitFor(() => expect(moderationService.getSharedItemOwner).toHaveBeenCalledWith('tok', 'PART', 'PRT-OPT'))
-        await userEvent.click(screen.getByTestId('part-menu'))
+        await userEvent.click(screen.getByTestId('part-more'))
         expect(await screen.findByTestId('part-report')).toHaveTextContent('Report part')
     })
 
@@ -241,7 +242,7 @@ describe('a new part', () => {
         expect(screen.getByTestId('part-commit')).toBeDisabled()
 
         await userEvent.type(title, 'Tone')
-        await userEvent.type(screen.getByTestId('part-sheet-editor-text-0'), 'Be brief and warm.')
+        typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), 'Be brief and warm.')
         await waitFor(() => expect(partService.createPartDraft).toHaveBeenCalledWith('tok', { name: 'Tone', text: 'Be brief and warm.' }), { timeout: 3000 })
         await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'))
         expect(screen.getByTestId('part-sheet-title')).toHaveValue('Tone')

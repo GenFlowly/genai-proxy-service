@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-    ActionMenu,
     BlockEditor,
     ConversationSubBar,
     CollapseStrip,
@@ -16,7 +15,7 @@ import {
     VersionCommitPanel,
     useVersionCommit,
 } from '@genflowly/component-library'
-import type { ActionMenuItem, Block, BlockEditorHandle, SidebarListGroup } from '@genflowly/component-library'
+import type { Block, BlockEditorHandle, SidebarListGroup, VersionCommitAction } from '@genflowly/component-library'
 import { DetailRow, DetailRows } from '../../../components/DetailPage/DetailParts'
 import ShareModal, { VisibilityMode } from '../../../components/common/ShareModal/ShareModal'
 import VersionHistory from '../../../components/VersionHistory/VersionHistory'
@@ -309,11 +308,10 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     }
 
     const openHistory = partId && committed ? () => navigate(partPath(partId, '/history')) : undefined
-    const menuItems: ActionMenuItem[] = [
-        ...(narrow && openHistory ? [{ label: t('versionHistory.title'), onClick: openHistory, testId: 'part-menu-history' }] : []),
+    const menuActions: VersionCommitAction[] = [
         ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: discard, testId: 'part-menu-discard' }] : []),
-        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.part.deletePart'), onClick: () => setDeleting(true), testId: 'part-menu-delete' }] : []),
-        ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, testId: action.testId })),
+        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.part.deletePart'), onClick: () => setDeleting(true), danger: true, testId: 'part-menu-delete' }] : []),
+        ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]
 
     const stale = canEdit && draft.stale
@@ -478,10 +476,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                                 {...barProps}
                                 draftFrom={stale ? draft.draftBase ?? undefined : undefined}
                                 draftStatus={canEdit ? draft.status : null}
-                                onShowHistory={narrow ? undefined : openHistory}
-                                extraActions={menuItems.length > 0 ? (
-                                    <ActionMenu label={t('instructionsPage.sheet.more')} items={menuItems} data-testid="part-menu" menuTestId="part-menu-list" />
-                                ) : undefined}
+                                onShowHistory={openHistory}
+                                menuActions={menuActions}
                             />
                         )}
                         data-testid="part-sub-bar"

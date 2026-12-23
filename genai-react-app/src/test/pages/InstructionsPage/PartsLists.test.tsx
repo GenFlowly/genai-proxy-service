@@ -7,7 +7,7 @@ import * as partService from '../../../services/partService'
 import * as versioningService from '../../../services/versioningService'
 import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
 import { ServerMessageError } from '../../../utils/serverMessage'
-import { fakeBlocks } from '../../utils/fakeBlockEditor'
+import { sheetBlocks } from '../../utils/blockEditorSpy'
 import { GPA, desktop, mockAuth, part, renderAt, seedStore } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -20,7 +20,7 @@ jest.mock('../../../context/ConversationContext', () => ({ useConversation: () =
 jest.mock('../../../hooks/queries/useCustomerAgents', () => ({ useCustomerAgents: jest.fn() }))
 jest.mock('@genflowly/component-library', () => {
     const actual = jest.requireActual('@genflowly/component-library')
-    return { ...actual, BlockEditor: jest.requireActual('../../utils/fakeBlockEditor').default }
+    return { ...actual, BlockEditor: jest.requireActual('../../utils/blockEditorSpy').default }
 })
 jest.mock('../../../components/common/InstructionPickerModal/InstructionPickerModal', () => function MockPicker(props: any) {
     if (!props.isOpen) return null
@@ -89,7 +89,7 @@ describe('your parts and the ones shared with you', () => {
         expect(await within(list).findByTestId('part-row-PRT-OPT')).toHaveTextContent('by alex · shared · v1')
         await userEvent.click(within(list).getByTestId('part-row-PRT-OPT-use'))
         await userEvent.click(screen.getByTestId('pick-gpa'))
-        await waitFor(() => expect(fakeBlocks()).toEqual([
+        await waitFor(() => expect(sheetBlocks()).toEqual([
             { type: 'text', text: GPA.instruction },
             { type: 'part', partId: 'PRT-OPT', version: null },
         ]))
@@ -125,7 +125,7 @@ describe('the Library', () => {
         renderAt('/instructions/parts/library')
         await userEvent.click(await screen.findByTestId('part-row-PRT-LIB-use'))
         await userEvent.click(screen.getByTestId('pick-gpa'))
-        await waitFor(() => expect(fakeBlocks()).toEqual([
+        await waitFor(() => expect(sheetBlocks()).toEqual([
             { type: 'text', text: GPA.instruction },
             { type: 'part', partId: 'PRT-LIB', version: 3 },
         ]))
@@ -135,7 +135,7 @@ describe('the Library', () => {
     test('arriving from a sheet, Add to this instruction goes back to it with the part', async () => {
         const { unmount } = renderAt('/instructions/parts/library?addTo=INS-GPA')
         await userEvent.click(await screen.findByTestId('part-row-PRT-ASK-add'))
-        await waitFor(() => expect(fakeBlocks()).toEqual([
+        await waitFor(() => expect(sheetBlocks()).toEqual([
             { type: 'text', text: GPA.instruction },
             { type: 'part', partId: 'PRT-ASK', version: 2 },
         ]))
@@ -143,6 +143,6 @@ describe('the Library', () => {
 
         renderAt('/instructions/parts/library?addTo=new')
         await userEvent.click(await screen.findByTestId('part-row-PRT-ASK-add'))
-        await waitFor(() => expect(fakeBlocks()).toEqual([{ type: 'part', partId: 'PRT-ASK', version: 2 }]))
+        await waitFor(() => expect(sheetBlocks()).toEqual([{ type: 'part', partId: 'PRT-ASK', version: 2 }]))
     })
 })

@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import {
-    ActionMenu,
     ConversationSubBar,
     ErrorBoundary,
     PillButton,
@@ -12,7 +11,7 @@ import {
     VersionCommitPanel,
     useVersionCommit,
 } from '@genflowly/component-library'
-import type { ActionMenuItem } from '@genflowly/component-library'
+import type { VersionCommitAction } from '@genflowly/component-library'
 import { ConversationList } from '../../components/DetailPage/DetailParts'
 import ShareModal, { VisibilityMode } from '../../components/common/ShareModal/ShareModal'
 import VersionHistory from '../../components/VersionHistory/VersionHistory'
@@ -224,11 +223,10 @@ export default function InstructionWorkspace({
     }
 
     const openHistory = instructionId && committed ? () => navigate(instructionPath(instructionId, '/history')) : undefined
-    const menuItems: ActionMenuItem[] = [
-        ...(narrow && openHistory ? [{ label: t('versionHistory.title'), onClick: openHistory, testId: 'instruction-menu-history' }] : []),
+    const menuActions: VersionCommitAction[] = [
         ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: discard, testId: 'instruction-menu-discard' }] : []),
-        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: remove, testId: 'instruction-menu-delete' }] : []),
-        ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, testId: action.testId })),
+        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: remove, danger: true, testId: 'instruction-menu-delete' }] : []),
+        ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]
 
     const stale = canEdit && draft.stale
@@ -394,29 +392,18 @@ export default function InstructionWorkspace({
                                 {...barProps}
                                 draftFrom={stale ? draft.draftBase ?? undefined : undefined}
                                 draftStatus={canEdit ? draft.status : null}
-                                onShowHistory={narrow ? undefined : openHistory}
-                                extraActions={(
-                                    <>
-                                        {committed && (
-                                            <PillButton
-                                                variant="secondary"
-                                                size="sm"
-                                                icon={ICONS.CHAT_BUBBLE}
-                                                label={t('instructionsPage.sheet.useInNewChat')}
-                                                onClick={useInNewChat}
-                                                data-testid="instruction-use-in-chat"
-                                            />
-                                        )}
-                                        {menuItems.length > 0 && (
-                                            <ActionMenu
-                                                label={t('instructionsPage.sheet.more')}
-                                                items={menuItems}
-                                                data-testid="instruction-menu"
-                                                menuTestId="instruction-menu-list"
-                                            />
-                                        )}
-                                    </>
-                                )}
+                                onShowHistory={openHistory}
+                                menuActions={menuActions}
+                                extraActions={committed ? (
+                                    <PillButton
+                                        variant="secondary"
+                                        size="sm"
+                                        icon={ICONS.CHAT_BUBBLE}
+                                        label={t('instructionsPage.sheet.useInNewChat')}
+                                        onClick={useInNewChat}
+                                        data-testid="instruction-use-in-chat"
+                                    />
+                                ) : undefined}
                             />
                         )}
                         data-testid="instruction-sub-bar"

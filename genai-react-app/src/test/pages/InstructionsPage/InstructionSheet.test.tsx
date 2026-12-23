@@ -1,5 +1,5 @@
 import React from 'react'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom'
 import * as instructionService from '../../../services/instructionService'
@@ -11,7 +11,8 @@ import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
 import { upsertInstruction } from '../../../stores/instructionsStore'
 import { ServerMessageError, serverMessageText } from '../../../utils/serverMessage'
 import { InstructionResponse } from '../../../models/instruction.models'
-import { fakeBlocks, fakeSelect } from '../../utils/fakeBlockEditor'
+import { sheetBlocks } from '../../utils/blockEditorSpy'
+import { editorView, selectInEditor, typeInEditor } from '../../utils/codeMirror'
 import { CITATIONS_TEXT, GPA, SHARED, VC, desktop, mockAuth, mockRefresh, part, renderAt, seedStore } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -28,7 +29,7 @@ jest.mock('../../../hooks/queries/useCustomerAgents', () => ({ useCustomerAgents
 
 jest.mock('@genflowly/component-library', () => {
     const actual = jest.requireActual('@genflowly/component-library')
-    return { ...actual, BlockEditor: jest.requireActual('../../utils/fakeBlockEditor').default }
+    return { ...actual, BlockEditor: jest.requireActual('../../utils/blockEditorSpy').default }
 })
 
 const CITATIONS = part('PRT-CIT', 'Citations', { version: 4, text: CITATIONS_TEXT })
@@ -68,7 +69,7 @@ beforeEach(() => {
         return { id: 'INS-SEED' }
     })
     jest.spyOn(instructionService, 'getInstructionVersion').mockImplementation(async (_t, id, version) => ({
-        ...VC, id, version, name: fakeName(), createdAt: new Date().toISOString(), blocks: fakeBlocks(), parts: [], usageCount: undefined,
+        ...VC, id, version, name: fakeName(), createdAt: new Date().toISOString(), blocks: sheetBlocks(), parts: [], usageCount: undefined,
     }))
     jest.spyOn(moderationService, 'getSharedItemOwner').mockResolvedValue({ ownerCustomerId: 'C9', ownerName: 'Maria', ownerUsername: 'maria' } as any)
     jest.spyOn(versioningService, 'getDraft').mockImplementation(async (_t, _type, id) => (
@@ -87,7 +88,9 @@ beforeEach(() => {
 let currentName = ''
 const fakeName = () => currentName
 const location = () => screen.getByTestId('location').textContent
-const text = (index = 0) => screen.getByTestId(`instruction-sheet-editor-text-${index}`)
+const editor = () => editorView(screen.getByTestId('instruction-sheet-editor'))
+// Text as the renderer reads it: line breaks at a box's edge don't reach the prompt.
+const trimmed = (text: string) => expect.stringMatching(new RegExp(`^\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`))
 
 describe('a new instruction, from empty to committed', () => {
     test('1 empty: a title placeholder, one line of placeholder text, the starters; nothing to commit yet', async () => {
@@ -95,7 +98,7 @@ describe('a new instruction, from empty to committed', () => {
         const title = await screen.findByTestId('instruction-sheet-title')
         expect(title).toHaveValue('')
         expect(title).toHaveAttribute('placeholder', 'Name this instruction')
-        expect(text()).toHaveAttribute('placeholder', 'Describe who the assistant is and how it should answer. Type / to add a part.')
+        expect(screen.getByTestId('instruction-sheet-editor')).toHaveTextContent('Describe who the assistant is and how it should answer. Type / to add a part.')
         expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent('Not committed yet · only you can see it')
         const starters = screen.getByTestId('instruction-sheet-starters')
         expect(within(starters).getAllByRole('button').map(b => b.textContent)).toEqual(['Add a part', 'Start from a template', 'Copy an instruction'])
@@ -110,7 +113,7 @@ describe('a new instruction, from empty to committed', () => {
         renderAt('/instructions/new')
         currentName = 'Seed Pitch Reviewer'
         await userEvent.type(await screen.findByTestId('instruction-sheet-title'), 'Seed Pitch Reviewer')
-        await userEvent.type(text(), 'You review seed-stage pitch decks.')
+        typeInEditor(editor(), 'You review seed-stage pitch decks.')
 
         // 2 typing: the first save makes the instruction, its draft holding what's written
         await waitFor(() => expect(instructionService.createInstructionDraft).toHaveBeenCalledTimes(1), { timeout: 3000 })
@@ -129,7 +132,7 @@ describe('a new instruction, from empty to committed', () => {
         expect(screen.getByTestId('instruction-sheet-add-part')).toBeInTheDocument()
 
         // 4 search parts: / and the start of a name
-        await userEvent.type(text(), '\n\n/cita')
+        typeInEditor(editor(), '\n\n/cita')
         const picker = await screen.findByTestId('part-picker')
         await waitFor(() => expect(within(picker).getByTestId('part-picker-option-mine-PRT-CIT')).toBeInTheDocument(), { timeout: 2000 })
         expect(within(picker).getByTestId('part-picker-option-library-PRT-LIB')).toHaveTextContent('by jlee')
@@ -139,8 +142,8 @@ describe('a new instruction, from empty to committed', () => {
         // 5 part added: at the /, following latest, briefly ringed; its text counts
         await userEvent.click(within(picker).getByTestId('part-picker-option-mine-PRT-CIT'))
         expect(screen.queryByTestId('part-picker')).not.toBeInTheDocument()
-        expect(fakeBlocks()).toEqual([
-            { type: 'text', text: 'You review seed-stage pitch decks.' },
+        expect(sheetBlocks()).toEqual([
+            { type: 'text', text: trimmed('You review seed-stage pitch decks.') },
             { type: 'part', partId: 'PRT-CIT', version: null },
         ])
         const box = screen.getByTestId('part-box-1')
@@ -175,42 +178,42 @@ describe('parts on the sheet', () => {
         expect(within(picker).getByTestId('part-picker-group-shared')).toHaveTextContent('by alex')
         await userEvent.click(within(picker).getByTestId('part-picker-option-library-PRT-LIB'))
 
-        expect(fakeBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-LIB', version: 3 })
+        expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-LIB', version: 3 })
         const box = screen.getByTestId('part-box-1')
         expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent('by jlee · public')
         expect(within(box).getByTestId('part-box-1-pinned-note')).toHaveTextContent('Pinned to v3')
         await userEvent.click(within(box).getByTestId('part-box-1-pinned-note-update'))
-        expect(fakeBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-LIB', version: null })
+        expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-LIB', version: null })
     })
 
     test('a part shared by name follows latest; picking one already there rings it instead', async () => {
         renderAt('/instructions/INS-VC')
         await userEvent.click(await screen.findByTestId('instruction-sheet-add-part'))
         await userEvent.click(within(await screen.findByTestId('part-picker')).getByTestId('part-picker-option-shared-PRT-OPT'))
-        expect(fakeBlocks()[2]).toEqual({ type: 'part', partId: 'PRT-OPT', version: null })
+        expect(sheetBlocks()[2]).toEqual({ type: 'part', partId: 'PRT-OPT', version: null })
 
         await userEvent.click(screen.getByTestId('instruction-sheet-add-part'))
         await userEvent.click(within(await screen.findByTestId('part-picker')).getByTestId('part-picker-option-mine-PRT-CIT'))
-        expect(fakeBlocks().filter(b => b.type === 'part')).toHaveLength(2)
+        expect(sheetBlocks().filter(b => b.type === 'part')).toHaveLength(2)
     })
 
     test('pin, follow, Update to latest, and Remove keeps the text', async () => {
         renderAt('/instructions/INS-VC')
         const box = await screen.findByTestId('part-box-1')
         await userEvent.click(within(box).getByTestId('part-box-1-pin-version'))
-        expect(fakeBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-CIT', version: 4 })
+        expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-CIT', version: 4 })
         fireEvent.change(within(screen.getByTestId('part-box-1')).getByTestId('part-box-1-version-input'), { target: { value: '2' } })
-        await waitFor(() => expect(fakeBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-CIT', version: 2 }))
+        await waitFor(() => expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-CIT', version: 2 }))
         await waitFor(() => expect(screen.getByTestId('part-box-1-text')).toHaveTextContent('Citations as of v2'))
         expect(partService.getPartVersion).toHaveBeenCalledWith('tok', 'PRT-CIT', 2)
 
         await userEvent.click(screen.getByTestId('part-box-1-menu'))
         await userEvent.click(await screen.findByTestId('part-box-1-update'))
-        expect(fakeBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-CIT', version: null })
+        expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-CIT', version: null })
 
         await userEvent.click(screen.getByTestId('part-box-1-menu'))
         await userEvent.click(await screen.findByTestId('part-box-1-remove'))
-        expect(fakeBlocks()).toEqual([{ type: 'text', text: `Your profession -\n1. You are a VC.\n\n${CITATIONS_TEXT}` }])
+        expect(sheetBlocks()).toEqual([{ type: 'text', text: trimmed(`Your profession -\n1. You are a VC.\n\n${CITATIONS_TEXT}`) }])
         expect(screen.queryByTestId('part-box-1')).not.toBeInTheDocument()
     })
 
@@ -222,10 +225,11 @@ describe('parts on the sheet', () => {
 
     test('New part: a box named after the search, Commit waits for its text, leaving the box makes the part', async () => {
         renderAt('/instructions/INS-GPA')
-        await userEvent.type(await screen.findByTestId('instruction-sheet-editor-text-0'), ' /tone')
+        await screen.findByTestId('instruction-sheet-editor')
+        typeInEditor(editor(), ' /tone')
         const picker = await screen.findByTestId('part-picker')
         await userEvent.click(within(picker).getByTestId('part-picker-new'))
-        expect(fakeBlocks()[1]).toEqual({ type: 'newpart', name: 'tone', text: '' })
+        expect(sheetBlocks()[1]).toEqual({ type: 'newpart', name: 'tone', text: '' })
         expect(screen.getByTestId('part-box-1-name-input')).toHaveValue('tone')
         expect(screen.getByTestId('instruction-sheet-new-part-empty')).toHaveTextContent('Give the new part a name and some text before you commit.')
         expect(screen.getByTestId('instruction-commit')).toBeDisabled()
@@ -234,24 +238,27 @@ describe('parts on the sheet', () => {
         expect(screen.queryByTestId('instruction-sheet-new-part-empty')).not.toBeInTheDocument()
         await userEvent.click(screen.getByTestId('instruction-sheet-title'))
         await waitFor(() => expect(partService.createPart).toHaveBeenCalledWith('tok', { name: 'tone', text: 'Be brief and warm.' }))
-        await waitFor(() => expect(fakeBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
+        await waitFor(() => expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
         expect(screen.getByTestId('part-box-1-owner')).toHaveTextContent('yours')
         expect(partService.createPart).toHaveBeenCalledTimes(1)
     })
 
     test('Make this a part: the selection becomes a part named after its first line, ready to rename', async () => {
         renderAt('/instructions/INS-GPA')
-        await screen.findByTestId('instruction-sheet-editor-text-0')
-        await userEvent.clear(text())
-        await userEvent.type(text(), 'Intro.{enter}{enter}Your thought process -{enter}1. Look at anecdotes.')
-        fakeSelect(0, 'Your thought process -\n1. Look at anecdotes.')
+        await screen.findByTestId('instruction-sheet-editor')
+        const view = editor()
+        act(() => view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: 'Intro.\n\nYour thought process -\n1. Look at anecdotes.' },
+            userEvent: 'input.type',
+        }))
+        selectInEditor(view, 'Your thought process -\n1. Look at anecdotes.')
         await userEvent.click(await screen.findByTestId('instruction-sheet-make-part'))
 
         await waitFor(() => expect(partService.createPart).toHaveBeenCalledWith('tok', {
             name: 'Your thought process', text: 'Your thought process -\n1. Look at anecdotes.', fromInstructionId: 'INS-GPA',
         }))
-        await waitFor(() => expect(fakeBlocks()).toEqual([
-            { type: 'text', text: 'Intro.' },
+        await waitFor(() => expect(sheetBlocks()).toEqual([
+            { type: 'text', text: trimmed('Intro.') },
             { type: 'part', partId: 'PRT-NEW', version: null },
         ]))
         expect(mockShowToast).toHaveBeenCalledWith('Your thought process is now a part. Use it in another instruction with Add a part.')
@@ -281,7 +288,7 @@ describe('parts on the sheet', () => {
 
     test('a part sent from the Library lands at the end, pinned as asked', async () => {
         renderAt('/instructions/INS-GPA?addPart=PRT-LIB&pin=3')
-        await waitFor(() => expect(fakeBlocks()).toEqual([
+        await waitFor(() => expect(sheetBlocks()).toEqual([
             { type: 'text', text: GPA.instruction },
             { type: 'part', partId: 'PRT-LIB', version: 3 },
         ]))
@@ -303,7 +310,7 @@ describe('starters', () => {
         const menu = await screen.findByTestId('template-picker')
         await userEvent.click(await within(menu).findByTestId('template-picker-option-library-INS-TPL'))
         expect(screen.getByTestId('instruction-sheet-title')).toHaveValue('Helpful assistant')
-        expect(fakeBlocks()).toEqual(TEMPLATE.blocks)
+        expect(sheetBlocks()).toEqual(TEMPLATE.blocks)
         expect(screen.getByTestId('part-box-1')).toHaveTextContent("Cite or say you can't")
         await waitFor(() => expect(instructionService.createInstructionDraft).toHaveBeenCalledWith('tok', { name: 'Helpful assistant', blocks: TEMPLATE.blocks }), { timeout: 3000 })
     })
@@ -315,7 +322,7 @@ describe('starters', () => {
         expect(within(menu).queryByTestId(`copy-picker-option-mine-${SHARED.id}`)).not.toBeInTheDocument()
         await userEvent.click(within(menu).getByTestId('copy-picker-option-mine-INS-VC'))
         expect(screen.getByTestId('instruction-sheet-title')).toHaveValue(VC.name)
-        expect(fakeBlocks()).toEqual(VC.blocks)
+        expect(sheetBlocks()).toEqual(VC.blocks)
     })
 
     test('the empty sheet\'s Add a part opens the picker', async () => {
@@ -328,7 +335,8 @@ describe('starters', () => {
 describe('commits the server answers', () => {
     const editVc = async () => {
         renderAt('/instructions/INS-VC')
-        await userEvent.type(await screen.findByTestId('instruction-sheet-editor-text-0'), ' Be brief.')
+        await screen.findByTestId('instruction-sheet-editor')
+        typeInEditor(editor(), ' Be brief.', { after: 'You are a VC.' })
         await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
     }
     const commitNow = async () => {
@@ -344,7 +352,7 @@ describe('commits the server answers', () => {
         })
         ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 5 })
         renderAt('/instructions/INS-VC')
-        await waitFor(() => expect(text()).toHaveValue('Your profession -\n1. You are a VC. Short.'))
+        await waitFor(() => expect(editor().state.doc.toString()).toContain('Your profession -\n1. You are a VC. Short.'))
         expect(screen.queryByTestId('instruction-stale')).not.toBeInTheDocument()
         expect(screen.getByTestId('instruction-commit')).toBeEnabled()
         await commitNow()
@@ -392,7 +400,7 @@ describe('commits the server answers', () => {
         const body = { error: 'The part "Citations" doesn\'t exist any more, or you can\'t see it.', code: 'PART_NOT_FOUND', params: { name: 'Citations' } }
         ;(versioningService.commitDraft as jest.Mock).mockRejectedValueOnce(new VersioningError(serverMessageText(body), 400, body.code, body.params))
         await commitNow()
-        await waitFor(() => expect(fakeBlocks()).toEqual([{ type: 'text', text: `Your profession -\n1. You are a VC. Be brief.\n\n${CITATIONS_TEXT}` }]))
+        await waitFor(() => expect(sheetBlocks()).toEqual([{ type: 'text', text: trimmed(`Your profession -\n1. You are a VC. Be brief.\n\n${CITATIONS_TEXT}`) }]))
         expect(mockShowToast).toHaveBeenCalledWith('Citations is gone, so its text is now part of the instruction. Commit again to save it.')
         expect(mockShowToast).not.toHaveBeenCalledWith(serverMessageText(body))
         ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 5 })
@@ -412,7 +420,7 @@ describe('reading only', () => {
         expect(await screen.findByTestId('part-box-1-open')).toBeInTheDocument()
         expect(screen.queryByTestId('part-box-1-remove')).not.toBeInTheDocument()
         expect(screen.queryByTestId('part-box-1-update')).not.toBeInTheDocument()
-        expect(text()).toHaveAttribute('readonly')
+        expect(editor().state.readOnly).toBe(true)
         expect(screen.queryByTestId('instruction-sheet-add-part')).not.toBeInTheDocument()
         expect(screen.queryByTestId('instruction-sheet-make-part')).not.toBeInTheDocument()
     })

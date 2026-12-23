@@ -1274,7 +1274,6 @@
             "deleteInstruction": "Delete instruction",
             "deleteConfirm": "Delete this instruction? Nobody can use it after this.",
             "deleteFailed": "Couldn't delete the instruction. Only its owner can.",
-            "more": "More actions",
             "partGone": "{{name}} is gone, so its text is now part of the instruction. Commit again to save it.",
             "readOnly": "You can read this instruction. Ask its owner for edit access to change it.",
             "cantOpen": "This instruction couldn't open in the editor. Its text is below; reload the page to try again."

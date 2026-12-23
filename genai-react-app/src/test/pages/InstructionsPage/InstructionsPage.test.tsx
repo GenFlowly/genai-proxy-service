@@ -10,6 +10,7 @@ import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
 import { InstructionUsageResponse } from '../../../models/instruction.models'
 import { VersionSummary } from '../../../services/versioningService'
 import { rememberInstruction } from '../../../pages/InstructionsPage/instructionPaths'
+import { editorView, typeInEditor } from '../../utils/codeMirror'
 import {
     ALL, CITATIONS_TEXT, GPA, QRE, VC, desktop, mockAuth, mockLogin, part, phone, renderAt, seedStore,
 } from './instructionsPageHarness'
@@ -35,7 +36,7 @@ jest.mock('../../../hooks/queries/useCustomerAgents', () => ({ useCustomerAgents
 
 jest.mock('@genflowly/component-library', () => {
     const actual = jest.requireActual('@genflowly/component-library')
-    return { ...actual, BlockEditor: jest.requireActual('../../utils/fakeBlockEditor').default }
+    return { ...actual, BlockEditor: jest.requireActual('../../utils/blockEditorSpy').default }
 })
 
 jest.mock('../../../components/common/ShareModal/ShareModal', () => function MockShareModal(props: any) {
@@ -266,7 +267,9 @@ describe('the dock', () => {
         await userEvent.click(within(versions).getByTestId('instruction-version-3'))
         expect(location()).toBe('/instructions/INS-VC?version=3')
         expect(await screen.findByTestId('instruction-older')).toHaveTextContent('This is v3. Chats use the latest, v4.')
-        expect(await screen.findByDisplayValue('Text of v3')).toHaveAttribute('readonly')
+        const past = await screen.findByTestId('instruction-sheet-editor')
+        await waitFor(() => expect(past).toHaveTextContent('Text of v3'))
+        expect(editorView(past).state.readOnly).toBe(true)
         await userEvent.click(screen.getByTestId('instruction-restore'))
         expect(location()).toBe('/instructions/INS-VC?restore=3')
     })
@@ -343,8 +346,7 @@ describe('the sub-bar', () => {
 
     test('an edit saves the draft; Commit opens the strip and makes v5, which the page then shows', async () => {
         renderAt('/instructions/INS-VC')
-        const text = await screen.findByTestId('instruction-sheet-editor-text-0')
-        await userEvent.type(text, ' Be brief.')
+        typeInEditor(editorView(await screen.findByTestId('instruction-sheet-editor')), ' Be brief.', { after: 'You are a VC.' })
         await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
         expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · changes since v4')
 
@@ -370,7 +372,7 @@ describe('the sub-bar', () => {
     test('the owner deletes from the menu; an uncommitted draft is discarded from it', async () => {
         const { unmount } = renderAt('/instructions/INS-VC')
         await screen.findByTestId('instruction-sheet')
-        await userEvent.click(screen.getByTestId('instruction-menu'))
+        await userEvent.click(screen.getByTestId('instruction-more'))
         await userEvent.click(screen.getByTestId('instruction-menu-delete'))
         await waitFor(() => expect(instructionService.deleteInstruction).toHaveBeenCalledWith('tok', 'INS-VC'))
         unmount()
@@ -379,8 +381,8 @@ describe('the sub-bar', () => {
             publishedVersion: 0, draft: { baseVersion: 0, rev: 3, updatedAt: 'now' }, snapshot: { name: '', blocks: [{ type: 'text', text: 'Half a thought' }] },
         })
         renderAt('/instructions/INS-NEW')
-        await screen.findByDisplayValue('Half a thought')
-        await userEvent.click(screen.getByTestId('instruction-menu'))
+        await waitFor(() => expect(screen.getByTestId('instruction-sheet-editor')).toHaveTextContent('Half a thought'))
+        await userEvent.click(screen.getByTestId('instruction-more'))
         await userEvent.click(screen.getByTestId('instruction-menu-discard'))
         await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-NEW', 3))
         await waitFor(() => expect(location()).not.toBe('/instructions/INS-NEW'))
@@ -394,8 +396,8 @@ describe('the sub-bar', () => {
         expect(screen.queryByTestId('instruction-commit')).not.toBeInTheDocument()
         expect(versioningService.getDraft).not.toHaveBeenCalled()
         await waitFor(() => expect(screen.getByTestId('instruction-details-creator')).toHaveTextContent('@maria'))
-        await userEvent.click(screen.getByTestId('instruction-menu'))
-        expect(screen.getByTestId('instruction-menu-list')).toHaveTextContent(/Report/)
+        await userEvent.click(screen.getByTestId('instruction-more'))
+        expect(screen.getByTestId('instruction-more-menu')).toHaveTextContent(/Report/)
         expect(screen.getByTestId('instruction-details-sharing')).toHaveTextContent('Shared with you · view only')
     })
 })
@@ -412,9 +414,8 @@ describe('phone', () => {
         await waitFor(() => expect(screen.getByTestId('detail-row-usage')).toHaveTextContent('44 chats · last Nov 30, 2026'))
         expect(screen.getByTestId('detail-row-usage')).toHaveAttribute('href', '/instructions/INS-VC/usage')
         expect(screen.getByTestId('detail-row-versions')).toHaveAttribute('href', '/instructions/INS-VC/history')
-        expect(screen.queryByTestId('instruction-history')).not.toBeInTheDocument()
-        await userEvent.click(screen.getByTestId('instruction-menu'))
-        await userEvent.click(screen.getByTestId('instruction-menu-history'))
+        // The bar folds History into its menu by container query, which jsdom doesn't run
+        await userEvent.click(screen.getByTestId('instruction-history'))
         expect(location()).toBe('/instructions/INS-VC/history')
     })
 
@@ -439,9 +440,10 @@ test('dark theme: the page sets no colours of its own', async () => {
             .map(element => (element.getAttribute('style') ?? '').replace(/background-color:\s*currentColor;?/g, ''))
             .filter(style => /(^|;)\s*(color|background|background-color|border-color)\s*:/i.test(style))
         expect(inline).toEqual([])
-        // Radio groups are named from a counter that depends on the tests before
-        container.querySelectorAll('input[name^="part-box-"]').forEach(input => input.setAttribute('name', 'part-box-version'))
-        expect(screen.getByTestId('instruction-main')).toMatchSnapshot()
+        // Ids made from counters depend on the tests before
+        container.querySelectorAll('[id^="sidebar-widget-body-"]').forEach(element => element.setAttribute('id', 'sidebar-widget-body'))
+        expect(screen.getByTestId('instruction-sub-bar')).toMatchSnapshot()
+        expect(screen.getByTestId('instruction-details')).toMatchSnapshot()
     } finally {
         document.documentElement.removeAttribute('data-theme')
     }
