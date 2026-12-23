@@ -184,12 +184,91 @@ struct StoreToolCredentialsResponse: Codable { var toolCredentialStatus: ToolCre
 
 struct Connector: Codable, Equatable, Identifiable {
     var id: String
-    var kind: String            // openapi | mcp
+    var kind: String            // openapi | mcp | local
     var label: String
+    /// The spec or server address, or a Mac-run server's command line.
     var ref: String
     var toolCount: Int
     var credentialRef: String?
     var connectedAt: String?
+    /// Works in the cloud: its key is stored there, or it needs none. Never for a Mac-run server.
+    /// Nil from a server that doesn't say, so the page works it out from the stored keys.
+    var cloud: Bool?
+    /// The Macs it works on: for a Mac-run server, those holding all its secrets.
+    var macs: [ConnectorMac] = []
+    /// For kind "local": the server on the Mac.
+    var local: LocalMcpServer?
+
+    var runsOnMac: Bool { kind == "local" }
+
+    /// `cloud`, or from a server that doesn't say: its key is stored, or it needs none.
+    func isInCloud(_ statuses: [ToolCredentialStatus]) -> Bool {
+        if let cloud { return cloud }
+        if runsOnMac { return false }
+        let ref = credentialRef ?? ""
+        return ref.isEmpty || statuses.contains { $0.toolType == ref && $0.connected }
+    }
+
+    /// Works neither in the cloud nor on any Mac.
+    func isConnectedNowhere(_ statuses: [ToolCredentialStatus]) -> Bool {
+        !isInCloud(statuses) && macs.isEmpty
+    }
+
+    /// A remote connector connected nowhere: its key can be added from here.
+    func needsKey(_ statuses: [ToolCredentialStatus]) -> Bool {
+        !runsOnMac && isConnectedNowhere(statuses)
+    }
+}
+
+extension Connector {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decode(String.self, forKey: .kind)
+        label = try container.decode(String.self, forKey: .label)
+        ref = try container.decode(String.self, forKey: .ref)
+        toolCount = try container.decode(Int.self, forKey: .toolCount)
+        credentialRef = try container.decodeIfPresent(String.self, forKey: .credentialRef)
+        connectedAt = try container.decodeIfPresent(String.self, forKey: .connectedAt)
+        cloud = try container.decodeIfPresent(Bool.self, forKey: .cloud)
+        macs = try container.decodeIfPresent([ConnectorMac].self, forKey: .macs) ?? []
+        local = try container.decodeIfPresent(LocalMcpServer.self, forKey: .local)
+    }
+}
+
+struct ConnectorMac: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+}
+
+/// An MCP server that runs on a Mac, started there with `command` and `args`. Its secrets'
+/// values stay on that Mac; only their names come here.
+struct LocalMcpServer: Codable, Equatable {
+    var id: String
+    var name: String
+    var command: String
+    var args: [String]
+    var secretNames: [String]
+    var toolsReportedAt: String?
+
+    init(id: String, name: String, command: String, args: [String] = [], secretNames: [String] = [], toolsReportedAt: String? = nil) {
+        self.id = id
+        self.name = name
+        self.command = command
+        self.args = args
+        self.secretNames = secretNames
+        self.toolsReportedAt = toolsReportedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        command = try container.decode(String.self, forKey: .command)
+        args = try container.decodeIfPresent([String].self, forKey: .args) ?? []
+        secretNames = try container.decodeIfPresent([String].self, forKey: .secretNames) ?? []
+        toolsReportedAt = try container.decodeIfPresent(String.self, forKey: .toolsReportedAt)
+    }
 }
 
 struct ListConnectorsResponse: Codable { var connectors: [Connector] }

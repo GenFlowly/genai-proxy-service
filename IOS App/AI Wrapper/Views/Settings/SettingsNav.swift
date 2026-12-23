@@ -18,9 +18,8 @@ struct SettingsNavSection: Identifiable {
     var id: String { key }
 }
 
-/// The Settings menu (settingsNav.ts): grouped sections with their pages. Tools and
-/// Connectors keep their pages but aren't listed; Support and the privacy policy live only
-/// in the menu's footer card.
+/// The Settings menu (settingsNav.ts): grouped sections with their pages. Tools keeps its
+/// page but isn't listed; Support and the privacy policy live only in the menu's footer card.
 enum SettingsNav {
     static let sections: [SettingsNavSection] = [
         SettingsNavSection(key: "profile", labelKey: "settingsPage.nav.profile", icon: "user-circle", pages: [
@@ -42,6 +41,7 @@ enum SettingsNav {
             SettingsNavPage(page: .searchIndex, key: "search-index", labelKey: "settingsPage.nav.searchIndex"),
             SettingsNavPage(page: .embeddingModels, key: "embedding-models", labelKey: "settingsPage.nav.embeddingModels")
         ]),
+        SettingsNavSection(key: "connectors", labelKey: "settingsPage.nav.connectors", icon: "link", single: .connectors),
         SettingsNavSection(key: "usage", labelKey: "settingsPage.nav.usage", icon: "tokens", pages: [
             SettingsNavPage(page: .usageLlm, key: "llm-models", labelKey: "settingsPage.nav.usageLlm"),
             SettingsNavPage(page: .usageEmbedding, key: "embedding-models", labelKey: "settingsPage.nav.usageEmbedding"),
@@ -64,7 +64,7 @@ enum SettingsNav {
         location(page)?.section.key == byokSection
     }
 
-    /// The section and page for a Settings page; nil for Tools and Connectors.
+    /// The section and page for a Settings page; nil for Tools.
     static func location(_ page: AppRouter.SettingsSection) -> (section: SettingsNavSection, page: SettingsNavPage?)? {
         for section in sections {
             if section.single == page { return (section, nil) }
@@ -77,7 +77,6 @@ enum SettingsNav {
     static func title(_ page: AppRouter.SettingsSection) -> String {
         switch page {
         case .tools: return L("settingsPage.settingsSidebar.tools")
-        case .connectors: return L("settingsPage.settingsSidebar.connectors")
         default:
             guard let location = location(page) else { return L("settingsPage.nav.title") }
             return L(location.page?.labelKey ?? location.section.labelKey)

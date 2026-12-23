@@ -155,7 +155,7 @@ final class AccessibilityAuditUITests: AuditedUITestCase {
         ("usagewebsearch", "Cost and Usage › Web Search", "web-search-usage-table"),
         ("developer", "Developer", "revoke-key-mock-key"),
         ("tools", "Tools", nil),
-        ("connectors", "Connectors", nil),
+        ("connectors", "Connectors", "connector-card-mock-connector"),
     ]
 
     func testSettings() {
