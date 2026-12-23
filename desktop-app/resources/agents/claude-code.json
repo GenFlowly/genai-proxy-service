@@ -1,0 +1,28 @@
+{
+  "graphId": "bundled:claude-code",
+  "name": "Claude Code",
+  "isDefault": false,
+  "entryPoint": "code",
+  "maxIterations": 1,
+  "edges": "{\"edges\":[{\"from\":\"code\",\"to\":\"__end__\"}]}",
+  "nodes": [
+    {
+      "nodeId": "code",
+      "nodeType": "CODING_AGENT",
+      "name": "Claude Code",
+      "config": "{\"agent\":\"claude-code\",\"workspace\":\"{workspace}\",\"input_template\":\"{original_query}\",\"output_key\":\"coding_result\"}",
+      "instructionName": null
+    }
+  ],
+  "layout": null,
+  "inputName": null,
+  "isSystem": true,
+  "requestType": null,
+  "category": "CODE",
+  "createdAt": "2026-12-22T00:00:00Z",
+  "updatedAt": "2026-12-22T00:00:00Z",
+  "version": 1,
+  "usageCount": 0,
+  "lastUsedAt": null,
+  "isTemplate": false
+}
