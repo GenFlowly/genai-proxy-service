@@ -128,6 +128,22 @@ describe('what goes in the app', () => {
       expect(ignored(file)).toBe(true);
     });
 
+  it("leaves the other architecture's native binaries out of a single-architecture build, and keeps both in a universal one", () => {
+    const x64 = ['/node_modules/@img/sharp-darwin-x64/lib/sharp-darwin-x64.node', '/node_modules/@img/sharp-libvips-darwin-x64/lib/libvips-cpp.42.dylib',
+      '/node_modules/@img/sharp-darwin-x64/package.json', '/node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node'];
+    const arm64 = ['/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node', '/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.42.dylib',
+      '/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node'];
+    const leftOut = (arch: string, file: string) => packaging.packagerOptions('production', { arch }).ignore.some((pattern: RegExp) => pattern.test(file));
+    for (const file of x64) expect(leftOut('arm64', file)).toBe(true);
+    for (const file of arm64) expect(leftOut('arm64', file)).toBe(false);
+    for (const file of arm64) expect(leftOut('x64', file)).toBe(true);
+    for (const file of x64) expect(leftOut('x64', file)).toBe(false);
+    for (const file of [...x64, ...arm64]) expect(leftOut('universal', file)).toBe(false);
+    // Only the Mac binaries of the other architecture: the rest of the packages' files stay as they were.
+    expect(leftOut('arm64', '/node_modules/sharp/lib/index.js')).toBe(false);
+    expect(leftOut('arm64', '/node_modules/@img/sharp-darwin-x64-extra/index.js')).toBe(false);
+  });
+
   it('keeps the native addons and the libraries they load outside the asar, where Node can open them, and the worker inside', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { minimatch } = require('minimatch') as { minimatch(file: string, pattern: string, options?: { dot?: boolean }): boolean };

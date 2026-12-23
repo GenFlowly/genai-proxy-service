@@ -59,6 +59,22 @@ function nativeBinaries(arch) {
     path.join('@img', `sharp-libvips-darwin-${arch}`, 'package.json'),
   ];
 }
+/**
+ * The native binaries of the other Mac architecture, which a single-architecture build leaves out of
+ * the bundle: a cross-build from an Intel runner has sharp's x64 packages in node_modules, and the
+ * arm64 app would otherwise carry an x86_64 .node and a libvips dylib as dead weight under
+ * app.asar.unpacked. A universal build keeps both sets; a build for this Mac leaves out the other's.
+ */
+function otherArchBinaries(arch) {
+  if (arch === 'universal') return [];
+  const other = arch === 'arm64' ? 'x64' : 'arm64';
+  return [
+    new RegExp(`^/node_modules/@img/sharp-darwin-${other}($|/)`),
+    new RegExp(`^/node_modules/@img/sharp-libvips-darwin-${other}($|/)`),
+    new RegExp(`^/node_modules/onnxruntime-node/bin/napi-v6/darwin/${other}($|/)`),
+  ];
+}
+
 /** sharp's two platform packages for an architecture, as package-lock.json pins them (the release workflows read it too). */
 function sharpPackages(arch) {
   const { packages } = require(path.join(ROOT, 'package-lock.json'));
@@ -168,6 +184,7 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       /^\/node_modules\/onnxruntime-node\/bin\/napi-v6\/(linux|win32)($|\/)/,
       /^\/node_modules\/onnxruntime-web($|\/)/,
       /^\/node_modules\/@img\/sharp-wasm32($|\/)/,
+      ...otherArchBinaries(arch),
     ],
     // A folder's own name is kept under Resources, so the web build is staged as `web` first; the models' folder is already named.
     ...((webBuild || models) && { extraResource: [...(webBuild ? [webBuild] : []), ...(models ? [models] : [])] }),
