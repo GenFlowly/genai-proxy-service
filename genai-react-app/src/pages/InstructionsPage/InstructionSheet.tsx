@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BlockEditor, PartBox, PartPicker, PillButton, SelectionPill } from '@genflowly/component-library'
 import type {
     Block,
@@ -21,7 +21,7 @@ import { ICONS } from '../../constants/icons'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { INSTRUCTION_TEMPLATES_QUERY_KEY } from '../../hooks/queries/queryKeys'
-import { PART_SEARCH_LIMIT, usePartSearch, usePartsList } from '../../hooks/queries/useParts'
+import { PART_SEARCH_LIMIT, cachedPart, showPartInLists, usePartSearch, usePartsList } from '../../hooks/queries/useParts'
 import { blocksOf, InstructionPartResponse, InstructionResponse } from '../../models/instruction.models'
 import { PartResponse } from '../../models/part.models'
 import { getInstructionTemplates } from '../../services/instructionService'
@@ -192,6 +192,7 @@ export default function InstructionSheet({
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { getAccessTokenSilently, isAuthenticated, refreshInstructions } = useAuth()
+    const queryClient = useQueryClient()
     const { showToast } = useToast()
     const editor = useRef<BlockEditorHandle>(null)
     const scopeRef = useRef<HTMLElement>(null)
@@ -315,6 +316,7 @@ export default function InstructionSheet({
         try {
             const created = await createPart(await getAccessTokenSilently(), { name: block.name.trim(), text: block.text })
             learn(created)
+            showPartInLists(queryClient, created)
             api.update({ type: 'part', partId: created.id, version: null })
         } catch (error) {
             console.error('Failed to create the part', error)
@@ -322,7 +324,7 @@ export default function InstructionSheet({
         } finally {
             creatingNew.current.delete(block)
         }
-    }, [getAccessTokenSilently, learn, showToast, t])
+    }, [getAccessTokenSilently, learn, queryClient, showToast, t])
 
     // ── Make this a part ────────────────────────────────────────────────────
 
@@ -334,13 +336,15 @@ export default function InstructionSheet({
             const saved = await saveDraft(token, 'parts', partId, { baseVersion: current, rev: null, snapshot: { name, text } })
             const { version } = await commitDraft(token, 'parts', partId, { rev: saved.draft?.rev ?? 0 })
             rename(partId, name, version)
+            const listed = cachedPart(queryClient, partId)
+            if (listed) showPartInLists(queryClient, { ...listed, name, version, draft: null })
             // A committed instruction that follows the part has a new version of its own now.
             if (instructionId) void refreshInstructions()
         } catch (error) {
             console.error('Failed to rename the part', error)
             showToast(t('instructionsPage.sheet.renameFailed'))
         }
-    }, [getAccessTokenSilently, rename, instructionId, refreshInstructions, showToast, t])
+    }, [getAccessTokenSilently, rename, instructionId, refreshInstructions, queryClient, showToast, t])
 
     const makePart = useCallback(async (selected: string) => {
         const handle = editor.current
@@ -356,6 +360,7 @@ export default function InstructionSheet({
                 name, text, ...(instructionId ? { fromInstructionId: instructionId } : {}),
             })
             learn(created)
+            showPartInLists(queryClient, created)
             apiOf(block => block === placeholder)?.update({ type: 'part', partId: created.id, version: null })
             const pending = renameAfterCreate.current
             renameAfterCreate.current = null
@@ -368,7 +373,7 @@ export default function InstructionSheet({
             setNaming(null)
             showToast(error instanceof ServerMessageError ? error.message : t('instructionsPage.sheet.partFailed'))
         }
-    }, [apiOf, getAccessTokenSilently, instructionId, learn, renamePart, showToast, t])
+    }, [apiOf, getAccessTokenSilently, instructionId, learn, queryClient, renamePart, showToast, t])
 
     const finishNaming = useCallback(() => {
         const current = namingRef.current

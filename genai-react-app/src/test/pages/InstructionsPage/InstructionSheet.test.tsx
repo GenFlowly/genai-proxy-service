@@ -92,6 +92,8 @@ const editor = () => editorView(screen.getByTestId('instruction-sheet-editor'))
 // Text as the renderer reads it: line breaks at a box's edge don't reach the prompt.
 const trimmed = (text: string) => expect.stringMatching(new RegExp(`^\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`))
 
+const mineCount = () => within(screen.getByTestId('parts-card')).getByTestId('parts-row-mine')
+
 describe('a new instruction, from empty to committed', () => {
     test('1 empty: a title placeholder, one line of placeholder text, the starters; nothing to commit yet', async () => {
         renderAt('/instructions/new')
@@ -226,6 +228,7 @@ describe('parts on the sheet', () => {
     test('New part: a box named after the search, Commit waits for its text, leaving the box makes the part', async () => {
         renderAt('/instructions/INS-GPA')
         await screen.findByTestId('instruction-sheet-editor')
+        await waitFor(() => expect(mineCount()).toHaveTextContent('Mine2'))
         typeInEditor(editor(), ' /tone')
         const picker = await screen.findByTestId('part-picker')
         await userEvent.click(within(picker).getByTestId('part-picker-new'))
@@ -241,11 +244,13 @@ describe('parts on the sheet', () => {
         await waitFor(() => expect(sheetBlocks()[1]).toEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
         expect(screen.getByTestId('part-box-1-owner')).toHaveTextContent('yours')
         expect(partService.createPart).toHaveBeenCalledTimes(1)
+        expect(mineCount()).toHaveTextContent('Mine3')
     })
 
     test('Make this a part: the selection becomes a part named after its first line, ready to rename', async () => {
         renderAt('/instructions/INS-GPA')
         await screen.findByTestId('instruction-sheet-editor')
+        await waitFor(() => expect(mineCount()).toHaveTextContent('Mine2'))
         const view = editor()
         act(() => view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: 'Intro.\n\nYour thought process -\n1. Look at anecdotes.' },
@@ -262,6 +267,9 @@ describe('parts on the sheet', () => {
             { type: 'part', partId: 'PRT-NEW', version: null },
         ]))
         expect(mockShowToast).toHaveBeenCalledWith('Your thought process is now a part. Use it in another instruction with Add a part.')
+        // The lists come from an index that lags the write: the count moves without asking again.
+        expect(mineCount()).toHaveTextContent('Mine3')
+        expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)
         const name = screen.getByTestId('part-box-1-name-input')
         expect(name).toHaveValue('Your thought process')
         await userEvent.clear(name)

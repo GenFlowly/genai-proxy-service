@@ -170,6 +170,7 @@ describe('the part page', () => {
         ;(partService.getPartFollowers as jest.Mock).mockResolvedValue({ followers: [FOLLOWERS.followers[0]], hidden: 0, failed: [] })
         renderAt('/instructions/parts/PRT-CIT')
         await screen.findByTestId('part-follower-INS-VC')
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine1'))
         await userEvent.click(screen.getByTestId('part-more'))
         await userEvent.click(await screen.findByTestId('part-menu-delete'))
         const dialog = screen.getByTestId('delete-part-dialog')
@@ -178,6 +179,8 @@ describe('the part page', () => {
         await waitFor(() => expect(partService.deletePart).toHaveBeenCalledWith('tok', 'PRT-CIT', true))
         expect(mockShowToast).toHaveBeenCalledWith('Citations is deleted.')
         await waitFor(() => expect(location()).toBe('/instructions/parts'))
+        expect(screen.getByTestId('parts-row-mine')).toHaveTextContent(/^Mine$/)
+        expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)
     })
 
     test('PART_IN_USE from others\' instructions stops the delete and names them', async () => {
@@ -249,6 +252,8 @@ describe('a new part', () => {
         await waitFor(() => expect(partService.createPartDraft).toHaveBeenCalledWith('tok', { name: 'Tone', text: 'Be brief and warm.' }), { timeout: 3000 })
         await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'))
         expect(screen.getByTestId('part-sheet-title')).toHaveValue('Tone')
+        // The lists come from an index that lags the write: the count moves without asking again.
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2'))
 
         ;(versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 1 })
         await waitFor(() => expect(screen.getByTestId('part-commit')).toBeEnabled())
@@ -256,6 +261,8 @@ describe('a new part', () => {
         await userEvent.click(screen.getByTestId('part-commit-confirm'))
         await waitFor(() => expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'parts', 'PRT-NEW', expect.anything()))
         expect(mockShowToast).toHaveBeenCalledWith('Committed as v1')
+        expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2')
+        expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)
     })
 })
 

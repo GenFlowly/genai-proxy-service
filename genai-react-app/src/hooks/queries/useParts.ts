@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { QueryClient, useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../context/AuthContext'
-import { PartScope } from '../../models/part.models'
+import { PartListResponse, PartResponse, PartScope } from '../../models/part.models'
 import { getPart, getPartFollowers, getPartSharedUsers, listParts, searchParts } from '../../services/partService'
 import { ServerMessageError } from '../../utils/serverMessage'
 import { PART_FOLLOWERS_QUERY_KEY, PART_QUERY_KEY, PART_SEARCH_QUERY_KEY, PART_SHARES_QUERY_KEY, PARTS_QUERY_KEY } from './queryKeys'
@@ -21,6 +21,47 @@ export function usePartsList(scope: PartScope, enabled = true) {
         staleTime: Infinity,
         retry: false,
     })
+}
+
+// The lists a part made or changed here joins on its own: Mine for its creator, the Library once it's public.
+const joins = (part: PartResponse, scope: PartScope) =>
+    (scope === 'mine' && part.role === 'OWNER') || (scope === 'library' && part.visibility === 'public')
+
+/**
+ * A part made or changed on this page, in every cached list at once. The
+ * lists are read from an index that lags a write, so fetching them again now
+ * could miss it; the /onboard parts counter refreshes them.
+ */
+export function showPartInLists(client: QueryClient, part: PartResponse): void {
+    for (const [key, data] of client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })) {
+        if (!data) continue
+        const scope = key[2] as PartScope
+        const listed = data.parts.some(item => item.id === part.id)
+        const replaced = () => data.parts.map(item => (item.id === part.id ? part : item))
+        let parts: PartResponse[]
+        if (joins(part, scope)) parts = listed ? replaced() : [part, ...data.parts]
+        else if (scope === 'mine' || scope === 'library') parts = listed ? data.parts.filter(item => item.id !== part.id) : data.parts
+        else parts = listed ? replaced() : data.parts
+        if (parts !== data.parts) client.setQueryData<PartListResponse>(key, { ...data, parts })
+    }
+}
+
+/** A part deleted, or a new part's draft discarded: gone from every cached list. */
+export function dropPartFromLists(client: QueryClient, partId: string): void {
+    for (const [key, data] of client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })) {
+        if (data?.parts.some(item => item.id === partId)) {
+            client.setQueryData<PartListResponse>(key, { ...data, parts: data.parts.filter(item => item.id !== partId) })
+        }
+    }
+}
+
+/** A part as a cached list holds it, for a change that knows only what changed. */
+export function cachedPart(client: QueryClient, partId: string): PartResponse | undefined {
+    for (const [, data] of client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })) {
+        const found = data?.parts.find(item => item.id === partId)
+        if (found) return found
+    }
+    return undefined
 }
 
 /** How many matches each group of the picker asks for. */

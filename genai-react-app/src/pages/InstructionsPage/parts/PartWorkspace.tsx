@@ -26,12 +26,11 @@ import { useToast } from '../../../context/ToastContext'
 import { useResponsiveBreakpoints } from '../../../hooks/useResponsiveBreakpoints'
 import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../../hooks/useVersionedDraft'
-import { usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
+import { dropPartFromLists, showPartInLists, usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
 import {
     PART_FOLLOWERS_QUERY_KEY,
     PART_QUERY_KEY,
     PART_SHARES_QUERY_KEY,
-    PARTS_QUERY_KEY,
     VERSION_HISTORY_QUERY_KEY,
 } from '../../../hooks/queries/queryKeys'
 import { PartFollowersResponse, PartResponse, PartSnapshot } from '../../../models/part.models'
@@ -201,11 +200,12 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const published = useMemo(() => snapshotOfPart(part), [part])
 
     const created = useCallback((id: string) => {
-        queryClient.setQueryData<PartResponse>([PART_QUERY_KEY, id, cacheVersions?.parts ?? null], {
+        const made: PartResponse = {
             id, version: 0, name: '', text: '', role: 'OWNER', creatorId: customerId ?? '', creatorName: user?.name, visibility: 'private',
             draft: { baseVersion: 0, updatedAt: new Date().toISOString() },
-        })
-        void queryClient.invalidateQueries({ queryKey: [PARTS_QUERY_KEY] })
+        }
+        queryClient.setQueryData<PartResponse>([PART_QUERY_KEY, id, cacheVersions?.parts ?? null], made)
+        showPartInLists(queryClient, made)
         onCreated(id)
     }, [queryClient, cacheVersions, customerId, user, onCreated])
 
@@ -256,12 +256,16 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         void queryClient.invalidateQueries({ queryKey: [PART_QUERY_KEY, partId] })
         void queryClient.invalidateQueries({ queryKey: [PART_SHARES_QUERY_KEY, partId] })
         void queryClient.invalidateQueries({ queryKey: [PART_FOLLOWERS_QUERY_KEY, partId] })
-        void queryClient.invalidateQueries({ queryKey: [PARTS_QUERY_KEY] })
     }, [queryClient, partId])
 
     const onCommit = async (message: string) => {
         const version = await draft.commit(message)
         if (version == null) return
+        if (part && partId) {
+            showPartInLists(queryClient, {
+                ...part, id: partId, version, name: snapshot.name, text: snapshot.text, draft: null, updatedAt: new Date().toISOString(),
+            })
+        }
         refresh()
         // The commit re-rendered the instructions that follow the part into new versions of theirs.
         void refreshInstructions()
@@ -282,6 +286,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             for (const shared of users) await sharePart(token, partId, shared.customerId, shared.role || 'VIEW')
             for (const gone of removed) await unsharePart(token, partId, gone.customerId)
             showToast(t('instructionsPage.sharing.updated'))
+            if (part && part.visibility !== 'public') showPartInLists(queryClient, { ...part, visibility: users.length > 0 ? 'shared' : 'private' })
             refresh()
         } catch (error) {
             shareFailure(error)
@@ -296,6 +301,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             if (inLibrary) await unsharePart(token, partId, PUBLIC)
             else await sharePart(token, partId, PUBLIC, 'VIEW')
             showToast(t(inLibrary ? 'instructionsPage.part.unpublished' : 'instructionsPage.part.published', { name: part.name }))
+            showPartInLists(queryClient, { ...part, visibility: !inLibrary ? 'public' : people.length > 0 ? 'shared' : 'private' })
             refresh()
         } catch (error) {
             shareFailure(error)
@@ -310,8 +316,10 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             return
         }
         if (!committed) {
-            void queryClient.invalidateQueries({ queryKey: [PARTS_QUERY_KEY] })
+            dropPartFromLists(queryClient, partId)
             navigate(PARTS_PATH)
+        } else if (part) {
+            showPartInLists(queryClient, { ...part, draft: null })
         }
     }
 
@@ -556,7 +564,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                     onDeleted={() => {
                         setDeleting(false)
                         showToast(t('instructionsPage.part.deleted', { name: part.name }))
-                        void queryClient.invalidateQueries({ queryKey: [PARTS_QUERY_KEY] })
+                        dropPartFromLists(queryClient, partId)
                         navigate(PARTS_PATH)
                     }}
                 />
