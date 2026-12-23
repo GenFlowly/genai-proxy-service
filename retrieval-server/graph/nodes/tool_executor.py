@@ -35,7 +35,7 @@ from functools import partial
 from langgraph.types import interrupt
 
 from activity.facts import report_call
-from encoding_library.observability import count, observe
+from encoding_library.observability import count, observe, redact
 from graph import approvals
 from graph.ask_user_tool import ASK_USER_TOOL, UNAVAILABLE_TEXT, reply_text
 from graph.fs_tools import SCRATCH_TAGS
@@ -675,7 +675,9 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         except Exception as e:
             count("tool_execution_total", status="error", tool=name)
             logger.error("Node tool_executor: %s failed — %s", name, e, exc_info=True)
-            return None, str(e), _elapsed_ms(start)
+            # The text reaches the model, the checkpoint and the activity log;
+            # an upstream refusing a credential tends to quote it (UA-504).
+            return None, redact(str(e)) or type(e).__name__, _elapsed_ms(start)
         finally:
             observe("tool_execution_duration_seconds", time.perf_counter() - start, tool=name)
 

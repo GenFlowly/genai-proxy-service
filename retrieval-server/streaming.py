@@ -9,7 +9,7 @@ from dbos._error import DBOSMaxStepRetriesExceeded
 from activity import ActivityRecorder
 from activity.recorder import routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
-from encoding_library.observability import count
+from encoding_library.observability import count, redact
 from encoding_library.utils.paygo import PaygoRefusal
 from graph import messages
 from graph.image_normalize import ImageNormalizationError
@@ -101,7 +101,8 @@ def _extract_provider_detail(raw: str) -> str:
     detail = re.sub(r"\s+(?:in\s+)?(?:project\s+proj_|organization\s+org-)\S+", "", detail)
     detail = re.sub(r"\s*Visit https?://\S+(?: to learn more)?\.?", "", detail)
     detail = detail.replace("\\", " ")
-    return " ".join(detail.split())[:300]
+    # A vendor refusing a key tends to quote it (UA-504).
+    return redact(" ".join(detail.split()), strict=True, max_length=300) or ""
 
 
 def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
