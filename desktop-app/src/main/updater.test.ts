@@ -1,19 +1,24 @@
 import { EventEmitter } from 'events';
 import {
-  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, MAX_NOTES, parseFeed, parseVersion,
-  UPDATE_ACTIONS, Updater, UpdateState,
+  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, MAX_NOTES, parseFeed, parseVersion, runsOn,
+  UNIVERSAL, UPDATE_ACTIONS, Updater, UpdateState,
 } from './updater';
 
 const FEED_URL = 'https://api.example.com/api/v1/desktop/releases';
 const ZIP_URL = 'https://bucket.s3.amazonaws.com/0.2.0/Unbiase%20Code.zip?X-Amz-Signature=abc123';
 
-function feed(currentRelease: string, extra: { minimumVersion?: string; notes?: string } = {}) {
+/** The proxy's feed: `arch` on the release's entry and in its updateTo, as the proxy passes it through; none for a release from before the key. */
+function feed(currentRelease: string, extra: { minimumVersion?: string; notes?: string; arch?: string } = {}) {
   return {
     currentRelease,
     ...(extra.minimumVersion && { minimumVersion: extra.minimumVersion }),
     releases: [{
       version: currentRelease,
-      updateTo: { version: currentRelease, name: `Unbiase Code ${currentRelease}`, notes: extra.notes ?? 'Faster runs.', pub_date: '2026-12-22T10:00:00Z', url: ZIP_URL },
+      ...(extra.arch && { arch: extra.arch }),
+      updateTo: {
+        version: currentRelease, name: `Unbiase Code ${currentRelease}`, notes: extra.notes ?? 'Faster runs.', pub_date: '2026-12-22T10:00:00Z', url: ZIP_URL,
+        ...(extra.arch && { arch: extra.arch }),
+      },
     }],
   };
 }
@@ -28,7 +33,7 @@ class FakeSquirrel extends EventEmitter implements AutoUpdaterLike {
   }
 }
 
-function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; jobRunning?: boolean; importRunning?: boolean } = {}) {
+function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; arch?: string; jobRunning?: boolean; importRunning?: boolean } = {}) {
   let reply = options.reply ?? { status: 200, body: feed('0.2.0') };
   const fetchImpl = jest.fn(async (_url: string, _init: object) => {
     if (reply instanceof Error) throw reply;
@@ -43,7 +48,7 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
     jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }),
     importRunning: () => importRunning, cancelImport: jest.fn(async () => { importRunning = false; }),
   };
-  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', autoUpdater: squirrel, host, log, fetch: fetchImpl });
+  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', arch: options.arch, autoUpdater: squirrel, host, log, fetch: fetchImpl });
   const states: UpdateState[] = [];
   updater.onState((state) => states.push(state));
   return {
@@ -76,9 +81,25 @@ describe('versions', () => {
 describe('the feed', () => {
   it("reads the current release, its notes and the minimum version from Squirrel's JSON format", () => {
     expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({
-      currentRelease: { version: '0.2.1', notes: 'Fixes.' }, minimumVersion: '0.2.0',
+      currentRelease: { version: '0.2.1', notes: 'Fixes.', arch: 'universal' }, minimumVersion: '0.2.0',
     });
-    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: { version: '0.2.1', notes: 'Faster runs.' }, minimumVersion: null });
+    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: { version: '0.2.1', notes: 'Faster runs.', arch: 'universal' }, minimumVersion: null });
+  });
+
+  it("reads the release's arch from its entry, else its updateTo; a release without one is universal", () => {
+    expect(parseFeed(feed('0.2.1', { arch: 'arm64' }))!.currentRelease.arch).toBe('arm64');
+    expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', arch: 'arm64', updateTo: {} }] })!.currentRelease.arch).toBe('arm64');
+    expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', updateTo: { arch: ' ARM64 ' } }] })!.currentRelease.arch).toBe('arm64');
+    expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', arch: '', updateTo: { arch: null } }] })!.currentRelease.arch).toBe(UNIVERSAL);
+    expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', arch: 7, updateTo: {} }] })!.currentRelease.arch).toBe(UNIVERSAL);
+  });
+
+  it('a universal release runs on every Mac; another runs on the Mac it was built for', () => {
+    expect(runsOn('universal', 'x64')).toBe(true);
+    expect(runsOn('universal', 'arm64')).toBe(true);
+    expect(runsOn('arm64', 'arm64')).toBe(true);
+    expect(runsOn('arm64', 'x64')).toBe(false);
+    expect(runsOn('x64', 'arm64')).toBe(false);
   });
 
   it('keeps at most MAX_NOTES of the notes, and reads missing notes as none', () => {
@@ -463,12 +484,14 @@ describe('Updater', () => {
       t.updater.required('0.2.0', '0.2.1');
       expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false });
       // The feed, which Squirrel downloads from, has no release: there's no version to name, and no up-to-date either.
+      // The 426 reads it once by itself (for the release's arch), then Check for Updates… says what there is again.
       await t.updater.action('check');
       expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', downloading: false, failed: false });
+      expect(t.fetchImpl).toHaveBeenCalledTimes(2);
       t.updater.notRequired();
       expect(t.updater.state.kind).toBe('idle');
       t.updater.notRequired();
-      expect(t.kinds()).toEqual(['update-required', 'update-required', 'idle']);
+      expect(t.kinds()).toEqual(['update-required', 'update-required', 'update-required', 'idle']);
     });
 
     it('asks for the later of the two minimums, and leaves out a release it does not know', async () => {
@@ -556,6 +579,117 @@ describe('Updater', () => {
       t.updater.required('0.2.0', '0.2.1');
       for (const action of ['check', 'later', 'restart', 'install-on-quit', 'retry'] as const) await t.updater.action(action);
       expect(t.squirrel.touched).toBe(0);
+    });
+  });
+
+  describe('a release for another kind of Mac (Apple silicon only, read on an Intel Mac)', () => {
+    const INTEL = 'x64';
+    const arm64 = (version: string, extra: { minimumVersion?: string } = {}) => ({ status: 200, body: feed(version, { ...extra, arch: 'arm64' }) });
+
+    it('is unsupported, named with its version, and never downloaded whatever is chosen', async () => {
+      const t = setup({ arch: INTEL, reply: arm64('0.2.0') });
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+      expect(t.updater.state).toEqual({ kind: 'unsupported', currentVersion: '0.1.0', version: '0.2.0', arch: 'arm64' });
+      expect(t.log).toHaveBeenCalledWith('update feed', { currentRelease: '0.2.0', arch: 'arm64', minimumVersion: null });
+      expect(t.log).toHaveBeenCalledWith('update', { state: 'unsupported', version: '0.2.0', arch: 'arm64' });
+      for (const action of ['update', 'update-and-restart', 'retry', 'restart', 'install-on-quit', 'later'] as const) await t.updater.action(action);
+      expect(t.squirrel.touched).toBe(0);
+      expect(t.squirrel.eventNames()).toEqual([]);
+      expect(t.updater.state.kind).toBe('unsupported');
+    });
+
+    it('is told to the page once per launch: the checks every 6 hours say nothing new, Check for Updates… says it again', async () => {
+      const t = setup({ arch: INTEL, reply: arm64('0.2.0') });
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS + CHECK_EVERY_MS * 3);
+      expect(t.fetchImpl).toHaveBeenCalledTimes(4);
+      expect(t.kinds()).toEqual(['unsupported']);
+      await t.updater.action('check');
+      expect(t.kinds()).toEqual(['unsupported', 'unsupported']);
+      expect(t.states.at(-1)).toEqual(t.updater.state);
+    });
+
+    it('is available on Apple silicon, as a universal release is on either', async () => {
+      const silicon = setup({ arch: 'arm64', reply: arm64('0.2.0') });
+      await silicon.updater.action('check');
+      expect(silicon.updater.state).toMatchObject({ kind: 'available', version: '0.2.0' });
+      const intel = setup({ arch: INTEL });
+      await intel.updater.action('check');
+      expect(intel.updater.state).toMatchObject({ kind: 'available', version: '0.2.0' });
+    });
+
+    it("is judged against this process's architecture unless told otherwise", async () => {
+      const other = process.arch === 'arm64' ? 'x64' : 'arm64';
+      const here = setup({ reply: { status: 200, body: feed('0.2.0', { arch: process.arch }) } });
+      await here.updater.action('check');
+      expect(here.updater.state.kind).toBe('available');
+      const elsewhere = setup({ reply: { status: 200, body: feed('0.2.0', { arch: other }) } });
+      await elsewhere.updater.action('check');
+      expect(elsewhere.updater.state).toMatchObject({ kind: 'unsupported', arch: other });
+    });
+
+    it('a later universal release, or none, takes the place of an unsupported one', async () => {
+      const t = setup({ arch: INTEL, reply: arm64('0.2.0') });
+      await t.updater.action('check');
+      t.answer({ status: 200, body: feed('0.2.1') });
+      await t.updater.action('check');
+      expect(t.updater.state).toMatchObject({ kind: 'available', version: '0.2.1' });
+      t.answer({ status: 404 });
+      await t.updater.action('check');
+      expect(t.updater.state.kind).toBe('idle');
+    });
+
+    it("required by the feed's minimum: the state says the release can't run here, and Update and Restart downloads nothing", async () => {
+      const t = setup({ arch: INTEL, reply: arm64('0.2.1', { minimumVersion: '0.2.0' }) });
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+      expect(t.updater.state).toEqual({
+        kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false, unsupported: true,
+      });
+      await t.updater.action('update-and-restart');
+      await t.updater.action('retry');
+      expect(t.squirrel.touched).toBe(0);
+      expect(t.updater.state).toMatchObject({ kind: 'update-required', downloading: false, failed: false, unsupported: true });
+    });
+
+    it("required by the server's 426 before the feed was read: the feed is read then, so the dialog knows before anyone can choose", async () => {
+      const t = setup({ arch: INTEL, reply: arm64('0.2.1') });
+      t.updater.required('0.2.0', '0.2.1');
+      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.fetchImpl).toHaveBeenCalledTimes(1);
+      expect(t.updater.state).toMatchObject({ kind: 'update-required', version: '0.2.1', unsupported: true });
+      await t.updater.action('update-and-restart');
+      expect(t.squirrel.touched).toBe(0);
+      // Every later 426 reads nothing more: the feed has been read.
+      t.updater.required('0.2.0', '0.2.1');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.fetchImpl).toHaveBeenCalledTimes(1);
+      // Once the server takes this version again, the release is plain unsupported.
+      t.updater.notRequired();
+      expect(t.updater.state).toEqual({ kind: 'unsupported', currentVersion: '0.1.0', version: '0.2.1', arch: 'arm64' });
+    });
+
+    it('a 426 after the feed was read reads it no more, and an unreachable feed is read again on the next 426', async () => {
+      const t = setup({ arch: INTEL, reply: new TypeError('fetch failed') });
+      t.updater.required('0.2.0', '0.2.1');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.fetchImpl).toHaveBeenCalledTimes(1);
+      t.answer(arm64('0.2.1'));
+      t.updater.required('0.2.0', '0.2.1');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.fetchImpl).toHaveBeenCalledTimes(2);
+      expect(t.updater.state).toMatchObject({ unsupported: true });
+      t.updater.required('0.2.0', '0.2.1');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('never puts the architecture of this Mac in a state it does not need to', async () => {
+      const t = setup({ arch: INTEL });
+      await t.updater.action('check');
+      expect(JSON.stringify(t.updater.state)).not.toContain(INTEL);
     });
   });
 });

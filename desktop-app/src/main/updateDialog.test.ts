@@ -1,4 +1,4 @@
-import { parseUpdateAnswer, UPDATE_URL, updateRequiredPage, UpdateRequiredView } from './updateDialog';
+import { parseUpdateAnswer, unsupportedText, UPDATE_URL, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 
 const html = (url: string) => decodeURIComponent(url.replace('data:text/html;charset=utf-8,', ''));
 const REQUIRED: UpdateRequiredView = { kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false };
@@ -37,6 +37,18 @@ describe('the Update required dialog', () => {
     expect(page).toContain('Unbiase Code 0.2.0 or later is needed');
     expect(page).toContain('<p class="note" role="status">Unbiase Code 0.2.1 is downloaded. It installs as the app restarts.</p>');
     expect(page).toContain('>Update and Restart</button>');
+  });
+
+  it("when the release is for Apple silicon and this Mac isn't, says so and offers nothing to download", () => {
+    const page = html(updateRequiredPage({ ...REQUIRED, unsupported: true }, '0.2.0'));
+    expect(page).toContain('<p>Unbiase Code 0.2.0 or later is needed to run coding agents on this Mac. You have 0.1.0.</p>');
+    expect(page).toContain('<p class="note" role="status">This update needs a Mac with Apple silicon. This Mac stays on 0.1.0.</p>');
+    expect(page).toContain(`<footer><a class="button" href="${UPDATE_URL}not-now" autofocus>OK</a></footer>`);
+    expect(page).not.toContain('<form');
+    expect(page).not.toContain('Update and Restart');
+    expect(page).not.toContain('Try again');
+    expect(page).not.toContain('Not now');
+    expect(unsupportedText('0.2.4')).toBe('This update needs a Mac with Apple silicon. This Mac stays on 0.2.4.');
   });
 
   it('escapes what it is given', () => {
