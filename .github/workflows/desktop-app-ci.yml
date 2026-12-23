@@ -71,6 +71,9 @@ jobs:
       # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
       # build refuses to package without the weights (~54 MB). They are fetched once per manifest
       # change and cached; the fetch checks every file against the manifest's sha256s either way.
+      # The fetch sits after the unit and end-to-end tests on purpose: the app starts the embed
+      # worker at launch and loads the model when it is there, and this Intel runner has no
+      # onnxruntime binding for it, so the model must not be in the tree while the tests run.
       - name: Cache the bundled embedding model
         uses: actions/cache@v4
         with:

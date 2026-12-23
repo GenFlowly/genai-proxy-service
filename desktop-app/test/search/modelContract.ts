@@ -7,7 +7,8 @@ export function embeddingModelContract(name: string, make: () => Promise<Embeddi
     beforeAll(async () => {
       model = await make();
     });
-    afterAll(() => model.close());
+    // Null-safe: when the connection in beforeAll failed, there is no model to close, and the failure is the one to report.
+    afterAll(() => model?.close());
 
     it('names itself and its shape', () => {
       expect(model.id).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
