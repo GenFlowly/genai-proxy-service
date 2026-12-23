@@ -2118,8 +2118,6 @@
             "importedToast_one": "1 tool imported as a draft.",
             "importedToast_other": "{{count}} tools imported as drafts.",
             "importingLabel": "Importing...",
-            "keyDialogAddTitle": "Add the key for {{name}}",
-            "keyDialogChangeTitle": "Change the key for {{name}}",
             "keyHint": "Key",
             "keyPlaceholder": "Paste the key",
             "keySave": "Save",

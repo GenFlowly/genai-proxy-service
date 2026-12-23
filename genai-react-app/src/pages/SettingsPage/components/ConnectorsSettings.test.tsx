@@ -302,7 +302,7 @@ describe('ConnectorsSettings', () => {
         expect(screen.getByTestId('remove-connector-notion')).toBeInTheDocument()
     })
 
-    test('a connector with no key anywhere asks for one, and offers nothing else', async () => {
+    test('a connector with no key anywhere asks for one, and can still be removed', async () => {
         mockList.mockResolvedValue({ connectors: [{ ...NOTION_CONNECTOR, cloud: false }] })
 
         render(<ConnectorsSettings />)
@@ -312,7 +312,7 @@ describe('ConnectorsSettings', () => {
         expect(within(needsKey).getByTestId('add-key-notion')).toHaveTextContent('Add key')
         expect(screen.queryByTestId('connector-cloud-notion')).not.toBeInTheDocument()
         expect(screen.queryByTestId('change-key-notion')).not.toBeInTheDocument()
-        expect(screen.queryByTestId('remove-connector-notion')).not.toBeInTheDocument()
+        expect(screen.getByTestId('remove-connector-notion')).toHaveTextContent('Remove')
     })
 
     test('from a cloud that does not say where a connector works, a key stored in the cloud means it is synced', async () => {
@@ -745,7 +745,7 @@ describe('ConnectorsSettings', () => {
 
             await userEvent.click(await screen.findByTestId('change-key-notion'))
 
-            expect(screen.getByRole('dialog', { name: 'Change the key for Notion' })).toBeInTheDocument()
+            expect(screen.getByRole('dialog', { name: 'Change key' })).toBeInTheDocument()
             expect(within(screen.getByTestId('connector-key-dialog')).getAllByLabelText('Key')).toHaveLength(1)
             expect(screen.getByTestId('connector-key-dialog-input')).toHaveAttribute('type', 'password')
             expect(screen.getByTestId('connector-key-dialog-save')).toBeDisabled()
@@ -782,7 +782,7 @@ describe('ConnectorsSettings', () => {
             render(<ConnectorsSettings />)
 
             await userEvent.click(await screen.findByTestId('add-key-api-example-com-openapi-json'))
-            expect(screen.getByRole('dialog', { name: 'Add the key for Example API' })).toBeInTheDocument()
+            expect(screen.getByRole('dialog', { name: 'Add key' })).toBeInTheDocument()
             await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
             await userEvent.click(screen.getByTestId('connector-key-dialog-save'))
 
@@ -832,7 +832,7 @@ describe('ConnectorsSettings', () => {
     })
 
     describe('servers that run on the Mac', () => {
-        test('on the website a server shows the Macs that hold its keys, and no buttons', async () => {
+        test('on the website a server shows the Macs that hold its keys, and no buttons but Remove where none does', async () => {
             mockList.mockResolvedValue({ connectors: [PLAYWRIGHT_CONNECTOR, GITHUB_CONNECTOR] })
 
             render(<ConnectorsSettings />)
@@ -843,8 +843,12 @@ describe('ConnectorsSettings', () => {
             expect(github.getByTestId('connector-tools-lms_github')).toHaveTextContent('0 tools')
             expect(github.queryByTestId('connector-cloud-lms_github')).not.toBeInTheDocument()
             expect(screen.getByTestId('connector-tools-lms_playwright')).toHaveTextContent('2 tools')
+            // Connected on another Mac: only that Mac's app can change or remove it
+            expect(screen.queryByTestId('remove-connector-lms_github')).not.toBeInTheDocument()
+            // Connected nowhere: Remove, so it can't get stuck
+            expect(screen.getByTestId('remove-connector-lms_playwright')).toBeInTheDocument()
             for (const id of ['lms_github', 'lms_playwright']) {
-                expect(screen.queryByTestId(`remove-connector-${id}`)).not.toBeInTheDocument()
+                expect(screen.queryByTestId(`change-key-${id}`)).not.toBeInTheDocument()
                 expect(screen.queryByTestId(`edit-connector-${id}`)).not.toBeInTheDocument()
                 expect(screen.queryByTestId(`test-local-${id}`)).not.toBeInTheDocument()
                 expect(screen.queryByTestId(`connector-needs-key-${id}`)).not.toBeInTheDocument()
@@ -1035,6 +1039,9 @@ describe('ConnectorsSettings', () => {
             expect(needsKey).toHaveTextContent('Add the key to use GitHub')
             expect(needsKey).not.toHaveTextContent('on this Mac')
             expect(needsKey).not.toHaveTextContent('was added on')
+            expect(screen.getByTestId('remove-connector-lms_github')).toBeInTheDocument()
+            expect(screen.queryByTestId('test-local-lms_github')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('change-key-lms_github')).not.toBeInTheDocument()
         })
 
         test('Add key asks the Mac app for each missing value, then reads the secrets again', async () => {
@@ -1135,6 +1142,17 @@ describe('ConnectorsSettings', () => {
             expect(message).toHaveTextContent('GITHUB_TOKEN is not set.')
             expect(message).toHaveAttribute('data-kind', 'error')
             expect(screen.queryByTestId('connector-row-lms_playwright-message')).not.toBeInTheDocument()
+        })
+
+        test('a remote connector whose key only another Mac holds has no Remove here', async () => {
+            installMacBridge({ device: device() })
+            mockList.mockResolvedValue({ connectors: [{ ...NOTION_CONNECTOR, cloud: false, macs: [{ id: 'run_other', name: 'mac-mini' }] }] })
+            render(<ConnectorsSettings />)
+
+            expect(await screen.findByTestId('connector-mac-notion-run_other')).toHaveTextContent('Connected on mac-mini')
+            expect(screen.getByTestId('connector-needs-key-notion')).toHaveTextContent('Add the key to use Notion')
+            expect(screen.queryByTestId('remove-connector-notion')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('change-key-notion')).not.toBeInTheDocument()
         })
 
         test('a remote connector whose key only this Mac holds works here', async () => {

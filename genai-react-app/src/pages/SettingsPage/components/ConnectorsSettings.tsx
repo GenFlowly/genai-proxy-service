@@ -637,9 +637,11 @@ export function ConnectorsSettings(): React.ReactElement {
             ? handleLocalKey(id, secretNames.filter(name => !macSecrets?.[id]?.some(secret => secret.name === name && secret.set)))
             : openKey(connector, true))
 
-        const actions = here ? (
+        // Connected nowhere, it can still be removed, so nothing gets stuck
+        const removable = here || (!cloud && macs.length === 0)
+        const actions = removable ? (
             <div className={styles.connectorActions}>
-                {onThisMac && (
+                {here && onThisMac && (
                     <PillButton
                         onClick={() => handleTest(id)}
                         label={macBusyHere && macBusy?.action === 'test'
@@ -651,7 +653,7 @@ export function ConnectorsSettings(): React.ReactElement {
                         data-testid={`test-local-${id}`}
                     />
                 )}
-                {onThisMac && connector.local && (
+                {here && onThisMac && connector.local && (
                     <PillButton
                         onClick={() => handleEditLocal(connector)}
                         label={t('settingsPage.connectorsSettings.edit')}
@@ -661,7 +663,7 @@ export function ConnectorsSettings(): React.ReactElement {
                         data-testid={`edit-connector-${id}`}
                     />
                 )}
-                {hasKey && (
+                {here && hasKey && (
                     <PillButton
                         onClick={() => void changeKey()}
                         label={t('settingsPage.connectorsSettings.changeKey')}
@@ -1213,11 +1215,9 @@ export function ConnectorsSettings(): React.ReactElement {
             <Modal
                 isOpen={keyFor !== null}
                 onClose={closeKey}
-                title={keyFor
-                    ? t(keyFor.adding
-                        ? 'settingsPage.connectorsSettings.keyDialogAddTitle'
-                        : 'settingsPage.connectorsSettings.keyDialogChangeTitle', { name: keyFor.connector.label })
-                    : ''}
+                title={keyFor?.adding
+                    ? t('settingsPage.connectorsSettings.addKey')
+                    : t('settingsPage.connectorsSettings.changeKey')}
                 maxWidth="28rem"
             >
                 <form className={styles.keyDialog} onSubmit={handleSaveKey} data-testid="connector-key-dialog">
