@@ -57,6 +57,7 @@ class PartService(
     private val followers: PartFollowerRepository? = null,
     private val users: PartUsers? = null,
     private val cacheVersions: CacheVersionService? = null,
+    private val sharedUsers: SharedUsersResolver? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -272,6 +273,53 @@ class PartService(
         followers?.deleteForPart(partId)
         shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
         logger.info { "Deleted part $partId for $customerId" }
+    }
+
+    /**
+     * Shares [partId] with [targetCustomerId] as [role]; PUBLIC puts it in the
+     * Library. Its creator and people it's shared with to edit may; a block
+     * either way refuses it, and a first share (publishing included) must
+     * pass the content rules.
+     */
+    suspend fun sharePart(partId: String, targetCustomerId: String, sharedBy: String, role: ShareRole) {
+        val part = requireOwnerOrEdit(sharedBy, partId)
+        blocks.ensureNotBlocked(sharedBy, targetCustomerId)
+        blocks.ensureNotBlocked(part.creator, targetCustomerId)
+        val alreadyShared = shares.getSharesForEntity(partId).any { it.first == targetCustomerId }
+        if (!alreadyShared) ensureShareable(partId, part.name, part.text)
+        shares.shareEntityWithCustomer(partId, targetCustomerId, sharedBy, role)
+        logger.info { "Shared part $partId with $targetCustomerId (${role.name}) by $sharedBy" }
+        changed(partId, part.creator)
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))
+    }
+
+    /**
+     * Takes [targetCustomerId] off [partId]'s shares; anyone may take
+     * themselves off, others need its creator or EDIT. Their instructions
+     * that place it keep the text they rendered with. Either way the
+     * target's parts and their instructions' part boxes read again.
+     */
+    suspend fun unsharePart(partId: String, targetCustomerId: String, by: String) {
+        if (targetCustomerId != by) requireOwnerOrEdit(by, partId)
+        shares.unshareEntityWithCustomer(partId, targetCustomerId)
+        logger.info { "Unshared part $partId from $targetCustomerId by $by" }
+        changed(partId)
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, null, listOf(targetCustomerId))
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))
+    }
+
+    /** Who [partId] is shared with, for its creator and people it's shared with to edit. */
+    suspend fun getSharedUsers(customerId: String, partId: String): List<com.genflowly.models.CustomerProfile> {
+        requireOwnerOrEdit(customerId, partId)
+        return sharedUsers?.getUsersWithSharedEntity(partId).orEmpty()
+    }
+
+    /** [partId]'s latest version when [customerId] may share it; PART_NOT_FOUND when they can't see it. */
+    private suspend fun requireOwnerOrEdit(customerId: String, partId: String): Part {
+        val latest = parts.getLatest(partId, consistent = true) ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+        val access = accessOf(customerId, latest) ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+        if (!access.role.canEdit) forbidden(PartMessage.PART_SHARE_FORBIDDEN)
+        return latest
     }
 
     /** [customerId]'s access to [part]; null when it isn't shared with them, or a block stands between them. */

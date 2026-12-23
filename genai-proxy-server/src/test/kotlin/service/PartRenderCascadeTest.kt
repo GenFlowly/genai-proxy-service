@@ -147,6 +147,25 @@ class PartRenderCascadeTest {
     }
 
     @Test
+    fun `an unshared follower keeps the text it had and reads unavailable, and a re-share with the part's next commit renders it again`() = runTest {
+        val theirs = create(other, "Theirs", PartBlock(prt))
+        parts.shares.getValue(prt).remove(other)
+
+        commitPart("Cite every source.")
+
+        assertEquals(1 to "Cite sources.", latest(theirs).let { it.version to it.instructions })
+        val box = service.getInstructionVersion(other, theirs, 1, withParts = true)!!.parts.single()
+        assertEquals(Triple(true, "Cite sources.", null), Triple(box.unavailable, box.text, box.latestVersion))
+        assertNull(followers.of(prt, theirs)!!.pendingRender)
+
+        parts.share(prt, other, ShareRole.VIEW)
+        commitPart("Cite every claim.")
+
+        assertEquals("Cite every claim.", latest(theirs).instructions)
+        assertFalse(service.getInstructionVersion(other, theirs, latest(theirs).version!!, withParts = true)!!.parts.single().unavailable)
+    }
+
+    @Test
     fun `every re-render bumps the instructions version of the follower's owner`() = runTest {
         create(other, "Theirs", PartBlock(prt))
         val before = cache.of(other, com.genflowly.repository.CacheVersionRepository.Resource.INSTRUCTIONS)

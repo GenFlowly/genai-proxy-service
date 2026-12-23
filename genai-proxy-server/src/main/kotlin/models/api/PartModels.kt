@@ -27,6 +27,14 @@ data class PartListResponse(
     val nextCursor: String? = null,
 )
 
+/** POST /parts/share: shares [partId] with [targetCustomerId] (PUBLIC: the Library). */
+@Serializable
+data class CreatePartShareRequest(
+    val partId: String,
+    val targetCustomerId: String,
+    val role: ShareRole = ShareRole.VIEW,
+)
+
 /** POST /part/draft: a new part, its author's draft alone until its first commit. */
 @Serializable
 data class CreatePartDraftRequest(

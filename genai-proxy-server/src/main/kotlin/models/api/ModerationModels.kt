@@ -3,7 +3,7 @@ package com.genflowly.models.api
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class ReportedEntityType { CONVERSATION, INSTRUCTION }
+enum class ReportedEntityType { CONVERSATION, INSTRUCTION, PART }
 
 @Serializable
 enum class ReportReason { SPAM, HARASSMENT, HATE, SEXUAL, VIOLENCE, ILLEGAL, OTHER }

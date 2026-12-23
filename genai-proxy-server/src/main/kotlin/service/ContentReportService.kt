@@ -51,7 +51,9 @@ class ContentReportService(
     private val snsNotifier: SnsNotifier,
     /** Bumps REPORTS when a report is filed or resolved, so the admin panel's cached list goes stale. */
     private val cacheVersionService: CacheVersionService? = null,
-    private val clock: () -> Instant = Instant::now
+    /** Parts, reported and moderated as instructions are. */
+    private val parts: PartService? = null,
+    private val clock: () -> Instant = Instant::now,
 ) {
     private val logger = LoggerFactory.getLogger(ContentReportService::class.java)
 
@@ -95,7 +97,8 @@ class ContentReportService(
             canBlock = profile != null,
             canRemove = when (entityType) {
                 ReportedEntityType.CONVERSATION -> shareRepository.getConversationShare(entityId, callerCustomerId) != null
-                ReportedEntityType.INSTRUCTION -> shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
+                ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
+                    shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
             },
             alreadyReported = reportRepository.exists(entityId, callerCustomerId)
         )
@@ -144,6 +147,10 @@ class ContentReportService(
                 when (report.entityType) {
                     ReportedEntityType.CONVERSATION -> purgeRepository.deleteConversationShares(entityId)
                     ReportedEntityType.INSTRUCTION -> purgeRepository.deleteEntityShares(entityId)
+                    ReportedEntityType.PART -> {
+                        purgeRepository.deleteEntityShares(entityId)
+                        parts?.changed(entityId, report.ownerCustomerId)
+                    }
                 }
                 reportRepository.reporterIdsFor(entityId).forEach { reporter ->
                     reportRepository.resolveIfOpen(entityId, reporter, ReportResolution.MADE_PRIVATE, note, adminCustomerId, now)
@@ -170,6 +177,11 @@ class ContentReportService(
                 val latest = instructionRepository.getLatestInstructionVersion(entityId)
                 role = latest?.let { instructionService.getInstructionVersion(customerId, entityId, it)?.role }
                 ownerId = latest?.let { instructionRepository.getInstruction(entityId, it)?.creator }
+            }
+            ReportedEntityType.PART -> {
+                val latest = parts?.latest(entityId)
+                role = latest?.let { parts?.accessOf(customerId, it)?.role }
+                ownerId = latest?.creator
             }
         }
         if (role == null || role == ShareRole.OWNER || ownerId == null) throw ReportNotAllowedException()
@@ -202,6 +214,10 @@ class ContentReportService(
                 val latest = instructionRepository.getLatestInstructionVersion(entityId)
                 val instruction = latest?.let { instructionRepository.getInstruction(entityId, it) }
                 Snapshot(instruction?.name, instruction?.instructions.orEmpty().take(MAX_SNAPSHOT_CHARS))
+            }
+            ReportedEntityType.PART -> {
+                val part = parts?.latest(entityId)
+                Snapshot(part?.name, part?.text.orEmpty().take(MAX_SNAPSHOT_CHARS))
             }
         }
 

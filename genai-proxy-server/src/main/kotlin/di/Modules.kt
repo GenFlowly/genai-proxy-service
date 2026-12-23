@@ -248,7 +248,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.PartFollowerRepository(get()) }
     single {
         com.genflowly.service.PartService(
-            get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(),
+            get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(), sharedUsers = get(),
             users = object : com.genflowly.service.PartUsers {
                 override suspend fun of(customerId: String, instructionId: String) =
                     get<InstructionService>().latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
@@ -300,7 +300,7 @@ fun appModule(): Module = module {
     }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get()) }
+    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }

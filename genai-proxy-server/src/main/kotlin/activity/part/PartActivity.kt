@@ -15,6 +15,9 @@ import com.genflowly.models.PartScope
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.CreatePartDraftRequest
 import com.genflowly.models.api.CreatePartRequest
+import com.genflowly.models.api.CreatePartShareRequest
+import com.genflowly.models.api.SearchCustomerResponse
+import com.genflowly.models.api.StatusResponse
 import com.genflowly.models.api.CreatedDraftResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.PartFollowersResponse
@@ -25,6 +28,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
 import com.genflowly.service.PartService
 import com.genflowly.service.PartSnapshot
+import com.genflowly.service.UserBlockedException
 import com.genflowly.service.VersioningService
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -151,6 +155,61 @@ fun Route.registerPartRoutes(
             }
         }
 
+        post(Routes.PART_SHARE, {
+            tags("Parts")
+            summary = "Share a part"
+            description = "Shares the part with a user, or with PUBLIC to publish it to the Library. Its creator and " +
+                "people it's shared with to edit may; a first share must pass the content rules (422 CONTENT_BLOCKED)."
+            request { body<CreatePartShareRequest> { required = true } }
+            responses<StatusResponse>()
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                val request = call.receive<CreatePartShareRequest>()
+                partService.sharePart(request.partId, request.targetCustomerId, customerId, request.role)
+                call.respond(HttpStatusCode.OK, StatusResponse("success"))
+            }
+        }
+
+        delete(Routes.PART_SHARE, {
+            tags("Parts")
+            summary = "Unshare a part"
+            description = "Takes a user (or PUBLIC: unpublish) off the part's shares. Anyone may take themselves off. " +
+                "Their instructions that place the part keep the text they rendered with."
+            request {
+                queryParameter<String>("partId") { required = true }
+                queryParameter<String>("targetCustomerId") { required = true }
+            }
+            responses<StatusResponse>()
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                val partId = call.request.queryParameters["partId"]
+                val target = call.request.queryParameters["targetCustomerId"]
+                if (partId.isNullOrBlank() || target.isNullOrBlank()) {
+                    return@parts call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "partId, targetCustomerId")
+                }
+                partService.unsharePart(partId, target, customerId)
+                call.respond(HttpStatusCode.OK, StatusResponse("success"))
+            }
+        }
+
+        get(Routes.PART_SHARED_USERS, {
+            tags("Parts")
+            summary = "List who a part is shared with"
+            description = "For its creator and people it's shared with to edit."
+            request { queryParameter<String>("partId") { required = true } }
+            responses<List<SearchCustomerResponse>>()
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                val partId = call.request.queryParameters["partId"]
+                    ?: return@parts call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "partId")
+                call.respond(
+                    partService.getSharedUsers(customerId, partId).map {
+                        SearchCustomerResponse(customerId = it.customerId, name = it.name, username = it.username ?: "", picture = it.picture, role = it.role)
+                    }
+                )
+            }
+        }
+
         delete(Routes.PART, {
             tags("Parts")
             summary = "Delete a part"
@@ -205,6 +264,8 @@ private suspend fun ApplicationCall.parts(
         respondError(HttpStatusCode.Conflict, e, PartMessage.PART_IN_USE)
     } catch (e: ContentBlockedException) {
         respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
+    } catch (e: UserBlockedException) {
+        respondError(HttpStatusCode.Forbidden, e, ModerationMessage.BLOCKED)
     } catch (e: Exception) {
         respondInternalError(e)
     }

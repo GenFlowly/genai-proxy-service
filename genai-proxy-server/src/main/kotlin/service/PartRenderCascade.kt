@@ -19,10 +19,11 @@ fun interface RenderHealer {
 }
 
 /**
- * A part's new version re-rendered into every instruction that follows it:
- * each follower, oldest placement first, gets a version of its own through
- * the system path (reason PART_UPDATED, author the part's committer), one
- * transaction each. A follower is marked before its re-render and cleared
+ * A part's new version re-rendered into every instruction that follows it
+ * and whose owner can see it (an unshared follower keeps the text it had
+ * until a share and the part's next commit): each, oldest placement first,
+ * gets a version of its own through the system path (reason PART_UPDATED,
+ * author the part's committer), one transaction each. A follower is marked before its re-render and cleared
  * after; one that fails keeps its mark, with the code when it was refused,
  * and the next read of its latest finishes it ([heal]).
  */
@@ -93,6 +94,10 @@ class PartRenderCascade(
                 val from = latest.frozen[partId]?.version
                 if (from != null && from >= to) {
                     followers.clearPending(partId, instructionId, from)
+                    return false
+                }
+                if (!instructions.canSeePart(latest.creator, partId)) {
+                    followers.clearPending(partId, instructionId, to)
                     return false
                 }
                 val stale = InstructionSnapshot.of(latest).let { it.copy(frozen = it.frozen - partId) }

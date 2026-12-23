@@ -5,6 +5,8 @@ import com.auth0.jwt.algorithms.Algorithm
 import com.genflowly.activity.part.registerPartRoutes
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.PartMessage
 import com.genflowly.models.PartScope
 import com.genflowly.models.PartVisibility
@@ -17,7 +19,9 @@ import com.genflowly.models.api.PartListResponse
 import com.genflowly.models.api.PartResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
+import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.PartService
+import com.genflowly.service.UserBlockedException
 import com.genflowly.service.PartSnapshot
 import com.genflowly.service.VersioningService
 import io.ktor.client.request.bearerAuth
@@ -42,6 +46,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -215,5 +220,47 @@ class PartRoutesTest {
         assertEquals("3", body["hidden"]?.jsonPrimitive?.content)
         val missing = client.get("/api/v1/parts/PRT-2/followers") { bearerAuth("t") }
         assertEquals(HttpStatusCode.NotFound to "PART_NOT_FOUND", code(missing, missing.bodyAsText()))
+    }
+
+    @Test
+    fun `sharing answers success, 422 on the content rules, 403 on a block or a viewer, 404 on a part the caller can't see`() = testApplication {
+        setUp()
+        coEvery { parts.sharePart("PRT-1", "CU-2", "CU-1", ShareRole.EDIT) } returns Unit
+        coEvery { parts.sharePart("PRT-2", any(), "CU-1", any()) } throws ContentBlockedException(ModerationMessage.CONTENT_BLOCKED)
+        coEvery { parts.sharePart("PRT-3", any(), "CU-1", any()) } throws UserBlockedException()
+        coEvery { parts.sharePart("PRT-4", any(), "CU-1", any()) } throws ForbiddenException(PartMessage.PART_SHARE_FORBIDDEN)
+        coEvery { parts.sharePart("PRT-5", any(), "CU-1", any()) } throws NotFoundException(PartMessage.PART_NOT_FOUND, mapOf("name" to "PRT-5"))
+
+        suspend fun share(id: String, role: String = "EDIT") = client.post("/api/v1/parts/share") {
+            bearerAuth("t")
+            contentType(ContentType.Application.Json)
+            setBody("""{"partId":"$id","targetCustomerId":"CU-2","role":"$role"}""")
+        }.let { it.status to (Json.parseToJsonElement(it.bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content) }
+
+        assertEquals(HttpStatusCode.OK to null, share("PRT-1"))
+        assertEquals(HttpStatusCode.UnprocessableEntity to "CONTENT_BLOCKED", share("PRT-2"))
+        assertEquals(HttpStatusCode.Forbidden to "BLOCKED", share("PRT-3"))
+        assertEquals(HttpStatusCode.Forbidden to "PART_SHARE_FORBIDDEN", share("PRT-4"))
+        assertEquals(HttpStatusCode.NotFound to "PART_NOT_FOUND", share("PRT-5"))
+    }
+
+    @Test
+    fun `unsharing needs both ids, and the shared users list is the owner's or an editor's`() = testApplication {
+        setUp()
+        coEvery { parts.unsharePart("PRT-1", "PUBLIC", "CU-1") } returns Unit
+        coEvery { parts.getSharedUsers("CU-1", "PRT-1") } returns listOf(
+            com.genflowly.models.CustomerProfile(customerId = "CU-2", sub = "", client = "", username = "sam", role = ShareRole.VIEW)
+        )
+        coEvery { parts.getSharedUsers("CU-1", "PRT-2") } throws ForbiddenException(PartMessage.PART_SHARE_FORBIDDEN)
+
+        assertEquals(HttpStatusCode.OK, client.delete("/api/v1/parts/share?partId=PRT-1&targetCustomerId=PUBLIC") { bearerAuth("t") }.status)
+        val missing = client.delete("/api/v1/parts/share?partId=PRT-1") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.BadRequest to "MISSING_PARAMETER", code(missing, missing.bodyAsText()))
+        val users = client.get("/api/v1/parts/shared?partId=PRT-1") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.OK, users.status)
+        assertEquals("sam", Json.parseToJsonElement(users.bodyAsText()).jsonArray.single().jsonObject["username"]?.jsonPrimitive?.content)
+        val forbidden = client.get("/api/v1/parts/shared?partId=PRT-2") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.Forbidden to "PART_SHARE_FORBIDDEN", code(forbidden, forbidden.bodyAsText()))
+        coVerify { parts.unsharePart("PRT-1", "PUBLIC", "CU-1") }
     }
 }

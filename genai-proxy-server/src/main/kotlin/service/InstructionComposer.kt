@@ -32,9 +32,10 @@ class InstructionComposer(private val parts: PartService?) {
      * A part block the author added or changed must name a part they can see,
      * and a pinned version it has; one unchanged since [base] that they can't
      * see keeps the text it rendered with. A new part needs a name and text
-     * and is made as its creator's. With [system] (a re-render) nobody's
-     * visibility applies: each part renders the version it names, its latest
-     * when it follows; one that is gone keeps the text it rendered with.
+     * and is made as its creator's. With [system] (a re-render) the author's
+     * visibility doesn't apply but [owner]'s, the instruction's: each part
+     * they can see renders the version it names, its latest when it follows;
+     * one they can't see, or that is gone, keeps the text it rendered with.
      */
     suspend fun compose(
         authorId: String,
@@ -42,6 +43,7 @@ class InstructionComposer(private val parts: PartService?) {
         blocks: List<InstructionBlock>,
         base: InstructionSnapshot?,
         system: Boolean = false,
+        owner: String? = null,
     ): Composed {
         val before = base?.content.orEmpty().filterIsInstance<PartBlock>().associateBy { it.partId }
         val placed = mutableSetOf<String>()
@@ -64,7 +66,7 @@ class InstructionComposer(private val parts: PartService?) {
                     requireInput(placed.add(block.partId), InstructionMessage.INSTRUCTION_PART_DUPLICATE)
                     val previous = base?.frozen?.get(block.partId)
                     frozen[block.partId] = if (system) {
-                        systemRendered(block, previous)
+                        systemRendered(block, previous, owner ?: authorId)
                     } else {
                         rendered(authorId, block, unchanged = before[block.partId] == block, previous = previous)
                     }
@@ -90,9 +92,10 @@ class InstructionComposer(private val parts: PartService?) {
         return FrozenPart(row.name, row.version, row.text)
     }
 
-    private suspend fun systemRendered(block: PartBlock, previous: FrozenPart?): FrozenPart {
+    private suspend fun systemRendered(block: PartBlock, previous: FrozenPart?, owner: String): FrozenPart {
         val name = previous?.name ?: block.partId
-        val row = if (block.version != null) parts?.versionOf(block.partId, block.version) else parts?.latest(block.partId, consistent = true)
+        val latest = parts?.latest(block.partId, consistent = true)?.takeIf { parts.accessOf(owner, it) != null }
+        val row = if (latest == null) null else if (block.version != null) parts?.versionOf(block.partId, block.version) else latest
         return row?.let { FrozenPart(it.name, it.version, it.text) } ?: previous ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
     }
 

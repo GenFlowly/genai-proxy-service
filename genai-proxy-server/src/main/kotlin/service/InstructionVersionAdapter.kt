@@ -138,7 +138,7 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         }
         val base = current?.let(InstructionSnapshot::of)
         if (draft.blocks == null && base?.hasParts() == true) conflict(InstructionMessage.INSTRUCTION_HAS_PARTS)
-        val composed = instructions.compose(authorId, id, draft.content, base, system = rerender)
+        val composed = instructions.compose(authorId, id, draft.content, base, system = rerender, owner = published?.ownerId)
         requireInput(composed.text.isNotBlank(), InstructionMessage.INSTRUCTION_TEXT_BLANK)
         val next = current?.let { instructions.nextVersion(authorId, it, draft.name, composed, version) }
             ?: instructions.firstVersion(authorId, id, draft.name, composed)

@@ -124,8 +124,21 @@ class InstructionService(
     )
 
     /** [blocks] as [authorId] publishes them on [instructionId] over [base] (see [InstructionComposer.compose]). */
-    suspend fun compose(authorId: String, instructionId: String, blocks: List<InstructionBlock>, base: InstructionSnapshot?, system: Boolean = false) =
-        composer.compose(authorId, instructionId, blocks, base, system)
+    suspend fun compose(
+        authorId: String,
+        instructionId: String,
+        blocks: List<InstructionBlock>,
+        base: InstructionSnapshot?,
+        system: Boolean = false,
+        owner: String? = null,
+    ) = composer.compose(authorId, instructionId, blocks, base, system, owner)
+
+    /** Whether [customerId] can see [partId] now. */
+    suspend fun canSeePart(customerId: String, partId: String): Boolean {
+        val parts = parts ?: return false
+        val part = parts.latest(partId, consistent = true) ?: return false
+        return parts.accessOf(customerId, part) != null
+    }
 
     /**
      * Creates an instruction. [existingInstructionId] is one the caller may

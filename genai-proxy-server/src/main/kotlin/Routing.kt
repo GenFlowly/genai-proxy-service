@@ -181,6 +181,8 @@ object Routes {
     const val PART = "$API_V1/parts/{partId}"
     const val PART_VERSION = "$API_V1/parts/{partId}/version"
     const val PART_FOLLOWERS = "$API_V1/parts/{partId}/followers"
+    const val PART_SHARE = "$API_V1/parts/share"
+    const val PART_SHARED_USERS = "$API_V1/parts/shared"
     const val CREATE_CONVERSATION_TITLE = "$API_V1/conversation/title"
     const val CREATE_CONVERSATION_SHARE = "$API_V1/conversation/share"
     const val GET_CONVERSATION_SHARED_USERS = "$API_V1/conversation/shared"
