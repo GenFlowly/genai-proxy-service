@@ -179,7 +179,8 @@ fun appModule(): Module = module {
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
-    single { ConversationRepository(get(), get(), get()) }
+    single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get()) }
+    single { ConversationRepository(get(), get(), get(), syncSequence = get()) }
     single { CustomerProfileRepository(get(), get()) }
     single { com.genflowly.service.ProfileEmailLowerBackfill(get(), get()) }
     single {
@@ -209,7 +210,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
     single { com.genflowly.repository.ContextSnapshotRepository(get(), get()) }
-    single { com.genflowly.repository.ProjectRepository(get(), get()) }
+    single { com.genflowly.repository.ProjectRepository(get(), get(), syncSequence = get()) }
     single { InstructionRepository(get(), get()) }
     single { GraphRepository(get(), get()) }
     single { RequestAgentMapRepository(get(), get()) }
@@ -241,7 +242,7 @@ fun appModule(): Module = module {
         })
     }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
-    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get()) }
+    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get()) }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
     single {
         com.genflowly.service.VersioningService(
@@ -281,6 +282,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.BuildSyncService(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }

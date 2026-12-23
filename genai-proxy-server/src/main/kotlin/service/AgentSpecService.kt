@@ -507,6 +507,14 @@ class AgentSpecService(
     suspend fun templateRequest(text: String): CreateGraphAgentRequest =
         prepare(SYSTEM_GRAPH_OWNER, text, "yaml", null).request
 
+    /**
+     * The request that creates the spec's agent in [customerId]'s account, its helpers and
+     * instructions created or reused as [import] does, without the agent itself (the Build sync
+     * commits it). @throws AgentSpecInvalidException with every issue.
+     */
+    suspend fun importRequest(customerId: String, text: String, format: String?, bearerToken: String?): CreateGraphAgentRequest =
+        prepare(customerId, text, format, bearerToken).request
+
     private class Prepared(
         val request: CreateGraphAgentRequest,
         val helpersCreated: List<String>,

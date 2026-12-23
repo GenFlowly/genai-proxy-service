@@ -2,9 +2,11 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import com.genflowly.DynamoDBConstants.DELETED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
+import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.models.Space
 import com.genflowly.models.api.Project
 import com.genflowly.models.generateProjectId
@@ -21,17 +23,23 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
  * Data access for the CustomerProjects table (PK=customerId, SK=projectId).
  * A project row holds only its name, its space (stored only when build) and
  * timestamps; membership lives on the Conversation rows as a projectId
- * attribute, owned by ConversationRepository.
+ * attribute, owned by ConversationRepository. A deleted build project stays
+ * as a tombstone row (deletedAt) for the Mac app's sync, and reads as gone.
  */
 class ProjectRepository(
     private val dynamoDbClient: DynamoDbClient,
-    private val logger: KLogger
+    private val logger: KLogger,
+    /** Numbers every build-space write for the Mac app's sync; null leaves build rows unnumbered. */
+    private val syncSequence: BuildSyncSequenceRepository? = null,
 ) {
 
     suspend fun createProject(
@@ -53,6 +61,7 @@ class ProjectRepository(
                 .item(item)
                 .build()
         )
+        if (space == Space.BUILD) stampBuildRow(customerId, projectId)
         logger.info { "Created project $projectId for customer $customerId" }
         val now = item["createdAt"]?.s() ?: Instant.now().toString()
         Project(projectId = projectId, name = name, createdAt = now, updatedAt = now, space = space)
@@ -137,16 +146,17 @@ class ProjectRepository(
                     .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
                     .key(projectKey(customerId, projectId))
                     .updateExpression("SET #name = :name, #updatedAt = :now")
-                    .conditionExpression("attribute_exists($PROJECT_ID_KEY)")
-                    .expressionAttributeNames(mapOf("#name" to PROJECT_NAME_KEY, "#updatedAt" to "updatedAt"))
+                    .conditionExpression("attribute_exists($PROJECT_ID_KEY) AND attribute_not_exists(#da)")
+                    .expressionAttributeNames(mapOf("#name" to PROJECT_NAME_KEY, "#updatedAt" to "updatedAt", "#da" to DELETED_AT_KEY))
                     .expressionAttributeValues(
                         mapOf(
                             ":name" to AttributeValue.builder().s(name).build(),
                             ":now" to AttributeValue.builder().s(Instant.now().toString()).build()
                         )
                     )
+                    .apply { if (syncSequence != null) returnValues(ReturnValue.ALL_NEW) }
                     .build()
-            )
+            ).let { if (Space.ofStored(it.attributes()?.get(SPACE_KEY)?.s()) == Space.BUILD) stampBuildRow(customerId, projectId) }
             true
         } catch (e: ConditionalCheckFailedException) {
             logger.warn { "Skipped rename of missing project $projectId for $customerId" }
@@ -180,7 +190,96 @@ class ProjectRepository(
         PROJECT_ID_KEY to AttributeValue.builder().s(projectId).build()
     )
 
+    // ─── Build sync ──────────────────────────────────────────────────────────
+
+    private fun requireSync(): BuildSyncSequenceRepository = syncSequence ?: error("Build sync is not configured")
+
+    /** Numbers a build project's row for the sync. Best effort: the row's own write stands. */
+    private suspend fun stampBuildRow(customerId: String, projectId: String) {
+        val sequence = syncSequence ?: return
+        try {
+            sequence.allocate(customerId) { seq ->
+                listOf(
+                    Update.builder()
+                        .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+                        .key(projectKey(customerId, projectId))
+                        .updateExpression("SET #ss = :seq")
+                        .conditionExpression("attribute_exists(#pid)")
+                        .expressionAttributeNames(mapOf("#ss" to SYNC_SEQ_KEY, "#pid" to PROJECT_ID_KEY))
+                        .expressionAttributeValues(mapOf(":seq" to n(seq)))
+                        .build()
+                        .asItem()
+                )
+            }
+        } catch (e: Exception) {
+            logger.error(e) { "Build sync: could not number project $projectId" }
+        }
+    }
+
+    /**
+     * Writes a Mac's build project: created when the server has none, else renamed when
+     * [updatedAt] is later than the row's. False when the server's stood (the same or a later
+     * updatedAt, or a deleted project).
+     */
+    suspend fun upsertBuildProject(customerId: String, projectId: String, name: String, createdAt: String, updatedAt: String): Boolean =
+        requireSync().allocate(customerId) { seq ->
+            listOf(
+                Update.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+                    .key(projectKey(customerId, projectId))
+                    .updateExpression("SET #name = :name, #sp = :build, #ca = if_not_exists(#ca, :ca), #ua = :u, #ss = :seq")
+                    .conditionExpression("attribute_not_exists(#pid) OR (#sp = :build AND attribute_not_exists(#da) AND #ua < :u)")
+                    .expressionAttributeNames(mapOf(
+                        "#pid" to PROJECT_ID_KEY, "#name" to PROJECT_NAME_KEY, "#sp" to SPACE_KEY, "#da" to DELETED_AT_KEY,
+                        "#ca" to "createdAt", "#ua" to "updatedAt", "#ss" to SYNC_SEQ_KEY,
+                    ))
+                    .expressionAttributeValues(mapOf(
+                        ":name" to s(name), ":build" to s(Space.BUILD.wire), ":ca" to s(createdAt), ":u" to s(updatedAt), ":seq" to n(seq),
+                    ))
+                    .build()
+                    .asItem()
+            )
+        } != null
+
+    /**
+     * Leaves a build project's row as its tombstone, deleted at [deletedAt] and numbered for the
+     * sync; it reads as gone from then on. False when there is no live build project by that id.
+     */
+    suspend fun tombstoneBuildProject(customerId: String, projectId: String, deletedAt: String): Boolean =
+        requireSync().allocate(customerId) { seq ->
+            listOf(
+                Update.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+                    .key(projectKey(customerId, projectId))
+                    .updateExpression("SET #da = :d, #ua = :d, #ss = :seq")
+                    .conditionExpression("attribute_exists(#pid) AND #sp = :build AND attribute_not_exists(#da)")
+                    .expressionAttributeNames(mapOf("#pid" to PROJECT_ID_KEY, "#sp" to SPACE_KEY, "#da" to DELETED_AT_KEY, "#ua" to "updatedAt", "#ss" to SYNC_SEQ_KEY))
+                    .expressionAttributeValues(mapOf(":build" to s(Space.BUILD.wire), ":d" to s(deletedAt), ":seq" to n(seq)))
+                    .build()
+                    .asItem()
+            )
+        } != null
+
+    /** Every build project row of the customer, tombstones included, as stored. */
+    suspend fun listBuildProjectRows(customerId: String): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+                .keyConditionExpression("#cid = :cid")
+                .filterExpression("#sp = :build")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#sp" to SPACE_KEY))
+                .expressionAttributeValues(mapOf(":cid" to s(customerId), ":build" to s(Space.BUILD.wire)))
+                .consistentRead(true)
+                .build()
+        ).items().toList()
+    }
+
+    private fun Update.asItem(): TransactWriteItem = TransactWriteItem.builder().update(this).build()
+    private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+    private fun n(value: Long): AttributeValue = AttributeValue.builder().n(value.toString()).build()
+
     private fun itemToProject(item: Map<String, AttributeValue>): Project? {
+        if (item.containsKey(DELETED_AT_KEY)) return null
         val projectId = item[PROJECT_ID_KEY]?.s() ?: return null
         val name = item[PROJECT_NAME_KEY]?.s() ?: return null
         return Project(

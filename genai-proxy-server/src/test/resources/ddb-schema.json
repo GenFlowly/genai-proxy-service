@@ -353,6 +353,10 @@
           "AttributeType": "S"
         },
         {
+          "AttributeName": "syncSeq",
+          "AttributeType": "N"
+        },
+        {
           "AttributeName": "updatedAt",
           "AttributeType": "S"
         }
@@ -475,6 +479,28 @@
             },
             {
               "AttributeName": "updatedAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "conversationId",
+              "title",
+              "createdAt",
+              "archivedAt"
+            ],
+            "ProjectionType": "INCLUDE"
+          }
+        },
+        {
+          "IndexName": "syncIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "buildCustomerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "syncSeq",
               "KeyType": "RANGE"
             }
           ],

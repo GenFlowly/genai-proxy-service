@@ -1,0 +1,503 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
+import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_AGENT_ID_KEY
+import com.genflowly.DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
+import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
+import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
+import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
+import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
+import com.genflowly.DynamoDBConstants.SPACE_KEY
+import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
+import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.SyncMessage
+import com.genflowly.models.AIConfig
+import com.genflowly.models.AIVendor
+import com.genflowly.models.Conversation
+import com.genflowly.models.Message
+import com.genflowly.models.Space
+import com.genflowly.models.api.NewAgentNode
+import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.PurgeRepository
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mu.KotlinLogging
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import java.time.Instant
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The Build sync over DynamoDB Local (the real conversation, project and sequence
+ * repositories) with the agent services over in-memory stores: what a push writes, how
+ * conflicts resolve, what a pull answers, and that the deletion repositories reach every
+ * synced row.
+ */
+@Tag("contract")
+class BuildSyncServiceTest {
+
+    private val ddb = DynamoDbLocal.client
+    private val logger = KotlinLogging.logger {}
+    private val cid = "CU-ada"
+    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
+    private val projects = ProjectRepository(ddb, logger, sequence)
+    private val purge = PurgeRepository(ddb, logger)
+    private val projectService = ProjectService(projects, conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+    private val management = mockk<ConversationManagementService>().also { service ->
+        coEvery { service.deleteConversation(any(), any()) } coAnswers {
+            val id = firstArg<String>()
+            val owner = secondArg<String>()
+            if (!conversations.tombstoneBuildConversation(owner, id, Instant.now().toString())) {
+                throw ForbiddenException(ConversationMessage.CONVERSATION_DELETE_FORBIDDEN)
+            }
+            purge.deleteMessages(id)
+            ConversationManagementService.DeleteResult.DELETED
+        }
+    }
+    private val f = AgentSpecFixture().also { f ->
+        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
+        coEvery { f.graphRepo.setGraphSyncClientId(any(), any()) } answers {
+            f.graphs.computeIfPresent(firstArg()) { _, g -> g + ("syncClientId" to AttributeValue.builder().s(secondArg<String>()).build()) }
+            Unit
+        }
+    }
+    private val service = BuildSyncService(conversations, projects, projectService, management, f.graphRepo, f.graphService, f.specService, sequence)
+
+    private val c1 = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"
+    private val c2 = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a02"
+    private val c3 = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a03"
+    private val p1 = "7f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b01"
+    private val a1 = "8f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5c01"
+    private val m1 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d01"
+    private val m2 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d02"
+    private val m3 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d03"
+    private val m4 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d04"
+
+    private val base: Instant = Instant.now().minusSeconds(3600)
+    private fun at(seconds: Long): String = base.plusSeconds(seconds).toString()
+
+    @BeforeEach
+    fun setUp() {
+        DynamoDbLocal.recreate(
+            CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE,
+        )
+    }
+
+    private fun body(vararg tables: Pair<String, List<String>>): JsonObject =
+        Json.parseToJsonElement("{" + tables.joinToString(",") { (table, rows) -> "\"$table\":[${rows.joinToString(",")}]" } + "}").jsonObject
+
+    private fun conversation(id: String, title: String?, updatedAt: String, projectId: String? = null, agentId: String? = null, lastReadAt: String? = null) =
+        """{"id":"$id","title":${title?.let { "\"$it\"" } ?: "null"},"projectId":${projectId?.let { "\"$it\"" } ?: "null"},
+            "agentId":${agentId?.let { "\"$it\"" } ?: "null"},"lastReadAt":${lastReadAt?.let { "\"$it\"" } ?: "null"},
+            "createdAt":"${at(0)}","updatedAt":"$updatedAt"}"""
+
+    private fun message(id: String, conversationId: String, parent: String?, role: String = "user", text: String = "Hello $id", createdAt: String = at(10)) =
+        """{"id":"$id","conversationId":"$conversationId","role":"$role","text":"$text","previousMessageId":${parent?.let { "\"$it\"" } ?: "null"},
+            "createdAt":"$createdAt","aiConfig":[{"aiVendor":"CLAUDE","model":"claude-haiku"}]}"""
+
+    private fun project(id: String, name: String, updatedAt: String) = """{"id":"$id","name":"$name","createdAt":"${at(0)}","updatedAt":"$updatedAt"}"""
+    private fun pin(id: String, pinnedAt: String?, updatedAt: String) = """{"id":"$id","pinnedAt":${pinnedAt?.let { "\"$it\"" } ?: "null"},"updatedAt":"$updatedAt"}"""
+    private fun tombstone(table: String, id: String, deletedAt: String = at(100)) = """{"table":"$table","id":"$id","deletedAt":"$deletedAt"}"""
+
+    private fun codingSpec(name: String = "Fixer", withAnswer: Boolean = false) = buildString {
+        append("""{"specVersion":1,"name":"$name","category":"code","steps":[""")
+        val output = if (withAnswer) "coding_result" else "generated_response"
+        append("""{"id":"code","type":"CODING_AGENT","name":"Code","config":{"agent":"claude-code","workspace":"repo","input_template":"{original_query}","output_key":"$output"}}""")
+        if (withAnswer) append(""",{"id":"answer","type":"RESPONSE_GENERATOR","name":"Answer","config":{"output_key":"generated_response","input_template":"{coding_result}"}}""")
+        append("""],"routes":[{"from":"START","to":"code"},""")
+        if (withAnswer) append("""{"from":"code","to":"answer"},{"from":"answer","to":"END"}]}""") else append("""{"from":"code","to":"END"}]}""")
+    }
+
+    private fun agent(id: String, updatedAt: String, spec: String = codingSpec()) = """{"id":"$id","updatedAt":"$updatedAt","spec":$spec}"""
+
+    private suspend fun row(id: String, owner: String = cid) = conversations.getConversationRow(owner, id)
+    private suspend fun sequences(conversationId: String) = conversations.getMessagesForConversation(conversationId).associate { it.messageId to it.sequence }
+    private fun JsonObject.ids(table: String) = this[table]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+    private fun JsonObject.cursor() = this["cursor"]!!.jsonPrimitive.content
+    private fun JsonObject.hasMore() = this["hasMore"]!!.jsonPrimitive.content.toBoolean()
+
+    // ─── Rows, ownership, order ───────────────────────────────────────────────
+
+    @Test
+    fun `a push stores the Mac's rows under the account in the build space, and only the account pulls them`() = runBlocking {
+        val result = service.push(cid, body(
+            "projects" to listOf(project(p1, "Website", at(1))),
+            "conversations" to listOf(conversation(c1, "Fix the build", at(2), projectId = p1, agentId = "bundled:claude-code", lastReadAt = at(3))),
+            "pins" to listOf(pin(c1, at(2), at(2))),
+            "messages" to listOf(message(m1, c1, null), message(m2, c1, m1, role = "assistant")),
+        ))
+        assertEquals(emptyList(), result.rejected)
+        assertEquals(emptyList(), result.clamped)
+
+        val stored = assertNotNull(row(c1))
+        assertEquals("build", stored[SPACE_KEY]?.s())
+        assertEquals(cid, stored[BUILD_CUSTOMER_ID_KEY]?.s())
+        assertEquals("Fix the build", stored["title"]?.s())
+        assertEquals(p1, stored[PROJECT_ID_KEY]?.s())
+        assertEquals("bundled:claude-code", stored[CONVERSATION_AGENT_ID_KEY]?.s())
+        assertEquals(at(2), stored[PINNED_AT_KEY]?.s())
+        assertEquals(at(2), stored[SYNC_UPDATED_AT_KEY]?.s())
+        assertNotNull(stored[SYNC_SEQ_KEY]?.n())
+        assertEquals(mapOf(m1 to 1, m2 to 2), sequences(c1))
+        assertEquals(setOf("CLAUDE"), stored["vendors"]?.ss()?.toSet())
+        assertEquals(listOf("Website"), projects.getProjects(cid).map { it.name })
+        assertEquals(Space.BUILD, projects.getProjects(cid).single().space)
+
+        val mine = service.pull(cid, null, 50)
+        assertEquals(listOf(c1), mine.ids("conversations"))
+        assertEquals(listOf(m1, m2), mine.ids("messages"))
+        assertEquals(listOf(p1), mine.ids("projects"))
+        val theirs = service.pull("CU-grace", null, 50)
+        assertEquals(emptyList(), theirs.ids("conversations"))
+        assertEquals(emptyList(), theirs.ids("messages"))
+        assertEquals(emptyList(), theirs.ids("projects"))
+    }
+
+    @Test
+    fun `an id that isn't a UUID refuses the whole push before anything is written`() = runBlocking {
+        val e = assertFailsWith<InvalidInputException> {
+            service.push(cid, body("conversations" to listOf(conversation(c1, "Ok", at(1))), "messages" to listOf(message("../etc", c1, null))))
+        }
+        assertEquals(SyncMessage.SYNC_BAD_ID, e.serverMessage)
+        assertEquals(mapOf("id" to "../etc", "table" to "messages"), e.params)
+        assertNull(row(c1))
+    }
+
+    @Test
+    fun `the pull answers the history page by page, then the changes in sequence order without repeats`() = runBlocking {
+        service.push(cid, body(
+            "conversations" to listOf(conversation(c1, "One", at(1)), conversation(c2, "Two", at(2)), conversation(c3, "Three", at(3))),
+            "messages" to listOf(message(m1, c1, null), message(m2, c2, null), message(m3, c3, null)),
+        ))
+        val first = service.pull(cid, null, 2)
+        assertEquals(2, first.ids("conversations").size)
+        assertTrue(first.hasMore())
+        val second = service.pull(cid, first.cursor(), 2)
+        assertEquals(1, second.ids("conversations").size)
+        assertEquals(false, second.hasMore())
+        assertEquals(setOf(c1, c2, c3), (first.ids("conversations") + second.ids("conversations")).toSet())
+        assertEquals(setOf(m1, m2, m3), (first.ids("messages") + second.ids("messages")).toSet())
+        val settled = service.pull(cid, second.cursor(), 50)
+        assertEquals(emptyList(), settled.ids("conversations"))
+        assertEquals(emptyList(), settled.ids("messages"))
+
+        // Changes after the cursor come in the order they were numbered, one page at a time.
+        service.push(cid, body("conversations" to listOf(conversation(c3, "Three renamed", at(30)))))
+        service.push(cid, body("messages" to listOf(message(m4, c1, m1, role = "assistant"))))
+        val pageOne = service.pull(cid, settled.cursor(), 1)
+        assertEquals(listOf(c3), pageOne.ids("conversations"))
+        assertEquals(emptyList(), pageOne.ids("messages"))
+        assertTrue(pageOne.hasMore())
+        val pageTwo = service.pull(cid, pageOne.cursor(), 1)
+        assertEquals(listOf(c1), pageTwo.ids("conversations"))
+        assertEquals(listOf(m4), pageTwo.ids("messages"))
+        var last = pageTwo
+        while (last.hasMore()) {
+            last = service.pull(cid, last.cursor(), 1)
+            assertEquals(emptyList(), last.ids("conversations"))
+        }
+        val quiet = service.pull(cid, last.cursor(), 50)
+        assertEquals(emptyList(), quiet.ids("conversations"))
+        assertEquals(emptyList(), quiet.ids("messages"))
+        assertEquals(last.cursor(), quiet.cursor())
+    }
+
+    @Test
+    fun `a cursor of another account is refused`() = runBlocking {
+        service.push(cid, body("conversations" to listOf(conversation(c1, "One", at(1)), conversation(c2, "Two", at(2)))))
+        val page = service.pull(cid, null, 1)
+        assertTrue(page.hasMore())
+        val e = assertFailsWith<InvalidInputException> { service.pull("CU-grace", page.cursor(), 1) }
+        assertEquals(SyncMessage.SYNC_CURSOR_INVALID, e.serverMessage)
+        assertFailsWith<InvalidInputException> { service.pull(cid, "not-a-cursor", 1) }
+    }
+
+    @Test
+    fun `a conversation the server made and a reply it wrote are numbered and pulled`() = runBlocking {
+        val cursor = service.pull(cid, null, 50).cursor()
+        val serverRun = Conversation(customerId = cid, client = "REACT_APP", space = Space.BUILD)
+        conversations.createConversation(serverRun)
+        val reply = Message(
+            conversationId = serverRun.conversationId, text = "Done.", client = "REACT_APP", role = "assistant", customerId = cid,
+            sequence = 1, systemPrompt = "", aiConfig = listOf(AIConfig(AIVendor.CLAUDE, "claude-haiku")), previousMessageId = "",
+        )
+        conversations.createMessage(reply)
+        conversations.recordBuildMessages(cid, serverRun.conversationId, listOf(reply.messageId))
+
+        val page = service.pull(cid, cursor, 50)
+        assertEquals(listOf(serverRun.conversationId), page.ids("conversations"))
+        assertEquals(listOf(reply.messageId), page.ids("messages"))
+    }
+
+    // ─── Conflicts ────────────────────────────────────────────────────────────
+
+    @Test
+    fun `titles, projects and read marks are last-writer-wins by updatedAt, both ways`() = runBlocking {
+        service.push(cid, body("conversations" to listOf(conversation(c1, "A", at(10), lastReadAt = at(10)))))
+        service.push(cid, body("conversations" to listOf(conversation(c1, "B", at(5), lastReadAt = at(5)))))
+        assertEquals("A", row(c1)!!["title"]?.s())
+        assertEquals(at(10), row(c1)!!["lastReadAt"]?.s())
+        service.push(cid, body("projects" to listOf(project(p1, "Website", at(1))), "conversations" to listOf(conversation(c1, "C", at(20), projectId = p1))))
+        assertEquals("C", row(c1)!!["title"]?.s())
+        assertEquals(p1, row(c1)!![PROJECT_ID_KEY]?.s())
+
+        // The server's own edit moves the clock to now: an older Mac edit loses, a newer one wins.
+        conversations.updateConversationTitle(c1, cid, "Server")
+        service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, older", at(30)))))
+        assertEquals("Server", row(c1)!!["title"]?.s())
+        service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, newer", Instant.now().plusSeconds(60).toString()))))
+        assertEquals("Mac, newer", row(c1)!!["title"]?.s())
+
+        service.push(cid, body("projects" to listOf(project(p1, "Renamed early", at(0)))))
+        assertEquals("Website", projects.getProject(cid, p1)!!.name)
+        service.push(cid, body("projects" to listOf(project(p1, "Renamed late", at(2)))))
+        assertEquals("Renamed late", projects.getProject(cid, p1)!!.name)
+    }
+
+    @Test
+    fun `pins are last-writer-wins by their own clock`() = runBlocking {
+        service.push(cid, body("conversations" to listOf(conversation(c1, "A", at(1))), "pins" to listOf(pin(c1, at(10), at(10)))))
+        service.push(cid, body("pins" to listOf(pin(c1, null, at(5)))))
+        assertEquals(at(10), row(c1)!![PINNED_AT_KEY]?.s())
+        service.push(cid, body("pins" to listOf(pin(c1, null, at(20)))))
+        assertNull(row(c1)!![PINNED_AT_KEY])
+        conversations.pinConversation(c1, cid)
+        service.push(cid, body("pins" to listOf(pin(c1, null, at(30)))))
+        assertNotNull(row(c1)!![PINNED_AT_KEY])
+        val missing = service.push(cid, body("pins" to listOf(pin(c2, at(1), at(1)))))
+        assertEquals(listOf(BuildSyncService.Rejected("pins", c2, SyncMessage.SYNC_UNKNOWN_CONVERSATION)), missing.rejected)
+    }
+
+    @Test
+    fun `a message lands after its parent, and after a newer sibling`() = runBlocking {
+        service.push(cid, body("conversations" to listOf(conversation(c1, "A", at(1))), "messages" to listOf(message(m1, c1, null), message(m2, c1, m1))))
+        assertEquals(mapOf(m1 to 1, m2 to 2), sequences(c1))
+        service.push(cid, body("messages" to listOf(message(m3, c1, m1, role = "assistant"))))
+        assertEquals(3, sequences(c1)[m3])
+        service.push(cid, body("messages" to listOf(message(m4, c1, m2))))
+        assertEquals(4, sequences(c1)[m4])
+        val stored = conversations.getMessage(c1, m3)!!
+        assertEquals(m1, stored.previousMessageId)
+        assertEquals(at(10), stored.createdAt)
+    }
+
+    @Test
+    fun `a child listed before its parent waits for it, and a parent the server never gets refuses the child alone`() = runBlocking {
+        val orphanParent = UUID.randomUUID().toString()
+        val result = service.push(cid, body(
+            "conversations" to listOf(conversation(c1, "A", at(1))),
+            "messages" to listOf(message(m2, c1, m1), message(m1, c1, null), message(m3, c1, orphanParent), message(m4, c2, null)),
+        ))
+        assertEquals(
+            setOf(
+                BuildSyncService.Rejected("messages", m3, SyncMessage.SYNC_UNKNOWN_PARENT),
+                BuildSyncService.Rejected("messages", m4, SyncMessage.SYNC_UNKNOWN_CONVERSATION),
+            ),
+            result.rejected.toSet(),
+        )
+        assertEquals(mapOf(m1 to 1, m2 to 2), sequences(c1))
+    }
+
+    @Test
+    fun `a tombstone wins over the same push's edits and over later ones, and the pull carries it`() = runBlocking {
+        service.push(cid, body("projects" to listOf(project(p1, "Website", at(1))), "conversations" to listOf(conversation(c1, "A", at(1))), "messages" to listOf(message(m1, c1, null))))
+        val cursor = service.pull(cid, null, 50).cursor()
+        val result = service.push(cid, body(
+            "tombstones" to listOf(tombstone("conversations", c1), tombstone("projects", p1)),
+            "conversations" to listOf(conversation(c1, "Renamed", at(50))),
+            "messages" to listOf(message(m2, c1, m1)),
+            "projects" to listOf(project(p1, "Renamed", at(50))),
+        ))
+        assertEquals(listOf(BuildSyncService.Rejected("messages", m2, SyncMessage.SYNC_UNKNOWN_CONVERSATION)), result.rejected)
+        val stored = assertNotNull(row(c1))
+        assertNotNull(stored[ARCHIVED_AT_KEY])
+        assertNull(stored["title"])
+        assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
+        assertNull(projects.getProject(cid, p1))
+
+        service.push(cid, body("conversations" to listOf(conversation(c1, "Back?", at(60)))))
+        assertNull(row(c1)!!["title"])
+        service.push(cid, body("projects" to listOf(project(p1, "Back?", at(60)))))
+        assertNull(projects.getProject(cid, p1))
+
+        val page = service.pull(cid, cursor, 50)
+        assertEquals(emptyList(), page.ids("conversations"))
+        assertEquals(emptyList(), page.ids("projects"))
+        assertEquals(setOf("conversations:$c1", "projects:$p1"), page["tombstones"]!!.jsonArray.map { it.jsonObject }.map { "${it["table"]!!.jsonPrimitive.content}:${it["id"]!!.jsonPrimitive.content}" }.toSet())
+        val tombstoneOfNothing = service.push(cid, body("tombstones" to listOf(tombstone("conversations", c3), tombstone("projects", "PRJ000000000000"))))
+        assertEquals(emptyList(), tombstoneOfNothing.rejected)
+    }
+
+    @Test
+    fun `the same push twice changes nothing`() = runBlocking {
+        val push = body(
+            "agents" to listOf(agent(a1, at(1))),
+            "projects" to listOf(project(p1, "Website", at(1))),
+            "conversations" to listOf(conversation(c1, "A", at(2), projectId = p1, agentId = a1)),
+            "pins" to listOf(pin(c1, at(2), at(2))),
+            "messages" to listOf(message(m1, c1, null), message(m2, c1, m1)),
+        )
+        val first = service.push(cid, push)
+        val taken = sequence.current(cid)
+        val versions = f.versionStore.versions.size
+        val second = service.push(cid, push)
+        assertEquals(emptyList(), second.rejected)
+        assertEquals(first.agentIds, second.agentIds)
+        assertEquals(taken, sequence.current(cid))
+        assertEquals(versions, f.versionStore.versions.size)
+        assertEquals(mapOf(m1 to 1, m2 to 2), sequences(c1))
+        assertEquals(1, f.graphs.size)
+        assertEquals(first.cursor, second.cursor)
+    }
+
+    @Test
+    fun `a time ahead of the server's clock is clamped to now and the clamp returned`() = runBlocking {
+        val ahead = Instant.now().plusSeconds(3600).toString()
+        val result = service.push(cid, body("conversations" to listOf(conversation(c1, "A", ahead)), "projects" to listOf(project(p1, "P", ahead))))
+        assertEquals(setOf("conversations:$c1", "projects:$p1"), result.clamped.map { "${it.table}:${it.id}" }.toSet())
+        val kept = Instant.parse(result.clamped.first { it.table == "conversations" }.updatedAt)
+        assertTrue(kept.isBefore(Instant.now().plusSeconds(60)))
+        assertEquals(kept.toString(), row(c1)!![SYNC_UPDATED_AT_KEY]?.s())
+        val within = Instant.now().plusSeconds(120).toString()
+        assertEquals(emptyList(), service.push(cid, body("conversations" to listOf(conversation(c2, "B", within)))).clamped)
+        assertEquals(within, row(c2)!![SYNC_UPDATED_AT_KEY]?.s())
+    }
+
+    // ─── Agents ───────────────────────────────────────────────────────────────
+
+    @Test
+    fun `a new agent is created through the commit path as a Code agent with a first version, and conversations may name it`() = runBlocking {
+        val result = service.push(cid, body(
+            "agents" to listOf(agent(a1, at(1))),
+            "conversations" to listOf(
+                conversation(c1, "Mapped", at(1), agentId = a1),
+                conversation(c2, "Bundled", at(1), agentId = "bundled:claude-code"),
+                conversation(c3, "Unknown", at(1), agentId = UUID.randomUUID().toString()),
+            ),
+        ))
+        val graphId = assertNotNull(result.agentIds[a1])
+        assertTrue(graphId.startsWith("GRP"))
+        val graph = assertNotNull(f.graphs[graphId])
+        assertEquals("CODE", graph["category"]?.s())
+        assertEquals(a1, graph["syncClientId"]?.s())
+        assertEquals(cid, graph["customerId"]?.s())
+        assertEquals(listOf(1), f.versionStore.versions.filter { it.first == "AGENT#$graphId" }.map { it.second.version })
+        assertEquals(graphId, row(c1)!![CONVERSATION_AGENT_ID_KEY]?.s())
+        assertEquals("bundled:claude-code", row(c2)!![CONVERSATION_AGENT_ID_KEY]?.s())
+        assertNull(row(c3))
+        assertEquals(listOf(BuildSyncService.Rejected("conversations", c3, SyncMessage.SYNC_UNKNOWN_AGENT)), result.rejected)
+
+        // A later push may name the server id, or the Mac id again.
+        service.push(cid, body("conversations" to listOf(conversation(c3, "Known now", at(2), agentId = graphId))))
+        assertEquals(graphId, row(c3)!![CONVERSATION_AGENT_ID_KEY]?.s())
+        assertEquals(mapOf(a1 to graphId), service.push(cid, body("conversations" to listOf(conversation(c2, "Mac id", at(3), agentId = a1)))).agentIds.let { emptyMap<String, String>() + (a1 to graphId) })
+        assertEquals(graphId, row(c2)!![CONVERSATION_AGENT_ID_KEY]?.s())
+    }
+
+    @Test
+    fun `a known agent is last-writer-wins on the whole definition, recording a version when the Mac wins`() = runBlocking {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        val older = service.push(cid, body("agents" to listOf(agent(a1, at(0), codingSpec("Fixer, older")))))
+        assertEquals(mapOf(a1 to graphId), older.agentIds)
+        assertEquals("Fixer", f.graphs[graphId]!!["name"]?.s())
+        assertEquals(1, f.versionStore.versions.count { it.first == "AGENT#$graphId" })
+
+        val newer = service.push(cid, body("agents" to listOf(agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer")))))
+        assertEquals(mapOf(a1 to graphId), newer.agentIds)
+        assertEquals("Fixer, newer", f.graphs[graphId]!!["name"]?.s())
+        assertEquals("CODE", f.graphs[graphId]!!["category"]?.s())
+        assertEquals(listOf(1, 2), f.versionStore.versions.filter { it.first == "AGENT#$graphId" }.map { it.second.version })
+        assertEquals(1, f.graphs.size)
+    }
+
+    @Test
+    fun `a definition with a step that isn't a coding step is refused, as is one that doesn't parse`() = runBlocking {
+        val result = service.push(cid, body("agents" to listOf(
+            agent(a1, at(1), codingSpec("Talker", withAnswer = true)),
+            """{"id":"$c2","updatedAt":"${at(1)}","spec":"specVersion: 1\nname: Broken\nsteps: 12\n"}""",
+        )))
+        assertEquals(listOf(SyncMessage.SYNC_AGENT_NOT_CODING, SyncMessage.SYNC_AGENT_INVALID), result.rejected.map { it.code })
+        assertEquals(listOf(a1, c2), result.rejected.map { it.id })
+        assertEquals(emptyMap(), result.agentIds)
+        assertEquals(0, f.graphs.size)
+    }
+
+    @Test
+    fun `the pull carries the account's Code agents only, as specs, and a deleted one as a tombstone`() = runBlocking {
+        f.graphService.createGraphAgent(cid, com.genflowly.models.api.CreateGraphAgentRequest(
+            name = "Talker", entryPoint = "answer", edges = """{"edges":[{"from":"answer","to":"__end__"}]}""",
+            nodes = listOf(NewAgentNode(tempId = "answer", nodeType = "RESPONSE_GENERATOR", name = "Answer",
+                config = """{"output_key":"generated_response","input_template":"{original_query}"}""")),
+        ))
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        val history = service.pull(cid, null, 50)
+        val pulled = history["agents"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf(graphId), pulled.map { it["id"]!!.jsonPrimitive.content })
+        assertEquals(a1, pulled.single()["clientId"]!!.jsonPrimitive.content)
+        assertEquals("Fixer", pulled.single()["spec"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals("CODING_AGENT", pulled.single()["spec"]!!.jsonObject["steps"]!!.jsonArray.single().jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(emptyList(), service.pull(cid, history.cursor(), 50).ids("agents"))
+
+        // Deleted on the server: GraphService soft-deletes the row and numbers it with the sequence; the next pull drops it.
+        val seq = assertNotNull(sequence.allocate(cid) { emptyList() })
+        f.graphs[graphId] = f.graphs[graphId]!! +
+            ("deletedAt" to AttributeValue.builder().s(Instant.now().toString()).build()) +
+            ("syncSeq" to AttributeValue.builder().n(seq.toString()).build())
+        val changes = service.pull(cid, history.cursor(), 50)
+        assertEquals(emptyList(), changes.ids("agents"))
+        assertEquals(listOf("agents:$graphId"), changes["tombstones"]!!.jsonArray.map { it.jsonObject }.map { "${it["table"]!!.jsonPrimitive.content}:${it["id"]!!.jsonPrimitive.content}" })
+    }
+
+    // ─── Deletion ─────────────────────────────────────────────────────────────
+
+    @Test
+    fun `the account and content deletion repositories reach every synced row`() = runBlocking {
+        service.push(cid, body(
+            "projects" to listOf(project(p1, "Website", at(1))),
+            "conversations" to listOf(conversation(c1, "A", at(1), projectId = p1), conversation(c2, "B", at(1))),
+            "messages" to listOf(message(m1, c1, null), message(m2, c2, null)),
+        ))
+        assertEquals(setOf(c1, c2), purge.ownedConversationIds(cid).toSet())
+
+        // The account purge takes the row, its messages and the project partition.
+        purge.deleteConversation(cid, c1)
+        assertNull(row(c1))
+        assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
+        purge.deleteCustomerPartition(cid, CUSTOMER_PROJECTS_TABLE, PROJECT_ID_KEY)
+        assertEquals(emptyList(), projects.listBuildProjectRows(cid))
+
+        // The content deletion keeps a build row as its tombstone, which the pull carries.
+        val cursor = service.pull(cid, null, 50).cursor()
+        assertTrue(conversations.tombstoneBuildConversation(cid, c2, Instant.now().toString()))
+        assertEquals(0, purge.deleteConversationRow(cid, c2))
+        assertNotNull(row(c2)?.get(ARCHIVED_AT_KEY))
+        assertEquals(listOf(c2), service.pull(cid, cursor, 50)["tombstones"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        val chat = Conversation(customerId = cid, client = "REACT_APP")
+        conversations.createConversation(chat)
+        assertEquals(1, purge.deleteConversationRow(cid, chat.conversationId))
+    }
+}

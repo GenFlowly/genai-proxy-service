@@ -24,6 +24,7 @@ val ALL_SERVER_MESSAGES: List<ServerMessage> =
     ProviderStatsMessage.entries +
     ReportMessage.entries +
     SearchMessage.entries +
+    SyncMessage.entries +
     ToolMessage.entries +
     TurnMessage.entries +
     UsageMessage.entries +

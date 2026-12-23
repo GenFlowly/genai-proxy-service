@@ -10,6 +10,7 @@ import com.genflowly.models.api.Project
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
+import java.time.Instant
 import org.slf4j.LoggerFactory
 
 class ProjectNotFoundException : Exception(ProjectMessage.PROJECT_NOT_FOUND.english), HasServerMessage {
@@ -81,7 +82,7 @@ class ProjectService(
      * project is deleted.
      */
     suspend fun deleteProject(customerId: String, projectId: String) {
-        projectRepository.getProject(customerId, projectId)
+        val project = projectRepository.getProject(customerId, projectId)
             ?: throw ProjectNotFoundException()
         val assigned = conversationRepository.getConversationIdsByProject(customerId, projectId)
         assigned.forEach { conversationRepository.removeConversationProject(it, customerId) }
@@ -90,7 +91,9 @@ class ProjectService(
         }
         memoryService.removeProject(customerId, projectId)
         codingPreferences.forget(customerId, CodingScope.PROJECT, projectId)
-        projectRepository.deleteProject(customerId, projectId)
+        // A build project's row stays as its tombstone, so every Mac's next pull drops it too.
+        if (project.space == Space.BUILD) projectRepository.tombstoneBuildProject(customerId, projectId, Instant.now().toString())
+        else projectRepository.deleteProject(customerId, projectId)
         cacheVersionService.bumpCustomer(customerId, CacheVersionRepository.Resource.PROJECTS)
     }
 
