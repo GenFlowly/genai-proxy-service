@@ -37,6 +37,17 @@ describe('Workspaces', () => {
     expect(new Workspaces(file).folder('website')).toBeUndefined();
   });
 
+  it("names a folder after its last part, unique here; a folder already kept keeps its name", () => {
+    const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
+    expect(workspaces.nameFor('/Users/a/site')).toBe('site');
+    workspaces.set('site', '/Users/a/site');
+    expect(workspaces.nameFor('/Users/a/site')).toBe('site');
+    expect(workspaces.nameFor('/Users/b/site')).toBe('site 2');
+    workspaces.set('site 2', '/Users/b/site');
+    expect(workspaces.nameFor('/Users/c/site/')).toBe('site 3');
+    expect(workspaces.nameFor('/')).toBe('folder');
+  });
+
   it('knows when a folder is gone', () => {
     expect(folderExists(dir)).toBe(true);
     expect(folderExists(path.join(dir, 'gone'))).toBe(false);

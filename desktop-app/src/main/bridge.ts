@@ -23,6 +23,7 @@ export const BRIDGE_CHANNELS = {
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
+  chooseFolder: 'unbiase:choose-folder',
   agentDataSources: 'unbiase:agent-data-sources',
   importAgentData: 'unbiase:import-agent-data',
   cancelImport: 'unbiase:cancel-import',
@@ -83,6 +84,8 @@ export interface SettingsBridgeDeps {
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
+  /** The Mac's folder picker for a new folder, for a Code agent's step (UA-491); null when the person cancels. */
+  pickFolder(): Promise<string | null>;
   folderExists(folder: string): boolean;
   /** The agent data folder: imports from the coding tools on this Mac (UA-386). */
   agentData: AgentDataService;
@@ -194,6 +197,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const name = workspace(workspaceName);
       deps.workspaces.forget(name);
       deps.log('folder forgotten', { workspace: name });
+    },
+    // A folder picked for a step: kept under its name, so the runner never asks for it; the same folder keeps its name.
+    chooseFolder: async () => {
+      const folder = await deps.pickFolder();
+      if (!folder) return null;
+      const name = deps.workspaces.nameFor(folder);
+      deps.workspaces.set(name, folder);
+      deps.log('folder chosen', { workspace: name });
+      return { name, folder };
     },
     agentDataSources: async () => deps.agentData.sources(),
     importAgentData: async (vendors) => {

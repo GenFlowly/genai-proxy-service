@@ -29,6 +29,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
     workspaces,
     chooseFolder: jest.fn(async () => '/Users/someone/site'),
+    pickFolder: jest.fn(async () => '/Users/someone/site'),
     folderExists: (folder) => folder === '/Users/someone/site',
     agentData: {} as SettingsBridgeDeps['agentData'],
     updates: { state: AVAILABLE, action: jest.fn(async () => undefined) },
@@ -146,6 +147,21 @@ describe('the Settings bridge', () => {
     (t.deps.chooseFolder as jest.Mock).mockResolvedValueOnce(null);
     expect(await t.bridge.changeFolder('old')).toBe(false);
     expect(t.workspaces.folder('old')).toBe('/Users/someone/site');
+  });
+
+  it("picks a folder for a step and keeps it under its name, unique on this Mac; the same folder keeps its name; a cancel keeps nothing", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.chooseFolder()).toEqual({ name: 'site', folder: '/Users/someone/site' });
+    expect(t.workspaces.list()).toEqual([{ name: 'site', folder: '/Users/someone/site' }]);
+    expect(await t.bridge.chooseFolder()).toEqual({ name: 'site', folder: '/Users/someone/site' });
+    (t.deps.pickFolder as jest.Mock).mockResolvedValueOnce('/Users/someone/work/site');
+    expect(await t.bridge.chooseFolder()).toEqual({ name: 'site 2', folder: '/Users/someone/work/site' });
+    (t.deps.pickFolder as jest.Mock).mockResolvedValueOnce(null);
+    expect(await t.bridge.chooseFolder()).toBeNull();
+    expect(t.workspaces.list()).toEqual([{ name: 'site', folder: '/Users/someone/site' }, { name: 'site 2', folder: '/Users/someone/work/site' }]);
+    expect(t.log).toHaveBeenCalledWith('folder chosen', { workspace: 'site 2' });
+    expect(JSON.stringify(t.log.mock.calls)).not.toContain('/Users/someone');
   });
 
   it('forgets a folder, and touches only folders this Mac has', async () => {

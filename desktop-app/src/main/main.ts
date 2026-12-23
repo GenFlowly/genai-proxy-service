@@ -435,6 +435,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) }),
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
+    pickFolder: () => dialogs.pickFolder(mainWindow),
     folderExists,
     agentData,
     updates,

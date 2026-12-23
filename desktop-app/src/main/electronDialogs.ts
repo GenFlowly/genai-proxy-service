@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, OpenDialogOptions } from 'electron';
 import { JobDialogs } from '../runner/jobLoop';
 import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
 import { WEB_PREFERENCES } from './security';
@@ -54,6 +54,19 @@ export class ElectronJobDialogs implements JobDialogs {
       buttonLabel: 'Use This Folder',
       properties: ['openDirectory', 'createDirectory'],
     });
+    return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+  }
+
+  /** A folder on this Mac for a Code agent's step, picked on the app window (UA-491); null when the person cancels. */
+  async pickFolder(window: BrowserWindow | null): Promise<string | null> {
+    if (this.testFolder) return this.testFolder;
+    const options: OpenDialogOptions = {
+      title: 'Choose a folder',
+      message: 'Which folder on this Mac should the step work in? Unbiase Code remembers it by its name.',
+      buttonLabel: 'Use This Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const chosen = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     return chosen.canceled ? null : chosen.filePaths[0] ?? null;
   }
 

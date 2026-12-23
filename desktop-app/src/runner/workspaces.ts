@@ -1,4 +1,5 @@
 import fs from 'fs';
+import path from 'path';
 import { JsonFile } from './jsonFile';
 
 export interface Workspace {
@@ -24,6 +25,20 @@ export class Workspaces {
 
   folder(name: string): string | undefined {
     return this.all()[name];
+  }
+
+  /**
+   * The name a folder goes by: the one it is kept under, or a new one from its last part, made
+   * unique against the names here (`site`, then `site 2`, `site 3`…).
+   */
+  nameFor(folder: string): string {
+    const all = this.all();
+    const kept = Object.keys(all).find((name) => all[name] === folder);
+    if (kept) return kept;
+    const base = path.basename(folder) || 'folder';
+    let name = base;
+    for (let n = 2; name in all; n++) name = `${base} ${n}`;
+    return name;
   }
 
   set(name: string, folder: string): void {

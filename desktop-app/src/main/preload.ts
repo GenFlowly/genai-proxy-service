@@ -13,6 +13,7 @@ export const PRELOAD_CHANNELS = {
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
+  chooseFolder: 'unbiase:choose-folder',
   agentDataSources: 'unbiase:agent-data-sources',
   importAgentData: 'unbiase:import-agent-data',
   cancelImport: 'unbiase:cancel-import',

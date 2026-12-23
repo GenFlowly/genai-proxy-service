@@ -61,7 +61,7 @@ test.describe('Mac app shell, CI mode', () => {
     expect(bridge).toEqual({
       version: 3,
       calls: [
-        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'cancelImport', 'changeFolder',
+        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'cancelImport', 'changeFolder', 'chooseFolder',
         'continueInBuild', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus',
         'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onIdentityChange', 'onUpdate', 'planRemoveOriginals', 'removeImported', 'removeOriginals',
         'removeTerminalSwitchFromShell', 'revealAgentData', 'reviewRuns', 'setLocalSecret', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'takeHandoff', 'terminalSwitch',
