@@ -1,4 +1,5 @@
-import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
@@ -31,10 +32,11 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
+import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
-import { AppConfig, BuildTarget, resolveConfig } from './config';
+import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, WEB_BUILD_RESOURCE } from './config';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { loadErrorPage } from './loadError';
@@ -70,6 +72,8 @@ function useTargetName(target: BuildTarget): void {
 }
 
 useTargetName(BUILD_TARGET);
+// The page's own scheme must be privileged before the app is ready (UA-443).
+registerAppScheme(protocol);
 
 // Tests give each run its own profile, logs included. A packaged app always uses the standard one.
 if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
@@ -489,12 +493,27 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
   return window;
 }
 
+/** The web build packaged under Resources/web, or null when this bundle carries none. */
+function packagedWebBuild(): string | null {
+  const dir = path.join(process.resourcesPath, WEB_BUILD_RESOURCE);
+  return fs.existsSync(path.join(dir, 'index.html')) ? dir : null;
+}
+
 async function start(): Promise<void> {
   const config = resolveConfig({
     target: BUILD_TARGET,
     isPackaged: app.isPackaged,
     env: process.env,
+    webBuildDir: app.isPackaged ? packagedWebBuild() : null,
   });
+  // The window's page, and its API calls, come from the app scheme when a web build is there.
+  protocol.handle(APP_SCHEME, createAppSchemeHandler({
+    webBuildDir: config.webBuildDir,
+    api: async () => new Response(JSON.stringify({ error: 'Not implemented locally', code: 'NOT_IMPLEMENTED_LOCALLY' }), {
+      status: 501,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    }),
+  }));
   const runnerId = getOrCreateRunnerId(fileRunnerIdStore(path.join(app.getPath('userData'), 'runner.json')));
   const userAgent = buildUserAgent(session.defaultSession.getUserAgent(), {
     name: app.getName(),

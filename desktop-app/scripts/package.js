@@ -1,12 +1,16 @@
 /*
- * Makes the Mac app in out/<target>/. The target decides which web app the window shows, and so
- * which API its runner heartbeats to:
+ * Makes the Mac app in out/<target>/. The target decides which API the app talks to, and which
+ * web app the window shows when no web build is packaged:
  *   node scripts/package.js               -> http://localhost:3500, the local stack (local)
  *   node scripts/package.js development   -> https://development.genflowly.com, the dev Fly apps
  *   node scripts/package.js production    -> https://genflowly.com
  * Local is the default so a build made to try something out never wakes the development apps,
  * which stop when idle. Unsigned and for this Mac's architecture. A signed, notarized universal
  * release is scripts/release.js.
+ *
+ * `--web <dir>` (or GENFLOWLY_WEB_BUILD_DIR) packages a build of the web app into the bundle's
+ * Resources/web, which the app then serves from its own scheme and starts on (UA-443). A
+ * production build must have one; the other targets may leave it out for now and show the live site.
  */
 const fs = require('fs');
 const path = require('path');
@@ -15,6 +19,8 @@ const TARGETS = ['local', 'development', 'production'];
 const ROOT = path.join(__dirname, '..');
 const { productName, version } = require(path.join(ROOT, 'package.json'));
 const TEAM_ID = 'FQ229A9NBM';
+/** Where the packaged web build goes, as src/main/config.ts WEB_BUILD_RESOURCE reads it. */
+const WEB_BUILD_RESOURCE = 'web';
 const MINIMUM_MACOS = '13.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 
@@ -69,7 +75,7 @@ function appName(target) {
  *   sign    { identity } signs with the hardened runtime and our entitlements.
  *   notarize { appleApiKey, appleApiKeyId, appleApiIssuer } notarizes and staples the app.
  */
-function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date() } = {}) {
+function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date(), webBuild } = {}) {
   return {
     dir: ROOT,
     name: appName(target),
@@ -101,6 +107,8 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       /^\/(out|coverage|test-results|playwright-report|\.dev-app)($|\/)/,
       /^\/(tsconfig.*|jest\.config\.js|playwright\.config\.ts|eslint\.config\.mjs|README\.md|release-notes\.json|\.gitignore)$/,
     ],
+    // A folder's own name is kept under Resources, so the web build is staged as `web` first.
+    ...(webBuild && { extraResource: [webBuild] }),
     ...(sign && {
       osxSign: {
         identity: sign.identity,
@@ -111,23 +119,56 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
   };
 }
 
+/**
+ * The web build to package, checked and staged under its resource name: a copy in
+ * out/<target>-web/web, so the packager keeps the folder's name. Null when none was given and the
+ * target may do without (a note says so); a production build without one is refused.
+ */
+function stageWebBuild(target, webDir, { stageRoot = path.join(ROOT, 'out'), log = console.log } = {}) {
+  if (!webDir) {
+    if (target === 'production') throw new Error('A production build needs the web build: pass --web <dir> (a genai-react-app build) or set GENFLOWLY_WEB_BUILD_DIR.');
+    log(`Note: no web build given (--web <dir>); the ${target} app will show the live site.`);
+    return null;
+  }
+  if (!fs.existsSync(path.join(webDir, 'index.html'))) throw new Error(`Not a web build: ${webDir} has no index.html.`);
+  const staged = path.join(stageRoot, `${target}-web`, WEB_BUILD_RESOURCE);
+  fs.rmSync(path.dirname(staged), { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(staged), { recursive: true });
+  fs.cpSync(webDir, staged, { recursive: true });
+  return staged;
+}
+
+/** The target and the web build from the command line: `[target] [--web <dir>]`, the dir also from GENFLOWLY_WEB_BUILD_DIR. */
+function parseArgs(argv, env = process.env) {
+  let target = 'local';
+  let web = env.GENFLOWLY_WEB_BUILD_DIR || null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--web') web = argv[++i] || null;
+    else if (argv[i].startsWith('--web=')) web = argv[i].slice('--web='.length) || null;
+    else target = argv[i];
+  }
+  return { target, web };
+}
+
 /** Builds with the target written where the app reads it, then removes it so unpackaged runs stay local. */
-async function packageApp(target, options) {
+async function packageApp(target, options = {}) {
   if (!TARGETS.includes(target)) throw new Error(`Unknown target "${target}". Use one of: ${TARGETS.join(', ')}`);
+  const webBuild = stageWebBuild(target, options.web);
   const marker = path.join(ROOT, 'dist', 'build-target.json');
   fs.writeFileSync(marker, JSON.stringify({ target }));
   try {
     const { packager } = await import('@electron/packager');
-    return await packager(packagerOptions(target, options));
+    return await packager(packagerOptions(target, { ...options, webBuild }));
   } finally {
     fs.rmSync(marker, { force: true });
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, bundleId, appName, packagerOptions, packageApp };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, WEB_BUILD_RESOURCE, bundleId, appName, packagerOptions, packageApp, stageWebBuild, parseArgs };
 
 if (require.main === module) {
-  packageApp(process.argv[2] || 'local')
+  const { target, web } = parseArgs(process.argv.slice(2));
+  packageApp(target, { web })
     .then((paths) => console.log(`Built ${paths.join(', ')}`))
     .catch((error) => {
       console.error(error.message || error);

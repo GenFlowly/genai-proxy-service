@@ -2,7 +2,15 @@
 
 The Mac app: our web app in a window, plus a runner that runs coding agent steps (Claude Code, Codex, OpenCode) on this Mac. The design is on the Linear initiative [Electron App Meta Harness](https://linear.app/unbiaseai/initiative/electron-app-meta-harness-fc1065be803c/overview).
 
-The window shows the live web app, unchanged. The page gets no access to the Mac: no Node, no preload, context isolation and the sandbox on. Everything Mac-specific lives in the main process.
+The window shows the web app. The page gets no access to the Mac: no Node, context isolation and the sandbox on, and a preload that gives only our own page the bridge. Everything Mac-specific lives in the main process.
+
+## The app scheme
+
+A packaged app with a web build (see Scripts, `--web`) shows it from its own scheme, `unbiase-app://app/`, served by the main process (`src/main/appScheme.ts`), so Build opens with no network at all. Without a web build the window shows the target's live site, as `npm start` does.
+
+- **Files:** `index.html` and its assets come from `Contents/Resources/web` (or `GENFLOWLY_WEB_BUILD_DIR` in an unpackaged app). Any path without an extension gets `index.html`, for the router; a path that would leave the folder is a 404. `index.html` is never cached, the build's hashed assets are cached for good.
+- **The policy:** every HTML response carries a Content-Security-Policy: scripts from the scheme only, API calls same-origin only, images from the scheme, data URLs and https, fonts from the scheme and data URLs, no frames.
+- **The API:** the page calls `/api/...` by relative path, so every call lands on the same handler's `/api` branch, the facade (`src/facade/`), which answers locally or forwards to our API with the app's own token. Nothing crosses origins, so no CORS.
 
 ## Menus
 
@@ -22,9 +30,9 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run e2e` | End-to-end tests in CI mode (Playwright for Electron). |
 | `npm run e2e:live` | End-to-end tests in live mode. |
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
-| `npm run package` | An unsigned app in `out/local/` that shows http://localhost:3500, like `npm start`: the local web app and, through it, the local stack. |
-| `npm run package:dev` | The same for https://development.genflowly.com, in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
-| `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
+| `npm run package` | An unsigned app in `out/local/` against the local stack. Without `-- --web <dir>` it shows http://localhost:3500, like `npm start`; with a web build (`genai-react-app`'s Mac build) it shows that from the app scheme. |
+| `npm run package:dev` | The same for development (https://api-development.genflowly.com), in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
+| `npm run package:release` | The same for production, in `out/production/`. A production build must be given a web build: `-- --web <dir>`, or `GENFLOWLY_WEB_BUILD_DIR`. |
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
@@ -166,6 +174,7 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 Switches that work only in an unpackaged app:
 
 - `GENFLOWLY_API_ORIGIN` tells the runner where the web app calls our API, when the local web app runs with `REACT_APP_BACKEND_URL` pointing at the backend directly (for example `http://localhost:8083`) instead of through `:3500`.
+- `GENFLOWLY_WEB_BUILD_DIR` serves a web build from the app scheme instead of showing `:3500`, so the packaged app's behaviour is tried without packaging: `GENFLOWLY_WEB_BUILD_DIR=../genai-react-app/build npm start` (with `GENFLOWLY_API_ORIGIN` when the local stack isn't behind `:3500`).
 
 - `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
@@ -176,7 +185,8 @@ Switches that work only in an unpackaged app:
 ## Layout
 
 ```
-src/main/      the main process: window, security, user agent, runner id, menus
+src/main/      the main process: window, the app scheme, security, identity, user agent, runner id, menus
+src/facade/    the API facade: the route table, forwarding, local answers
 test/e2e/      Playwright tests and helpers
 test/fake-server/, test/fake-cli/   the test doubles
 scripts/       packaging

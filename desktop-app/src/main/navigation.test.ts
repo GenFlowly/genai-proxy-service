@@ -11,6 +11,12 @@ describe('pageUrl', () => {
   it("puts the path on the web app's start origin", () => {
     expect(pageUrl('/build', 'https://genflowly.com')).toBe('https://genflowly.com/build');
     expect(pageUrl('/chat', 'http://127.0.0.1:5555/stub')).toBe('http://127.0.0.1:5555/chat');
+    expect(pageUrl('/build/abc', 'unbiase-app://app/')).toBe('unbiase-app://app/build/abc');
+  });
+
+  it("refuses a path that would leave the app scheme's page", () => {
+    expect(() => pageUrl('//other/build', 'unbiase-app://app/')).toThrow('Not a page of the web app');
+    expect(() => pageUrl('https://genflowly.com/build', 'unbiase-app://app/')).toThrow('Not a page of the web app');
   });
 
   it.each(['//example.com/build', '/\\example.com', 'https://example.com/build', 'build', 'javascript:alert(1)'])('refuses %s', (path) => {
