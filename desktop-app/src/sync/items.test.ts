@@ -251,6 +251,33 @@ describe('SyncEngine: parts and instructions (UA-549)', () => {
     expect(h.server.pushes.some((push) => JSON.stringify(push).includes('"parts":'))).toBe(false);
   });
 
+  it('after a sync the server\'s numbering is the truth: offline commits squashed into one version drop the numbers above it, and the next commit follows the server\'s', async () => {
+    await start();
+    const cite = await makePart('Citations', 'one');
+    h.engine.start();
+    await synced(h);
+    const serverPart = [...h.server.parts.keys()][0];
+    expect(h.store.partVersions(P, serverPart).map((v) => [v.version, (v.record as { reason: string }).reason])).toEqual([[1, 'CREATED']]);
+    expect(cite).not.toBe(serverPart);
+
+    h.engine.stop();
+    h.clock.now += 60_000;
+    expect(await commitPart(serverPart, 'two')).toMatchObject({ status: 200, body: { version: 2 } });
+    expect(await commitPart(serverPart, 'three')).toMatchObject({ status: 200, body: { version: 3 } });
+    h.clock.now += 1_000;
+    h.engine.start();
+    await synced(h);
+    await h.engine.syncNow();
+    expect(h.server.parts.get(serverPart)!.versions).toHaveLength(2);
+    expect(h.store.part(P, serverPart)).toMatchObject({ version: 2 });
+    expect(h.store.pendingCount(P, PUSHED_TABLES)).toBe(0);
+    expect(h.store.partVersions(P, serverPart).map((v) => [v.version, (v.record as { snapshot: { text: string } }).snapshot.text])).toEqual([[1, 'one'], [2, 'three']]);
+
+    expect(await commitPart(serverPart, 'four')).toMatchObject({ status: 200, body: { version: 3 } });
+    expect(h.store.partVersions(P, serverPart).map((v) => [v.version, (v.record as { snapshot: { text: string } }).snapshot.text])).toEqual([[1, 'one'], [2, 'three'], [3, 'four']]);
+    expect((await send('parts.version', { query: { version: '3' } }, { partId: serverPart })).body).toMatchObject({ text: 'four' });
+  });
+
   it('takes the server\'s pinned clamp: a block pinned past the part\'s latest is pinned to it, the row rewritten and not pending', async () => {
     await start();
     const cite = await makePart('Citations', 'one');

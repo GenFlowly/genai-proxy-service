@@ -1811,6 +1811,35 @@ export class BuildStore {
     });
   }
 
+  /**
+   * After a sync the server's numbering is the truth: commits this Mac made offline went up as one
+   * IMPORTED version, so the history kept here under higher numbers goes, and the server's latest
+   * stands under its own number (this Mac's own record of it is kept when it holds the same content).
+   * The next commit here then takes the number after the server's. An item with no history here is
+   * left as it is.
+   */
+  private takeServerNumbering(kind: ItemKind, partition: Partition, id: string, version: unknown, snapshot: unknown): void {
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || !snapshot || typeof snapshot !== 'object') return;
+    const { versions, idColumn } = ITEM_TABLES[kind];
+    if (!this.db.prepare(`select 1 from ${versions} where account_id = ? and ${idColumn} = ? limit 1`).get(partition, id)) return;
+    const s = snapshot as Record<string, unknown>;
+    const content = kind === 'part'
+      ? { name: s.name, text: s.text }
+      : { name: s.name, instruction: s.instruction, blocks: s.blocks, frozen: s.frozen ?? {} };
+    const same = (record: unknown) => {
+      const kept = (record as { snapshot?: Record<string, unknown> } | null)?.snapshot;
+      if (!kept) return false;
+      return kind === 'part' ? kept.name === s.name && kept.text === s.text : kept.name === s.name && JSON.stringify(kept.blocks ?? null) === JSON.stringify(s.blocks ?? null);
+    };
+    this.withRelease(partition, () => {
+      this.db.prepare(`delete from ${versions} where account_id = ? and ${idColumn} = ? and version > ?`).run(partition, id, version);
+      const kept = this.db.prepare(`select record_json from ${versions} where account_id = ? and ${idColumn} = ? and version = ?`).get(partition, id, version);
+      if (kept && same(json(kept.record_json))) return;
+      if (kept) this.db.prepare(`delete from ${versions} where account_id = ? and ${idColumn} = ? and version = ?`).run(partition, id, version);
+      this.keepItemVersion(kind, partition, id, version, { snapshot: content, reason: 'IMPORTED', message: null, details: {}, authorId: '', authorName: null });
+    });
+  }
+
   private keepItemVersion(kind: ItemKind, partition: Partition, id: string, version: number, record: unknown): boolean {
     const { versions, idColumn } = ITEM_TABLES[kind];
     if (!this.item(kind, partition, id) || !Number.isInteger(version) || version < 1) return false;
@@ -2057,6 +2086,7 @@ export class BuildStore {
           const meta = Object.fromEntries(PULLED_META.filter((key) => pulled[key] !== undefined).map((key) => [key, pulled[key]]));
           const snapshot = pulled.snapshot && typeof pulled.snapshot === 'object' && !Array.isArray(pulled.snapshot) ? { ...pulled.snapshot, id: pulled.id, ...meta, role } : pulled.snapshot;
           this.putItem(kind, partition, { id: pulled.id, snapshot, name: pulled.name, version: pulled.version, origin: 'account', updatedAt: pulled.updatedAt, pendingSync: false, role });
+          this.takeServerNumbering(kind, partition, pulled.id, pulled.version, snapshot);
           applied[count]++;
         }
       }
