@@ -12,6 +12,7 @@ import com.genflowly.models.api.DryRunCustomerToolRequest
 import com.genflowly.models.api.DryRunCustomerToolResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ListCustomerToolsResponse
+import com.genflowly.utils.SecretRedaction
 import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.repository.CustomerToolsRepository
 import io.ktor.client.HttpClient
@@ -227,7 +228,7 @@ class CustomerToolsService(
                 logger.warn { "Retrieval server /tools/dry-run returned ${response.status}: $body" }
                 return failedDryRun(errorResponse(ToolMessage.TOOL_DRY_RUN_RUNNER_FAILED, params("status" to response.status)))
             }
-            wireJson.decodeFromString<DryRunCustomerToolResponse>(body)
+            wireJson.decodeFromString<DryRunCustomerToolResponse>(body).withoutSecrets()
         } catch (e: Exception) {
             logger.warn { "Dry run of '${tool.name}' failed for customer $customerId: ${e.message}" }
             failedDryRun(errorResponse(ToolMessage.TOOL_DRY_RUN_RUNNER_UNREACHABLE))
@@ -236,6 +237,18 @@ class CustomerToolsService(
 
     private fun failedDryRun(failure: ErrorResponse) = DryRunCustomerToolResponse(
         ok = false, error = failure.error, code = failure.code, params = failure.params, detail = failure.detail,
+    )
+
+    /**
+     * The upstream's reply and the runner's error text go to the editor as
+     * they are, and an upstream refusing a credential tends to quote it, so
+     * every text field is scrubbed of key-shaped tokens first.
+     */
+    private fun DryRunCustomerToolResponse.withoutSecrets() = copy(
+        error = SecretRedaction.redactLog(error) ?: error,
+        detail = SecretRedaction.redact(detail),
+        model_sees = SecretRedaction.redactLog(model_sees) ?: model_sees,
+        response = response?.let { it.copy(body = SecretRedaction.redactLog(it.body) ?: it.body) },
     )
 }
 
