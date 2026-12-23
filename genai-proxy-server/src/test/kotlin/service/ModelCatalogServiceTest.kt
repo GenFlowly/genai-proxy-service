@@ -45,7 +45,11 @@ class ModelCatalogServiceTest {
 
         service.refreshCatalog()
 
-        coVerify { retrieval.fetchModelMetadata(listOf(AIVendor.CLAUDE to "sk-ant", AIVendor.OPENAI to "sk-oai")) }
+        coVerify {
+            retrieval.fetchModelMetadata(match { keys ->
+                keys.map { it.vendor to it.apiKey } == listOf(AIVendor.CLAUDE to "sk-ant", AIVendor.OPENAI to "sk-oai")
+            })
+        }
     }
 
     @Test
@@ -87,7 +91,9 @@ class ModelCatalogServiceTest {
         val refreshed = service.refreshCatalog(AIVendor.OPENAI)
 
         assertEquals(listOf(VendorCatalogRefresh(AIVendor.OPENAI, 1, now)), refreshed)
-        coVerify(exactly = 1) { retrieval.fetchModelMetadata(listOf(AIVendor.OPENAI to "sk-oai")) }
+        coVerify(exactly = 1) {
+            retrieval.fetchModelMetadata(match { keys -> keys.map { it.vendor to it.apiKey } == listOf(AIVendor.OPENAI to "sk-oai") })
+        }
         coVerify(exactly = 1) { catalogRepo.saveModelCatalogEntries("OPENAI", listOf(entry), now) }
         coVerify(exactly = 0) { catalogRepo.saveModelCatalogEntries("groq", any(), any()) }
         coVerify(exactly = 0) { retrieval.getEmbeddingProviderCatalog() }

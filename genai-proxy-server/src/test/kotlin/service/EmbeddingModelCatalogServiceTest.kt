@@ -44,7 +44,7 @@ class EmbeddingModelCatalogServiceTest {
 
     @Test
     fun `probeAndStore keeps supported plus previously-valid inconclusive, drops the rest`() = runTest {
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns listOf(
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns listOf(
             VendorProbeResult(
                 provider = "voyage",
                 supported = listOf("voyage-4"),
@@ -66,7 +66,7 @@ class EmbeddingModelCatalogServiceTest {
 
     @Test
     fun `probeAndStore persists the auth-failed verdict and reports KeyCannotEmbed`() = runTest {
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns listOf(
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns listOf(
             VendorProbeResult(provider = "voyage", supported = emptyList(), inconclusive = emptyList(), error = "authentication failed")
         )
         val result = service.probeAndStore(cid, voyage, "badkey", existing = null)
@@ -79,7 +79,7 @@ class EmbeddingModelCatalogServiceTest {
     fun `a verdict that flips re-derives the customer's entitlements, an unchanged one doesn't`() = runTest {
         val rejected = ProbedModels(models = emptyList(), lastProbedAt = Instant.now(), keyFingerprint = "fp", authFailed = true)
         val accepted = rejected.copy(models = listOf("voyage-4"), authFailed = false)
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns listOf(
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns listOf(
             VendorProbeResult(provider = "voyage", supported = listOf("voyage-4"), inconclusive = emptyList(), error = null)
         )
 
@@ -89,7 +89,7 @@ class EmbeddingModelCatalogServiceTest {
         service.probeAndStore(cid, voyage, "key", existing = rejected)
         coVerify(exactly = 1) { entitlements.refresh(cid) }
 
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns listOf(
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns listOf(
             VendorProbeResult(provider = "voyage", supported = emptyList(), inconclusive = emptyList(), error = "authentication failed")
         )
         service.probeAndStore(cid, voyage, "key", existing = null)
@@ -98,7 +98,7 @@ class EmbeddingModelCatalogServiceTest {
 
     @Test
     fun `probeAndStore returns null and does not persist on other vendor errors`() = runTest {
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns listOf(
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns listOf(
             VendorProbeResult(provider = "voyage", supported = emptyList(), inconclusive = emptyList(), error = "no embedding models for provider voyage")
         )
         val result = service.probeAndStore(cid, voyage, "key", existing = null)
@@ -120,7 +120,7 @@ class EmbeddingModelCatalogServiceTest {
         val catalog = service.getCatalog(cid, voyage, key)
 
         assertEquals(EmbeddingCatalog.Models(listOf("voyage-4-large")), catalog)
-        coVerify(exactly = 0) { retrieval.probeEmbeddingModels(any()) }
+        coVerify(exactly = 0) { retrieval.probeEmbeddingModels(any(), any()) }
     }
 
     @Test
@@ -136,7 +136,7 @@ class EmbeddingModelCatalogServiceTest {
         val catalog = service.getCatalog(cid, voyage, key)
 
         assertEquals(EmbeddingCatalog.KeyCannotEmbed, catalog)
-        coVerify(exactly = 0) { retrieval.probeEmbeddingModels(any()) }
+        coVerify(exactly = 0) { retrieval.probeEmbeddingModels(any(), any()) }
     }
 
     @Test
@@ -149,7 +149,7 @@ class EmbeddingModelCatalogServiceTest {
             authFailed = true
         )
         // The customer fixed the key's permissions vendor-side: probe now passes.
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns listOf(
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns listOf(
             VendorProbeResult(provider = "voyage", supported = listOf("voyage-4"), inconclusive = emptyList(), error = null)
         )
 
@@ -168,7 +168,7 @@ class EmbeddingModelCatalogServiceTest {
 
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns null
         assertEquals(false, service.cachedKeyCannotEmbed(cid, voyage))
-        coVerify(exactly = 0) { retrieval.probeEmbeddingModels(any()) }
+        coVerify(exactly = 0) { retrieval.probeEmbeddingModels(any(), any()) }
     }
 
     @Test
@@ -267,7 +267,7 @@ class EmbeddingModelCatalogServiceTest {
         coEvery { credsRepo.getCustomerApiKey("VOYAGE", cid) } returns "enc"
         coEvery { kms.decrypt("enc") } returns "key"
         coEvery { catalogRepo.getProbed(cid, "VOYAGE") } returns null
-        coEvery { retrieval.probeEmbeddingModels(any()) } returns emptyList()
+        coEvery { retrieval.probeEmbeddingModels(any(), any()) } returns emptyList()
 
         service.assertModelSupported(cid, "voyage-multimodal-3.5") // no throw
     }
