@@ -27,14 +27,17 @@ import kotlin.test.assertTrue
 /**
  * The Instructions Page budgets, timed through the service layer on DynamoDB
  * Local (Docker, in memory, on this machine): a part with [FOLLOWERS]
- * followers committed (the commit answers after re-rendering every one), and
- * part search over a realistic scope. These are DynamoDB Local numbers, not
+ * followers committed (the commit answers after re-rendering every one),
+ * part search over a realistic scope, and the instructions list with its
+ * part boxes. These are DynamoDB Local numbers, not
  * dev's: no network to DynamoDB, no HTTP, and the retrieval server's vector
  * search is a stub that answers at once, so search's number is the proxy's
  * own share of it. The dev budgets (3 s, 400 ms p95) are measured by
  * scripts/instructions-walkthrough.py --budgets. Each line also counts the
  * DynamoDB calls one operation makes, which is what carries over to dev:
- * there each call costs the proxy's round trip to DynamoDB.
+ * there each call costs the proxy's round trip to DynamoDB. To see what
+ * that round trip does to the times, `-PddbLatencyMs=N` adds N ms before
+ * every call (the reads that run at once wait at once).
  *
  * Tagged "budget": `./gradlew budgetTest` runs it, `./gradlew test` doesn't.
  * It asserts what was computed, never the times; the times are printed.
@@ -116,6 +119,41 @@ class InstructionBudgetsTest {
 
     private class Timed(val times: List<Double>, val answered: Int, val counted: String)
 
+    @Test
+    fun `the instructions list answers every instruction with its part boxes`() = runBlocking {
+        val stack = InstructionsStack(calls.client)
+        val ownParts = (1..OWN_LIST_PARTS).map { stack.parts.createPart(owner, "Part $it", "Part text $it.").id }
+        val theirParts = (1..SHARED_LIST_PARTS).map { n ->
+            stack.parts.createPart(other, "Theirs $n", "Their text $n.").id.also { stack.parts.sharePart(it, owner, other, ShareRole.VIEW) }
+        }
+        repeat(OWN_INSTRUCTIONS) { n ->
+            stack.instructions.createInstructionWithGeneratedPersona(
+                owner, "Mine $n", "", null,
+                blocks = listOf(TextBlock("Mine $n."), PartBlock(ownParts[n % OWN_LIST_PARTS]), PartBlock(theirParts[n % SHARED_LIST_PARTS])),
+            )
+        }
+        repeat(SHARED_INSTRUCTIONS) { n ->
+            val id = stack.instructions.createInstructionWithGeneratedPersona(
+                other, "Shared $n", "", null, blocks = listOf(TextBlock("Shared $n."), PartBlock(theirParts[n % SHARED_LIST_PARTS])),
+            ).id
+            stack.instructions.shareInstruction(id, owner, other, ShareRole.VIEW)
+        }
+        stack.backgroundWorkDone()
+        val boxes = OWN_INSTRUCTIONS * 2 + SHARED_INSTRUCTIONS
+
+        val listed = timed {
+            val list = stack.instructions.listInstructions(owner).instructions
+            assertEquals(boxes, list.sumOf { it.parts.size })
+            assertTrue(list.all { row -> row.parts.all { it.latestVersion == 1 && !it.unavailable } })
+            list.size
+        }
+        assertEquals(OWN_INSTRUCTIONS + SHARED_INSTRUCTIONS, listed.answered)
+        record(
+            "instructions list (${listed.answered} instructions, $boxes part boxes over ${OWN_LIST_PARTS + SHARED_LIST_PARTS} parts)",
+            listed.times, listed.counted, budget = "no budget set",
+        )
+    }
+
     /** [SEARCHES] timed calls of [call] after [WARMUP_SEARCHES] untimed ones: their times, what the last answered, their DynamoDB calls. */
     private suspend fun timed(call: suspend () -> Int): Timed {
         repeat(WARMUP_SEARCHES) { call() }
@@ -151,12 +189,17 @@ class InstructionBudgetsTest {
         const val PAGE = 50
         const val WARMUP_SEARCHES = 20
         const val SEARCHES = 50
+        const val OWN_LIST_PARTS = 10
+        const val SHARED_LIST_PARTS = 5
+        const val OWN_INSTRUCTIONS = 30
+        const val SHARED_INSTRUCTIONS = 10
     }
 }
 
 /**
- * A client to DynamoDB Local that counts its calls by operation; [sample]
- * keeps the count since [reset] as one timed operation's.
+ * A client to DynamoDB Local that counts its calls by operation, and waits
+ * [ADDED_LATENCY_MS] before each; [sample] keeps the count since [reset] as
+ * one timed operation's.
  */
 private class CallCounter {
     private val current = ConcurrentHashMap<String, AtomicInteger>()
@@ -168,6 +211,10 @@ private class CallCounter {
         .credentialsProvider(DynamoDbLocal.client.serviceClientConfiguration().credentialsProvider())
         .overrideConfiguration { config ->
             config.addExecutionInterceptor(object : ExecutionInterceptor {
+                override fun beforeTransmission(context: Context.BeforeTransmission, attributes: ExecutionAttributes) {
+                    if (ADDED_LATENCY_MS > 0) Thread.sleep(ADDED_LATENCY_MS)
+                }
+
                 override fun afterExecution(context: Context.AfterExecution, attributes: ExecutionAttributes) {
                     current.computeIfAbsent(attributes.getAttribute(SdkExecutionAttribute.OPERATION_NAME)) { AtomicInteger() }.incrementAndGet()
                 }
@@ -186,6 +233,11 @@ private class CallCounter {
         val kept = samples.takeLast(count).sortedBy { it.values.sum() }
         if (kept.isEmpty()) return "no DynamoDB calls counted"
         val median = kept[kept.size / 2]
-        return "${median.values.sum()} DynamoDB calls (" + median.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${it.value}" } + ")"
+        return "${median.values.sum()} DynamoDB calls (" + median.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${it.value}" } + ")" +
+            if (ADDED_LATENCY_MS > 0) ", $ADDED_LATENCY_MS ms added to each" else ""
+    }
+
+    companion object {
+        val ADDED_LATENCY_MS: Long = System.getProperty("budget.ddbLatencyMs")?.toLongOrNull() ?: 0
     }
 }

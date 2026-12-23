@@ -121,6 +121,7 @@ onRequestTags.forEach { (tag, taskName) ->
         classpath = sourceSets["test"].runtimeClasspath
         useJUnitPlatform { includeTags(tag) }
         environment(testEnvironment)
+        systemProperty("budget.ddbLatencyMs", providers.gradleProperty("ddbLatencyMs").getOrElse("0"))
         testLogging { showStandardStreams = true }
         outputs.upToDateWhen { false }
     }
