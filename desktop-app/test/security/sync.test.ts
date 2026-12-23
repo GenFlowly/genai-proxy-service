@@ -77,7 +77,7 @@ describe('what the sync pushes and logs (probe 6)', () => {
     const facadeLog = jest.fn();
     const fetch = jest.fn(async () => new Response('{}'));
     const facade = createFacade({ routes: buildRoutes(knownIdsFrom(h.store)), registry, identity: () => SIGNED_IN, token: async () => 'tok', apiOrigin: 'https://api.example.test', fetch, log: facadeLog });
-    const read = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1/conversation/${conversation.id}`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+    const read = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1/chat?conversationId=${encodeURIComponent(conversation.id)}`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
     expect(read.status).toBe(200);
     expect(await read.text()).toContain(typed.token);
     expect(fetch).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe('what the sync pushes and logs (probe 6)', () => {
     const pushes = Object.fromEntries(h.server.pushes.map((push, i) => [`sync push ${i + 1}`, JSON.stringify(push)]));
     expect(scan(typed, { captures: pushes }).map((hit) => hit.kind).sort()).toEqual(['key', 'password', 'token']);
     expect(scan(typed, { captures: { 'facade log': JSON.stringify(facadeLog.mock.calls), 'engine log': JSON.stringify(h.log.mock.calls) } })).toEqual([]);
-    expect(facadeLog).toHaveBeenCalledWith('facade', expect.objectContaining({ path: `/v1/conversation/${conversation.id}`, class: 'local' }));
+    expect(facadeLog).toHaveBeenCalledWith('facade', expect.objectContaining({ path: '/v1/chat', class: 'local' }));
   });
 
   it('a push holds no field outside the schema, in any table, with every kind of row pending', async () => {
