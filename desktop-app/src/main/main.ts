@@ -1,5 +1,6 @@
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import fs from 'fs';
+import type { SQLInputValue } from 'node:sqlite';
 import os from 'os';
 import path from 'path';
 import { buildRankedContextPack, describeContextPack } from '../agent-data/contextPack';
@@ -9,6 +10,7 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
+import type { HostUser } from '../facade/types';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
@@ -726,6 +728,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       state: () => runner.state,
       label: () => stateLabel(runner.state),
       identity: () => identityService.state,
+      // The offline and sync suites (UA-466) sign a web-build run in without Auth0, and read the Build store's rows.
+      testSignIn: (token: string, user: HostUser) => identityService.testSignIn(token, user),
+      rows: (sql: string, ...params: SQLInputValue[]) => store.raw(sql, ...params),
       sync: () => sync.status(),
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
