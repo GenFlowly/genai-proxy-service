@@ -46,7 +46,7 @@ export default function MemoryEditPage(): React.ReactElement {
                 <MemoryDraftEditor
                     memory={memory}
                     restoreFrom={restoreFrom}
-                    narrow={isNarrow}
+                    onShowHistory={() => navigate(memorySubPath(memory.memoryId, '/history', scope))}
                     onClose={() => navigate(detailPath)}
                     onStale={() => { detailQuery.refetch() }}
                     onCommitted={async version => {

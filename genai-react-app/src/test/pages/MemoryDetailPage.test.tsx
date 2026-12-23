@@ -86,6 +86,16 @@ beforeEach(() => {
     mockFetch.mockImplementation(api.handle)
 })
 
+/**
+ * The bar's Commit opens the strip and the strip's Commit makes the version. Synchronous, as
+ * user-event 13 is: an await before the caller's waitFor lets Commit's save update the page outside act.
+ */
+function commitThroughBar(message?: string) {
+    userEvent.click(screen.getByTestId('memory-draft-commit'))
+    if (message) userEvent.type(screen.getByTestId('memory-draft-commit-message'), message)
+    userEvent.click(screen.getByTestId('memory-draft-commit-confirm'))
+}
+
 const USAGE = [
     {
         items: [
@@ -141,16 +151,24 @@ describe('MemoryDetailPage', () => {
         expect(screen.getByTestId('memory-draft-commit')).toBeDisabled()
         await userEvent.clear(text)
         await userEvent.type(text, 'Prefers bullet points.')
-        expect(screen.getByTestId('memory-draft-status')).toHaveTextContent('Draft · changes since v4')
-        await userEvent.type(screen.getByTestId('memory-draft-message'), 'Bullets')
-        // Not awaited: user-event 13 clicks synchronously, and an await here lets Commit's save update the page outside act.
-        userEvent.click(screen.getByTestId('memory-draft-commit'))
+        expect(screen.getByTestId('memory-draft-version')).toHaveTextContent('Draft · changes since v4')
+        commitThroughBar('Bullets')
 
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Committed as v5'))
         expect(api.last('POST')!.body).toEqual({ rev: 1, message: 'Bullets' })
         expect(api.last('PUT')!.body.snapshot).toEqual({ text: 'Prefers bullet points.', placements: [{ projectId: null, kind: 'CORE' }] })
         expect(api.memories.find(m => m.memoryId === 'MEM#m')!.text).toBe('Prefers bullet points.')
         await waitFor(() => expect(screen.queryByTestId('memory-text')).not.toBeInTheDocument())
+    })
+
+    test("desktop: the editor's bar opens the memory's history", async () => {
+        renderAt('/memory/MEM%23m?scope=core')
+        await screen.findByTestId('memory-text-shown')
+
+        await userEvent.click(screen.getByTestId('memory-edit'))
+        await userEvent.click(await screen.findByTestId('memory-draft-history'))
+
+        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\/history\?scope=core$/))
     })
 
     test('desktop: an older version is restored into your draft, then committed', async () => {
@@ -161,7 +179,7 @@ describe('MemoryDetailPage', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Restore as version 5' }))
         expect(await screen.findByTestId('memory-text')).toHaveValue('Prefers short answers.')
         expect(api.last('POST')!.path).toBe('/versioning/memories/MEM#m/restore')
-        userEvent.click(screen.getByTestId('memory-draft-commit'))
+        commitThroughBar()
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
         expect(api.memories.find(m => m.memoryId === 'MEM#m')!.text).toBe('Prefers short answers.')
@@ -174,7 +192,7 @@ describe('MemoryDetailPage', () => {
 
         await userEvent.click(screen.getByTestId('memory-edit'))
         await userEvent.type(await screen.findByTestId('memory-text'), ' Always.')
-        userEvent.click(screen.getByTestId('memory-draft-commit'))
+        commitThroughBar()
 
         expect(await screen.findByRole('alert')).toHaveTextContent('v9 was committed after your draft started from v1. Restore v9 or discard your draft to continue.')
         expect(screen.getByTestId('memory-text')).toBeInTheDocument()
@@ -267,10 +285,19 @@ describe('MemoryEditPage', () => {
         await userEvent.type(text, ' Always.')
         expect(within(screen.getByTestId('memory-change-preview')).getByText('Always.').tagName).toBe('INS')
         expect(screen.getByText(`${'Prefers concise answers with the conclusion first. Always.'.length} / 500`)).toBeInTheDocument()
-        userEvent.click(screen.getByTestId('memory-draft-commit'))
+        commitThroughBar()
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
         expect(api.memories.find(m => m.memoryId === 'MEM#m')).toMatchObject({ text: 'Prefers concise answers with the conclusion first. Always.', version: 5 })
+    })
+
+    test("phone: History in the bar opens the memory's history", async () => {
+        mockBreakpoints.mockReturnValue(phone)
+        renderAt('/memory/MEM%23m/edit?scope=core')
+        await screen.findByTestId('memory-text')
+
+        await userEvent.click(screen.getByTestId('memory-draft-history'))
+        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\/history\?scope=core$/))
     })
 
     test('restoring an older version asks before it replaces your draft', async () => {
@@ -289,7 +316,7 @@ describe('MemoryEditPage', () => {
         expect(api.last('POST')!.body).toEqual({ version: 1, rev: 3 })
     })
 
-    test('Back keeps your draft, and a draft from before the latest version says so', async () => {
+    test('Close editor keeps your draft, and a draft from before the latest version says so', async () => {
         api.drafts['MEM#m'] = {
             baseVersion: 2, rev: 1, updatedAt: 'now',
             snapshot: { text: 'Old draft.', placements: [{ projectId: null, kind: 'CORE' }] },
@@ -297,7 +324,10 @@ describe('MemoryEditPage', () => {
         renderAt('/memory/MEM%23m/edit')
 
         expect(await screen.findByRole('alert')).toHaveTextContent('v4 was committed after your draft started from v2.')
-        await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+        expect(screen.getByTestId('memory-draft-version')).toHaveTextContent('Draft · changes since v2')
+        expect(screen.getByTestId('memory-draft-commit')).toBeDisabled()
+        await userEvent.click(screen.getByTestId('memory-draft-more'))
+        await userEvent.click(screen.getByTestId('memory-draft-close'))
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
         expect(api.drafts['MEM#m'].snapshot.text).toBe('Old draft.')

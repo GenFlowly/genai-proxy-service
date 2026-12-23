@@ -1,10 +1,17 @@
 @import '../../styles/themes.scss';
-@import '../../styles/mixins.scss';
 
 .editor {
     display: flex;
     flex-direction: column;
     gap: 12px;
+}
+
+// The commit bar's narrow forms follow this row's width.
+.bar {
+    container-type: inline-size;
+    display: flex;
+    align-items: center;
+    min-height: 32px;
 }
 
 .notice {
@@ -18,38 +25,6 @@
     border-radius: 10px;
     background-color: $color-surface;
     font-size: 0.85rem;
-    color: $color-text-primary;
-}
-
-.status {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 12px;
-    margin: 0 4px;
-    min-height: 32px;
-    font-size: 0.85rem;
-    color: $color-text-muted;
-}
-
-.draft {
-    font-weight: 600;
-    color: $color-text-primary;
-}
-
-.muted {
-    color: $color-text-muted;
-}
-
-.failed {
-    color: $color-danger;
-}
-
-.confirm {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
     color: $color-text-primary;
 }
 
@@ -73,31 +48,4 @@
     margin: 0 4px;
     color: $color-danger;
     font-size: 0.85rem;
-}
-
-.message {
-    width: 100%;
-    padding: 10px 14px;
-    border: 1.5px solid $color-border;
-    border-radius: 12px;
-    background: $color-background;
-    color: $color-text-primary;
-    font: inherit;
-    font-size: 0.95rem;
-    box-sizing: border-box;
-
-    &:focus {
-        outline: 0;
-        border-color: $color-primary;
-    }
-
-    @include respond-to-tablet {
-        background: $color-surface;
-    }
-}
-
-.hint {
-    margin: 0 4px;
-    font-size: 0.8rem;
-    color: $color-text-muted;
 }

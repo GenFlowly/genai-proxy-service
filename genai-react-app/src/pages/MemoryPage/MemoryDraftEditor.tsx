@@ -22,7 +22,7 @@ export interface MemoryDraftEditorProps {
     memory: CustomerMemory
     /** An older version to put into your draft (asks first when you already have one). */
     restoreFrom?: number
-    narrow: boolean
+    onShowHistory?: () => void
     onClose: () => void
     onCommitted: (version: number) => void
     /** A commit was refused because the memory changed since (something was learned): reload it. */
@@ -30,10 +30,10 @@ export interface MemoryDraftEditorProps {
 }
 
 /**
- * Editing a memory: every edit saves your draft a moment later, and Commit
- * (with an optional message) makes it the next version, the one replies use.
+ * Editing a memory: every edit saves your draft a moment later, and the bar's
+ * Commit (with an optional message) makes it the next version, the one replies use.
  */
-export default function MemoryDraftEditor({ memory, restoreFrom, narrow, onClose, onCommitted, onStale }: MemoryDraftEditorProps): React.ReactElement {
+export default function MemoryDraftEditor({ memory, restoreFrom, onShowHistory, onClose, onCommitted, onStale }: MemoryDraftEditorProps): React.ReactElement {
     const { t } = useTranslation()
     const draft = useVersionedDraft<MemorySnapshot>({
         type: 'memories',
@@ -51,8 +51,8 @@ export default function MemoryDraftEditor({ memory, restoreFrom, narrow, onClose
     return (
         <VersionDraftFrame
             draft={draft}
-            narrow={narrow}
             invalid={trimmed.length === 0 || trimmed.length > MAX_TEXT_CHARS}
+            onShowHistory={onShowHistory}
             onClose={onClose}
             onCommitted={onCommitted}
             data-testid="memory-draft"
