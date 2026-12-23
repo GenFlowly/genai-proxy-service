@@ -61,6 +61,21 @@ class PartsContractTest {
     }
 
     @Test
+    fun `the latest of many parts reads by id in one batch, a missing id left out`() = runTest {
+        versions.transact(
+            (1..30).flatMap { n -> (1..2).map { v -> parts.versionPut(Part("PRT-$n", "CU1", "Part $n", "v$v of $n", v)) } },
+            "seed",
+        )
+        val ids = (1..30).map { "PRT-$it" } + "PRT-none"
+
+        val latest = parts.getLatestMany(ids, parallelism = 4)
+
+        assertEquals((1..30).map { "PRT-$it" }.toSet(), latest.keys)
+        assertTrue(latest.values.all { it.version == 2 && it.text == "v2 of ${it.id.removePrefix("PRT-")}" })
+        assertEquals(latest, parts.getLatestMany(ids))
+    }
+
+    @Test
     fun `a part's versions read back latest first and by creator, once each, and delete together`() = runTest {
         versions.transact(
             listOf(

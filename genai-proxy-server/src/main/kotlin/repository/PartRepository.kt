@@ -9,6 +9,8 @@ import com.genflowly.DynamoDBConstants.PART_TABLE
 import com.genflowly.DynamoDBConstants.PART_TEXT_KEY
 import com.genflowly.DynamoDBConstants.PART_VERSION_KEY
 import com.genflowly.models.Part
+import com.genflowly.utils.PARALLEL_READS
+import com.genflowly.utils.mapConcurrently
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,14 +61,36 @@ class PartRepository(
                 .key(mapOf(PART_ID_KEY to s(partId), PART_VERSION_KEY to n(version)))
                 .consistentRead(consistent)
                 .build()
-        ).item()?.takeIf { it.isNotEmpty() }?.let(::partOf)?.also {
-            if (cache.size >= CACHE_MAX) cache.clear()
-            cache[cacheKey] = it
-        }
+        ).item()?.takeIf { it.isNotEmpty() }?.let(::partOf)?.let(::remember)
     }
 
     suspend fun getLatest(partId: String, consistent: Boolean = false): Part? =
         getLatestVersion(partId, consistent)?.let { get(partId, it, consistent) }
+
+    /**
+     * The latest version of each of [partIds] that exists, by id: the version
+     * numbers read [parallelism] at a time, then the rows not cached by key,
+     * a hundred to a BatchGetItem. A row the batch leaves out is read alone.
+     */
+    suspend fun getLatestMany(partIds: Collection<String>, parallelism: Int = PARALLEL_READS): Map<String, Part> {
+        val latest = partIds.filter { it.isNotBlank() }.distinct()
+            .mapConcurrently(parallelism) { id -> getLatestVersion(id)?.let { id to it } }
+            .filterNotNull()
+        val found = latest.mapNotNull { (id, version) -> cache["$id#$version"] }.associateByTo(mutableMapOf()) { it.id }
+        val missing = latest.filter { (id, _) -> id !in found }
+        if (missing.isEmpty()) return found
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.batchGetWithRetry(PART_TABLE, missing.map { (id, version) -> mapOf(PART_ID_KEY to s(id), PART_VERSION_KEY to n(version)) })
+        }.mapNotNull(::partOf).forEach { found[it.id] = remember(it) }
+        missing.filter { (id, _) -> id !in found }.forEach { (id, version) -> get(id, version)?.let { found[id] = it } }
+        return found
+    }
+
+    private fun remember(part: Part): Part {
+        if (cache.size >= CACHE_MAX) cache.clear()
+        cache["${part.id}#${part.version}"] = part
+        return part
+    }
 
     /** Every version of [partId], oldest first, read consistently. */
     suspend fun listVersions(partId: String): List<Part> = withContext(Dispatchers.IO) {

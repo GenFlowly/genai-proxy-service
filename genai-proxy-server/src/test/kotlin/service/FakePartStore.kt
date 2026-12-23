@@ -28,6 +28,9 @@ class FakePartStore {
     val repo: PartRepository = mockk<PartRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestVersion(any(), any()) } answers { latestOf(firstArg())?.version }
         coEvery { repo.getLatest(any(), any()) } answers { latestOf(firstArg()) }
+        coEvery { repo.getLatestMany(any(), any()) } answers {
+            firstArg<Collection<String>>().mapNotNull { id -> latestOf(id)?.let { id to it } }.toMap()
+        }
         coEvery { repo.get(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
         coEvery { repo.listByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }

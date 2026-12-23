@@ -34,7 +34,12 @@ import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
 import java.time.Instant
 import java.util.UUID
+import com.genflowly.utils.PARALLEL_READS
+import com.genflowly.utils.mapConcurrently
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -242,8 +247,11 @@ class PartService(
     suspend fun listParts(customerId: String, scope: PartScope, cursor: String?, limit: Int): PartListResponse {
         val start = cursor?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: invalidInput(GeneralMessage.INVALID_REQUEST) } ?: 0
         val size = limit.coerceIn(1, MAX_PAGE)
-        val drafts = versions.getDrafts(VersionedType.PART, versions.draftIdsOf(customerId, VersionedType.PART), customerId)
-        val existing = listed(customerId, scope)
+        val (drafts, existing) = coroutineScope {
+            val drafts = async { versions.getDrafts(VersionedType.PART, versions.draftIdsOf(customerId, VersionedType.PART), customerId) }
+            val existing = async { listed(customerId, scope) }
+            drafts.await() to existing.await()
+        }
         val shownIds = existing.map { it.first.id }.toSet()
         val unpublished = if (scope == PartScope.MINE || scope == PartScope.ALL) {
             drafts.filter { (id, draft) -> draft.baseVersion == 0 && id !in shownIds }.mapNotNull { (id, draft) -> unpublished(customerId, id, draft) }
@@ -251,11 +259,9 @@ class PartService(
         val listed = (unpublished.map { it to ShareRole.OWNER } + existing).sortedWith(NEWEST_FIRST)
         val unpublishedIds = unpublished.map { it.id }.toSet()
         val page = listed.drop(start).take(size)
-        val names = mutableMapOf<String, String?>()
         return PartListResponse(
-            parts = page.map { (part, role) ->
-                val visibility = if (part.id in unpublishedIds) PartVisibility.PRIVATE else visibilityOf(part.id)
-                responseOf(part, Access(role, visibility), names).copy(draft = drafts[part.id]?.let { DraftInfo(it.baseVersion, it.updatedAt) })
+            parts = responsesOf(page, unpublishedIds).map { response ->
+                response.copy(draft = drafts[response.id]?.let { DraftInfo(it.baseVersion, it.updatedAt) })
             },
             nextCursor = (start + size).takeIf { it < listed.size }?.toString(),
         )
@@ -298,30 +304,32 @@ class PartService(
      * role on it, blocked creators' parts left out: what [listParts] lists
      * and [searchParts] searches over.
      */
-    private suspend fun listed(customerId: String, scope: PartScope): List<Pair<Part, ShareRole>> {
-        val mine = if (scope == PartScope.MINE || scope == PartScope.ALL) {
-            parts.listByCreator(customerId).groupBy { it.id }.values.map { rows -> rows.maxBy { it.version } to ShareRole.OWNER }
-        } else emptyList()
+    private suspend fun listed(customerId: String, scope: PartScope): List<Pair<Part, ShareRole>> = coroutineScope {
+        val ownRows = async { if (scope == PartScope.MINE || scope == PartScope.ALL) parts.listByCreator(customerId) else emptyList() }
+        val library = async {
+            if (scope == PartScope.LIBRARY || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, ID_PREFIX) else emptyList()
+        }
+        val direct = async {
+            if (scope == PartScope.SHARED || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX) else emptyList()
+        }
         val roles = mutableMapOf<String, ShareRole>()
-        if (scope == PartScope.LIBRARY || scope == PartScope.ALL) {
-            shares.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, ID_PREFIX).forEach { (id, role) -> roles[id] = role }
-        }
-        if (scope == PartScope.SHARED || scope == PartScope.ALL) {
-            shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX).forEach { (id, role) ->
-                if (role == ShareRole.EDIT || id !in roles) roles[id] = role
-            }
-        }
+        library.await().forEach { (id, role) -> roles[id] = role }
+        direct.await().forEach { (id, role) -> if (role == ShareRole.EDIT || id !in roles) roles[id] = role }
+        val mine = ownRows.await().groupBy { it.id }.values.map { rows -> rows.maxBy { it.version } to ShareRole.OWNER }
         val own = mine.map { it.first.id }.toSet()
-        val hidden = if (roles.isEmpty()) emptySet() else blocks.relatedCustomerIds(customerId)
-        val others = roles.filterKeys { it !in own }.mapNotNull { (id, role) ->
-            val latest = parts.getLatest(id) ?: return@mapNotNull null
+        val wanted = roles.filterKeys { it !in own }
+        val related = async { if (roles.isEmpty()) emptySet() else blocks.relatedCustomerIds(customerId) }
+        val latest = parts.getLatestMany(wanted.keys)
+        val hidden = related.await()
+        val others = wanted.mapNotNull { (id, role) ->
+            val row = latest[id] ?: return@mapNotNull null
             when {
-                latest.creator == customerId -> if (scope == PartScope.SHARED) null else latest to ShareRole.OWNER
-                latest.creator in hidden -> null
-                else -> latest to role
+                row.creator == customerId -> if (scope == PartScope.SHARED) null else row to ShareRole.OWNER
+                row.creator in hidden -> null
+                else -> row to role
             }
         }
-        return mine + others
+        mine + others
     }
 
     /**
@@ -403,10 +411,7 @@ class PartService(
     suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse {
         val size = limit.coerceIn(1, MAX_PAGE)
         val inScope = listed(customerId, scope).sortedWith(NEWEST_FIRST)
-        val names = mutableMapOf<String, String?>()
-        suspend fun answer(found: List<Pair<Part, ShareRole>>) = PartSearchResponse(
-            found.map { (part, role) -> responseOf(part, Access(role, visibilityOf(part.id)), names) }
-        )
+        suspend fun answer(found: List<Pair<Part, ShareRole>>) = PartSearchResponse(responsesOf(found))
         val q = query.trim()
         if (q.isEmpty()) return answer(inScope.take(size))
 
@@ -498,10 +503,32 @@ class PartService(
             updatedAt = part.updatedAt,
         )
 
-    suspend fun usernameOf(customerId: String, names: MutableMap<String, String?> = mutableMapOf()): String? =
-        names.getOrPut(customerId) {
-            runCatching { profiles?.getCustomerProfileByCustomerId(customerId)?.get(DynamoDBConstants.USERNAME_KEY)?.s() }.getOrNull()
+    /**
+     * [rows] as responses, in their order: each part's visibility and each
+     * creator's name read once, [PARALLEL_READS] at a time; [unpublished]
+     * ids are drafts no one else sees.
+     */
+    private suspend fun responsesOf(rows: List<Pair<Part, ShareRole>>, unpublished: Set<String> = emptySet()): List<PartResponse> {
+        val gate = Semaphore(PARALLEL_READS)
+        val (visibility, names) = coroutineScope {
+            val visibility = async {
+                rows.map { it.first.id }.filter { it !in unpublished }.distinct().mapConcurrently(gate) { it to visibilityOf(it) }.toMap()
+            }
+            val names = async { usernamesOf(rows.map { it.first.creator }, gate) }
+            visibility.await() to names.await().toMutableMap()
         }
+        return rows.map { (part, role) -> responseOf(part, Access(role, visibility[part.id] ?: PartVisibility.PRIVATE), names) }
+    }
+
+    /** [customerId]'s username, read once per [names] (a missing one too). */
+    suspend fun usernameOf(customerId: String, names: MutableMap<String, String?> = mutableMapOf()): String? {
+        if (customerId in names) return names[customerId]
+        return runCatching { profiles?.getCustomerProfileByCustomerId(customerId)?.get(DynamoDBConstants.USERNAME_KEY)?.s() }.getOrNull()
+            .also { names[customerId] = it }
+    }
+
+    private suspend fun usernamesOf(creators: Collection<String>, gate: Semaphore): Map<String, String?> =
+        creators.distinct().mapConcurrently(gate) { it to usernameOf(it) }.toMap()
 
     private suspend fun visibilityOf(partId: String): PartVisibility = visibilityOf(shares.getSharesForEntity(partId))
 
