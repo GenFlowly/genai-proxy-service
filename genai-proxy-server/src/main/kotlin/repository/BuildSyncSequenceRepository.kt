@@ -6,6 +6,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -20,8 +21,10 @@ import software.amazon.awssdk.services.dynamodb.model.Update
  * [BUILD_SYNC_SEQ_KEY] number on the customer's CustomerPreferences item. A
  * row takes its number in the same transaction that advances the counter
  * ([allocate]), so once [current] answers K every row numbered up to K is
- * written; two writers taking the same number cancel each other and one of
- * them takes the next. The pull reads [current] before the index, so a write
+ * written; two writers taking the same number cancel each other (a failed
+ * condition, or DynamoDB's TransactionConflict when both transactions are in
+ * flight at once) and each one that lost tries the next after a jittered
+ * wait, so writers that collided don't collide again in step. The pull reads [current] before the index, so a write
  * that lands after the read waits for the next pull. The sync index is
  * eventually consistent: a row the index hasn't caught up with when the
  * pull reads it, within the number it read, is the one case the pull misses.
@@ -29,6 +32,7 @@ import software.amazon.awssdk.services.dynamodb.model.Update
 class BuildSyncSequenceRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
+    private val random: Random = Random.Default,
 ) {
 
     /** The highest number taken so far; 0 before the first build-space write. */
@@ -75,15 +79,22 @@ class BuildSyncSequenceRepository(
                 val reasons = e.cancellationReasons().map { it.code() }
                 val counterLost = reasons.firstOrNull() == CONDITIONAL_CHECK_FAILED
                 val rowLost = reasons.drop(1).any { it == CONDITIONAL_CHECK_FAILED }
+                val conflicted = TRANSACTION_CONFLICT in reasons
                 when {
                     rowLost -> return@withContext null
-                    counterLost -> delay(BACKOFF_MS * (attempt + 1))
+                    counterLost || conflicted -> delay(backoff(attempt))
                     else -> throw e
                 }
             }
         }
         logger.warn { "Build sync: the sequence of $customerId was contended $ATTEMPTS times" }
         error("The build sync sequence of $customerId is contended")
+    }
+
+    /** Half of a wait that grows with [attempt], plus up to as much again at random. */
+    private fun backoff(attempt: Int): Long {
+        val step = BACKOFF_MS * (attempt + 1)
+        return step / 2 + random.nextLong(step)
     }
 
     private fun key(customerId: String) = mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build())
@@ -95,5 +106,6 @@ class BuildSyncSequenceRepository(
         private const val ATTEMPTS = 8
         private const val BACKOFF_MS = 20L
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
+        private const val TRANSACTION_CONFLICT = "TransactionConflict"
     }
 }
