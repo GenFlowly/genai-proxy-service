@@ -76,7 +76,7 @@ test.describe('Review each run for learnings, live mode', () => {
     test.setTimeout(120_000);
     folder = homeRepo();
     launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR, env: { GENFLOWLY_API_ORIGIN: API, GENFLOWLY_TEST_FOLDER: folder } });
-    await expect(page().getByTestId('navbar-menu').getByRole('link', { name: 'Agents', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page().getByTestId('chat-sidebar').or(page().getByTestId('chat-sidebar-rail'))).toBeVisible({ timeout: 30_000 });
     api = apiOf(page());
     await expect.poll(async () => (await api('GET', '/agents')).status, { timeout: 15_000 }).toBe(200);
     const onboard = page().waitForResponse((reply) => reply.url() === `${API}/api/v1/onboard` && reply.request().method() === 'POST', { timeout: 30_000 });

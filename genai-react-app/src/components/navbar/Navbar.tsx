@@ -12,13 +12,19 @@ import { UserAvatarButton } from '@genflowly/component-library'
 import { NavbarMenu } from '../widgets/NavbarMenuWidget/NavbarMenu'
 import ThemeToggle from '../common/ThemeToggle/ThemeToggle'
 import { useOpenAppMenu } from '../../hooks/useAppMenu'
+import { isDesktopApp } from '../../utils/desktopApp'
 
 interface NavbarProps {
     /** What the centre holds; the app's page links unless a page brings its own. */
     menu?: React.ReactNode
 }
 
-export default function Navbar({ menu = <NavbarMenu /> }: NavbarProps = {}): React.ReactElement {
+/**
+ * The strip along the top of every page: the page links, the theme and the account. Inside the Mac
+ * app there is none: its native menu bar carries the pages (Go), Settings… and who is signed in, and
+ * View › Appearance the theme, so the page starts right under the window's title bar (UA-521).
+ */
+export default function Navbar({ menu = <NavbarMenu /> }: NavbarProps = {}): React.ReactElement | null {
     const { t } = useTranslation()
     const { loginWithRedirect, isAuthenticated, isOnboarding, user, customerPicture, customerName } = useAuth()
     const { toggleRightSidebar } = useLayout()
@@ -37,6 +43,7 @@ export default function Navbar({ menu = <NavbarMenu /> }: NavbarProps = {}): Rea
         })
     }
 
+    if (isDesktopApp(navigator.userAgent)) return null
 
     return (
         <nav className={styles.navbar}>

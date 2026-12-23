@@ -7,11 +7,11 @@ import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { fixturePath } from '../fake-cli/fakeCli';
-import {
-  clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, windowTitled,
-} from './app';
+import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, runnerState, screenshotOnFailure, tickedMenuItems, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
+/** The Go menu's items, in its order. */
+const GO_IDS = ['go-chat', 'go-build', 'go-memory', 'go-agents', 'go-instructions'];
 /**
  * Where the local web app calls our API (its REACT_APP_BACKEND_URL). The app is launched with the same origin, as the
  * runner signs in from the window's calls there.
@@ -35,9 +35,10 @@ function apiOf(window: Page) {
 }
 type Api = ReturnType<typeof apiOf>;
 
-/** Signed in: the navbar's pages, and no way to log in. */
+/** Signed in: the Chat page with its sidebar, and no way to log in. The Mac app has no navbar strip (UA-521). */
 async function expectSignedIn(window: Page): Promise<void> {
-  await expect(window.getByTestId('navbar-menu').getByRole('link', { name: 'Agents', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(window.getByTestId('chat-sidebar').or(window.getByTestId('chat-sidebar-rail'))).toBeVisible({ timeout: 30_000 });
+  await expect(window.getByTestId('navbar-menu')).toHaveCount(0);
   await expect(window.getByRole('button', { name: /log ?in|sign ?in/i })).toHaveCount(0);
 }
 
@@ -270,17 +271,18 @@ test.describe('Build in the navbar and the Go menu, live mode', () => {
   const markPage = () => page().evaluate(() => Object.assign(globalThis, { __p24SamePage: true }));
   const samePage = () => page().evaluate(() => (globalThis as { __p24SamePage?: boolean }).__p24SamePage === true);
 
-  test('1. the navbar has Build right after Chat; /build shows the sidebar with Projects and Chats', async () => {
+  test('1. the page has no navbar strip; Go has Build right after Chat and ticks it on /build, which shows the sidebar with Projects and Chats', async () => {
     await page().goto(`${WEB}/chat`);
-    const items = page().getByTestId('navbar-menu').getByRole('link');
-    await expect(items).toHaveText(['Chat', 'Build', 'Memory', 'Agents', 'Instructions'], { timeout: 30_000 });
-    await items.nth(1).click();
+    await expectSignedIn(page());
+    expect(await menuLabels(app(), 'Go')).toEqual(['Chat', 'Build', 'Memory', 'Agents', 'Instructions']);
+    await expect.poll(() => tickedMenuItems(app(), GO_IDS)).toEqual(['go-chat']);
+    await clickMenuItem(app(), 'go-build');
     await expect(page()).toHaveURL(`${WEB}/build`);
     await openChatSidebar(page());
     await expect(page().getByTestId('projects-widget')).toBeVisible({ timeout: 30_000 });
     await expect(page().getByTestId('chats-widget')).toBeVisible();
-    await expect(page().getByTestId('navbar-item-build')).toHaveClass(/active/i);
-    await keepScreenshot(page(), 'build-page-navbar-and-sidebar');
+    await expect.poll(() => tickedMenuItems(app(), GO_IDS)).toEqual(['go-build']);
+    await keepScreenshot(page(), 'build-page-go-tick-and-sidebar');
   });
 
   test('2. Go → Build changes the page in place, and Go → Chat comes back', async () => {
@@ -567,7 +569,7 @@ routes:
     await page().goto(`${WEB}/chat/${encodeURIComponent(id)}`);
     await expect(page()).toHaveURL(`${WEB}/build/${encodeURIComponent(id)}`, { timeout: 30_000 });
     await openChatSidebar(page());
-    await expect(page().getByTestId('navbar-item-build')).toHaveClass(/active/i);
+    await expect.poll(() => tickedMenuItems(app(), GO_IDS)).toEqual(['go-build']);
     await keepScreenshot(page(), 'chat-url-lands-on-build');
   });
 });

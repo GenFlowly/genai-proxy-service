@@ -35,7 +35,7 @@ function apiOf(window: Page) {
 type Api = ReturnType<typeof apiOf>;
 
 async function expectSignedIn(window: Page): Promise<void> {
-  await expect(window.getByTestId('navbar-menu').getByRole('link', { name: 'Agents', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(window.getByTestId('chat-sidebar').or(window.getByTestId('chat-sidebar-rail'))).toBeVisible({ timeout: 30_000 });
 }
 
 async function keepScreenshot(page: Page, name: string): Promise<void> {

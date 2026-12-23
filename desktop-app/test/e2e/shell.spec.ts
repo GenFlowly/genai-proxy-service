@@ -1,10 +1,10 @@
-import { expect, Page, test } from '@playwright/test';
+import { ElectronApplication, expect, Page, test } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { version as VERSION } from '../../package.json';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
-import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, runnerState, screenshotOnFailure, windowPresence, windowTitled } from './app';
+import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, menuLabels, recordExternalOpens, runnerState, screenshotOnFailure, tickedMenuItems, windowPresence, windowTitled } from './app';
 
 /** The page's Node, process, bridge and module globals: all four are always undefined. */
 function pageGlobals(window: Page): Promise<string[]> {
@@ -94,6 +94,69 @@ test.describe('Mac app shell, CI mode', () => {
     await expect(window).toHaveTitle('/chat');
     expect(await loadedAt(window)).toBe(before);
     expect(server.requestsTo('/chat')).toHaveLength(1);
+  });
+
+  test("Go ticks the page that is open, and follows the page's own navigation (UA-521)", async () => {
+    server.route('GET /chat', () => ({ html: appPage('Chat') }));
+    server.route('GET /build', () => ({ html: appPage('Build') }));
+    launched = await launchApp({ startUrl: `${server.url}/chat` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Chat');
+    const GO = ['go-chat', 'go-build', 'go-memory', 'go-agents', 'go-instructions'];
+    expect(await menuLabels(app, 'Go')).toEqual(['Chat', 'Build', 'Memory', 'Agents', 'Instructions']);
+    await expect.poll(() => tickedMenuItems(app, GO)).toEqual(['go-chat']);
+
+    await clickMenuItem(app, 'go-build');
+    await expect(window).toHaveTitle('/build');
+    await expect.poll(() => tickedMenuItems(app, GO)).toEqual(['go-build']);
+
+    // The page's router moving on its own, as a link in the page does, and a page under Memory.
+    await window.evaluate(() => history.pushState({}, '', '/memory'));
+    await expect.poll(() => tickedMenuItems(app, GO)).toEqual(['go-memory']);
+    await window.evaluate(() => history.pushState({}, '', '/memory/M1'));
+    await expect.poll(() => tickedMenuItems(app, GO)).toEqual(['go-memory']);
+    await window.evaluate(() => history.pushState({}, '', '/settings'));
+    await expect.poll(() => tickedMenuItems(app, GO)).toEqual([]);
+
+    // A full load, as a reload is.
+    await window.goto(`${server.url}/build`);
+    await expect(window).toHaveTitle('Build');
+    await expect.poll(() => tickedMenuItems(app, GO)).toEqual(['go-build']);
+  });
+
+  test('View › Appearance restyles the page and the window chrome, and keeps the choice across launches (UA-521)', async () => {
+    const first = await launchApp({ startUrl: `${server.url}/`, systemColorScheme: true });
+    launched = first;
+    const CHOICES = ['appearance-light', 'appearance-dark', 'appearance-system'];
+    const themeSource = (app: ElectronApplication) => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource);
+    const pageDark = (window: Page) => window.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+    await expect(first.window).toHaveTitle('Stub');
+    expect(await menuLabels(first.app, 'View')).toEqual(['Appearance', 'Reload', 'Force Reload', 'Toggle Developer Tools', 'Actual Size', 'Zoom In', 'Zoom Out', 'Toggle Full Screen']);
+    expect(await themeSource(first.app)).toBe('system');
+    expect(await tickedMenuItems(first.app, CHOICES)).toEqual(['appearance-system']);
+    // System follows this Mac, light or dark; the page agrees with the app either way.
+    expect(await pageDark(first.window)).toBe(await first.app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors));
+
+    await clickMenuItem(first.app, 'appearance-dark');
+    expect(await themeSource(first.app)).toBe('dark');
+    await expect.poll(() => pageDark(first.window)).toBe(true);
+    await expect.poll(() => tickedMenuItems(first.app, CHOICES)).toEqual(['appearance-dark']);
+    expect(JSON.parse(fs.readFileSync(path.join(first.userDataDir, 'appearance.json'), 'utf8'))).toEqual({ appearance: 'dark' });
+
+    await clickMenuItem(first.app, 'appearance-light');
+    expect(await themeSource(first.app)).toBe('light');
+    await expect.poll(() => pageDark(first.window)).toBe(false);
+
+    // The choice is the app's, not the window's: it is in effect from the next launch's first frame.
+    await first.app.close();
+    const second = await launchApp({ startUrl: `${server.url}/`, userDataDir: first.userDataDir, systemColorScheme: true });
+    launched = second;
+    await expect(second.window).toHaveTitle('Stub');
+    expect(await themeSource(second.app)).toBe('light');
+    expect(await tickedMenuItems(second.app, CHOICES)).toEqual(['appearance-light']);
+    expect(await pageDark(second.window)).toBe(false);
+    await clickMenuItem(second.app, 'appearance-system');
+    expect(await themeSource(second.app)).toBe('system');
   });
 
   test('Go → Chat and Go → Build go back to the conversation the page remembers for each (UA-341)', async () => {
