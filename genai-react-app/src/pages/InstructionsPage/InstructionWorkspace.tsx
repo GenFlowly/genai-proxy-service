@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
     ConversationSubBar,
     ErrorBoundary,
+    IconButton,
     PillButton,
     ScrollArea,
     VersionCommitBar,
@@ -21,6 +22,7 @@ import { useAI } from '../../context/AIContext'
 import { useAuth } from '../../context/AuthContext'
 import { useConversation } from '../../context/ConversationContext'
 import { useToast } from '../../context/ToastContext'
+import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../hooks/useVersionedDraft'
 import { useInstructionSharedUsers, useInstructionUsage } from '../../hooks/queries/useInstructionDetail'
@@ -97,6 +99,9 @@ export default function InstructionWorkspace({
     const { showToast } = useToast()
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
     const { resetConversation } = useConversation()
+    // A phone's sub-bar holds only the actions (its title can't be wider than the width less 20rem):
+    // the header names the instruction, and the meta line and rows say the version.
+    const { isMobile: compact } = useResponsiveBreakpoints()
 
     const role: InstructionRole = routeId ? instruction?.role ?? 'VIEW' : 'OWNER'
     const canEdit = role !== 'VIEW'
@@ -308,6 +313,11 @@ export default function InstructionWorkspace({
                     {openHistory && <button type="button" className={styles.textButton} onClick={openHistory}>{t('versionHistory.title')}</button>}
                 </div>
             )}
+            {compact && canEdit && draft.status === 'failed' && (
+                <div className={styles.notice} role="alert" data-testid="instruction-save-failed">
+                    <span className={styles.noticeText}>{draft.error}</span>
+                </div>
+            )}
             {!canEdit && instruction && view === 'sheet' && shownVersion == null && (
                 <div className={styles.notice} role="status" data-testid="instruction-read-only">
                     <span className={styles.noticeText}>{t('instructionsPage.sheet.readOnly')}</span>
@@ -401,17 +411,25 @@ export default function InstructionWorkspace({
             <main className={styles.main} data-testid="instruction-main">
                 <div className={styles.subBar}>
                     <ConversationSubBar
-                        title={crumb}
+                        title={compact ? '' : crumb}
                         items={[]}
                         onSelectItem={noop}
                         actions={(
                             <VersionCommitBar
                                 {...barProps}
+                                version={compact ? undefined : barProps.version}
                                 draftFrom={stale ? draft.draftBase ?? undefined : undefined}
                                 draftStatus={canEdit ? draft.status : null}
                                 onShowHistory={openHistory}
                                 menuActions={menuActions}
-                                extraActions={committed ? (
+                                extraActions={committed ? compact ? (
+                                    <IconButton
+                                        icon={ICONS.CHAT_BUBBLE}
+                                        label={t('instructionsPage.sheet.useInNewChat')}
+                                        onClick={useInNewChat}
+                                        data-testid="instruction-use-in-chat"
+                                    />
+                                ) : (
                                     <PillButton
                                         variant="secondary"
                                         size="sm"

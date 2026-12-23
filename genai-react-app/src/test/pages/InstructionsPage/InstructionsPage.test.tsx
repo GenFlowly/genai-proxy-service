@@ -421,6 +421,31 @@ describe('phone', () => {
         expect(location()).toBe('/instructions/INS-VC/history')
     })
 
+    test('the sub-bar holds only the actions: no crumb, no version status, Use in a new chat as an icon', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+
+        const bar = screen.getByTestId('instruction-sub-bar')
+        expect(within(bar).getByTestId('sub-bar-title')).toHaveTextContent(/^$/)
+        expect(screen.queryByTestId('instruction-version')).not.toBeInTheDocument()
+        const chat = screen.getByTestId('instruction-use-in-chat')
+        expect(chat).toHaveAccessibleName('Use in a new chat')
+        expect(chat).toHaveTextContent(/^$/)
+        expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent(/^v4 · committed/)
+    })
+
+    test('a draft that could not be saved says so above the sheet', async () => {
+        ;(versioningService.saveDraft as jest.Mock).mockRejectedValue(new Error("Couldn't save the draft."))
+        renderAt('/instructions/INS-VC')
+        const sheet = await screen.findByTestId('instruction-sheet-editor')
+        expect(screen.queryByTestId('instruction-save-failed')).not.toBeInTheDocument()
+
+        typeInEditor(editorView(sheet), ' More.')
+
+        expect(await screen.findByTestId('instruction-save-failed', {}, { timeout: 3000 })).toHaveTextContent("Couldn't save the draft.")
+        await waitFor(() => expect(screen.getByTestId('detail-row-versions')).toHaveTextContent('1 change since v4'))
+    })
+
     test('the L2 Menu holds the same cards', async () => {
         renderAt('/instructions/INS-VC')
         await screen.findByTestId('instruction-sheet')

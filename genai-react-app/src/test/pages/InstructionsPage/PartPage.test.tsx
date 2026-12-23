@@ -269,6 +269,14 @@ test('phone: rows for Details, Used in and Versions under the sheet', async () =
     await userEvent.click(screen.getByTestId('detail-row-used-in'))
     expect(screen.getByTestId('part-follower-INS-VC')).toBeInTheDocument()
     expect(screen.getByTestId('detail-row-versions')).toHaveAttribute('href', '/instructions/parts/PRT-CIT/history')
+    expect(screen.getByTestId('detail-row-versions')).toHaveTextContent('v4')
+    expect(within(screen.getByTestId('part-sub-bar')).getByTestId('sub-bar-title')).toHaveTextContent(/^$/)
+    expect(screen.queryByTestId('part-version')).not.toBeInTheDocument()
+
+    ;(versioningService.saveDraft as jest.Mock).mockRejectedValueOnce(new Error("Couldn't save the draft."))
+    typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), '\n5. Never cite a chat.')
+    expect(await screen.findByTestId('part-save-failed', {}, { timeout: 3000 })).toHaveTextContent("Couldn't save the draft.")
+    expect(screen.getByTestId('detail-row-versions')).toHaveTextContent('1 change since v4')
 })
 
 test('a part commit moves the instruction that follows it to the version it made, with the new text, no reload', async () => {

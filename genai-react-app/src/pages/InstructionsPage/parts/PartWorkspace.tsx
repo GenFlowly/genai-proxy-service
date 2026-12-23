@@ -23,6 +23,7 @@ import { ICONS } from '../../../constants/icons'
 import { useAuth } from '../../../context/AuthContext'
 import { useLayout } from '../../../context/LayoutContext'
 import { useToast } from '../../../context/ToastContext'
+import { useResponsiveBreakpoints } from '../../../hooks/useResponsiveBreakpoints'
 import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../../hooks/useVersionedDraft'
 import { usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
@@ -187,6 +188,9 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const { hint: accountHint } = useAccountHint()
     const { showToast } = useToast()
     const { isInstructionsDockExpanded, setInstructionsDockExpanded, toggleInstructionsDock } = useLayout()
+    // A phone's sub-bar holds only the actions (its title can't be wider than the width less 20rem):
+    // the header names the part, and the meta line and rows say the version.
+    const { isMobile: compact } = useResponsiveBreakpoints()
 
     const partQuery = usePart(routeId)
     const part = partQuery.data
@@ -430,6 +434,11 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                             <button type="button" className={pageStyles.textButton} onClick={discard}>{t('instructionsPage.sheet.discardDraft')}</button>
                         </div>
                     )}
+                    {compact && canEdit && draft.status === 'failed' && (
+                        <div className={pageStyles.notice} role="alert" data-testid="part-save-failed">
+                            <span className={pageStyles.noticeText}>{draft.error}</span>
+                        </div>
+                    )}
                     {!canEdit && part && (
                         <div className={pageStyles.notice} role="status" data-testid="part-read-only">
                             <span className={pageStyles.noticeText}>{t('instructionsPage.part.readOnly')}</span>
@@ -463,7 +472,9 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             key: 'versions',
             icon: ICONS.HISTORY,
             title: t('instructionsPage.dock.versions'),
-            summary: t('instructionsPage.row.version', { version: publishedVersion }),
+            summary: draftChanges
+                ? t('instructionsPage.dock.changesSince', { count: draftChanges, version: publishedVersion })
+                : t('instructionsPage.row.version', { version: publishedVersion }),
             to: partPath(partId, '/history'),
         },
     ] : []
@@ -473,12 +484,13 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             <main className={pageStyles.main} data-testid="part-main">
                 <div className={pageStyles.subBar}>
                     <ConversationSubBar
-                        title={crumb}
+                        title={compact ? '' : crumb}
                         items={[]}
                         onSelectItem={noop}
                         actions={(
                             <VersionCommitBar
                                 {...barProps}
+                                version={compact ? undefined : barProps.version}
                                 draftFrom={stale ? draft.draftBase ?? undefined : undefined}
                                 draftStatus={canEdit ? draft.status : null}
                                 onShowHistory={openHistory}
