@@ -12,6 +12,7 @@ import {
     restoreVersion,
 } from '../../services/versioningService'
 import { formatServerDateTime } from '../../utils/timeUtils'
+import { VersionReasonContext, versionReasonText } from './versionReason'
 import styles from './VersionHistory.module.scss'
 
 export interface VersionHistoryProps {
@@ -33,6 +34,8 @@ export interface VersionHistoryProps {
     onOpenDraft?: () => void
     /** Where a version is shown on its own; adds a View link to each older one. */
     viewPath?: (version: number) => string
+    /** What a version's reason names: the parts an instruction holds, and the reader. */
+    reasonContext?: VersionReasonContext
     'data-testid'?: string
 }
 
@@ -44,7 +47,7 @@ const PAGE = 50
  * The same for agents, instructions and memories.
  */
 export default function VersionHistory({
-    type, entityId, editable, onRestored, describe, conversationLabels, onOpenDraft, viewPath, 'data-testid': testId = 'version-history',
+    type, entityId, editable, onRestored, describe, conversationLabels, onOpenDraft, viewPath, reasonContext, 'data-testid': testId = 'version-history',
 }: VersionHistoryProps): React.ReactElement {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
@@ -129,23 +132,7 @@ export default function VersionHistory({
         }
     }
 
-    const title = (summary: VersionSummary): string => {
-        const details = summary.details ?? {}
-        switch (summary.reason) {
-            case 'BASELINE': return t('versionHistory.reason.baseline')
-            case 'CREATED': return t('versionHistory.reason.created')
-            case 'RESTORED': return t('versionHistory.reason.restored', { version: details.restoredFrom ?? '?' })
-            case 'FORKED': return t(type === 'agents' ? 'versionHistory.reason.forked' : 'versionHistory.reason.forkedCopy', { version: details.forkedFromVersion ?? '?' })
-            case 'IMPORTED': return t('versionHistory.reason.imported')
-            case 'ADMIN': return t('versionHistory.reason.admin')
-            case 'SYSTEM': return t('versionHistory.reason.system')
-            case 'LEARNED': return t('versionHistory.reason.learned')
-            case 'MOVED': return t('versionHistory.reason.moved')
-            case 'COPIED': return t('versionHistory.reason.copied')
-            case 'REMOVED_FROM_PROJECT': return t('versionHistory.reason.removedFromProject')
-            default: return t('versionHistory.reason.committed')
-        }
-    }
+    const title = (summary: VersionSummary): string => versionReasonText(summary, type, t, reasonContext)
 
     const entries: TimelineEntry[] = versions.map(summary => {
         const current = summary.version === published

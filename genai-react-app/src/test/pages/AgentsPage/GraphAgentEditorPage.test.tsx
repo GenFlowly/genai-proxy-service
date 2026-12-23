@@ -122,6 +122,7 @@ jest.mock('../../../services/versioningService', () => ({
 }));
 jest.mock('../../../services/instructionService', () => ({
     getCustomerInstructions: jest.fn(),
+    getInstructionVersion: jest.fn(),
 }));
 jest.mock('../../../services/agentTestRunsService', () => ({
     listTestRuns: jest.fn(),
@@ -546,6 +547,25 @@ describe('GraphAgentEditorPage', () => {
         );
     });
 
+    test('a step pinned to a version the latest-only list lacks gets that version\'s text', async () => {
+        (instructionService.getCustomerInstructions as jest.Mock).mockResolvedValue({
+            instructions: [mockInstructions[1], mockInstructions[2]],
+        });
+        (instructionService.getInstructionVersion as jest.Mock).mockResolvedValue({ ...mockInstructions[0] });
+        const pinned: Agent = {
+            ...baseAgent,
+            nodes: [{ ...baseAgent.nodes[0], config: '{"input_template":"{query}","instruction_id":"inst-1","instruction_version":2}' }, baseAgent.nodes[1]],
+        };
+        await renderLoadedEditor(pinned);
+
+        await waitFor(() => {
+            const analyzer = mockEditorProps.instructions.find((i: any) => i.instructionId === 'inst-1');
+            expect(analyzer.versionTexts).toEqual({ 2: 'Old analyzer text', 3: 'A'.repeat(300) });
+        });
+        expect(instructionService.getInstructionVersion).toHaveBeenCalledTimes(1);
+        expect(instructionService.getInstructionVersion).toHaveBeenCalledWith(mockToken, 'inst-1', 2);
+    });
+
     test('passes only valid-key vendors to the editor for the node model preference', async () => {
         (useAuth as jest.Mock).mockReturnValue({
             getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
@@ -804,7 +824,7 @@ describe('GraphAgentEditorPage', () => {
 
     test('links each instruction to its edit page; Refresh reloads the instructions', async () => {
         await renderLoadedEditor();
-        expect(mockEditorProps.instructionEditHref('inst-1')).toBe('/instructions/inst-1/edit');
+        expect(mockEditorProps.instructionEditHref('inst-1')).toBe('/instructions/inst-1');
 
         (instructionService.getCustomerInstructions as jest.Mock).mockResolvedValueOnce({
             instructions: [...mockInstructions, { id: 'inst-1', name: 'Analyzer Prompt', version: 4, instruction: 'Edited analyzer text' }],

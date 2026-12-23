@@ -1,131 +1,445 @@
-import React from 'react';
-import { render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
-import InstructionsPage from '../../../pages/InstructionsPage/InstructionsPage';
-import { useAuth } from '../../../context/AuthContext';
-import userEvent from '@testing-library/user-event';
-import '@testing-library/jest-dom';
+import React from 'react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import '@testing-library/jest-dom'
+import * as instructionService from '../../../services/instructionService'
+import * as moderationService from '../../../services/moderationService'
+import * as partService from '../../../services/partService'
+import * as versioningService from '../../../services/versioningService'
+import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
+import { InstructionUsageResponse } from '../../../models/instruction.models'
+import { VersionSummary } from '../../../services/versioningService'
+import { rememberInstruction } from '../../../pages/InstructionsPage/instructionPaths'
+import {
+    ALL, CITATIONS_TEXT, GPA, QRE, VC, desktop, mockAuth, mockLogin, part, phone, renderAt, seedStore,
+} from './instructionsPageHarness'
 
-const mockNavigate = jest.fn();
+jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
+jest.mock('../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
 
-jest.mock('react-router', () => ({
-    ...jest.requireActual('react-router'),
-    useNavigate: () => mockNavigate,
-}));
+const mockShowToast = jest.fn()
+jest.mock('../../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }))
 
-jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="mock-navbar" />);
+const mockBreakpoints = jest.fn()
+jest.mock('../../../hooks/useResponsiveBreakpoints', () => ({ useResponsiveBreakpoints: () => mockBreakpoints() }))
 
-jest.mock('../../../context/AuthContext', () => ({
-    useAuth: jest.fn(),
-}));
+const mockSetInstruction = jest.fn()
+const mockSetPrompt = jest.fn()
+jest.mock('../../../context/AIContext', () => ({
+    useAI: () => ({ setSelectedInstructionId: mockSetInstruction, setSystemPrompt: mockSetPrompt }),
+}))
+const mockReset = jest.fn()
+jest.mock('../../../context/ConversationContext', () => ({ useConversation: () => ({ resetConversation: mockReset }) }))
 
-describe('InstructionsPage', () => {
-    beforeEach(() => {
-        jest.clearAllMocks();
-    });
+jest.mock('../../../hooks/queries/useCustomerAgents', () => ({ useCustomerAgents: jest.fn() }))
 
-    test('renders empty state when there are no instructions', () => {
-        (useAuth as jest.Mock).mockReturnValue({
-            customerInstructions: [],
-            refreshInstructions: jest.fn(),
-        });
+jest.mock('@genflowly/component-library', () => {
+    const actual = jest.requireActual('@genflowly/component-library')
+    return { ...actual, BlockEditor: jest.requireActual('../../utils/fakeBlockEditor').default }
+})
 
-        render(
-            <MemoryRouter>
-                <InstructionsPage />
-            </MemoryRouter>
-        );
+jest.mock('../../../components/common/ShareModal/ShareModal', () => function MockShareModal(props: any) {
+    if (!props.isOpen) return null
+    return (
+        <div data-testid="share-modal">
+            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c1', role: 'EDIT' }], [])}>Save sharing</button>
+        </div>
+    )
+})
 
-        expect(screen.getByText('Instructions Hub')).toBeInTheDocument();
-        expect(document.title).toBe('Instructions | Unbiase AI');
-        expect(screen.getByText('No instructions found. Create one to get started!')).toBeInTheDocument();
-    });
+const USAGE: InstructionUsageResponse = {
+    usageCount: 44,
+    lastUsedAt: '2026-11-30T13:04:00Z',
+    conversations: [
+        { conversationId: 'CONV1', title: "YC Startups' Rapid Growth Playbook", firstUsedAt: '2026-11-30T12:00:00Z' },
+        { conversationId: 'CONV2', title: 'Founders Blinded by Conviction', firstUsedAt: '2026-11-29T12:00:00Z' },
+        { conversationId: 'CONV3', title: 'Forked AI VC advisor', firstUsedAt: '2026-11-28T12:00:00Z' },
+        { conversationId: 'CONV4', title: 'AI VC advisor', firstUsedAt: '2026-11-28T11:00:00Z' },
+        { conversationId: 'CONV5', title: 'Fifth chat', firstUsedAt: '2026-11-27T11:00:00Z' },
+    ],
+    omitted: 0,
+}
 
-    test('renders tiles for unique latest versions of instructions', () => {
-        const mockInstructions = [
-            { id: 'inst-1', name: 'Persona A', instruction: 'Text A', version: 1 },
-            { id: 'inst-1', name: 'Persona A updated', instruction: 'Text A+', version: 2 },
-            { id: 'inst-2', name: 'Persona B', instruction: 'Text B', version: 1 },
-        ];
+const summary = (version: number, reason: string, extra: Partial<VersionSummary> = {}): VersionSummary => ({
+    version, reason, createdAt: `2026-11-${String(version * 5).padStart(2, '0')}T12:00:00Z`, authorId: 'C1', ...extra,
+})
 
-        (useAuth as jest.Mock).mockReturnValue({
-            customerInstructions: mockInstructions,
-            refreshInstructions: jest.fn(),
-        });
+const HISTORY = [
+    summary(4, 'PART_UPDATED', { details: { partId: 'PRT-CIT', from: '3', to: '4' } }),
+    summary(3, 'COMMITTED', { message: 'Added Concise markdown answers' }),
+    summary(2, 'COMMITTED'),
+    summary(1, 'CREATED'),
+]
 
-        render(
-            <MemoryRouter>
-                <InstructionsPage />
-            </MemoryRouter>
-        );
+beforeEach(() => {
+    jest.clearAllMocks()
+    seedStore()
+    mockAuth()
+    mockBreakpoints.mockReturnValue(desktop)
+    ;(useCustomerAgents as jest.Mock).mockReturnValue({
+        data: {
+            agents: [
+                { graphId: 'G1', nodes: [{ nodeId: 'n', nodeType: 'llm', name: 'a', config: JSON.stringify({ instruction_id: 'INS-QRE' }) }] },
+                { graphId: 'G2', nodes: [{ nodeId: 'n', nodeType: 'llm', name: 'b', config: JSON.stringify({ instruction_id: 'INS-QRE' }) }, { nodeId: 'm', nodeType: 'x', name: 'c', config: 'not json' }] },
+            ],
+        },
+    })
+    jest.spyOn(partService, 'listParts').mockImplementation(async (_t, scope) => ({
+        parts: scope === 'mine'
+            ? [part('PRT-CIT', 'Citations'), part('PRT-OUT', 'Output format'), part('PRT-TR', 'Traits')]
+            : [part('PRT-OPT', 'Options risk rules', { role: 'VIEW', creatorId: 'C2', creatorName: 'alex', visibility: 'shared' })],
+        nextCursor: null,
+    }))
+    jest.spyOn(instructionService, 'getCustomerInstructions').mockResolvedValue({ instructions: ALL })
+    jest.spyOn(instructionService, 'getInstructionUsage').mockResolvedValue(USAGE)
+    jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
+    jest.spyOn(instructionService, 'getInstructionVersion').mockImplementation(async (_t, id, version) => ({
+        ...VC, id, version, name: `${VC.name} v${version}`, blocks: [{ type: 'text', text: `Text of v${version}` }], parts: [],
+    }))
+    jest.spyOn(instructionService, 'searchInstructions').mockResolvedValue({ instructions: [GPA, { ...GPA, version: 1 }] })
+    jest.spyOn(instructionService, 'deleteInstruction').mockResolvedValue(undefined)
+    jest.spyOn(instructionService, 'shareInstruction').mockResolvedValue(undefined)
+    jest.spyOn(moderationService, 'getSharedItemOwner').mockResolvedValue({ ownerCustomerId: 'C9', ownerName: 'Maria', ownerUsername: 'maria' } as any)
+    jest.spyOn(versioningService, 'getDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
+    jest.spyOn(versioningService, 'saveDraft').mockImplementation(async (_t, _k, _id, req: any) => ({
+        publishedVersion: 4, draft: { baseVersion: req.baseVersion, rev: (req.rev ?? 0) + 1, updatedAt: 'now' },
+    }))
+    jest.spyOn(versioningService, 'commitDraft').mockResolvedValue({ version: 5 })
+    jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
+    jest.spyOn(versioningService, 'getVersionHistory').mockResolvedValue({
+        type: 'instructions', entityId: 'INS-VC', publishedVersion: 4, versions: HISTORY, draft: null,
+    })
+    jest.spyOn(window, 'confirm').mockReturnValue(true)
+})
 
-        // Should show latest of inst-1 and inst-2
-        expect(screen.getByText('Persona A updated')).toBeInTheDocument();
-        expect(screen.getByText('Persona B')).toBeInTheDocument();
-        // Should NOT show old version
-        expect(screen.queryByText('Persona A')).not.toBeInTheDocument();
-    });
+const rows = () => within(screen.getByTestId('instructions-card')).getAllByRole('button').map(row => row.textContent)
+const location = () => screen.getByTestId('location').textContent
 
-    test('filters instructions with the client-side search box', async () => {
-        const mockInstructions = [
-            { id: 'inst-1', name: 'Physics Tutor', instruction: 'Teach physics', version: 1 },
-            { id: 'inst-2', name: 'Tax Advisor', instruction: 'Advise on taxes', version: 1 },
-        ];
+describe('the sidebar', () => {
+    test('every instruction with its use, drafts first, then the most recently used; the open one is active', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
 
-        (useAuth as jest.Mock).mockReturnValue({
-            customerInstructions: mockInstructions,
-            refreshInstructions: jest.fn(),
-        });
+        expect(rows()).toEqual([
+            'Untitleddraft',
+            'General Purpose Assistant131 chats',
+            'Early-Stage AI/Tech VC44 chats',
+            'Query Rewrite Expert2 agents',
+            'Shared Reviewerv3',
+        ])
+        expect(within(screen.getByTestId('instructions-card')).getByText('Instructions · 5')).toBeInTheDocument()
+        expect(screen.getByTestId('instruction-row-INS-VC')).toHaveAttribute('aria-current', 'page')
+        await userEvent.click(screen.getByTestId('instruction-row-INS-GPA'))
+        expect(location()).toBe('/instructions/INS-GPA')
+    })
 
-        render(
-            <MemoryRouter>
-                <InstructionsPage />
-            </MemoryRouter>
-        );
+    test('the Parts card counts Mine and Shared with me, and opens the lists', async () => {
+        renderAt('/instructions/INS-VC')
+        const card = await screen.findByTestId('parts-card')
+        await waitFor(() => expect(within(card).getByTestId('parts-row-mine')).toHaveTextContent('Mine3'))
+        expect(within(card).getByTestId('parts-row-shared')).toHaveTextContent('Shared with me1')
+        expect(within(card).getByTestId('parts-row-library')).toHaveTextContent('Librarypublic')
+        expect(partService.listParts).toHaveBeenCalledWith('tok', 'mine', { limit: 100 })
 
-        expect(screen.getByText('Physics Tutor')).toBeInTheDocument();
-        expect(screen.getByText('Tax Advisor')).toBeInTheDocument();
+        await userEvent.click(within(card).getByTestId('parts-row-shared'))
+        expect(location()).toBe('/instructions/parts?scope=shared')
+        expect(screen.getByTestId('parts-row-shared')).toHaveAttribute('aria-current', 'page')
+        await userEvent.click(screen.getByTestId('parts-row-library'))
+        expect(location()).toBe('/instructions/parts/library')
+    })
 
-        await userEvent.type(screen.getByPlaceholderText('Search instructions…'), 'physics');
+    test('one character filters by name here; two or more ask the server, once per instruction', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        const search = screen.getByTestId('instructions-search')
 
-        expect(screen.getByText('Physics Tutor')).toBeInTheDocument();
-        expect(screen.queryByText('Tax Advisor')).not.toBeInTheDocument();
-    });
+        await userEvent.type(search, 'q')
+        expect(rows()).toEqual(['Query Rewrite Expert2 agents'])
+        expect(instructionService.searchInstructions).not.toHaveBeenCalled()
 
-    test('shows a no-results message when the search matches nothing', async () => {
-        const mockInstructions = [
-            { id: 'inst-1', name: 'Physics Tutor', instruction: 'Teach physics', version: 1 },
-        ];
+        await userEvent.clear(search)
+        await userEvent.type(search, 'help')
+        await waitFor(() => expect(rows()).toEqual(['General Purpose Assistant131 chats']))
+        expect(instructionService.searchInstructions).toHaveBeenCalledWith('tok', 'help')
+    })
 
-        (useAuth as jest.Mock).mockReturnValue({
-            customerInstructions: mockInstructions,
-            refreshInstructions: jest.fn(),
-        });
+    test('a failed search says so', async () => {
+        ;(instructionService.searchInstructions as jest.Mock).mockRejectedValue(new Error('down'))
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        await userEvent.type(screen.getByTestId('instructions-search'), 'zz')
+        expect(await screen.findByText("Couldn't search your instructions.")).toBeInTheDocument()
+    })
 
-        render(
-            <MemoryRouter>
-                <InstructionsPage />
-            </MemoryRouter>
-        );
+    test('the sidebar and the dock collapse to rails and come back', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        await userEvent.click(screen.getByTestId('instructions-sidebar-collapse'))
+        expect(screen.getByTestId('instructions-sidebar-rail')).toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('instruction-dock-collapse'))
+        expect(screen.getByTestId('instruction-dock-rail')).toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('instruction-dock-rail-usage'))
+        expect(screen.getByTestId('instruction-dock')).toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('instructions-rail-new'))
+        expect(location()).toBe('/instructions/new')
+    })
+})
 
-        await userEvent.type(screen.getByPlaceholderText('Search instructions…'), 'zzz-no-match');
+describe('routes', () => {
+    test('/instructions opens the instruction opened last', async () => {
+        rememberInstruction('C1', 'INS-QRE')
+        renderAt('/instructions')
+        await waitFor(() => expect(location()).toBe('/instructions/INS-QRE'))
+    })
 
-        expect(screen.getByText('No instructions match your search.')).toBeInTheDocument();
-        expect(screen.queryByText('Physics Tutor')).not.toBeInTheDocument();
-    });
+    test('/instructions opens the newest when none was opened, and the empty sheet when there are none', async () => {
+        seedStore([GPA, QRE])
+        const { unmount } = renderAt('/instructions')
+        await waitFor(() => expect(location()).toBe('/instructions/INS-GPA'))
+        unmount()
 
-    test('navigates to create new instruction when button clicked', async () => {
-        (useAuth as jest.Mock).mockReturnValue({ customerInstructions: [], refreshInstructions: jest.fn() });
+        seedStore([])
+        renderAt('/instructions')
+        await waitFor(() => expect(location()).toBe('/instructions/new'))
+        expect(await screen.findByTestId('instruction-sheet-title')).toHaveAttribute('placeholder', 'Name this instruction')
+    })
 
-        render(
-            <MemoryRouter>
-                <InstructionsPage />
-            </MemoryRouter>
-        );
+    test('the old /edit address opens the sheet, and its ?version restores that version', async () => {
+        const { unmount } = renderAt('/instructions/INS-VC/edit')
+        await waitFor(() => expect(location()).toBe('/instructions/INS-VC'))
+        unmount()
+        renderAt('/instructions/INS-VC/edit?version=2')
+        await waitFor(() => expect(location()).toBe('/instructions/INS-VC?restore=2'))
+    })
 
-        const createButton = screen.getByText('Create Instruction');
-        await userEvent.click(createButton);
+    test('an instruction you cannot see says so; a signed-out visitor is sent to sign in', async () => {
+        const { unmount } = renderAt('/instructions/INS-GONE')
+        expect(await screen.findByText("This instruction doesn't exist, or it isn't shared with you.")).toBeInTheDocument()
+        unmount()
+        mockAuth({ isAuthenticated: false, isSignedOut: true })
+        renderAt('/instructions/INS-GONE')
+        await waitFor(() => expect(mockLogin).toHaveBeenCalledWith({ appState: { returnTo: '/' } }))
+    })
 
-        expect(mockNavigate).toHaveBeenCalledWith('/instructions/new');
-    });
-});
+    test('history and usage open inside the page, with the sidebar and the dock', async () => {
+        const { unmount } = renderAt('/instructions/INS-VC/history')
+        expect(await screen.findByTestId('timeline-v4')).toHaveTextContent('Citations v4 · automatic')
+        expect(screen.getByTestId('timeline-v1')).toHaveTextContent('Created')
+        expect(screen.getByTestId('instructions-sidebar')).toBeInTheDocument()
+        expect(screen.getByTestId('instruction-dock')).toBeInTheDocument()
+        unmount()
+
+        renderAt('/instructions/INS-VC/usage')
+        const view = await screen.findByTestId('instruction-usage-view')
+        expect(await within(view).findByText("YC Startups' Rapid Growth Playbook")).toBeInTheDocument()
+        expect(within(view).getByText('Fifth chat')).toBeInTheDocument()
+        expect(within(view).getByText('44 chats · last Nov 30, 2026')).toBeInTheDocument()
+    })
+
+    test('the parts pages open in the same frame', async () => {
+        renderAt('/instructions/parts/library')
+        expect(await screen.findByTestId('parts-panel')).toHaveTextContent('Instructions › Library')
+        expect(screen.getByTestId('instructions-sidebar')).toBeInTheDocument()
+    })
+})
+
+describe('the dock', () => {
+    test('a committed instruction: Details, Usage with four chats, and Versions with their reasons', async () => {
+        renderAt('/instructions/INS-VC')
+        const details = await screen.findByTestId('instruction-details')
+        expect(within(details).getByTestId('instruction-details-version')).toHaveTextContent('Versionv4 · Nov 30, 2026')
+        expect(within(details).getByTestId('instruction-details-creator')).toHaveTextContent('Created bynkrt')
+        await waitFor(() => expect(within(details).getByTestId('instruction-details-sharing')).toHaveTextContent('SharingOnly you'))
+
+        const usage = screen.getByTestId('instruction-usage')
+        expect(await within(usage).findByText('44')).toBeInTheDocument()
+        expect(within(usage).getAllByRole('link').filter(link => link.getAttribute('href')?.startsWith('/chat/'))).toHaveLength(4)
+        expect(within(usage).getByTestId('instruction-see-all-usage')).toHaveAttribute('href', '/instructions/INS-VC/usage')
+
+        const versions = screen.getByTestId('instruction-versions')
+        expect(await within(versions).findByTestId('instruction-version-4')).toHaveTextContent('Citations v4 · automatic')
+        expect(within(versions).getByTestId('instruction-version-3')).toHaveTextContent('Added Concise markdown answers')
+        expect(within(versions).getByTestId('instruction-version-1')).toHaveTextContent('Created')
+        expect(within(versions).getByTestId('instruction-version-4')).toHaveAttribute('aria-current', 'page')
+        expect(within(versions).queryByTestId('instruction-version-draft')).not.toBeInTheDocument()
+
+        await userEvent.click(within(versions).getByTestId('instruction-version-3'))
+        expect(location()).toBe('/instructions/INS-VC?version=3')
+        expect(await screen.findByTestId('instruction-older')).toHaveTextContent('This is v3. Chats use the latest, v4.')
+        expect(await screen.findByDisplayValue('Text of v3')).toHaveAttribute('readonly')
+        await userEvent.click(screen.getByTestId('instruction-restore'))
+        expect(location()).toBe('/instructions/INS-VC?restore=3')
+    })
+
+    test('a draft not committed yet: no version, no Usage, and a Draft row', async () => {
+        jest.spyOn(versioningService, 'getDraft').mockResolvedValue({
+            publishedVersion: 0, draft: { baseVersion: 0, rev: 1, updatedAt: 'now' }, snapshot: { name: 'Seed Pitch Reviewer', blocks: [{ type: 'text', text: 'You review decks.' }] },
+        })
+        renderAt('/instructions/INS-NEW')
+        const details = await screen.findByTestId('instruction-details')
+        expect(within(details).getByTestId('instruction-details-version')).toHaveTextContent('Versionnone yet')
+        expect(within(details).queryByTestId('instruction-manage-sharing')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('instruction-usage')).not.toBeInTheDocument()
+        expect(await screen.findByTestId('instruction-version-draft')).toHaveTextContent('Draftnot committed yet')
+        expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · not committed yet')
+        expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent('Not committed yet · only you can see it')
+        expect(screen.getByTestId('instruction-row-INS-NEW')).toHaveTextContent('Seed Pitch Reviewerdraft')
+    })
+
+    test('a draft of a committed instruction counts its changes', async () => {
+        jest.spyOn(versioningService, 'getDraft').mockResolvedValue({
+            publishedVersion: 4,
+            draft: { baseVersion: 4, rev: 2, updatedAt: 'now' },
+            snapshot: { name: VC.name, blocks: [{ type: 'text', text: 'Your profession -\n1. You are a VC investor.' }, { type: 'part', partId: 'PRT-CIT', version: 4 }] },
+        })
+        renderAt('/instructions/INS-VC')
+        expect(await screen.findByTestId('instruction-version-draft')).toHaveTextContent('Draft2 changes since v4')
+        expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · changes since v4')
+    })
+
+    test('Manage sharing saves who can use it', async () => {
+        renderAt('/instructions/INS-VC')
+        await userEvent.click(await screen.findByTestId('instruction-manage-sharing'))
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(instructionService.shareInstruction).toHaveBeenCalledWith('tok', 'INS-VC', 'c1', 'EDIT'))
+        expect(mockShowToast).toHaveBeenCalledWith('Sharing saved.')
+    })
+})
+
+describe('the sub-bar', () => {
+    test('the crumb, the version, History, and Use in a new chat opening Chat with the instruction', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        expect(screen.getByTestId('sub-bar-title')).toHaveTextContent('Instructions › Early-Stage AI/Tech VC')
+        expect(screen.getByTestId('instruction-version')).toHaveTextContent('v4')
+        expect(screen.getByTestId('instruction-commit')).toBeDisabled()
+
+        await userEvent.click(screen.getByTestId('instruction-use-in-chat'))
+        expect(mockSetInstruction).toHaveBeenCalledWith('INS-VC')
+        expect(mockSetPrompt).toHaveBeenCalledWith(VC.instruction)
+        expect(mockReset).toHaveBeenCalled()
+
+        await userEvent.click(screen.getByTestId('instruction-history'))
+        expect(location()).toBe('/instructions/INS-VC/history')
+    })
+
+    test('an edit saves the draft; Commit opens the strip and makes v5, which the page then shows', async () => {
+        renderAt('/instructions/INS-VC')
+        const text = await screen.findByTestId('instruction-sheet-editor-text-0')
+        await userEvent.type(text, ' Be brief.')
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
+        expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · changes since v4')
+
+        await userEvent.click(screen.getByTestId('instruction-commit'))
+        expect(screen.getByTestId('instruction-commit-panel')).toHaveTextContent('Commit makes your draft v5, the version chats run.')
+        await userEvent.type(screen.getByTestId('instruction-commit-message'), 'Shorter answers')
+        jest.spyOn(instructionService, 'getInstructionVersion').mockResolvedValue({
+            ...VC, version: 5, createdAt: new Date().toISOString(), blocks: [{ type: 'text', text: 'Your profession -\n1. You are a VC. Be brief.' }, VC.blocks![1]],
+        })
+        ;(versioningService.getVersionHistory as jest.Mock).mockResolvedValue({
+            type: 'instructions', entityId: 'INS-VC', publishedVersion: 5, versions: [summary(5, 'COMMITTED', { message: 'Shorter answers' }), ...HISTORY], draft: null,
+        })
+        await userEvent.click(screen.getByTestId('instruction-commit-confirm'))
+
+        await waitFor(() => expect(screen.getByTestId('instruction-version')).toHaveTextContent('v5'))
+        expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-VC', expect.objectContaining({ message: 'Shorter answers' }))
+        expect(mockShowToast).toHaveBeenCalledWith('Committed as v5')
+        expect(screen.queryByTestId('instruction-commit-panel')).not.toBeInTheDocument()
+        expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent('v5 · committed just now · created by nkrt')
+        expect(await screen.findByTestId('instruction-version-5')).toHaveTextContent('Shorter answers')
+    })
+
+    test('the owner deletes from the menu; an uncommitted draft is discarded from it', async () => {
+        const { unmount } = renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        await userEvent.click(screen.getByTestId('instruction-menu'))
+        await userEvent.click(screen.getByTestId('instruction-menu-delete'))
+        await waitFor(() => expect(instructionService.deleteInstruction).toHaveBeenCalledWith('tok', 'INS-VC'))
+        unmount()
+
+        jest.spyOn(versioningService, 'getDraft').mockResolvedValue({
+            publishedVersion: 0, draft: { baseVersion: 0, rev: 3, updatedAt: 'now' }, snapshot: { name: '', blocks: [{ type: 'text', text: 'Half a thought' }] },
+        })
+        renderAt('/instructions/INS-NEW')
+        await screen.findByDisplayValue('Half a thought')
+        await userEvent.click(screen.getByTestId('instruction-menu'))
+        await userEvent.click(screen.getByTestId('instruction-menu-discard'))
+        await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-NEW', 3))
+        await waitFor(() => expect(location()).not.toBe('/instructions/INS-NEW'))
+        expect(screen.queryByTestId('instruction-row-INS-NEW')).not.toBeInTheDocument()
+    })
+
+    test('view-only access: the sheet reads only, no Commit, Report and Block in the menu', async () => {
+        renderAt('/instructions/INS-SH')
+        expect(await screen.findByTestId('instruction-read-only')).toBeInTheDocument()
+        expect(screen.getByTestId('instruction-sheet-title')).toHaveAttribute('readonly')
+        expect(screen.queryByTestId('instruction-commit')).not.toBeInTheDocument()
+        expect(versioningService.getDraft).not.toHaveBeenCalled()
+        await waitFor(() => expect(screen.getByTestId('instruction-details-creator')).toHaveTextContent('@maria'))
+        await userEvent.click(screen.getByTestId('instruction-menu'))
+        expect(screen.getByTestId('instruction-menu-list')).toHaveTextContent(/Report/)
+        expect(screen.getByTestId('instruction-details-sharing')).toHaveTextContent('Shared with you · view only')
+    })
+})
+
+describe('phone', () => {
+    beforeEach(() => mockBreakpoints.mockReturnValue(phone))
+
+    test('no sidebar or dock: the sheet full width, then rows for Details, Usage and Versions', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        expect(screen.queryByTestId('instructions-sidebar')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('instruction-dock')).not.toBeInTheDocument()
+        expect(screen.getByTestId('detail-row-details')).toHaveTextContent('v4 · Only you')
+        await waitFor(() => expect(screen.getByTestId('detail-row-usage')).toHaveTextContent('44 chats · last Nov 30, 2026'))
+        expect(screen.getByTestId('detail-row-usage')).toHaveAttribute('href', '/instructions/INS-VC/usage')
+        expect(screen.getByTestId('detail-row-versions')).toHaveAttribute('href', '/instructions/INS-VC/history')
+        expect(screen.queryByTestId('instruction-history')).not.toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('instruction-menu'))
+        await userEvent.click(screen.getByTestId('instruction-menu-history'))
+        expect(location()).toBe('/instructions/INS-VC/history')
+    })
+
+    test('the L2 Menu holds the same cards', async () => {
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        await userEvent.click(screen.getByRole('button', { name: /menu/i }))
+        const card = await screen.findByTestId('instructions-card-menu')
+        await userEvent.click(within(card).getByTestId('instruction-row-INS-GPA'))
+        expect(location()).toBe('/instructions/INS-GPA')
+    })
+})
+
+test('dark theme: the page sets no colours of its own', async () => {
+    document.documentElement.setAttribute('data-theme', 'dark')
+    try {
+        const { container } = renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-version-4')
+        await screen.findByTestId('instruction-sheet-words')
+        await act(async () => {})
+        const inline = Array.from(container.querySelectorAll<HTMLElement>('[style]'))
+            .map(element => (element.getAttribute('style') ?? '').replace(/background-color:\s*currentColor;?/g, ''))
+            .filter(style => /(^|;)\s*(color|background|background-color|border-color)\s*:/i.test(style))
+        expect(inline).toEqual([])
+        // Radio groups are named from a counter that depends on the tests before
+        container.querySelectorAll('input[name^="part-box-"]').forEach(input => input.setAttribute('name', 'part-box-version'))
+        expect(screen.getByTestId('instruction-main')).toMatchSnapshot()
+    } finally {
+        document.documentElement.removeAttribute('data-theme')
+    }
+})
+
+test('the part box shows the text its part rendered with', async () => {
+    renderAt('/instructions/INS-VC')
+    const box = await screen.findByTestId('part-box-1')
+    expect(within(box).getByTestId('part-box-1-text')).toHaveTextContent(CITATIONS_TEXT.replace('\n', ' '))
+    expect(within(box).getByTestId('part-box-1-owner')).toHaveTextContent('yours')
+})
+
+test('signed out, the list is fetched without a session and nothing asks the account', async () => {
+    mockAuth({ isAuthenticated: false, isSignedOut: true, customerId: null, cacheVersions: null })
+    renderAt('/instructions/INS-VC')
+    await screen.findByTestId('instruction-sheet')
+    expect(partService.listParts).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('parts-card')).not.toBeInTheDocument()
+})

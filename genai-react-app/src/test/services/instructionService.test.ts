@@ -1,4 +1,4 @@
-import { getCustomerInstructions, createInstruction } from '../../services/instructionService';
+import { getCustomerInstructions, createInstruction, getInstructionVersion } from '../../services/instructionService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
@@ -214,5 +214,19 @@ describe('instructionService write-through', () => {
         await deleteInstruction('tok', 'inst-gone');
 
         expect(getInstructions().some((i: any) => i.id === 'inst-gone')).toBe(false);
+    });
+
+    test('getInstructionVersion asks for one version and says why when refused', async () => {
+        mockFetchWithRetry.mockResolvedValueOnce({ ok: true, json: jest.fn().mockResolvedValue(mockInstructionResponse) });
+        await expect(getInstructionVersion('tok', 'INS 1', 3)).resolves.toEqual(mockInstructionResponse);
+        expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.instructionVersion('INS 1', 3), {
+            method: HttpMethod.GET,
+            headers: { Authorization: 'Bearer tok' },
+        });
+        expect(endpoints.instructionVersion('INS 1', 3)).toMatch(/\/instruction\/version\?instructionId=INS%201&version=3$/);
+
+        const body = { error: 'Instruction version not found', code: 'INSTRUCTION_VERSION_NOT_FOUND' };
+        mockFetchWithRetry.mockResolvedValueOnce({ ok: false, status: 404, statusText: 'Not Found', clone() { return this }, json: jest.fn().mockResolvedValue(body) });
+        await expect(getInstructionVersion('tok', 'INS1', 9)).rejects.toMatchObject({ status: 404, code: 'INSTRUCTION_VERSION_NOT_FOUND' });
     });
 });

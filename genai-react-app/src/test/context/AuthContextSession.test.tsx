@@ -107,9 +107,10 @@ describe('AuthContext session handling', () => {
         expect(screen.getByTestId('vendor-count')).toHaveTextContent('1')
         expect(screen.getByTestId('inst-count')).toHaveTextContent('1')
         expect(localStorage.getItem('cust-1_vendor_api_key_statuses')).toBeNull()
-        expect(JSON.parse(localStorage.getItem('cust-1_instructions')!)).toEqual([
-            { id: 'i1', version: 2, name: 'fresh' },
-        ])
+        expect(JSON.parse(localStorage.getItem('cust-1_instructions')!)).toEqual({
+            version: null,
+            instructions: [{ id: 'i1', version: 2, name: 'fresh' }],
+        })
     })
 
     test('in-session updates keep the caches fresh for the next load', async () => {
@@ -123,7 +124,7 @@ describe('AuthContext session handling', () => {
         expect(localStorage.getItem('cust-1_vendor_api_key_statuses')).toBeNull()
 
         fireEvent.click(screen.getByTestId('upd-inst-new'))
-        expect(JSON.parse(localStorage.getItem('cust-1_instructions')!)).toEqual([
+        expect(JSON.parse(localStorage.getItem('cust-1_instructions')!).instructions).toEqual([
             { id: 'i1', version: 1, name: 'v1' },
         ])
     })

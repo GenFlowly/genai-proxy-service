@@ -1,0 +1,115 @@
+@import '../../styles/themes.scss';
+@import '../../styles/mixins.scss';
+
+// The grid's md width: below it the sheet is a phone's
+$sheet-narrow: 640px;
+
+// The sheet sits in the main panel's scroll area, which is its size container
+.sheet {
+    position: relative;
+    width: 100%;
+    max-width: 52rem;
+    margin: 0 auto;
+    padding: 2rem 2.5rem 3rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    color: $color-text-primary;
+
+    @container (max-width: #{$sheet-narrow}) {
+        padding: 1.25rem 16px 2rem;
+    }
+}
+
+.title {
+    width: 100%;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-family: $font-family-reading;
+    font-size: 1.875rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: $color-text-primary;
+
+    &::placeholder {
+        color: $color-text-muted;
+    }
+
+    @container (max-width: #{$sheet-narrow}) {
+        font-size: 1.5rem;
+    }
+}
+
+.meta {
+    margin: 0 0 1rem;
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+}
+
+.editor {
+    min-height: 8rem;
+}
+
+.foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    min-height: 2rem;
+    margin-top: 1rem;
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+}
+
+.footSpacer {
+    flex: 1 1 auto;
+}
+
+.starters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1rem;
+}
+
+.notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin: 0 0 1rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid $color-border;
+    border-radius: $radius-lg;
+    background: $color-surface-inset;
+    font-size: 0.875rem;
+    color: $color-text-primary;
+}
+
+.noticeText {
+    flex: 1 1 16rem;
+}
+
+.textButton {
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    color: $color-primary;
+    cursor: pointer;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
+.hint {
+    color: $color-text-muted;
+}
+
+.warning {
+    color: $color-danger;
+}

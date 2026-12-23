@@ -11,16 +11,19 @@ import { customerKey, StorageSuffix } from '../utils/storageKeys'
  * while refetching otherwise. Fetching, dedup and in-flight sharing live in
  * react-query — this module only persists.
  */
+/** A /onboard cache counter, or several joined into one key; null = no version gating. */
+export type CacheVersionKey = number | string | null
+
 export interface Envelope<T> {
     customerId: string
     /** Cache version the data was fetched at; null = fetched without version gating. */
-    version: number | null
+    version: CacheVersionKey
     data: T
 }
 
 export interface SeededCache<T> {
     getEnvelope(customerId: string): Envelope<T> | null
-    save(customerId: string, data: T, version: number | null): void
+    save(customerId: string, data: T, version: CacheVersionKey): void
     /**
      * Patch the loaded envelope's data in place (version unchanged), for
      * mutation write-through. No-op when no envelope has been loaded this
@@ -55,7 +58,7 @@ function createSeededCache<T>(suffix: string): SeededCache<T> {
             return null
         },
 
-        save(customerId: string, data: T, version: number | null): void {
+        save(customerId: string, data: T, version: CacheVersionKey): void {
             memory = { customerId, version, data }
             try { localStorage.setItem(customerKey(customerId, suffix), JSON.stringify(memory)) } catch { /* quota */ }
         },

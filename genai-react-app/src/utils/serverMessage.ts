@@ -111,6 +111,25 @@ export function translatedActivity(event: ActivityEvent): ActivityEvent {
     return { ...event, error: serverMessageText({ error: event.error, code, params, detail }) }
 }
 
+/** A refused request: the text to show for it, the HTTP status, and the server's code and params. */
+export class ServerMessageError extends Error {
+    constructor(message: string, readonly status: number, readonly code?: string, readonly params?: Record<string, string>) {
+        super(message)
+        this.name = 'ServerMessageError'
+    }
+}
+
+/** The error for a failed response: its server message's text, else `fallback` with the status. */
+export async function serverMessageErrorFrom(response: Response, fallback: string): Promise<ServerMessageError> {
+    const body = await serverMessageOf(response)
+    return new ServerMessageError(
+        serverMessageText(body, `${fallback}: ${response.status} ${response.statusText}`),
+        response.status,
+        typeof body?.code === 'string' ? body.code : undefined,
+        body?.params ?? undefined,
+    )
+}
+
 /** The server message in a failed response's JSON body, if it has one. */
 export async function serverMessageOf(response: Response): Promise<ServerMessage | null> {
     try {

@@ -6,10 +6,13 @@ import { DraftState, VersionedType, VersioningError, commitDraft, discardDraft, 
 
 interface Options<T> {
     type: VersionedType
-    id: string
+    /** Null for an item that doesn't exist yet. */
+    id: string | null
     /** The published item: the draft is counted against it. */
     published: T
     publishedVersion: number
+    /** False for someone who can only read the item: no draft is opened or saved. @default true */
+    enabled?: boolean
     /** An older version to put into the draft (asks first when there is one). */
     restoreFrom?: number | null
     /** Whether two snapshots are the same item. */
@@ -28,7 +31,7 @@ function errorText(error: unknown): string | null {
  * draft from before the latest version says so; an older version restored
  * into it asks first when you already have one.
  */
-export function useVersionedDraft<T>({ type, id, published, publishedVersion, restoreFrom, same, onStale }: Options<T>) {
+export function useVersionedDraft<T>({ type, id, published, publishedVersion, enabled = true, restoreFrom, same, onStale }: Options<T>) {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
     const publishedRef = useRef(published)
@@ -39,10 +42,12 @@ export function useVersionedDraft<T>({ type, id, published, publishedVersion, re
     const [replacing, setReplacing] = useState<{ version: number; rev: number } | null>(null)
     const [committing, setCommitting] = useState(false)
     const [error, setError] = useState<string | null>(null)
+    // The last refused commit; a VersioningError carries the server's code and params.
+    const [commitFailure, setCommitFailure] = useState<Error | null>(null)
 
     const autosave = useDraftAutosave<T>({
         type,
-        id,
+        id: enabled ? id : null,
         getToken: getAccessTokenSilently,
         matchesPublished: draft => same(draft, publishedRef.current),
     })
@@ -56,12 +61,17 @@ export function useVersionedDraft<T>({ type, id, published, publishedVersion, re
     }, [reset])
 
     const restore = useCallback(async (version: number, rev: number | null) => {
+        if (!id) return
         open(await restoreVersion<T>(await getAccessTokenSilently(), type, id, { version, rev }))
     }, [getAccessTokenSilently, type, id, open])
 
     const restoring = restoreFrom != null && restoreFrom !== publishedVersion ? restoreFrom : null
     useEffect(() => {
         let cancelled = false
+        if (!enabled || !id) {
+            open({ publishedVersion, draft: null })
+            return
+        }
         const load = async () => {
             try {
                 const state = await getDraft<T>(await getAccessTokenSilently(), type, id)
@@ -80,18 +90,20 @@ export function useVersionedDraft<T>({ type, id, published, publishedVersion, re
         load()
         return () => { cancelled = true }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- once per item and starting point
-    }, [type, id, restoring])
+    }, [type, id, restoring, enabled])
 
     const update = (next: T) => {
+        if (!enabled) return
         setSnapshot(next)
         autosave.schedule(next)
     }
 
     /** Commits the draft as it is now; the new version's number, or null (the error says why). */
     const commit = async (message: string): Promise<number | null> => {
-        if (!snapshot) return null
+        if (!snapshot || !id || !enabled) return null
         setCommitting(true)
         setError(null)
+        setCommitFailure(null)
         try {
             autosave.schedule(snapshot)
             const rev = await autosave.flush()
@@ -102,6 +114,7 @@ export function useVersionedDraft<T>({ type, id, published, publishedVersion, re
             return version
         } catch (e) {
             setError(errorText(e) ?? t('versionDraft.commitFailed'))
+            setCommitFailure(e instanceof Error ? e : new Error(t('versionDraft.commitFailed')))
             if (e instanceof VersioningError && e.status === 409) onStale?.()
             return null
         } finally {
@@ -110,6 +123,7 @@ export function useVersionedDraft<T>({ type, id, published, publishedVersion, re
     }
 
     const discard = async () => {
+        if (!id) return false
         setError(null)
         try {
             const rev = await autosave.flush()
@@ -152,6 +166,7 @@ export function useVersionedDraft<T>({ type, id, published, publishedVersion, re
         keepDraft: () => setReplacing(null),
         committing,
         commit,
+        commitFailure,
         discard,
     }
 }

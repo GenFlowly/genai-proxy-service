@@ -1,0 +1,292 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`dark theme: the page sets no colours of its own 1`] = `
+<main
+  class="main"
+  data-testid="instruction-main"
+>
+  <div
+    class="subBar"
+  >
+    <div
+      class="ConversationSubBar-module__bar--GT7BG"
+      data-testid="instruction-sub-bar"
+    >
+      <span
+        class="ConversationSubBar-module__title--z5bDN"
+        data-testid="sub-bar-title"
+        title="Instructions › Early-Stage AI/Tech VC"
+      >
+        Instructions › Early-Stage AI/Tech VC
+      </span>
+      <span
+        class="ConversationSubBar-module__spacer--kDkhu"
+      />
+      <div
+        class="VersionCommitBar-module__bar--RSNRL"
+        data-testid="instruction-commit-bar"
+      >
+        <span
+          class="VersionCommitBar-module__versionStatus--Aaurx "
+          data-testid="instruction-version"
+        >
+          <span
+            class="VersionCommitBar-module__versionText--cX20t"
+          >
+            v4
+          </span>
+        </span>
+        <div
+          class="VersionCommitBar-module__actions--xDjbO"
+        >
+          <button
+            class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD VersionCommitBar-module__barButton--BQRqH VersionCommitBar-module__wideOnly--ztmlc"
+            data-testid="instruction-history"
+            type="button"
+          >
+            <span
+              data-testid="instruction-history-text"
+            >
+              History
+            </span>
+          </button>
+          <div
+            class="VersionCommitBar-module__more--tuO03"
+          >
+            <div
+              class="Tooltip-module__tooltipContainer--RSbJd   "
+            >
+              <button
+                aria-expanded="false"
+                aria-haspopup="menu"
+                aria-label="More actions"
+                class="ActionMenu-module__trigger--adcEg "
+                data-testid="instruction-more"
+                type="button"
+              >
+                <span
+                  aria-hidden="true"
+                  style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHZpZXdCb3g9IjAgMCAyNCAyNCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZT0iY3VycmVudENvbG9yIj4KICA8cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGQ9Ik0xMiA2Ljc1YS43NS43NSAwIDEgMSAwLTEuNS43NS43NSAwIDAgMSAwIDEuNVpNMTIgMTIuNzVhLjc1Ljc1IDAgMSAxIDAtMS41Ljc1Ljc1IDAgMCAxIDAgMS41Wk0xMiAxOC43NWEuNzUuNzUgMCAxIDEgMC0xLjUuNzUuNzUgMCAwIDEgMCAxLjVaIiAvPgo8L3N2Zz4K); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+                />
+              </button>
+            </div>
+          </div>
+          <button
+            class="PillButton-module__pillButton--bHFPx PillButton-module__secondary--KwW5D PillButton-module__small--wgtKD "
+            data-testid="instruction-use-in-chat"
+            type="button"
+          >
+            <span
+              aria-hidden="true"
+              data-testid="instruction-use-in-chat-icon"
+              style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(chat-bubble.svg); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+            />
+            <span
+              data-testid="instruction-use-in-chat-text"
+            >
+              Use in a new chat
+            </span>
+          </button>
+          <div
+            class="Tooltip-module__tooltipContainer--RSbJd   "
+          >
+            <button
+              aria-expanded="false"
+              aria-haspopup="menu"
+              aria-label="More actions"
+              class="ActionMenu-module__trigger--adcEg "
+              data-testid="instruction-menu"
+              type="button"
+            >
+              <span
+                aria-hidden="true"
+                style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHZpZXdCb3g9IjAgMCAyNCAyNCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZT0iY3VycmVudENvbG9yIj4KICA8cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGQ9Ik0xMiA2Ljc1YS43NS43NSAwIDEgMSAwLTEuNS43NS43NSAwIDAgMSAwIDEuNVpNMTIgMTIuNzVhLjc1Ljc1IDAgMSAxIDAtMS41Ljc1Ljc1IDAgMCAxIDAgMS41Wk0xMiAxOC43NWEuNzUuNzUgMCAxIDEgMC0xLjUuNzUuNzUgMCAwIDEgMCAxLjVaIiAvPgo8L3N2Zz4K); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+              />
+            </button>
+          </div>
+          <span
+            aria-hidden="true"
+            class="VersionCommitBar-module__divider--QF7PB"
+          />
+          <button
+            aria-expanded="false"
+            class="PillButton-module__pillButton--bHFPx  PillButton-module__small--wgtKD VersionCommitBar-module__barButton--BQRqH"
+            data-testid="instruction-commit"
+            disabled=""
+            type="button"
+          >
+            <span
+              data-testid="instruction-commit-text"
+            >
+              Commit
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div
+    class="ScrollArea-module__scrollArea--f4QgR scroll"
+    data-testid="instruction-scroll"
+  >
+    <div
+      aria-hidden="true"
+      class="ScrollArea-module__thumbTrack--czG7y"
+    >
+      <div
+        aria-hidden="true"
+        class="ScrollArea-module__thumb--l9eS4"
+        data-testid="scroll-area-thumb"
+      />
+    </div>
+    <div
+      class="panelNotices"
+    />
+    <article
+      class="sheet"
+      data-testid="instruction-sheet"
+    >
+      <input
+        aria-label="Instruction name"
+        class="title"
+        data-testid="instruction-sheet-title"
+        placeholder="Name this instruction"
+        value="Early-Stage AI/Tech VC"
+      />
+      <p
+        class="meta"
+        data-testid="instruction-sheet-meta"
+      >
+        v4 · committed Nov 30, 2026 · created by nkrt
+      </p>
+      <div
+        aria-label="Instruction text"
+        data-testid="instruction-sheet-editor"
+      >
+        <textarea
+          data-testid="instruction-sheet-editor-text-0"
+        >
+          Your profession -
+1. You are a VC.
+        </textarea>
+        <div
+          data-testid="instruction-sheet-editor-box-1"
+        >
+          <div
+            aria-label="Citations"
+            class="PartBox-module__box--JH0pI"
+            data-testid="part-box-1"
+            role="group"
+          >
+            <div
+              class="PartBox-module__header--vdOEb"
+            >
+              <div
+                class="PartBox-module__picker--kLxyo"
+              >
+                <span
+                  class="PartBox-module__prefix--Kiy9Q"
+                >
+                  <span
+                    aria-hidden="true"
+                    class="PartBox-module__prefixIcon--H5GWi"
+                    style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHN2ZyB3aWR0aD0iODAwcHgiIGhlaWdodD0iODAwcHgiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTEwIDEzYTUgNSAwIDAgMCA3LjU0LjU0bDMtM2E1IDUgMCAwIDAtNy4wNy03LjA3bC0xLjcyIDEuNzEiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPHBhdGggZD0iTTE0IDExYTUgNSAwIDAgMC03LjU0LS41NGwtMyAzYTUgNSAwIDAgMCA3LjA3IDcuMDdsMS43MS0xLjcxIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+Cjwvc3ZnPgo=); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+                  />
+                  Part
+                </span>
+                <span
+                  class="PartBox-module__value--LOr8M"
+                >
+                  <button
+                    class="PartBox-module__name--r4euh PartBox-module__nameLink--DmNAs"
+                    data-testid="part-box-1-name"
+                    type="button"
+                  >
+                    Citations
+                  </button>
+                  <span
+                    class="PartBox-module__owner--dytOk"
+                    data-testid="part-box-1-owner"
+                  >
+                    yours
+                  </span>
+                </span>
+              </div>
+              <div
+                class="PartBox-module__radios--R96xe"
+              >
+                <div
+                  class="VersionModeRadios-module__versionMode--Ypo2K VersionModeRadios-module__row--GTZmG VersionModeRadios-module__disabled--WRwJr"
+                >
+                  <label
+                    class="VersionModeRadios-module__radioLabel--qqV3w"
+                  >
+                    <input
+                      checked=""
+                      data-testid="part-box-1-follow-latest"
+                      disabled=""
+                      name="part-box-version"
+                      type="radio"
+                    />
+                    Follow latest version
+                  </label>
+                  <label
+                    class="VersionModeRadios-module__radioLabel--qqV3w"
+                  >
+                    <input
+                      data-testid="part-box-1-pin-version"
+                      disabled=""
+                      name="part-box-version"
+                      type="radio"
+                    />
+                    Pin to version
+                  </label>
+                </div>
+              </div>
+              <div
+                class="PartBox-module__menu--s1ACG"
+              >
+                <div
+                  class="Tooltip-module__tooltipContainer--RSbJd   "
+                >
+                  <button
+                    aria-expanded="false"
+                    aria-haspopup="menu"
+                    aria-label="Part actions"
+                    class="ActionMenu-module__trigger--adcEg "
+                    data-testid="part-box-1-menu"
+                    type="button"
+                  >
+                    <span
+                      aria-hidden="true"
+                      style="display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGZpbGw9Im5vbmUiIHZpZXdCb3g9IjAgMCAyNCAyNCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZT0iY3VycmVudENvbG9yIj4KICA8cGF0aCBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGQ9Ik0xMiA2Ljc1YS43NS43NSAwIDEgMSAwLTEuNS43NS43NSAwIDAgMSAwIDEuNVpNMTIgMTIuNzVhLjc1Ljc1IDAgMSAxIDAtMS41Ljc1Ljc1IDAgMCAxIDAgMS41Wk0xMiAxOC43NWEuNzUuNzUgMCAxIDEgMC0xLjUuNzUuNzUgMCAwIDEgMCAxLjVaIiAvPgo8L3N2Zz4K); mask-size: contain; mask-repeat: no-repeat; mask-position: center; flex-shrink: 0; forced-color-adjust: none;"
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div
+              class="PartBox-module__text--_WrLF"
+              data-testid="part-box-1-text"
+            >
+              Citations -
+1. You tie up or cite evidence to whatever you say.
+            </div>
+          </div>
+        </div>
+      </div>
+      <div
+        class="foot"
+        data-testid="instruction-sheet-foot"
+      >
+        <span
+          data-testid="instruction-sheet-words"
+        >
+          19 words
+           · 1 part
+        </span>
+      </div>
+    </article>
+  </div>
+</main>
+`;

@@ -1,0 +1,73 @@
+import type { TFunction } from 'i18next'
+import { parseServerDate } from '@genflowly/component-library'
+import { Agent } from '../../models/agents.models'
+import { InstructionResponse, InstructionUsageResponse } from '../../models/instruction.models'
+import { SearchUserResponse } from '../../models/user.models'
+import { formatServerDateOnly } from '../../utils/timeUtils'
+
+export type InstructionRole = 'OWNER' | 'EDIT' | 'VIEW'
+
+/** How many of the customer's agents run each instruction. */
+export function agentCountsByInstruction(agents: readonly Agent[] | undefined): Map<string, number> {
+    const counts = new Map<string, number>()
+    for (const agent of agents ?? []) {
+        const used = new Set<string>()
+        for (const node of agent.nodes ?? []) {
+            try {
+                const id = (JSON.parse(node.config || '{}') as { instruction_id?: unknown }).instruction_id
+                if (typeof id === 'string' && id) used.add(id)
+            } catch {
+                // A step without a readable config names no instruction.
+            }
+        }
+        used.forEach(id => counts.set(id, (counts.get(id) ?? 0) + 1))
+    }
+    return counts
+}
+
+/** A sidebar row's second word: "draft", "44 chats", "2 agents" or "v3". */
+export function rowDetail(t: TFunction, instruction: InstructionResponse, agentCount: number): string {
+    if (instruction.version === 0) return t('instructionsPage.row.draft')
+    if ((instruction.usageCount ?? 0) > 0) return t('instructionsPage.row.chats', { count: instruction.usageCount ?? 0 })
+    if (agentCount > 0) return t('instructionsPage.row.agents', { count: agentCount })
+    return t('instructionsPage.row.version', { version: instruction.version })
+}
+
+const time = (value: string | null | undefined): number => (value ? parseServerDate(value)?.getTime() ?? 0 : 0)
+
+/** Drafts not yet committed first, then the most recently used, then the newest. */
+export function sortedForSidebar(list: readonly InstructionResponse[]): InstructionResponse[] {
+    const rank = (item: InstructionResponse) => (item.version === 0 ? 0 : (item.usageCount ?? 0) > 0 ? 1 : 2)
+    const recency = (item: InstructionResponse) =>
+        item.version === 0 ? time(item.draft?.updatedAt) : Math.max(time(item.lastUsedAt), 0)
+    return [...list].sort((a, b) =>
+        rank(a) - rank(b)
+        || recency(b) - recency(a)
+        || time(b.createdAt) - time(a.createdAt))
+}
+
+/** Who can use it, in a few words. */
+export function sharingSummary(t: TFunction, role: InstructionRole, shares: readonly SearchUserResponse[] | undefined): string {
+    if (role === 'VIEW') return t('instructionsPage.sharing.sharedWithYouView')
+    if (role === 'EDIT') return t('instructionsPage.sharing.sharedWithYouEdit')
+    const people = (shares ?? []).filter(user => user.customerId !== 'PUBLIC')
+    if ((shares ?? []).some(user => user.customerId === 'PUBLIC')) return t('instructionsPage.sharing.everyone')
+    if (people.length === 0) return t('instructionsPage.sharing.onlyYou')
+    return t('instructionsPage.sharing.youAndOthers', { count: people.length })
+}
+
+export function usageSummary(t: TFunction, usage: InstructionUsageResponse | undefined): string {
+    if (!usage || usage.usageCount === 0 || !usage.lastUsedAt) return t('instructionsPage.usage.never')
+    return t('instructionsPage.usage.summary', { count: usage.usageCount, date: formatServerDateOnly(usage.lastUsedAt) })
+}
+
+// A commit this recent reads "just now" rather than today's date.
+const JUST_NOW_MS = 60_000
+
+/** When a version was committed: "just now", or its date. */
+export function committedWhen(t: TFunction, createdAt: string | null | undefined, now = Date.now()): string {
+    if (!createdAt) return ''
+    const at = time(createdAt)
+    if (at && now - at < JUST_NOW_MS) return t('instructionsPage.dock.justNow')
+    return formatServerDateOnly(createdAt)
+}

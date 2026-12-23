@@ -5,6 +5,8 @@ import { LayoutContextType } from '../models/layout.models'
 
 export const CHAT_SIDEBAR_STORAGE_KEY = 'chat_left_sidebar'
 export const AI_DOCK_STORAGE_KEY = 'chat_right_dock'
+export const INSTRUCTIONS_SIDEBAR_STORAGE_KEY = 'instructions_left_sidebar'
+export const INSTRUCTIONS_DOCK_STORAGE_KEY = 'instructions_right_dock'
 
 // Per-browser memory of the desktop chat panels; anything unreadable means expanded
 const readExpanded = (key: string): boolean => {
@@ -49,6 +51,16 @@ export const LayoutProvider = ({ children }: { children: ReactNode }) => {
     const toggleChatSidebar = useCallback(() => setChatSidebarExpanded(prev => !prev), [])
     const toggleAiDock = useCallback(() => setAiDockExpanded(prev => !prev), [])
 
+    // The Instructions page's panels, remembered apart from the chat page's
+    const [isInstructionsSidebarExpanded, setInstructionsSidebarExpanded] = useState(() => readExpanded(INSTRUCTIONS_SIDEBAR_STORAGE_KEY))
+    const [isInstructionsDockExpanded, setInstructionsDockExpanded] = useState(() => readExpanded(INSTRUCTIONS_DOCK_STORAGE_KEY))
+
+    useEffect(() => saveExpanded(INSTRUCTIONS_SIDEBAR_STORAGE_KEY, isInstructionsSidebarExpanded), [isInstructionsSidebarExpanded])
+    useEffect(() => saveExpanded(INSTRUCTIONS_DOCK_STORAGE_KEY, isInstructionsDockExpanded), [isInstructionsDockExpanded])
+
+    const toggleInstructionsSidebar = useCallback(() => setInstructionsSidebarExpanded(prev => !prev), [])
+    const toggleInstructionsDock = useCallback(() => setInstructionsDockExpanded(prev => !prev), [])
+
     return (
         <LayoutContext.Provider
             value={{
@@ -64,6 +76,12 @@ export const LayoutProvider = ({ children }: { children: ReactNode }) => {
                 isAiDockExpanded,
                 setAiDockExpanded,
                 toggleAiDock,
+                isInstructionsSidebarExpanded,
+                setInstructionsSidebarExpanded,
+                toggleInstructionsSidebar,
+                isInstructionsDockExpanded,
+                setInstructionsDockExpanded,
+                toggleInstructionsDock,
             }}
         >
             {children}

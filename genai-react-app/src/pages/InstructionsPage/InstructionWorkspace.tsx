@@ -1,0 +1,447 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router'
+import { useTranslation } from 'react-i18next'
+import { useQuery } from '@tanstack/react-query'
+import {
+    ActionMenu,
+    ConversationSubBar,
+    PillButton,
+    ScrollArea,
+    VersionCommitBar,
+    VersionCommitPanel,
+    useVersionCommit,
+} from '@genflowly/component-library'
+import type { ActionMenuItem } from '@genflowly/component-library'
+import { ConversationList } from '../../components/DetailPage/DetailParts'
+import ShareModal, { VisibilityMode } from '../../components/common/ShareModal/ShareModal'
+import VersionHistory from '../../components/VersionHistory/VersionHistory'
+import { VersionReasonContext } from '../../components/VersionHistory/versionReason'
+import { ICONS } from '../../constants/icons'
+import { useAI } from '../../context/AIContext'
+import { useAuth } from '../../context/AuthContext'
+import { useConversation } from '../../context/ConversationContext'
+import { useToast } from '../../context/ToastContext'
+import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
+import { useVersionedDraft } from '../../hooks/useVersionedDraft'
+import { useInstructionSharedUsers, useInstructionUsage } from '../../hooks/queries/useInstructionDetail'
+import { INSTRUCTION_VERSION_QUERY_KEY, VERSION_HISTORY_QUERY_KEY } from '../../hooks/queries/queryKeys'
+import { InstructionResponse } from '../../models/instruction.models'
+import { SearchUserResponse } from '../../models/user.models'
+import {
+    deleteInstruction,
+    getInstructionSharedUsers,
+    getInstructionVersion,
+    shareInstruction,
+    unshareInstruction,
+} from '../../services/instructionService'
+import { ModerationError } from '../../services/moderationService'
+import { getVersionHistory } from '../../services/versioningService'
+import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
+import { formatServerDateOnly } from '../../utils/timeUtils'
+import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
+import InstructionSheet from './InstructionSheet'
+import { InstructionSnapshot, countChanges, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
+import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
+import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
+import styles from './InstructionsPage.module.scss'
+
+/** What the main panel shows of the instruction. */
+export type InstructionView = 'sheet' | 'history' | 'usage'
+
+// The dock's Versions card lists the newest few; History has the rest.
+const DOCK_VERSIONS = 5
+
+export interface InstructionWorkspaceProps {
+    view: InstructionView
+    /** Null: a new instruction, not saved yet. */
+    instructionId: string | null
+    /** The latest version from the list; undefined while it loads or when it can't be seen. */
+    instruction?: InstructionResponse
+    /** `?version=N`: a past version on the sheet, read-only. */
+    shownVersion: number | null
+    /** `?restore=N`: that version goes into the draft. */
+    restoreFrom: number | null
+    narrow: boolean
+    /** The draft's name as it's typed, for the sidebar's row and the phone header. */
+    onLiveName: (name: string | undefined) => void
+    /** History put a version into the draft: the sheet opens on it. */
+    onRestored: () => void
+}
+
+/**
+ * One instruction's main panel and dock: the sub-bar with the crumb and the
+ * commit bar, the commit strip, then the sheet (or its history, or its
+ * usage); Details, Usage and Versions beside it, or as rows under it on a
+ * phone. Mounted per instruction, so the draft is the one on screen.
+ */
+export default function InstructionWorkspace({
+    view, instructionId, instruction, shownVersion, restoreFrom, narrow, onLiveName, onRestored,
+}: InstructionWorkspaceProps): React.ReactElement {
+    const { t } = useTranslation()
+    const navigate = useNavigate()
+    const { getAccessTokenSilently, user, customerId, entitlements, refreshInstructions } = useAuth()
+    const { showToast } = useToast()
+    const { setSelectedInstructionId, setSystemPrompt } = useAI()
+    const { resetConversation } = useConversation()
+
+    const role: InstructionRole = instructionId ? instruction?.role ?? 'VIEW' : 'OWNER'
+    const canEdit = role !== 'VIEW'
+    const publishedVersion = instruction?.version ?? 0
+    const committed = publishedVersion > 0
+    const published = useMemo(() => snapshotOf(instruction), [instruction])
+    const draft = useVersionedDraft<InstructionSnapshot>({
+        type: 'instructions',
+        id: instructionId,
+        published,
+        publishedVersion,
+        enabled: canEdit && (!instructionId || !!instruction),
+        restoreFrom,
+        same: sameSnapshot,
+        onStale: refreshInstructions,
+    })
+    const snapshot = canEdit ? draft.snapshot ?? published : published
+    const changed = canEdit && draft.changed
+    const commit = useVersionCommit({ resetKey: publishedVersion, committing: draft.committing })
+    const [shareOpen, setShareOpen] = useState(false)
+
+    const usageQuery = useInstructionUsage(instructionId ?? undefined, committed)
+    const sharesQuery = useInstructionSharedUsers(instructionId ?? undefined, committed && canEdit)
+    const historyQuery = useQuery({
+        queryKey: [VERSION_HISTORY_QUERY_KEY, 'instructions', instructionId, publishedVersion],
+        queryFn: async () => getVersionHistory(await getAccessTokenSilently(), 'instructions', instructionId!, null, DOCK_VERSIONS),
+        enabled: !!instructionId && committed,
+        retry: false,
+    })
+    const pastQuery = useQuery({
+        queryKey: [INSTRUCTION_VERSION_QUERY_KEY, instructionId, shownVersion],
+        queryFn: async () => getInstructionVersion(await getAccessTokenSilently(), instructionId!, shownVersion!),
+        enabled: !!instructionId && shownVersion != null,
+        retry: false,
+    })
+    const moderation = useSharedItemModeration({
+        entityType: 'INSTRUCTION',
+        entityId: instructionId ?? undefined,
+        enabled: !!instruction && role !== 'OWNER',
+        onGone: () => navigate(INSTRUCTIONS_PATH),
+    })
+
+    useEffect(() => {
+        onLiveName(canEdit && draft.snapshot ? draft.snapshot.name : undefined)
+    }, [canEdit, draft.snapshot, onLiveName])
+
+    useEffect(() => {
+        if (draft.commitFailure) showToast(draft.commitFailure.message)
+    }, [draft.commitFailure, showToast])
+
+    const createdBy = role === 'OWNER' ? user?.name || t('instructionsPage.dock.you') : moderation.ownerLabel
+    const sharing = sharingSummary(t, role, sharesQuery.data)
+    const canShare = canEdit && entitlements.canShare
+    const sheetPath = instructionId ? instructionPath(instructionId) : INSTRUCTIONS_PATH
+    const reasonContext: VersionReasonContext = useMemo(() => ({
+        partName: partId => instruction?.parts?.find(part => part.partId === partId)?.name,
+        selfId: customerId,
+    }), [instruction, customerId])
+
+    const onCommit = async (message: string) => {
+        if (!instructionId) return
+        const version = await draft.commit(message)
+        if (version == null) return
+        try {
+            const fresh = await getInstructionVersion(await getAccessTokenSilently(), instructionId, version)
+            upsertInstruction({ ...fresh, draft: null })
+        } catch (error) {
+            console.error('Failed to load the committed instruction', error)
+            refreshInstructions()
+        }
+        showToast(t('versionDraft.committed', { version }))
+        if (shownVersion != null) navigate(sheetPath, { replace: true })
+    }
+
+    const useInNewChat = () => {
+        if (!instructionId || !instruction) return
+        setSelectedInstructionId(instructionId)
+        setSystemPrompt(instruction.instruction)
+        resetConversation()
+    }
+
+    const remove = async () => {
+        if (!instructionId || !window.confirm(t('instructionsPage.sheet.deleteConfirm'))) return
+        try {
+            await deleteInstruction(await getAccessTokenSilently(), instructionId)
+            navigate(INSTRUCTIONS_PATH)
+        } catch (error) {
+            console.error('Failed to delete instruction', error)
+            showToast(t('instructionsPage.sheet.deleteFailed'))
+        }
+    }
+
+    const discard = async () => {
+        if (!instructionId) return
+        if (!window.confirm(t(committed ? 'versionDraft.discardConfirm' : 'instructionsPage.sheet.discardNew'))) return
+        if (!(await draft.discard())) {
+            showToast(t('instructionsPage.sheet.discardFailed'))
+            return
+        }
+        if (!committed) {
+            removeInstruction(instructionId)
+            navigate(INSTRUCTIONS_PATH)
+        }
+    }
+
+    const saveShares = async (_mode: VisibilityMode, users: SearchUserResponse[], removed: SearchUserResponse[]) => {
+        if (!instructionId) return
+        try {
+            const token = await getAccessTokenSilently()
+            for (const shared of users) await shareInstruction(token, instructionId, shared.customerId, shared.role || 'VIEW')
+            for (const gone of removed) await unshareInstruction(token, instructionId, gone.customerId)
+            showToast(t('instructionsPage.sharing.updated'))
+            sharesQuery.refetch()
+        } catch (error) {
+            console.error('Failed to share instruction', error)
+            showToast(error instanceof ModerationError
+                ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
+                : t('instructionsPage.sharing.failed'))
+        }
+    }
+
+    const openHistory = instructionId && committed ? () => navigate(instructionPath(instructionId, '/history')) : undefined
+    const menuItems: ActionMenuItem[] = [
+        ...(narrow && openHistory ? [{ label: t('versionHistory.title'), onClick: openHistory, testId: 'instruction-menu-history' }] : []),
+        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: discard, testId: 'instruction-menu-discard' }] : []),
+        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: remove, testId: 'instruction-menu-delete' }] : []),
+        ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, testId: action.testId })),
+    ]
+
+    const stale = canEdit && draft.draftBase != null && draft.draftBase < publishedVersion
+    const barProps = {
+        commit,
+        version: committed ? publishedVersion : null,
+        changed,
+        valid: !isBlankSnapshot(snapshot) && !stale,
+        committing: draft.committing,
+        onCommit: canEdit && instructionId ? onCommit : undefined,
+        labels: committed ? undefined : { commitHint: t('instructionsPage.sheet.commitHintFirst') },
+        'data-testid': 'instruction',
+    }
+
+    const name = snapshot.name.trim()
+    const crumb = t('instructionsPage.crumb', {
+        name: name || (instructionId ? t('instructionsPage.untitled') : t('instructionsPage.newInstruction')),
+    })
+
+    const dockModel: InstructionDockModel = {
+        instructionId,
+        version: publishedVersion,
+        committedAt: instruction?.createdAt,
+        createdBy,
+        sharing,
+        canShare,
+        draftChanges: canEdit && instructionId && (changed || !committed) ? countChanges(published, snapshot) : null,
+        usage: usageQuery.data,
+        usageFailed: usageQuery.isError,
+        versions: historyQuery.data?.versions,
+        versionsFailed: historyQuery.isError,
+        shownVersion: view === 'sheet' ? shownVersion : null,
+        reasonContext,
+        onManageSharing: () => setShareOpen(true),
+        onOpenVersion: version => navigate(version === publishedVersion ? sheetPath : instructionPath(instructionId ?? '', '', { version: String(version) })),
+        onOpenDraft: () => navigate(sheetPath),
+    }
+
+    const meta = committed
+        ? t('instructionsPage.sheet.metaCommitted', { version: publishedVersion, date: committedWhen(t, instruction?.createdAt), name: createdBy })
+        : t('instructionsPage.sheet.metaNew')
+
+    const notices = (
+        <>
+            {draft.replacing && (
+                <div className={styles.notice} role="status" data-testid="instruction-replace">
+                    <span className={styles.noticeText}>{t('versionDraft.restoreConfirm', { version: draft.replacing.version })}</span>
+                    <button type="button" className={styles.textButton} onClick={draft.replaceDraft}>{t('versionDraft.restoreYes')}</button>
+                    <button type="button" className={styles.textButton} onClick={draft.keepDraft}>{t('versionDraft.keepDraft')}</button>
+                </div>
+            )}
+            {stale && (
+                <div className={styles.notice} role="alert" data-testid="instruction-stale">
+                    <span className={styles.noticeText}>
+                        {t('serverMessages.VERSION_CHANGED_SINCE_DRAFT', { base: draft.draftBase, current: publishedVersion })}
+                    </span>
+                    <button type="button" className={styles.textButton} onClick={discard}>{t('instructionsPage.sheet.discardDraft')}</button>
+                    {openHistory && <button type="button" className={styles.textButton} onClick={openHistory}>{t('versionHistory.title')}</button>}
+                </div>
+            )}
+            {!canEdit && instruction && view === 'sheet' && shownVersion == null && (
+                <div className={styles.notice} role="status" data-testid="instruction-read-only">
+                    <span className={styles.noticeText}>{t('instructionsPage.sheet.readOnly')}</span>
+                </div>
+            )}
+        </>
+    )
+
+    const pastBanner = shownVersion != null && (
+        <div className={styles.notice} role="status" data-testid="instruction-older">
+            <span className={styles.noticeText}>{t('instructionsPage.sheet.olderBanner', { version: shownVersion, latest: publishedVersion })}</span>
+            {canEdit && (
+                <button
+                    type="button"
+                    className={styles.textButton}
+                    onClick={() => navigate(instructionPath(instructionId ?? '', '', { restore: String(shownVersion) }))}
+                    data-testid="instruction-restore"
+                >
+                    {t('instructionsPage.sheet.restore', { version: shownVersion })}
+                </button>
+            )}
+            <Link className={styles.textButton} to={sheetPath}>{t('instructionsPage.sheet.backToLatest')}</Link>
+        </div>
+    )
+
+    let content: React.ReactNode
+    if (view === 'history' && instructionId) {
+        content = (
+            <section className={styles.panelContent} aria-label={t('instructionsPage.dock.versions')}>
+                <VersionHistory
+                    type="instructions"
+                    entityId={instructionId}
+                    editable={canEdit}
+                    onRestored={() => {
+                        onRestored()
+                        navigate(sheetPath)
+                    }}
+                    onOpenDraft={() => navigate(sheetPath)}
+                    viewPath={version => instructionPath(instructionId, '', { version: String(version) })}
+                    reasonContext={reasonContext}
+                />
+            </section>
+        )
+    } else if (view === 'usage' && instructionId) {
+        content = <UsageView instructionId={instructionId} />
+    } else if (shownVersion != null) {
+        const past = pastQuery.data
+        content = (
+            <>
+                <div className={styles.panelNotices}>{pastBanner}</div>
+                {pastQuery.isError && <p className={styles.state}>{t('instructionsPage.sheet.versionFailed', { version: shownVersion })}</p>}
+                {!past && !pastQuery.isError && <p className={styles.state}>{t('instructionsPage.sheet.loadingVersion', { version: shownVersion })}</p>}
+                {past && (
+                    <InstructionSheet
+                        key={`v${past.version}`}
+                        snapshot={snapshotOf(past)}
+                        meta={t('instructionsPage.sheet.metaVersion', { version: past.version, date: past.createdAt ? formatServerDateOnly(past.createdAt) : '' })}
+                        parts={past.parts ?? []}
+                    />
+                )}
+            </>
+        )
+    } else {
+        content = (
+            <>
+                <div className={styles.panelNotices}>{notices}</div>
+                {(!canEdit || draft.snapshot) && (
+                    <InstructionSheet
+                        snapshot={snapshot}
+                        onChange={canEdit ? draft.update : undefined}
+                        meta={meta}
+                        parts={instruction?.parts ?? []}
+                    />
+                )}
+            </>
+        )
+    }
+
+    return (
+        <>
+            <main className={styles.main} data-testid="instruction-main">
+                <div className={styles.subBar}>
+                    <ConversationSubBar
+                        title={crumb}
+                        items={[]}
+                        onSelectItem={noop}
+                        actions={(
+                            <VersionCommitBar
+                                {...barProps}
+                                draftFrom={stale ? draft.draftBase ?? undefined : undefined}
+                                draftStatus={canEdit ? draft.status : null}
+                                onShowHistory={narrow ? undefined : openHistory}
+                                extraActions={(
+                                    <>
+                                        {committed && (
+                                            <PillButton
+                                                variant="secondary"
+                                                size="sm"
+                                                icon={ICONS.CHAT_BUBBLE}
+                                                label={t('instructionsPage.sheet.useInNewChat')}
+                                                onClick={useInNewChat}
+                                                data-testid="instruction-use-in-chat"
+                                            />
+                                        )}
+                                        {menuItems.length > 0 && (
+                                            <ActionMenu
+                                                label={t('instructionsPage.sheet.more')}
+                                                items={menuItems}
+                                                data-testid="instruction-menu"
+                                                menuTestId="instruction-menu-list"
+                                            />
+                                        )}
+                                    </>
+                                )}
+                            />
+                        )}
+                        data-testid="instruction-sub-bar"
+                    />
+                </div>
+                <VersionCommitPanel {...barProps} />
+                <ScrollArea className={styles.scroll} data-testid="instruction-scroll">
+                    {content}
+                    {narrow && view === 'sheet' && <InstructionDockRows model={dockModel} />}
+                </ScrollArea>
+            </main>
+            {!narrow && <InstructionDock model={dockModel} />}
+            <ShareModal
+                isOpen={shareOpen}
+                onClose={() => setShareOpen(false)}
+                onSave={saveShares}
+                entityId={instructionId && committed ? instructionId : undefined}
+                fetchSharedUsers={async id => getInstructionSharedUsers(await getAccessTokenSilently(), id)}
+            />
+            {moderation.dialogs}
+        </>
+    )
+}
+
+const noop = () => {}
+
+/** The caller's conversations that used the instruction, newest first. */
+function UsageView({ instructionId }: { instructionId: string }): React.ReactElement {
+    const { t } = useTranslation()
+    const usageQuery = useInstructionUsage(instructionId, true)
+    const usage = usageQuery.data
+    const omitted = usage?.omitted ?? 0
+    const deleted = usage && omitted === 0 ? Math.max(0, usage.usageCount - usage.conversations.length) : 0
+    const items = (usage?.conversations ?? []).map(conversation => ({
+        key: conversation.conversationId,
+        conversationId: conversation.conversationId,
+        title: conversation.title,
+        available: true,
+        meta: conversation.firstUsedAt ? t('instructionsPage.usage.firstUsed', { date: formatServerDateOnly(conversation.firstUsedAt) }) : undefined,
+    }))
+
+    return (
+        <section className={styles.panelContent} aria-label={t('instructionsPage.dock.usedIn')} data-testid="instruction-usage-view">
+            <h2 className={styles.panelTitle}>{t('instructionsPage.dock.usedIn')}</h2>
+            <p className={styles.panelIntro}>{usage ? usageSummary(t, usage) : t('instructionsPage.usage.intro')}</p>
+            {usageQuery.isPending && <p className={styles.state}>{t('instructionsPage.loading')}</p>}
+            {usageQuery.isError && <p className={styles.state}>{t('instructionsPage.dock.usageFailed')}</p>}
+            {usage && usage.usageCount === 0 && <p className={styles.state}>{t('instructionsPage.usage.never')}</p>}
+            {usage && usage.conversations.length > 0 && (
+                <ConversationList
+                    items={items}
+                    label={t('instructionsPage.dock.usedIn')}
+                    untitled={t('memoryPage.changes.untitledConversation')}
+                    deleted={t('memoryPage.changes.deletedConversation')}
+                />
+            )}
+            {omitted > 0 && <p className={styles.panelIntro}>{t('instructionsPage.usage.showingNewest', { count: usage?.conversations.length ?? 0 })}</p>}
+            {deleted > 0 && <p className={styles.panelIntro}>{t('instructionsPage.usage.deletedMore', { count: deleted })}</p>}
+        </section>
+    )
+}

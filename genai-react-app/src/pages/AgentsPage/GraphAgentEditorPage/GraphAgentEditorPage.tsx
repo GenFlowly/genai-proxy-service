@@ -23,7 +23,8 @@ import { useDocumentTitle } from '../../../hooks/useDocumentTitle'
 import { applyAgentToCaches, checkAgentDraft, createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent } from '../../../services/agentsService'
 import { commitDraft, getDraft } from '../../../services/versioningService'
 import { useDraftAutosave } from '../../../hooks/useDraftAutosave'
-import { getCustomerInstructions } from '../../../services/instructionService'
+import { instructionPath } from '../../InstructionsPage/instructionPaths'
+import { getCustomerInstructions, getInstructionVersion } from '../../../services/instructionService'
 import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
 import {
     checkAgentSpec,
@@ -106,9 +107,24 @@ export function toInstructionOptions(list: InstructionResponse[]): InstructionOp
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
 }
 
-/** The page that edits an instruction; the editor opens it in a new tab. */
-export const instructionEditHref = (instructionId: string) =>
-    `/instructions/${encodeURIComponent(instructionId)}/edit`
+/** The instruction versions the steps pin, as `[instructionId, version]` pairs. */
+export function pinnedInstructionVersions(nodes: readonly { config: string }[]): [string, number][] {
+    const pins = new Map<string, [string, number]>()
+    for (const node of nodes) {
+        try {
+            const config = JSON.parse(node.config || '{}') as { instruction_id?: unknown; instruction_version?: unknown }
+            if (typeof config.instruction_id === 'string' && typeof config.instruction_version === 'number') {
+                pins.set(`${config.instruction_id}#${config.instruction_version}`, [config.instruction_id, config.instruction_version])
+            }
+        } catch {
+            // A step without a readable config pins nothing.
+        }
+    }
+    return Array.from(pins.values())
+}
+
+/** The sheet that edits an instruction; the editor opens it in a new tab. */
+export const instructionEditHref = (instructionId: string) => instructionPath(instructionId)
 
 /** An agent as one of its versions keeps it: the editor's graph and its category. */
 export interface AgentSnapshot {
@@ -874,6 +890,33 @@ export default function GraphAgentEditorPage() {
     const handleRequestCreateInstruction = useCallback(() => {
         window.open('/instructions', '_blank')
     }, [])
+
+    // The list holds each instruction's latest version; a step pinned to an older one shows that
+    // version's text, fetched once.
+    const stepGraph = draft ?? openDraft ?? agent
+    useEffect(() => {
+        if (!stepGraph || instructions.length === 0) return
+        const missing = pinnedInstructionVersions(stepGraph.nodes ?? []).filter(([id, version]) => {
+            const option = instructions.find(item => item.instructionId === id)
+            return option && option.versionTexts?.[version] === undefined
+        })
+        if (missing.length === 0) return
+        let cancelled = false
+        const load = async () => {
+            const token = await getAccessTokenSilently()
+            const loaded = await Promise.all(missing.map(([id, version]) =>
+                getInstructionVersion(token, id, version).then(found => [id, version, found.instruction] as const, () => null)))
+            const texts = loaded.filter((item): item is readonly [string, number, string] => item !== null)
+            if (cancelled || texts.length === 0) return
+            setInstructions(current => current.map(option => {
+                const own = texts.filter(([id]) => id === option.instructionId)
+                if (own.length === 0) return option
+                return { ...option, versionTexts: { ...option.versionTexts, ...Object.fromEntries(own.map(([, version, text]) => [version, text])) } }
+            }))
+        }
+        load().catch(err => console.error('Failed to load pinned instruction versions', err))
+        return () => { cancelled = true }
+    }, [stepGraph, instructions, getAccessTokenSilently])
 
     // After an instruction is edited in another tab, Refresh shows its new text.
     // A failure rejects, and the editor says so.

@@ -1,4 +1,4 @@
-import { Envelope, SeededCache } from '../../services/defaultsCacheService'
+import { CacheVersionKey, Envelope, SeededCache } from '../../services/defaultsCacheService'
 
 /**
  * Query options for a per-customer resource gated by a server-side cache
@@ -18,7 +18,7 @@ import { Envelope, SeededCache } from '../../services/defaultsCacheService'
 export function versionGatedQueryOptions<T extends object>(args: {
     queryKey: readonly unknown[]
     customerId: string
-    version: number | null
+    version: CacheVersionKey
     cache: SeededCache<T>
     fetcher: () => Promise<T>
 }) {
