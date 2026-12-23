@@ -51,7 +51,7 @@ export interface PresentableWindow {
 /** The parts of Electron's app that bring it forward or put it in the Dock. */
 export interface PresentableApp {
   focus(options?: { steal: boolean }): void;
-  dock?: { hide(): void; setIcon(icon: string): void };
+  dock?: { hide(): void; setIcon(icon: string | NativeImage): void };
 }
 
 /**
