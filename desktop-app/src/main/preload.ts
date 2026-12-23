@@ -36,6 +36,12 @@ export const PRELOAD_CHANNELS = {
   agentDataVersion: 'unbiase:agent-data-version',
   reviewRuns: 'unbiase:review-runs',
   setReviewRuns: 'unbiase:set-review-runs',
+  recallSetting: 'unbiase:recall-setting',
+  setRecallSetting: 'unbiase:set-recall-setting',
+  models: 'unbiase:models',
+  downloadModel: 'unbiase:download-model',
+  cancelModelDownload: 'unbiase:cancel-model-download',
+  removeModel: 'unbiase:remove-model',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',
@@ -49,12 +55,19 @@ export const PRELOAD_CHANNELS = {
   dismissAttachOffer: 'unbiase:dismiss-attach-offer',
   removeAccountData: 'unbiase:remove-account-data',
   partitions: 'unbiase:partitions',
+  searchStatus: 'unbiase:search-status',
+  indexNow: 'unbiase:index-now',
+  pauseIndexing: 'unbiase:pause-indexing',
+  resumeIndexing: 'unbiase:resume-indexing',
+  setActiveModel: 'unbiase:set-active-model',
 } as const;
 export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';
 export const PRELOAD_IDENTITY_EVENT = 'unbiase:identity-change';
 export const PRELOAD_SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
 export const PRELOAD_ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
+export const PRELOAD_SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
+export const PRELOAD_MODEL_DOWNLOAD_EVENT = 'unbiase:model-download';
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 /** Our site's origins, as the main process passed them; other pages get no bridge. */
@@ -85,6 +98,8 @@ export function exposeBridge(): void {
     onIdentityChange: subscription('onIdentityChange', PRELOAD_IDENTITY_EVENT),
     onSyncStatus: subscription('onSyncStatus', PRELOAD_SYNC_STATUS_EVENT),
     onAttachOffer: subscription('onAttachOffer', PRELOAD_ATTACH_OFFER_EVENT),
+    onSearchStatus: subscription('onSearchStatus', PRELOAD_SEARCH_STATUS_EVENT),
+    onModelDownload: subscription('onModelDownload', PRELOAD_MODEL_DOWNLOAD_EVENT),
   });
 }
 

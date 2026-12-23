@@ -1,12 +1,14 @@
 import type { LogFields } from '../runner/log';
+import type { ChunkFilters } from '../search/chunks';
+import type { SearchMode, SearchResult } from '../search/searchService';
 import { buildHandoff, HandoffBox } from './handoff';
 import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
-import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary, ConversationVendor } from './model';
-import { MAX_WINDOW } from './historyIndex';
+import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary } from './model';
+import { ConversationPage, ConversationQuery, MAX_PAGE, MAX_WINDOW } from './historyIndex';
 import type { VendorHomes } from './paths';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
-import type { AgentDataStore } from './store';
+import type { AgentDataStore, RecallSetting } from './store';
 import type { TerminalSwitch, TerminalSwitchState } from './terminalSwitch';
 import type { AgentDataWatcher } from './watcher';
 
@@ -41,6 +43,16 @@ export interface ExistingServer {
   url?: string;
 }
 
+/** The local search, for the Imported conversations page's query (UA-473): hybrid over the imported turns. */
+export interface ConversationSearch {
+  search(query: string, filters: ChunkFilters, limit: number): Promise<SearchResult>;
+}
+
+/** The conversations page with how the query was answered: by meaning once the filtered set has its vectors, else by words. */
+export interface SearchedConversationPage extends ConversationPage {
+  mode?: SearchMode;
+}
+
 export interface AgentDataServiceDeps {
   store: AgentDataStore;
   job: ImportJob;
@@ -57,6 +69,8 @@ export interface AgentDataServiceDeps {
   watcher: AgentDataWatcher;
   /** Opens one of the web app's pages in the window, in place when it shows the web app. */
   openPage: (path: string) => void;
+  /** With it, a query over the conversations is hybrid; without it, the history index's words alone. */
+  search?: ConversationSearch;
   log: (event: string, fields?: LogFields) => void;
 }
 
@@ -65,6 +79,9 @@ export class ImportRunning extends Error {
     super('An import is running.');
   }
 }
+
+/** The chunks taken per fusion side for a conversation query, the same as the hybrid search's. */
+const SEARCH_CANDIDATES = 50;
 
 const COMING_SOON: Partial<Record<Vendor, string>> = {
   cursor: 'Importing from Cursor is coming soon. Its Memories and user rules live on Cursor’s servers and can’t be imported.',
@@ -130,8 +147,30 @@ export class AgentDataService {
     return { root: store.paths.root, workspaces, totals };
   }
 
-  conversations(query: { folderId?: string; vendor?: ConversationVendor; query?: string; offset?: number; limit?: number }) {
-    return this.deps.store.index.listConversations(query);
+  /**
+   * The conversations of a folder or vendor, or, with a query, the ones that match it: by words and
+   * by meaning over their turns when the search service is here (the conversations its hybrid finds,
+   * best first, then any the history index's words find that it did not), else by words alone.
+   */
+  async conversations(query: ConversationQuery): Promise<SearchedConversationPage> {
+    const { index } = this.deps.store;
+    const text = query.query?.trim();
+    if (!text || !this.deps.search) return index.listConversations(query);
+    const filters: ChunkFilters = { kind: 'turn', accountId: null, ...(query.folderId && { workspaceId: query.folderId }), ...(query.vendor && { vendor: query.vendor }) };
+    let result: SearchResult;
+    try {
+      result = await this.deps.search.search(text, filters, 2 * SEARCH_CANDIDATES);
+    } catch (error) {
+      this.deps.log('conversation search failed', { message: (error as Error).message || String(error) });
+      return index.listConversations(query);
+    }
+    const ids: string[] = [];
+    for (const hit of result.hits) if (!ids.includes(hit.chunk.sourceId)) ids.push(hit.chunk.sourceId);
+    for (const item of index.listConversations({ ...query, offset: 0, limit: MAX_PAGE }).items) if (!ids.includes(item.id)) ids.push(item.id);
+    const items = ids.map((id) => index.conversation(id)).filter((c): c is ImportedConversation => !!c);
+    const offset = Math.max(0, query.offset ?? 0);
+    const limit = Math.max(1, Math.min(MAX_PAGE, query.limit ?? 50));
+    return { items: items.slice(offset, offset + limit), total: items.length, mode: result.mode };
   }
 
   conversation(id: string, window: { from?: number; to?: number } = {}): ConversationDetail | null {
@@ -233,6 +272,17 @@ export class AgentDataService {
   setReviewRuns(on: boolean): boolean {
     const state = this.deps.store.setReviewRuns(on);
     this.deps.log('review runs', { on });
+    return state;
+  }
+
+  /** Let runs search past work with the recall tools (UA-477): a folder's switch, or with null the global default. */
+  recallSetting(folder: string | null): RecallSetting {
+    return this.deps.store.recallSetting(folder);
+  }
+
+  setRecallSetting(folder: string | null, on: boolean | null): RecallSetting {
+    const state = this.deps.store.setRecallSetting(folder, on);
+    this.deps.log('recall setting', { scope: folder === null ? 'default' : 'folder', on: on === null ? 'default' : on });
     return state;
   }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The web app's Mac build: `.env.mac.<target>` applied over the shell's environment (the file is
 // the whole truth of a Mac build, so a deploy job's Auth0 ids never reach it), CI=true so a
-// precache-limit warning fails it, output under build-mac/, then the asset-path check.
+// precache-limit warning fails it, output under build-mac/, then the absolute-path check.
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');

@@ -19,5 +19,6 @@ enum class DesktopMessage(
     DESKTOP_QUESTION_WITHDRAWN("Coding job '{jobId}' no longer waits for an answer to this question."),
     DESKTOP_UNAVAILABLE("Coding jobs aren't available right now. Please try again."),
     DESKTOP_RELEASES_UNAVAILABLE("No Mac app release is available right now."),
+    DESKTOP_MODEL_UNAVAILABLE("The embedding model '{model}' ({version}) isn't available for download."),
     DESKTOP_UPDATE_REQUIRED("Unbiase Code {minimumVersion} or later is needed to run coding agents on this Mac. Update the app to continue."),
 }

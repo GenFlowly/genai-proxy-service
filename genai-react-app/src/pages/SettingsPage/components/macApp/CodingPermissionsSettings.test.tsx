@@ -274,6 +274,67 @@ describe('CodingPermissionsSettings', () => {
         expect(screen.getByText(/A chat's choice comes before its project's/)).toBeInTheDocument()
     })
 
+    describe('the recall switch (UA-477)', () => {
+        afterEach(() => removeMacBridge())
+        const SITE = { name: 'site', folder: '/Users/someone/site', exists: true }
+        const DOCS = { name: 'docs', folder: '/Users/someone/docs', exists: true }
+        const setting = (on: boolean, override: boolean | null = null) => ({ on, default: on, override })
+
+        test('is not shown in a Mac app without it', async () => {
+            installAgentDataBridge()
+            renderSettingsPage(<CodingPermissionsSettings />)
+            await screen.findByTestId('coding-group-chat')
+            expect(screen.queryByTestId('coding-recall')).not.toBeInTheDocument()
+        })
+
+        test('shows the default and each folder, and sets either through the Mac app', async () => {
+            const recallSetting = jest.fn(async (folder?: string | null) => (folder === DOCS.folder ? { on: false, default: true, override: false } : setting(true)))
+            const setRecallSetting = jest.fn(async (folder: string | null, on: boolean | null) => ({ on: on ?? true, default: folder === null ? on ?? true : true, override: folder === null ? null : on }))
+            const bridge = installAgentDataBridge({
+                folders: jest.fn().mockResolvedValue([SITE, DOCS]),
+                recallSetting: recallSetting as never,
+                setRecallSetting: setRecallSetting as never,
+            })
+            renderSettingsPage(<CodingPermissionsSettings />)
+            const card = await screen.findByTestId('coding-recall')
+            expect(card).toHaveTextContent('Let runs search past work')
+            expect(card).toHaveTextContent('context only')
+            await waitFor(() => expect(within(card).getByTestId('coding-recall-folder-docs')).toBeInTheDocument())
+            expect(within(card).getByTestId('coding-recall-toggle')).toBeChecked()
+            expect(within(card).getByTestId('coding-recall-folder-site')).toBeChecked()
+            expect(within(card).getByTestId('coding-recall-folder-docs')).not.toBeChecked()
+            expect(card).toHaveTextContent('/Users/someone/docs')
+            expect(bridge.recallSetting).toHaveBeenCalledWith(null)
+            expect(bridge.recallSetting).toHaveBeenCalledWith('/Users/someone/site')
+
+            await userEvent.click(within(card).getByTestId('coding-recall-toggle'))
+            await waitFor(() => expect(setRecallSetting).toHaveBeenCalledWith(null, false))
+            await waitFor(() => expect(within(card).getByTestId('coding-recall-toggle')).not.toBeChecked())
+            // The folder without a switch of its own follows the default; the one switched off stays off
+            expect(within(card).getByTestId('coding-recall-folder-site')).not.toBeChecked()
+            expect(within(card).getByTestId('coding-recall-folder-docs')).not.toBeChecked()
+            expect(showToast).toHaveBeenCalledWith('Runs no longer search past work')
+
+            await userEvent.click(within(card).getByTestId('coding-recall-folder-docs'))
+            await waitFor(() => expect(setRecallSetting).toHaveBeenLastCalledWith('/Users/someone/docs', true))
+            await waitFor(() => expect(within(card).getByTestId('coding-recall-folder-docs')).toBeChecked())
+            expect(showToast).toHaveBeenLastCalledWith('Runs can now search past work')
+        })
+
+        test('a failed change says so', async () => {
+            installAgentDataBridge({
+                folders: jest.fn().mockResolvedValue([]),
+                recallSetting: jest.fn().mockResolvedValue(setting(true)) as never,
+                setRecallSetting: jest.fn().mockRejectedValue(new Error('Not a folder on this Mac.')) as never,
+            })
+            renderSettingsPage(<CodingPermissionsSettings />)
+            const card = await screen.findByTestId('coding-recall')
+            await userEvent.click(within(card).getByTestId('coding-recall-toggle'))
+            await waitFor(() => expect(showToast).toHaveBeenCalledWith('Not a folder on this Mac.'))
+            expect(within(card).getByTestId('coding-recall-toggle')).toBeChecked()
+        })
+    })
+
     describe('the review switch (UA-404)', () => {
         afterEach(() => removeMacBridge())
 

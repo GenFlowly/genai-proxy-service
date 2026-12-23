@@ -301,6 +301,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/store-vendor-config', 'account'),
     forward('*', '/v1/store-embedding-key', 'account'),
     forward('*', '/v1/store-vector-db-config', 'account'),
+    // The page's preference saves (its agent pick, its defaults) are taken as This Mac and offline: the page keeps them itself and shows no failure.
+    local('POST', '/v1/save-ai-config', 'empties.ok', hostOnly),
     forward('*', '/v1/save-ai-config', 'account'),
     forward('*', '/v1/embedding-keys', 'account'),
     forward('*', '/v1/embedding-keys/:vendor', 'account'),

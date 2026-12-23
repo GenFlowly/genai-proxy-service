@@ -1,5 +1,4 @@
-import type { Encryptor } from '../runner/secrets';
-import { JsonFile } from '../runner/jsonFile';
+import type { Secrets } from '../runner/secrets';
 
 /** The app's own secrets: a name each. Values never reach a page, a CLI or a log. */
 export interface AppSecretStore {
@@ -15,40 +14,23 @@ export const APP_SECRET_NAMES = {
 } as const;
 
 /**
- * The app's secrets in `app-secrets.json` in its profile, each locked with Electron's safeStorage
- * the way local MCP servers' secrets are (runner/secrets.ts EncryptedSecrets): the key is a
- * Keychain item only this app may read, and the file is the app's alone (mode 0600).
+ * The `app` namespace of the secret vault (runner/secrets.ts SecretVault, UA-463): the identity
+ * service's view, locked with Electron's safeStorage in `secrets.json` the way local MCP servers'
+ * secrets are. Built over the one vault main.ts holds.
  */
 export class AppSecrets implements AppSecretStore {
-  private readonly file: JsonFile<Record<string, string>>;
+  constructor(private readonly vault: Secrets) {}
 
-  constructor(filePath: string, private readonly encryptor: Encryptor) {
-    this.file = new JsonFile(filePath, () => ({}));
+  get(name: string): Promise<string | null> {
+    return this.vault.get('app', name);
   }
 
-  async get(name: string): Promise<string | null> {
-    const locked = this.file.read()[name];
-    if (typeof locked !== 'string' || !(await this.encryptor.isAsyncEncryptionAvailable())) return null;
-    let opened: { shouldReEncrypt: boolean; result: string };
-    try {
-      opened = await this.encryptor.decryptStringAsync(Buffer.from(locked, 'base64'));
-    } catch {
-      return null;
-    }
-    if (opened.shouldReEncrypt) await this.set(name, opened.result);
-    return opened.result;
+  set(name: string, value: string): Promise<void> {
+    return this.vault.set('app', name, value);
   }
 
-  async set(name: string, value: string): Promise<void> {
-    if (!(await this.encryptor.isAsyncEncryptionAvailable())) throw new Error(`Unbiase Code can't lock ${name} on this Mac`);
-    const locked = (await this.encryptor.encryptStringAsync(value)).toString('base64');
-    this.file.write({ ...this.file.read(), [name]: locked });
-  }
-
-  async delete(name: string): Promise<void> {
-    const kept = this.file.read();
-    delete kept[name];
-    this.file.write(kept);
+  delete(name: string): Promise<void> {
+    return this.vault.delete('app', name);
   }
 }
 

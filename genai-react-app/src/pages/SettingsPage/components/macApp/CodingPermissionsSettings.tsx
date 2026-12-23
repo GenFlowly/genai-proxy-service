@@ -24,7 +24,7 @@ import {
     saveCodingPreference,
 } from '../../../../services/codingPreferencesService'
 import { Connector, listConnectors } from '../../../../services/connectorsService'
-import { agentDataBridge } from '../../../../utils/macBridge'
+import { agentDataBridge, MacFolder, MacRecallSetting } from '../../../../utils/macBridge'
 import { SettingsFrame } from '../SettingsFrame'
 import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
@@ -78,6 +78,10 @@ export function CodingPermissionsSettings(): React.ReactElement {
     // Review each run for learnings (UA-404): a Mac-side switch; null in a Mac app without it
     const [review, setReview] = useState<boolean | null>(null)
     const [reviewBusy, setReviewBusy] = useState(false)
+    // Let runs search past work (UA-477): the default and each folder's own switch; null in a Mac app without it
+    const [recall, setRecall] = useState<MacRecallSetting | null>(null)
+    const [recallFolders, setRecallFolders] = useState<{ folder: MacFolder; setting: MacRecallSetting }[]>([])
+    const [recallBusy, setRecallBusy] = useState(false)
 
     useEffect(() => {
         const bridge = agentDataBridge()
@@ -90,6 +94,49 @@ export function CodingPermissionsSettings(): React.ReactElement {
             stale = true
         }
     }, [])
+
+    useEffect(() => {
+        const bridge = agentDataBridge()
+        const read = bridge?.recallSetting
+        if (!bridge || !read) return
+        let stale = false
+        const load = async () => {
+            const [setting, folders] = await Promise.all([read(null), bridge.folders()])
+            const perFolder = await Promise.all(folders.map(async folder => ({ folder, setting: await read(folder.folder) })))
+            if (stale) return
+            setRecall(setting)
+            setRecallFolders(perFolder)
+        }
+        load().catch(error => console.error(error))
+        return () => {
+            stale = true
+        }
+    }, [])
+
+    const changeRecall = async (folder: string | null, on: boolean) => {
+        const bridge = agentDataBridge()
+        if (!bridge?.setRecallSetting) return
+        setRecallBusy(true)
+        try {
+            const setting = await bridge.setRecallSetting(folder, on)
+            if (folder === null) {
+                setRecall(setting)
+                // Folders without a switch of their own follow the default
+                setRecallFolders(previous => previous.map(entry => ({
+                    ...entry,
+                    setting: { ...entry.setting, default: setting.on, on: entry.setting.override ?? setting.on },
+                })))
+            } else {
+                setRecallFolders(previous => previous.map(entry => (entry.folder.folder === folder ? { ...entry, setting } : entry)))
+            }
+            showToast(t(on ? 'settingsPage.codingPermissions.recallOnToast' : 'settingsPage.codingPermissions.recallOffToast'))
+        } catch (error: any) {
+            console.error(error)
+            showToast(error?.message || t('settingsPage.codingPermissions.saveErrorToast'))
+        } finally {
+            setRecallBusy(false)
+        }
+    }
 
     const changeReview = async (on: boolean) => {
         const bridge = agentDataBridge()
@@ -349,6 +396,30 @@ export function CodingPermissionsSettings(): React.ReactElement {
                         data-testid="coding-review-toggle"
                     />
                     <p className={styles.empty} data-testid="coding-review-usage">{t('settingsPage.codingPermissions.reviewUsage')}</p>
+                </SettingsCard>
+            )}
+            {recall !== null && (
+                <SettingsCard title={t('settingsPage.codingPermissions.recallCard')} data-testid="coding-recall">
+                    <ToggleRow
+                        label={t('settingsPage.codingPermissions.recallToggle')}
+                        description={t('settingsPage.codingPermissions.recallToggleHint')}
+                        checked={recall.on}
+                        disabled={recallBusy}
+                        onChange={checked => void changeRecall(null, checked)}
+                        data-testid="coding-recall-toggle"
+                    />
+                    {recallFolders.map(({ folder, setting }) => (
+                        <ToggleRow
+                            key={folder.folder}
+                            label={folder.name}
+                            description={folder.folder}
+                            checked={setting.on}
+                            disabled={recallBusy}
+                            onChange={checked => void changeRecall(folder.folder, checked)}
+                            data-testid={`coding-recall-folder-${folder.name}`}
+                        />
+                    ))}
+                    <p className={styles.empty} data-testid="coding-recall-note">{t('settingsPage.codingPermissions.recallNote')}</p>
                 </SettingsCard>
             )}
         </SettingsFrame>

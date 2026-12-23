@@ -5,8 +5,11 @@ import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
-import type { SecretStore } from '../runner/secrets';
+import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
+import type { SearchService, SearchStatus } from '../search/searchService';
+import type { ModelDownloadState, ModelPackage } from '../search/download/modelDownloader';
+import type { InstalledModel } from '../search/embedding/types';
 import type { AttachOffer, SyncEngine, SyncStatus } from '../sync/syncEngine';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
@@ -47,6 +50,12 @@ export const BRIDGE_CHANNELS = {
   agentDataVersion: 'unbiase:agent-data-version',
   reviewRuns: 'unbiase:review-runs',
   setReviewRuns: 'unbiase:set-review-runs',
+  recallSetting: 'unbiase:recall-setting',
+  setRecallSetting: 'unbiase:set-recall-setting',
+  models: 'unbiase:models',
+  downloadModel: 'unbiase:download-model',
+  cancelModelDownload: 'unbiase:cancel-model-download',
+  removeModel: 'unbiase:remove-model',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',
@@ -60,9 +69,14 @@ export const BRIDGE_CHANNELS = {
   dismissAttachOffer: 'unbiase:dismiss-attach-offer',
   removeAccountData: 'unbiase:remove-account-data',
   partitions: 'unbiase:partitions',
+  searchStatus: 'unbiase:search-status',
+  indexNow: 'unbiase:index-now',
+  pauseIndexing: 'unbiase:pause-indexing',
+  resumeIndexing: 'unbiase:resume-indexing',
+  setActiveModel: 'unbiase:set-active-model',
 } as const;
 
-/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync calls are feature-detected within 3. */
+/** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync and search calls are feature-detected within 3. */
 export const BRIDGE_VERSION = 3;
 
 /** The channel the updater's state goes out on, main to page (onUpdate). */
@@ -71,11 +85,28 @@ export const UPDATE_EVENT = 'unbiase:update';
 /** The channel the identity goes out on, main to page (onIdentityChange). */
 export const IDENTITY_EVENT = 'unbiase:identity-change';
 
+/** No host identity: what the page hears on the live site, so it signs in with its own Auth0 (UA-446). */
+export const NO_IDENTITY: HostIdentity = { mode: 'none' };
+
+/**
+ * Who the bridge says the app is: nobody on the live site, whatever the identity service holds,
+ * since a page there has its own session and would otherwise send the host's marker token to the
+ * real API; else the identity as it is.
+ */
+export function announcedIdentity(liveSite: boolean, identity: HostIdentity): HostIdentity {
+  return liveSite ? NO_IDENTITY : identity;
+}
+
 /** The channel the sync status goes out on, main to page (onSyncStatus). */
 export const SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
 
 /** The channel the attach offer goes out on after a sign-in, main to page (onAttachOffer). */
 export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
+
+/** The channel the local search index's status goes out on, main to page (onSearchStatus, UA-472). */
+export const SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
+/** The channel a model download's progress goes out on, main to page (onModelDownload). */
+export const MODEL_DOWNLOAD_EVENT = 'unbiase:model-download';
 
 /** The switch that tells the preload which origins are our site; the bridge is there only on them. */
 export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
@@ -90,7 +121,8 @@ export function mainWindowPreferences(preload: string, appOrigins: readonly stri
 export interface SettingsBridgeDeps {
   /** The account's local servers, from our app. */
   localServers(): Promise<LocalServer[]>;
-  secrets: SecretStore;
+  /** Which of a local server's secrets are kept, and the dialog's answers: the bridge never reads a value (UA-463). */
+  secrets: SecretNames;
   /** The Mac app's own window for typing a secret; null when the person cancels. */
   askSecret(request: { server: string; name: string }): Promise<string | null>;
   test(server: LocalServer): Promise<TestOutcome>;
@@ -108,10 +140,39 @@ export interface SettingsBridgeDeps {
   identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<void> };
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461). */
   sync: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'>;
+  /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
+  search?: Pick<SearchService, 'status' | 'indexNow' | 'pause' | 'resume' | 'setActiveModel'>;
+  /** The embedding models: the ones installed, the ones the feed offers, and their downloads (UA-475). Absent, the page gets none. */
+  models?: ModelsBridgeDeps;
   log(event: string, fields: LogFields): void;
 }
 
+/** What the page sees of the embedding models: installed ones, downloadable ones, and the downloads under way. */
+export interface ModelListing {
+  installed: ModelListingEntry[];
+  available: ModelAvailableEntry[];
+  downloads: ModelDownloadState[];
+}
+
+/** An installed model, without its folder. */
+export type ModelListingEntry = Omit<InstalledModel, 'dir'> & { active: boolean };
+/** A downloadable model, without its link. */
+export type ModelAvailableEntry = Omit<ModelPackage, 'packageUrl' | 'files' | 'sha256'> & { partialBytes: number };
+
+export interface ModelsBridgeDeps {
+  installed(): InstalledModel[];
+  activeId(): string | null;
+  available(): Promise<ModelPackage[]>;
+  status(): ModelDownloadState[];
+  partialBytes(id: string): number;
+  /** Starts the download; progress comes as events. The promise is the download's end, which the bridge doesn't wait for. */
+  download(id: string): Promise<unknown>;
+  cancel(id: string): boolean;
+  remove(id: string): Promise<void>;
+}
+
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const MAX_ID = 200;
 const MAX_QUERY = 200;
 const MAX_PATH = 1_000;
@@ -134,6 +195,11 @@ function vendorArg(value: unknown): Vendor {
 
 function idArg(value: unknown, what: string): string {
   if (typeof value !== 'string' || !value || value.length > MAX_ID * 2) throw new Error(`Not ${what}.`);
+  return value;
+}
+
+function modelArg(value: unknown): string {
+  if (typeof value !== 'string' || !MODEL_ID.test(value)) throw new Error('Not a model.');
   return value;
 }
 
@@ -160,15 +226,25 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     if (typeof name !== 'string' || deps.workspaces.folder(name) === undefined) throw new Error('Not a folder on this Mac.');
     return name;
   };
+  // A folder's path, for a setting kept per folder: one the Mac knows, or null for the global default.
+  const folderArg = (value: unknown): string | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'string' || !value || value.length > MAX_PATH || !deps.workspaces.list().some((w) => w.folder === value)) throw new Error('Not a folder on this Mac.');
+    return value;
+  };
   // A second Set… for the same secret while its window is open gets the same answer, not a second window.
   const asking = new Map<string, Promise<boolean>>();
+  const search = (): NonNullable<SettingsBridgeDeps['search']> => {
+    if (!deps.search) throw new Error('Search is not available in this Mac app.');
+    return deps.search;
+  };
 
   return {
     localSecrets: async () => {
       const servers = await deps.localServers();
       return Object.fromEntries(await Promise.all(servers.map(async (server) => [
         server.id,
-        await Promise.all(server.secretNames.map(async (name) => ({ name, set: (await deps.secrets.get(server.id, name)) !== null }))),
+        await Promise.all(server.secretNames.map(async (name) => ({ name, set: await deps.secrets.has(server.id, name) }))),
       ])));
     },
     setLocalSecret: async (serverId, secretName) => {
@@ -275,6 +351,36 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (typeof on !== 'boolean') throw new Error('Not a switch position.');
       return deps.agentData.setReviewRuns(on);
     },
+    recallSetting: async (folder) => deps.agentData.recallSetting(folderArg(folder)),
+    setRecallSetting: async (folder, on) => {
+      if (on !== null && typeof on !== 'boolean') throw new Error('Not a switch position.');
+      return deps.agentData.setRecallSetting(folderArg(folder), on);
+    },
+    models: async (): Promise<ModelListing> => {
+      const models = deps.models;
+      if (!models) return { installed: [], available: [], downloads: [] };
+      const active = models.activeId();
+      const installed = models.installed().map(({ dir: _dir, ...rest }) => ({ ...rest, active: rest.id === active }));
+      const available = (await models.available()).map(({ packageUrl: _url, files: _files, sha256: _sum, ...rest }) => ({ ...rest, partialBytes: models.partialBytes(rest.id) }));
+      return { installed, available, downloads: models.status() };
+    },
+    downloadModel: async (id) => {
+      const model = modelArg(id);
+      if (!deps.models) throw new Error('Not a model.');
+      deps.log('model download asked', { model });
+      deps.models.download(model).catch(() => undefined);
+    },
+    cancelModelDownload: async (id) => {
+      const model = modelArg(id);
+      deps.log('model download cancel asked', { model });
+      return deps.models?.cancel(model) ?? false;
+    },
+    removeModel: async (id) => {
+      const model = modelArg(id);
+      if (!deps.models) throw new Error('Not a model.');
+      deps.log('model remove asked', { model });
+      await deps.models.remove(model);
+    },
     continueInBuild: async (conversationId) => deps.agentData.continueInBuild(idArg(conversationId, 'a conversation')),
     takeHandoff: async (token) => deps.agentData.takeHandoff(idArg(token, 'a handoff')),
     updateState: async () => deps.updates.state,
@@ -307,7 +413,38 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       await deps.sync.removeAccountData(id);
     },
     partitions: async () => deps.sync.partitions(),
+    searchStatus: async () => search().status(),
+    // Index now returns at once: the pass runs on, and the status events say where it stands.
+    indexNow: async () => {
+      const service = search();
+      deps.log('index now asked', {});
+      void service.indexNow().catch(() => undefined);
+    },
+    pauseIndexing: async () => {
+      const service = search();
+      service.pause('user');
+      return service.status();
+    },
+    resumeIndexing: async () => {
+      const service = search();
+      service.resume('user');
+      return service.status();
+    },
+    setActiveModel: async (modelId) => {
+      const service = search();
+      const id = idArg(modelId, 'a model');
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(id)) throw new Error('Not a model.');
+      deps.log('search model asked', { model: id });
+      return service.setActiveModel(id);
+    },
   };
+}
+
+/** Tells the main window's page where the search index stands, while it shows our site. Whether it was sent. */
+export function sendSearchStatus(target: UpdateTarget | null, status: SearchStatus, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(SEARCH_STATUS_EVENT, status);
+  return true;
 }
 
 /** Tells the main window's page where the sync stands, while it shows our site. Whether it was sent. */
@@ -321,6 +458,13 @@ export function sendSyncStatus(target: UpdateTarget | null, status: SyncStatus, 
 export function sendAttachOffer(target: UpdateTarget | null, offer: AttachOffer, appOrigins: readonly string[]): boolean {
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(ATTACH_OFFER_EVENT, offer);
+  return true;
+}
+
+/** Tells the main window's page where a model download stands, while it shows our site. Whether it was sent. */
+export function sendModelDownload(target: UpdateTarget | null, state: ModelDownloadState, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(MODEL_DOWNLOAD_EVENT, state);
   return true;
 }
 

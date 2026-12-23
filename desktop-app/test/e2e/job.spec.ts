@@ -170,7 +170,9 @@ test.describe('Coding jobs, CI mode', () => {
     const marker = `stop-marker-${Date.now()}`;
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_stop', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('stopped');
-    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
+    // The run's first event is its context line: recall is on by default (UA-477), so the pack says the run can search past work.
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['message:undefined', 'command:started']);
+    expect(job.events[0].text).toContain('search past work with search_memory');
     expect((await runnerState(launched.app)).label).toBe('Running "Fix the build" in Claude Code');
     expect(processRunning(marker)).toBe(true);
     const held = () => server.runnerCalls().heartbeats.map((r) => (JSON.parse(r.body || '{}') as { jobId?: string | null }).jobId);
@@ -226,7 +228,9 @@ test.describe('Coding jobs, CI mode', () => {
     const marker = `quit-marker-${Date.now()}`;
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_quit', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('stopped');
-    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
+    // The run's first event is its context line: recall is on by default (UA-477), so the pack says the run can search past work.
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['message:undefined', 'command:started']);
+    expect(job.events[0].text).toContain('search past work with search_memory');
     expect(processRunning(marker)).toBe(true);
     await launched.app.close();
     launched = undefined;

@@ -300,4 +300,28 @@ class CustomerToolsDryRunTest {
         assertTrue(result.error!!.isNotBlank())
         coVerify(exactly = 0) { repository.saveCustomerTool(any(), any()) }
     }
+
+    @Test
+    fun `an upstream that quotes the credential is shown without it`() = runTest {
+        // Key-shaped, built at run time so the source holds no key-shaped literal.
+        val key = "sk-proj-" + (1..40).joinToString("") { "AbC9".substring(it % 4, it % 4 + 1) }
+        val body = """{"error":{"message":"Incorrect API key provided: $key"}}"""
+        val service = serviceReturning(
+            """{"ok":false,"request":{"method":"POST","url":"https://api.example.com/v1/issues","headers":{},"query":{},"body":null},""" +
+                """"response":{"status_code":401,"body":${JsonPrimitive(body)},"truncated":false},""" +
+                """"model_sees":${JsonPrimitive(body)},""" +
+                """"error":"The upstream refused the request","code":"TOOL_DRY_RUN_UPSTREAM_FAILED","params":{"status":"401"},""" +
+                """"detail":"401 Unauthorized: Incorrect API key provided: $key"}"""
+        )
+        coEvery { repository.getCustomerTool(any(), any()) } returns storedTool
+
+        val result = service.dryRunTool("cust-1", "create_linear_issue", DryRunCustomerToolRequest())
+
+        assertFalse(result.ok)
+        val shown = listOf(result.detail, result.model_sees, result.response?.body, result.error).joinToString("\n")
+        assertFalse(shown.contains(key), shown)
+        assertTrue(result.detail!!.contains("Incorrect API key provided: ${com.genflowly.utils.SecretRedaction.MARKER}"), shown)
+        assertEquals("TOOL_DRY_RUN_UPSTREAM_FAILED", result.code)
+        assertEquals(401, result.response?.status_code)
+    }
 }

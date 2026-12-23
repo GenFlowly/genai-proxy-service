@@ -187,6 +187,14 @@ describe('permissionHandler', () => {
     expect(callback).toHaveBeenCalledWith(true);
   });
 
+  it('refuses a permission the run denies, such as notifications in hidden mode (UA-466)', () => {
+    const callback = jest.fn();
+    permissionHandler(ALLOWED, ['notifications'])(page('http://localhost:3000/'), 'notifications', callback, { requestingUrl: 'http://localhost:3000/' });
+    expect(callback).toHaveBeenCalledWith(false);
+    handler(page('http://localhost:3000/'), 'notifications', callback, { requestingUrl: 'http://localhost:3000/' });
+    expect(callback).toHaveBeenLastCalledWith(true);
+  });
+
   it('refuses a permission that is not listed', () => {
     const callback = jest.fn();
     handler(page('http://localhost:3000/'), 'geolocation', callback, { requestingUrl: 'http://localhost:3000/' });

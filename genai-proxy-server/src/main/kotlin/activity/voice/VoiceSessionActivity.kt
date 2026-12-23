@@ -7,6 +7,7 @@ import com.genflowly.messages.VoiceMessage
 import com.genflowly.messages.errorResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.VoiceSessionService
+import com.genflowly.utils.VoiceFrameRedaction
 import com.genflowly.utils.authenticatedAzp
 import com.genflowly.utils.authenticatedSub
 import com.genflowly.utils.getAuthenticatedCustomerId
@@ -223,7 +224,7 @@ fun Route.registerVoiceSessionRoutes(
                                 // Persist finished transcripts (with usage) as conversation messages
                                 session.handleUpstreamEvent(text)
 
-                                clientSession.send(Frame.Text(text))
+                                clientSession.send(Frame.Text(VoiceFrameRedaction.redact(text)))
                             }
                         } finally {
                             clientToUpstream.cancel()

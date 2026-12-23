@@ -106,6 +106,7 @@ export const SETTINGS_SECTIONS: SettingsNavSection[] = [
             page('mac-app', 'folders', 'settingsPage.nav.macFolders'),
             page('mac-app', 'agent-data', 'settingsPage.nav.macAgentData'),
             page('mac-app', 'conversations', 'settingsPage.nav.macConversations'),
+            page('mac-app', 'search', 'settingsPage.nav.macSearch', 'mac-search'),
             page('mac-app', 'account', 'settingsPage.nav.macAccount', 'mac-account'),
         ],
     },

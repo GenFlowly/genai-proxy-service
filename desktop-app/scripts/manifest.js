@@ -11,6 +11,16 @@
  * release's notes are the commits since it. `notes` is left out when there are none, and the
  * update toast then names only the version.
  *
+ * `models` (optional) lists the embedding model packages the Mac app may download (UA-475,
+ * UA-476), one entry per model id, as scripts/models/fetch.mjs --entry writes them plus the
+ * package's key and date:
+ *   { "id": "qwen3-embedding-0.6b", "version": "1", "name": "…", "dims": 1024, "maxTokens": 32768, "pooling": "last",
+ *     "license": "Apache-2.0", "queryPrefix": "…", "variants": { "int8": "onnx/model_quantized.onnx" },
+ *     "files": [ { "path": "…", "size": 1, "sha256": "…" } ], "bytes": 1, "sha256": "…",
+ *     "package": "models/qwen3-embedding-0.6b/1/package.zip", "pubDate": "2026-12-22T10:00:00Z" }
+ * The proxy's feed passes each entry on with `packageUrl`, a link to its package. Publishing a
+ * model again replaces its entry.
+ *
  *   node scripts/manifest.js next [--in releases.json] --floor <package.json's version>
  *   node scripts/manifest.js last-commit [--in releases.json]
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
@@ -18,6 +28,7 @@
  *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
  *   git log --format=%s <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
+ *   node scripts/manifest.js add-model [--in releases.json] [--out new.json | --dry-run] --entry model.json --package <key> [--pub-date <ISO>]
  *
  * --in may name a file that doesn't exist: the first release. `next` prints the version to release:
  * one patch above the stage's newest release, or --floor when the stage has none or is below it, so
@@ -27,12 +38,18 @@
  * commit-notes printed), and else none. Written notes win over the commits. `released` prints true
  * when the manifest already lists the version, else false. `commit-notes` turns the commit subjects
  * it reads, newest first, into notes (see notesFromCommits), and prints nothing when none qualify.
+ * `add-model` puts a model package's entry (--entry, from fetch.mjs) into `models` under the
+ * package's key, replacing the model's earlier entry; the releases are left as they are, and the
+ * stage must have one already.
  */
 const fs = require('fs');
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BUILD = /^\d+(\.\d+){0,2}$/;
 const COMMIT = /^[0-9a-f]{7,40}$/;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const POOLINGS = ['cls', 'mean', 'last'];
 
 function isVersion(value) {
   return typeof value === 'string' && VERSION.test(value);
@@ -63,6 +80,56 @@ function checkManifest(manifest) {
     if (!release || typeof release !== 'object') throw new Error(`releases.json's release ${index + 1} is not an object.`);
     parseVersion(release.version, `version of releases.json's release ${index + 1}`);
   });
+  if (manifest.models !== undefined) {
+    if (!Array.isArray(manifest.models)) throw new Error('releases.json\'s "models" is not a list.');
+    manifest.models.forEach((model, index) => checkModel(model, `releases.json's model ${index + 1}`));
+  }
+}
+
+function isCount(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+/** Checks one `models` entry: what the Mac app needs to download and verify the package. */
+function checkModel(model, what) {
+  if (!model || typeof model !== 'object' || Array.isArray(model)) throw new Error(`${what} is not an object.`);
+  if (typeof model.id !== 'string' || !MODEL_ID.test(model.id)) throw new Error(`${what} has no id.`);
+  if (typeof model.version !== 'string' || !model.version.trim()) throw new Error(`${what} (${model.id}) has no version.`);
+  if (!isCount(model.dims) || model.dims === 0) throw new Error(`${what} (${model.id}) has no dims.`);
+  if (!isCount(model.maxTokens) || model.maxTokens === 0) throw new Error(`${what} (${model.id}) has no maxTokens.`);
+  if (!POOLINGS.includes(model.pooling)) throw new Error(`${what} (${model.id}) pools with "${model.pooling}", not one of ${POOLINGS.join(', ')}.`);
+  if (!model.variants || typeof model.variants !== 'object' || !Object.keys(model.variants).length) throw new Error(`${what} (${model.id}) has no variants.`);
+  if (!Array.isArray(model.files) || !model.files.length) throw new Error(`${what} (${model.id}) lists no files.`);
+  model.files.forEach((file, index) => {
+    if (!file || typeof file !== 'object' || typeof file.path !== 'string' || !file.path || !isCount(file.size) || !SHA256.test(String(file.sha256))) {
+      throw new Error(`${what} (${model.id}) file ${index + 1} needs a path, a size and a sha256.`);
+    }
+  });
+  if (!isCount(model.bytes) || model.bytes === 0) throw new Error(`${what} (${model.id}) has no package size (bytes).`);
+  if (!SHA256.test(String(model.sha256))) throw new Error(`${what} (${model.id}) has no package sha256.`);
+  if (typeof model.package !== 'string' || !model.package.trim()) throw new Error(`${what} (${model.id}) has no package key.`);
+  if (typeof model.pubDate !== 'string' || Number.isNaN(Date.parse(model.pubDate))) throw new Error(`${what} (${model.id}) has no date.`);
+}
+
+/**
+ * The manifest with a model package listed, replacing the model's earlier entry, the models in
+ * id order. The stage must have released the app already: the proxy reads a manifest only with
+ * its current release, so a models-only one would offer nothing. Throws when the entry is
+ * incomplete or the manifest is malformed.
+ */
+function addModel(manifest, entry, { packageKey, pubDate } = {}) {
+  if (manifest === null || manifest === undefined) throw new Error('No releases.json yet: release the app to this stage first, so the feed has a current release.');
+  checkManifest(manifest);
+  const model = {
+    ...(entry && typeof entry === 'object' ? entry : {}),
+    package: typeof packageKey === 'string' ? packageKey.trim() : '',
+    pubDate,
+  };
+  checkModel(model, 'The model entry');
+  const rest = (manifest.models || []).filter((listed) => listed.id !== model.id);
+  const next = { ...manifest };
+  next.models = [...rest, model].sort((a, b) => a.id.localeCompare(b.id));
+  return next;
 }
 
 function required(value, what) {
@@ -233,6 +300,7 @@ function parseArgs(argv) {
 
 const KNOWN = {
   add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'dryRun'],
+  'add-model': ['in', 'out', 'entry', 'package', 'pub-date', 'dryRun'],
   released: ['in', 'version'],
   next: ['in', 'floor'],
   'last-commit': ['in'],
@@ -242,7 +310,8 @@ const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.js
   + '       node scripts/manifest.js released [--in releases.json] --version …\n'
   + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
   + '       node scripts/manifest.js last-commit [--in releases.json]\n'
-  + '       git log --format=%s … | node scripts/manifest.js commit-notes';
+  + '       git log --format=%s … | node scripts/manifest.js commit-notes\n'
+  + '       node scripts/manifest.js add-model [--in old.json] (--out new.json | --dry-run) --entry model.json --package <key>';
 
 /**
  * The CLI; `add` returns the new manifest, `released` whether the version is listed, `next` the
@@ -278,6 +347,20 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   }
   if (!options.out && !options.dryRun) throw new Error('Give --out new.json, or --dry-run.');
 
+  if (command === 'add-model') {
+    if (!options.entry) throw new Error('Give --entry model.json, as scripts/models/fetch.mjs --entry wrote it.');
+    const next = addModel(current, readJson(options.entry), { packageKey: options.package, pubDate: options['pub-date'] || releaseDate(now) });
+    const model = next.models.find((listed) => listed.package === (options.package || '').trim());
+    const line = `${model.id} ${model.version} (${model.bytes} bytes at ${model.package})`;
+    if (options.dryRun) {
+      log(`${line} can be published.`);
+    } else {
+      fs.writeFileSync(options.out, `${JSON.stringify(next, null, 2)}\n`);
+      log(`${options.out}: ${line}.`);
+    }
+    return next;
+  }
+
   const fromFile = options['notes-file'] ? notesFor(readJson(options['notes-file']), options.version) : {};
   const notes = [options.notes, fromFile.notes, options['commit-notes']].find(given) ?? '';
   const next = addRelease(current, {
@@ -301,7 +384,7 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   return next;
 }
 
-module.exports = { compareVersions, isVersion, addRelease, isReleased, nextVersion, lastCommit, notesFor, notesFromCommits, releaseDate, cli };
+module.exports = { compareVersions, isVersion, addRelease, addModel, isReleased, nextVersion, lastCommit, notesFor, notesFromCommits, releaseDate, cli };
 
 if (require.main === module) {
   try {

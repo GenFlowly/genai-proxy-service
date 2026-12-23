@@ -267,7 +267,8 @@ test.describe('Updates, CI mode', () => {
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_update_wait', prompt: `update-wait-${Date.now()}`, preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_UPDATER, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo } });
     const { app } = launched;
-    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
+    // The context line comes first: recall is on by default (UA-477).
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['message:undefined', 'command:started']);
     await expect.poll(() => updateKind(app), { timeout: 15_000 }).toBe('available');
     await clickMenuItem(app, 'update');
     await expect.poll(() => updateKind(app)).toBe('ready');
@@ -380,7 +381,8 @@ test.describe('Updates, CI mode', () => {
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_update_required', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo } });
     const { app } = launched;
-    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
+    // The context line comes first: recall is on by default (UA-477).
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['message:undefined', 'command:started']);
     expect(processRunning(marker)).toBe(true);
 
     // The next heartbeat, every second while a job runs, is refused.

@@ -115,6 +115,14 @@ export interface AppConfig {
   webBuildDir: string | null;
   /** True when a test pointed the window at its own page (never in a packaged app). */
   testMode: boolean;
+  /**
+   * The window shows the target's live site, which signs in with its own Auth0 (UA-446): no web
+   * build and not a test. The bridge then announces no host identity, the app's own sign-in stays
+   * out of it, and the runner takes the page's token.
+   */
+  liveSite: boolean;
+  /** The runner reads the page's bearer from its API calls: on the live site, and on a test's page. Never with the bundled page. */
+  captureToken: boolean;
 }
 
 /**
@@ -157,6 +165,8 @@ export function resolveConfig(options: {
       auth0: { domain: new URL(testUrl).host, clientId: 'test', audience: origin },
       webBuildDir: null,
       testMode: true,
+      liveSite: false,
+      captureToken: true,
     };
   }
   const webBuildDir = (options.isPackaged ? options.webBuildDir : options.env.GENFLOWLY_WEB_BUILD_DIR) || null;
@@ -171,5 +181,7 @@ export function resolveConfig(options: {
     auth0: auth0Target(options.target, options.env),
     webBuildDir,
     testMode: false,
+    liveSite: !webBuildDir,
+    captureToken: !webBuildDir,
   };
 }

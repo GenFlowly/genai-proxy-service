@@ -1,4 +1,5 @@
 import { FORWARD_HEADER, FORWARD_STATUS, isForward, needsServer } from '../../../src/facade/handlers/agentNeeds';
+import { conversationHandlers } from '../../../src/facade/handlers/conversations';
 import { cappedPreference, jobIdFor, mainPath, timeLimitMinutes } from '../../../src/facade/orchestrator/orchestrator';
 import type { Job } from '../../../src/runner/job';
 import { STOPPED_CODE } from '../../../src/runner/localJobApi';
@@ -293,6 +294,11 @@ describe('the local orchestrator (UA-453)', () => {
     const saved = t.store.messages('local', conversationId).find((m) => m.role === 'assistant')!;
     expect(saved.content).toBe('');
     expect(JSON.parse(saved.activityJson!).map((e: { type: string }) => e.type)).toEqual(['turn.start', 'step.start', 'step.coding', 'step.end', 'turn.end']);
+    // The history read shows the failure the way the proxy's does: the message carries the stream's error.
+    expect(JSON.parse(saved.errorJson!)).toEqual({ error: "Claude Code isn't installed on this Mac.", code: 'CODING_AGENT_CLI_MISSING', params: { agent: 'Claude Code', job: job.jobId } });
+    const history = await conversationHandlers(t.store)['conversations.get'](t.request({ method: 'GET', path: '/v1/chat', query: { conversationId } }), {});
+    const turns = ((await history.json()) as { promptAndResponseList: { responses: { messageId: string; text: string; error: unknown }[] }[] }).promptAndResponseList;
+    expect(turns[0].responses[0]).toMatchObject({ messageId: saved.id, text: '', error: { code: 'CODING_AGENT_CLI_MISSING', params: { agent: 'Claude Code', job: job.jobId } } });
 
     const other = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Break again.' }));
     await t.local.fail(RUNNER, (await t.take()).jobId, 'SOMETHING_ELSE', {});

@@ -31,16 +31,19 @@ export function conversationPage(store: BuildStore, partition: Partition, page: 
   return { conversations: page.items.map((c) => conversationSummary(store, partition, c)), lastEvaluatedKey: page.nextCursor };
 }
 
-/** An assistant message as the proxy's GenerateTextResponse serializes in a history read. */
-function responseOf(message: Message) {
-  let activity: unknown = null;
-  if (message.activityJson) {
-    try {
-      activity = JSON.parse(message.activityJson);
-    } catch {
-      activity = null;
-    }
+/** A message's JSON column as the proxy's object, or null when there is none or it doesn't parse. */
+function parsed(text: string | null): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
+}
+
+/** An assistant message as the proxy's GenerateTextResponse serializes in a history read, the turn's error with it when it failed. */
+function responseOf(message: Message) {
+  const activity = parsed(message.activityJson);
   return {
     text: message.content,
     aiVendor: message.aiVendor,
@@ -58,7 +61,7 @@ function responseOf(message: Message) {
     reasoningCostUsd: null,
     usageByModel: null,
     stopReason: null,
-    error: null,
+    error: parsed(message.errorJson),
     activity,
     toolCalls: null,
     webSources: null,

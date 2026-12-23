@@ -2,6 +2,15 @@ package com.genflowly.models
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import mu.KotlinLogging
+
+private val logger = KotlinLogging.logger {}
 
 /** A Mac app version: plain major.minor.patch, compared part by part as numbers (0.10.0 is above 0.9.0). */
 data class DesktopVersion(val major: Int, val minor: Int, val patch: Int) : Comparable<DesktopVersion> {
@@ -34,16 +43,58 @@ data class DesktopRelease(
 )
 
 /**
- * releases.json at the root of the releases bucket, which the release workflow writes: the current
- * release, and the lowest version a Mac may run coding agents on (none when absent).
+ * An embedding model package the Mac app may download for local search, as the manifest's
+ * `models` lists it: [id] and [version] name it, [packageKey] is its zip in the releases bucket,
+ * and [entry] is the whole entry as the release workflow wrote it (name, dims, maxTokens,
+ * pooling, license, prefixes, variants, files with their sizes and sha256s, bytes, sha256,
+ * pubDate), which the feed passes on to the app as it is.
  */
-data class DesktopReleaseManifest(val current: DesktopRelease, val minimumVersion: DesktopVersion?) {
+data class DesktopModelPackage(val id: String, val version: String, val packageKey: String, val entry: JsonObject) {
+
+    companion object {
+        /** A model id as the Mac app and the release workflow accept it. */
+        private val ID = Regex("""[A-Za-z0-9][A-Za-z0-9._-]{0,80}""")
+
+        private fun JsonObject.text(key: String): String? =
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+
+        private fun JsonObject.count(key: String): Int? =
+            (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 }
+
+        /**
+         * The package [element] describes, or null when it isn't one the app could download: it
+         * needs an id, a version, a package key, positive dims, maxTokens and bytes, and at least
+         * one file.
+         */
+        fun parse(element: JsonElement): DesktopModelPackage? {
+            val entry = element as? JsonObject ?: return null
+            val id = entry.text("id")?.takeIf { ID.matches(it) } ?: return null
+            val version = entry.text("version") ?: return null
+            val packageKey = entry.text("package") ?: return null
+            if (entry.count("dims") == null || entry.count("maxTokens") == null || entry.count("bytes") == null) return null
+            if ((entry["files"] as? JsonArray).isNullOrEmpty()) return null
+            return DesktopModelPackage(id, version, packageKey, entry)
+        }
+    }
+}
+
+/**
+ * releases.json at the root of the releases bucket, which the release workflow writes: the current
+ * release, the lowest version a Mac may run coding agents on (none when absent), and the embedding
+ * model packages the Mac app may download (none when absent).
+ */
+data class DesktopReleaseManifest(
+    val current: DesktopRelease,
+    val minimumVersion: DesktopVersion?,
+    val models: List<DesktopModelPackage> = emptyList(),
+) {
 
     @Serializable
     private class File(
         val currentRelease: String,
         val minimumVersion: String? = null,
         val releases: List<Entry> = emptyList(),
+        val models: JsonElement? = null,
     )
 
     @Serializable
@@ -65,7 +116,9 @@ data class DesktopReleaseManifest(val current: DesktopRelease, val minimumVersio
          * The manifest in [text]. Keys it doesn't know are ignored; it is malformed
          * (IllegalArgumentException, saying why) when it isn't JSON of this shape, a version isn't
          * major.minor.patch, the current release isn't listed with its zip and DMG, or the minimum
-         * is above the current release.
+         * is above the current release. A `models` entry the app couldn't download (see
+         * [DesktopModelPackage.parse]) is left out with a warning; `models` itself being malformed
+         * leaves them all out.
          */
         fun parse(text: String): DesktopReleaseManifest {
             val file = try {
@@ -86,7 +139,24 @@ data class DesktopReleaseManifest(val current: DesktopRelease, val minimumVersio
             return DesktopReleaseManifest(
                 DesktopRelease(currentVersion, current.pubDate, current.notes.orEmpty(), zip, dmg),
                 minimum,
+                models(file.models),
             )
+        }
+
+        private fun models(element: JsonElement?): List<DesktopModelPackage> {
+            if (element == null) return emptyList()
+            val listed = element as? JsonArray
+            if (listed == null) {
+                logger.warn { "Desktop releases: $KEY has models that aren't a list; offering none" }
+                return emptyList()
+            }
+            return listed.mapIndexedNotNull { index, entry ->
+                DesktopModelPackage.parse(entry) ?: run {
+                    val id = (entry as? JsonObject)?.get("id")?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "entry ${index + 1}"
+                    logger.warn { "Desktop releases: $KEY lists a model package the app couldn't download ($id); leaving it out" }
+                    null
+                }
+            }
         }
     }
 }

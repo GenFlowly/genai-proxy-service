@@ -2,15 +2,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { LocalServer } from '../runner/mcpServers';
-import { MemorySecrets } from '../runner/secrets';
+import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
-import {
-  APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, registerSettingsBridge,
-  sendIdentity, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
-} from './bridge';
+import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, registerSettingsBridge, sendIdentity, sendModelDownload, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
 import type { HostIdentity } from '../facade/types';
+import type { SearchStatus } from '../search/searchService';
 import type { SyncStatus } from '../sync/syncEngine';
-import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
+import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
 import { UPDATE_ACTIONS, UpdateState } from './updater';
 
@@ -22,14 +20,21 @@ const SYNC_STATUS: SyncStatus = {
   local: { conversations: 1, agents: 0, jobs: 0 }, offer: null, detached: false,
 };
 
+const SEARCH_STATUS: SearchStatus = {
+  phase: 'idle', pausedBy: [], chunks: { indexed: 0, total: 0, byKind: { turn: { indexed: 0, total: 0 }, message: { indexed: 0, total: 0 }, note: { indexed: 0, total: 0 } } },
+  model: null, models: [], progress: null, lastIndexedAt: null, lastError: null,
+};
+
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
-  const secrets = new MemorySecrets();
+  // The bridge gets the names-only view; the test reads values back through the runner's (UA-463).
+  const vault = new MemoryVault();
+  const secrets = mcpSecrets(vault);
   const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
   const log = jest.fn();
   const deps: SettingsBridgeDeps = {
     localServers: async () => [SERVER],
-    secrets,
+    secrets: mcpSecretNames(vault),
     askSecret: jest.fn(async () => 'ghp_typed_in_the_mac_window'),
     test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
     workspaces,
@@ -48,6 +53,13 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
         if (id !== 'cus_1') throw new Error('Not an account on this Mac.');
       }),
       partitions: jest.fn(() => []),
+    },
+    search: {
+      status: jest.fn(() => SEARCH_STATUS),
+      indexNow: jest.fn(async () => undefined),
+      pause: jest.fn(),
+      resume: jest.fn(),
+      setActiveModel: jest.fn(() => SEARCH_STATUS),
     },
     log,
     ...overrides,
@@ -189,6 +201,81 @@ describe('the Settings bridge', () => {
     await t.bridge.forgetFolder('site');
     expect(t.workspaces.list()).toEqual([]);
   });
+
+  it("reads and sets the recall switch, for the default or a folder this Mac has (UA-477)", async () => {
+    const setting = { on: true, default: true, override: null };
+    const agentData = { recallSetting: jest.fn(() => setting), setRecallSetting: jest.fn((folder: string | null, on: boolean | null) => ({ ...setting, override: on, on: on ?? setting.default, folder })) };
+    const t = setup({ agentData: agentData as unknown as SettingsBridgeDeps['agentData'] });
+    cleanup = t.cleanup;
+    t.workspaces.set('site', '/Users/someone/site');
+    expect(await t.bridge.recallSetting()).toEqual(setting);
+    expect(agentData.recallSetting).toHaveBeenLastCalledWith(null);
+    expect(await t.bridge.recallSetting('/Users/someone/site')).toEqual(setting);
+    expect(agentData.recallSetting).toHaveBeenLastCalledWith('/Users/someone/site');
+    expect(await t.bridge.setRecallSetting(null, false)).toMatchObject({ on: false, override: false });
+    expect(agentData.setRecallSetting).toHaveBeenLastCalledWith(null, false);
+    await t.bridge.setRecallSetting('/Users/someone/site', null);
+    expect(agentData.setRecallSetting).toHaveBeenLastCalledWith('/Users/someone/site', null);
+    await expect(t.bridge.recallSetting('/Users/someone/elsewhere')).rejects.toThrow('Not a folder on this Mac.');
+    await expect(t.bridge.setRecallSetting('/Users/someone/site', 'yes')).rejects.toThrow('Not a switch position.');
+    await expect(t.bridge.setRecallSetting(['/Users/someone/site'], true)).rejects.toThrow('Not a folder on this Mac.');
+  });
+});
+
+describe("the bridge's embedding models (UA-475)", () => {
+  let cleanup = () => undefined as void;
+  afterEach(() => cleanup());
+  const installed = { id: 'granite-embedding-small-english-r2', dims: 384, maxTokens: 8192, documentPrefix: '', queryPrefix: '', pooling: 'cls' as const, dir: '/Applications/Unbiase Code.app/Contents/Resources/models/granite', origin: 'bundled' as const, variant: 'int8', license: 'Apache-2.0', sizeBytes: 0 };
+  const offered = { id: 'qwen3-embedding-0.6b', version: '1', name: 'Qwen3 Embedding 0.6B', dims: 1024, maxTokens: 32768, pooling: 'last' as const, license: 'Apache-2.0', documentPrefix: '', queryPrefix: 'Instruct: find\nQuery:', variants: { int8: 'onnx/model_quantized.onnx' }, files: [{ path: 'onnx/model_quantized.onnx', size: 5, sha256: 'a'.repeat(64) }], packageUrl: 'https://bucket.example/signed?sig=secret', bytes: 5, sha256: 'b'.repeat(64) };
+  const models = () => ({
+    installed: jest.fn(() => [installed]),
+    activeId: jest.fn(() => installed.id),
+    available: jest.fn(async () => [offered]),
+    status: jest.fn(() => [{ id: offered.id, phase: 'downloading' as const, received: 1, total: 5 }]),
+    partialBytes: jest.fn(() => 1),
+    download: jest.fn(() => new Promise(() => undefined)),
+    cancel: jest.fn(() => true),
+    remove: jest.fn(async () => undefined),
+  });
+
+  it("lists the installed and offered models without folders or links, and starts, cancels and removes downloads", async () => {
+    const deps = models();
+    const t = setup({ models: deps });
+    cleanup = t.cleanup;
+    const listing = await t.bridge.models() as { installed: unknown[]; available: unknown[]; downloads: unknown[] };
+    expect(listing.installed).toEqual([{ ...installed, dir: undefined, active: true }].map(({ dir: _d, ...rest }) => rest));
+    expect(listing.available).toEqual([{ id: offered.id, version: '1', name: offered.name, dims: 1024, maxTokens: 32768, pooling: 'last', license: 'Apache-2.0', documentPrefix: '', queryPrefix: offered.queryPrefix, variants: offered.variants, bytes: 5, partialBytes: 1 }]);
+    expect(JSON.stringify(listing)).not.toContain('sig=secret');
+    expect(JSON.stringify(listing)).not.toContain('/Applications');
+    expect(listing.downloads).toEqual([{ id: offered.id, phase: 'downloading', received: 1, total: 5 }]);
+    await t.bridge.downloadModel(offered.id);
+    expect(deps.download).toHaveBeenCalledWith(offered.id);
+    expect(await t.bridge.cancelModelDownload(offered.id)).toBe(true);
+    await t.bridge.removeModel(offered.id);
+    expect(deps.remove).toHaveBeenCalledWith(offered.id);
+    expect(t.log.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining(['model download asked', 'model download cancel asked', 'model remove asked']));
+    await expect(t.bridge.downloadModel('../x')).rejects.toThrow('Not a model.');
+    await expect(t.bridge.removeModel(42)).rejects.toThrow('Not a model.');
+  });
+
+  it('without the models dependency, lists none and refuses the actions', async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.models()).toEqual({ installed: [], available: [], downloads: [] });
+    await expect(t.bridge.downloadModel('qwen3-embedding-0.6b')).rejects.toThrow('Not a model.');
+    expect(await t.bridge.cancelModelDownload('qwen3-embedding-0.6b')).toBe(false);
+  });
+
+  it("sends a download's state to the main window's page on our site only", () => {
+    const state = { id: 'qwen3-embedding-0.6b', phase: 'installed' as const };
+    const send = jest.fn();
+    const target = (url: string) => ({ isDestroyed: () => false, getURL: () => url, send });
+    expect(sendModelDownload(target('https://genflowly.com/settings'), state, ['https://genflowly.com'])).toBe(true);
+    expect(send).toHaveBeenCalledWith(MODEL_DOWNLOAD_EVENT, state);
+    expect(sendModelDownload(target('https://evil.example/'), state, ['https://genflowly.com'])).toBe(false);
+    expect(sendModelDownload(null, state, ['https://genflowly.com'])).toBe(false);
+    expect(PRELOAD_MODEL_DOWNLOAD_EVENT).toBe(MODEL_DOWNLOAD_EVENT);
+  });
 });
 
 describe("the bridge's updates", () => {
@@ -308,6 +395,12 @@ describe('the identity (bridge v3)', () => {
     } finally {
       cleanup();
     }
+  });
+
+  it('announces no identity on the live site, whatever the app holds, and the identity itself with the bundled page (UA-446)', () => {
+    expect(announcedIdentity(true, LOCAL)).toEqual({ mode: 'none' });
+    expect(announcedIdentity(true, { mode: 'signedIn', user: { id: 'c1', name: 'Neel' } })).toEqual({ mode: 'none' });
+    expect(announcedIdentity(false, LOCAL)).toBe(LOCAL);
   });
 
   it('sends the identity only to the main window showing our site', () => {

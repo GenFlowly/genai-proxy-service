@@ -99,6 +99,27 @@ describe('the agent data store', () => {
     expect(store.read().sources.codex?.lastImportAt).toBe('b');
   });
 
+  it('keeps the recall switch per folder with a global default, on until turned off (UA-477)', () => {
+    const seen = jest.fn();
+    store.onChange(seen);
+    expect(store.recallOn(root)).toBe(true);
+    expect(store.recallSetting(null)).toEqual({ on: true, default: true, override: null });
+    expect(store.recallSetting(root)).toEqual({ on: true, default: true, override: null });
+    expect(store.setRecallSetting(null, false)).toEqual({ on: false, default: false, override: null });
+    expect(store.recallOn(root)).toBe(false);
+    expect(store.read().recall).toBe(false);
+    expect(store.setRecallSetting(root, true)).toEqual({ on: true, default: false, override: true });
+    expect(store.recallOn(root)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(store.workspace(root).dir, 'folder.json'), 'utf8')).recall).toBe(true);
+    store.workspace(root, 'a-new-name');
+    expect(store.recallSetting(root).override).toBe(true);
+    expect(store.setRecallSetting(root, null)).toEqual({ on: false, default: false, override: null });
+    expect(JSON.parse(fs.readFileSync(path.join(store.workspace(root).dir, 'folder.json'), 'utf8')).recall).toBeUndefined();
+    expect(store.setRecallSetting(null, null)).toEqual({ on: true, default: true, override: null });
+    expect(store.read().recall).toBeUndefined();
+    expect(seen).toHaveBeenCalled();
+  });
+
   it('keeps the review switch, off until turned on (UA-404)', () => {
     expect(store.reviewRuns()).toBe(false);
     expect(store.setReviewRuns(true)).toBe(true);

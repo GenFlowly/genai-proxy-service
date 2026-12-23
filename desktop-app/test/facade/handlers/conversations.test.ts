@@ -115,7 +115,7 @@ describe('the conversation handlers', () => {
     expect(turn.promptCreatedAt).toBe(u.createdAt);
     expect(turn.sender).toEqual({ customerId: 'local', name: 'This Mac', picture: null });
     expect(turn.responses).toHaveLength(1);
-    expect(turn.responses[0]).toMatchObject({ messageId: r.id, text: 'done', aiVendor: 'claude-code', model: 'opus', activity: [{ type: 'phase', name: 'claimed' }], learnedFacts: [], inFlight: false });
+    expect(turn.responses[0]).toMatchObject({ messageId: r.id, text: 'done', aiVendor: 'claude-code', model: 'opus', activity: [{ type: 'phase', name: 'claimed' }], learnedFacts: [], inFlight: false, error: null });
     expect(next.responses).toEqual([]);
     expect((await call(h['conversations.get'], { path: '/v1/chat' })).status).toBe(400);
     const denied = await call(h['conversations.get'], { path: '/v1/chat', query: { conversationId: a.id }, partition: 'cust_1' });
