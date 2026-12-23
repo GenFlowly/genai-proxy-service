@@ -685,7 +685,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     }
   });
   showRunnerState(runner.state, updates.state, trayActions);
-  log.write('started', { runnerId, version: app.getVersion() });
+  log.write('started', { runnerId, version: app.getVersion(), hidden: presence.hidden });
   let quitting = false;
   app.on('before-quit', (event) => {
     if (quitting) return;
