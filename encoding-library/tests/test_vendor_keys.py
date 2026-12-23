@@ -32,7 +32,11 @@ class FakeDynamo:
 
 
 class FakeKMS:
-    def decrypt(self, CiphertextBlob):
+    contexts = []
+
+    def decrypt(self, CiphertextBlob, EncryptionContext=None):
+        # A customer key is read under its row's context (UA-510).
+        FakeKMS.contexts.append(EncryptionContext)
         return {"Plaintext": b"decrypted:" + CiphertextBlob}
 
 
@@ -49,6 +53,7 @@ def _encrypted(value: str) -> str:
 def test_hf_token_decrypts_stored_row(monkeypatch):
     _install(monkeypatch, {("CU1", "HUGGINGFACE"): {"apiKey": _encrypted("hf-raw")}})
     assert vendor_keys.get_customer_hf_token("CU1") == "decrypted:hf-raw"
+    assert FakeKMS.contexts[-1] == {"customerId": "CU1", "vendor": "HUGGINGFACE"}
 
 
 def test_hf_token_missing_row_returns_none(monkeypatch):

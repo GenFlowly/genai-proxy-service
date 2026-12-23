@@ -259,11 +259,11 @@ class PlatformKeyPool:
             self._dynamodb = boto3.client("dynamodb", region_name=os.environ.get("AWS_REGION", "us-east-1"))
         return self._dynamodb
 
-    def _plaintext_of(self, ciphertext: str) -> str:
+    def _plaintext_of(self, ciphertext: str, key_id: str) -> str:
         if self._decrypt is not None:
             return self._decrypt(ciphertext)
-        from encoding_library.utils.secrets_cache import kms_decrypt
-        return kms_decrypt(ciphertext)
+        from encoding_library.utils.secrets_cache import kms_decrypt, platform_key_context
+        return kms_decrypt(ciphertext, context=platform_key_context(key_id))
 
     def query_kind(self, kind: str) -> List[dict]:
         """Every row of `kind`: one Query on kindIndex (PK kind), paged until
@@ -303,12 +303,12 @@ class PlatformKeyPool:
                     try:
                         entry.plaintext = self._reuse_or_decrypt(
                             entry.encrypted_key, before.encrypted_key if before else None,
-                            before.plaintext if before else None,
+                            before.plaintext if before else None, entry.key_id,
                         )
                         if entry.kind == KIND_VECTOR_DB and entry.encrypted_endpoint:
                             entry.endpoint = self._reuse_or_decrypt(
                                 entry.encrypted_endpoint, before.encrypted_endpoint if before else None,
-                                before.endpoint if before else None,
+                                before.endpoint if before else None, entry.key_id,
                             )
                     except Exception as e:
                         entry.plaintext = None
@@ -323,10 +323,10 @@ class PlatformKeyPool:
             return loaded
 
     def _reuse_or_decrypt(self, ciphertext: str, previous_ciphertext: Optional[str],
-                          previous_plaintext: Optional[str]) -> Optional[str]:
+                          previous_plaintext: Optional[str], key_id: str) -> Optional[str]:
         if previous_plaintext and previous_ciphertext == ciphertext:
             return previous_plaintext
-        return self._plaintext_of(ciphertext) or None
+        return self._plaintext_of(ciphertext, key_id) or None
 
     def _refresh_in_background(self, kind: str) -> None:
         with self._state_lock:
@@ -493,7 +493,7 @@ class PlatformKeyPool:
             return None
         if entry.plaintext:
             return entry.plaintext
-        return self._plaintext_of(entry.encrypted_key) or None
+        return self._plaintext_of(entry.encrypted_key, key_id) or None
 
     def cool_down(self, key_id: str) -> None:
         """The vendor rate-limited `key_id` (429): no pick in this process

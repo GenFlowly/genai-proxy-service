@@ -237,6 +237,60 @@ class KmsDecryptTest(unittest.TestCase):
         kms.decrypt.assert_called_once()
 
 
+class EncryptionContextTest(unittest.TestCase):
+    """A row's ciphertext is read under its EncryptionContext (UA-510): one
+    copied from another row fails, a context-less one written before the
+    migration is still read and counted, and the cache keeps them apart."""
+
+    def setUp(self):
+        secrets_cache.cache.clear()
+        self.addCleanup(secrets_cache.cache.clear)
+
+    @staticmethod
+    def _invalid():
+        from botocore.exceptions import ClientError
+        return ClientError({"Error": {"Code": "InvalidCiphertextException", "Message": "x"}}, "Decrypt")
+
+    def test_the_context_goes_to_kms_and_scopes_the_cache(self):
+        kms = MagicMock()
+        kms.decrypt.side_effect = lambda CiphertextBlob, EncryptionContext=None: {"Plaintext": b"sk-" + CiphertextBlob}
+        ciphertext = base64.b64encode(b"blob").decode()
+        a, b = {"keyId": "SAK1"}, {"keyId": "SAK2"}
+
+        for _ in range(2):
+            secrets_cache.kms_decrypt(ciphertext, kms, context=a)
+        secrets_cache.kms_decrypt(ciphertext, kms, context=b)
+
+        self.assertEqual([c.kwargs.get("EncryptionContext") for c in kms.decrypt.call_args_list], [a, b])
+
+    def test_a_ciphertext_written_before_the_migration_is_read_without_one_and_counted(self):
+        kms = MagicMock()
+        kms.decrypt.side_effect = [self._invalid(), {"Plaintext": b"sk-legacy"}]
+        with patch.object(secrets_cache, "count") as counted:
+            plain = secrets_cache.kms_decrypt(base64.b64encode(b"old").decode(), kms, context={"keyId": "SAK1"})
+        self.assertEqual(plain, "sk-legacy")
+        self.assertEqual(kms.decrypt.call_args_list[1].kwargs, {"CiphertextBlob": b"old"})
+        counted.assert_any_call(secrets_cache.METRIC_DECRYPT_LEGACY_TOTAL)
+
+    def test_a_ciphertext_bound_to_another_row_fails(self):
+        kms = MagicMock()
+        kms.decrypt.side_effect = [self._invalid(), self._invalid()]
+        with self.assertRaises(Exception):
+            secrets_cache.kms_decrypt(base64.b64encode(b"theirs").decode(), kms, context={"keyId": "SAK2"})
+
+    def test_another_kms_error_is_not_retried_without_the_context(self):
+        kms = MagicMock()
+        kms.decrypt.side_effect = RuntimeError("throttled")
+        with self.assertRaises(RuntimeError):
+            secrets_cache.kms_decrypt(base64.b64encode(b"x").decode(), kms, context={"keyId": "SAK1"})
+        self.assertEqual(kms.decrypt.call_count, 1)
+
+    def test_the_contexts_name_the_row(self):
+        self.assertEqual(secrets_cache.customer_key_context("CU1", "OPENAI#PENDING"), {"customerId": "CU1", "vendor": "OPENAI"})
+        self.assertEqual(secrets_cache.customer_key_context("CU1", "VOYAGE"), {"customerId": "CU1", "vendor": "VOYAGE"})
+        self.assertEqual(secrets_cache.platform_key_context("SAK1"), {"keyId": "SAK1"})
+
+
 class CallSitesReadThroughTheCacheTest(unittest.TestCase):
     """vendor_keys and vector_db decrypt each stored ciphertext once per
     process, however many times a key is read."""
@@ -245,7 +299,7 @@ class CallSitesReadThroughTheCacheTest(unittest.TestCase):
         secrets_cache.cache.clear()
         self.addCleanup(secrets_cache.cache.clear)
         self.kms = MagicMock()
-        self.kms.decrypt.side_effect = lambda CiphertextBlob: {"Plaintext": b"plain:" + CiphertextBlob}
+        self.kms.decrypt.side_effect = lambda CiphertextBlob, EncryptionContext=None: {"Plaintext": b"plain:" + CiphertextBlob}
 
     def test_vendor_key_reads_decrypt_once(self):
         table = MagicMock()

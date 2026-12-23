@@ -27,7 +27,7 @@ class StoredKeyReadsTest(unittest.TestCase):
         ddb.Table.return_value = self.table
         for patcher in (
             patch.object(credentials, "_shared_clients", return_value=(ddb, MagicMock())),
-            patch.object(credentials, "kms_decrypt", side_effect=lambda c, kms: f"plain-{c}"),
+            patch.object(credentials, "kms_decrypt", side_effect=lambda c, kms, context=None: f"plain-{c}"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

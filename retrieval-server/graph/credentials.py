@@ -46,7 +46,7 @@ import boto3
 from encoding_library.observability import count
 from encoding_library.utils import paygo
 from encoding_library.utils.platform_keys import KIND_LLM, default_pool
-from encoding_library.utils.secrets_cache import kms_decrypt
+from encoding_library.utils.secrets_cache import customer_key_context, kms_decrypt, platform_key_context
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +156,7 @@ class CredentialResolver:
             return None
 
         try:
-            plaintext = kms_decrypt(encrypted, kms)
+            plaintext = kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, vendor_key))
         except Exception:
             logger.exception(
                 "Failed to KMS-decrypt API key for customer=%s vendor=%s", customer_id, vendor_key
@@ -285,7 +285,7 @@ def stored_customer_key(customer_id: str, stored_vendor: str, staged: bool = Fal
         Key={"customerId": customer_id, "aiVendor": sort_key}, ConsistentRead=True,
     ).get("Item")
     encrypted = item.get("apiKey") if item else None
-    return kms_decrypt(encrypted, kms) if encrypted else None
+    return kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, stored_vendor)) if encrypted else None
 
 
 def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
@@ -297,7 +297,9 @@ def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
     if not row or row.get("kind") not in ("LLM", "EMBEDDING") or row.get("aiVendor") != provider:
         return None
     _, kms = _shared_clients()
-    return kms_decrypt(row["encryptedKey"], kms) if row.get("encryptedKey") else None
+    if not row.get("encryptedKey"):
+        return None
+    return kms_decrypt(row["encryptedKey"], kms, context=platform_key_context(key_id))
 
 
 def resolve_api_key(
@@ -397,7 +399,7 @@ def platform_key_credentials(key_id: Optional[str], provider: str, kind: str = "
         return {}
     _, kms = _shared_clients()
     try:
-        plaintext = kms_decrypt(row["encryptedKey"], kms)
+        plaintext = kms_decrypt(row["encryptedKey"], kms, context=platform_key_context(key_id))
     except Exception:
         logger.exception("Failed to KMS-decrypt platform key %s", key_id)
         return {}

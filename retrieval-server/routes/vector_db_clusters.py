@@ -26,7 +26,7 @@ from boto3.dynamodb.conditions import Key
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from encoding_library.utils.secrets_cache import kms_decrypt
+from encoding_library.utils.secrets_cache import kms_decrypt, platform_key_context
 from graph.credentials import PLATFORM_KEYS_TABLE_NAME, _shared_clients
 
 logger = logging.getLogger(__name__)
@@ -128,9 +128,10 @@ def _live_cluster_rows() -> list[dict]:
             return rows
 
 
-def _decrypt(ciphertext: str) -> str:
+def _decrypt(ciphertext: str, key_id: str) -> str:
+    """A secret of the cluster row `key_id`, read under that row's EncryptionContext (UA-510)."""
     _, kms = _shared_clients()
-    return kms_decrypt(ciphertext, kms)
+    return kms_decrypt(ciphertext, kms, context=platform_key_context(key_id))
 
 
 def _client() -> httpx.AsyncClient:
@@ -187,7 +188,7 @@ def _same_endpoint_as(key_id: str, endpoint: str) -> Optional[str]:
         if other.get("keyId") == key_id or not other.get("encryptedEndpoint"):
             continue
         try:
-            if normalize_endpoint(_decrypt(other["encryptedEndpoint"])) == endpoint:
+            if normalize_endpoint(_decrypt(other["encryptedEndpoint"], other["keyId"])) == endpoint:
                 return other["keyId"]
         except Exception as e:
             logger.warning("Cluster %s endpoint not compared (%s)", other.get("keyId"), type(e).__name__)
@@ -202,14 +203,14 @@ async def check_cluster(req: ClusterCheckRequest) -> ClusterCheckResponse:
     ciphertext = row.get("stagedEncryptedKey") if req.staged else row.get("encryptedKey")
     if not ciphertext or not row.get("encryptedEndpoint"):
         raise HTTPException(status_code=409, detail="no staged token" if req.staged else "the cluster has no token or endpoint")
-    endpoint = normalize_endpoint(_decrypt(row["encryptedEndpoint"]))
+    endpoint = normalize_endpoint(_decrypt(row["encryptedEndpoint"], req.platform_key_id))
     if endpoint is None:
         return ClusterCheckResponse(outcome=REJECTED, reason="endpoint not allowed")
     if req.unique_endpoint:
         duplicate = _same_endpoint_as(req.platform_key_id, endpoint)
         if duplicate:
             return ClusterCheckResponse(outcome=DUPLICATE, duplicate_of=duplicate)
-    token = _decrypt(ciphertext)
+    token = _decrypt(ciphertext, req.platform_key_id)
     async with _client() as client:
         outcome, collections, reason = await _collections(client, endpoint, token)
         if outcome != OK:
