@@ -20,8 +20,10 @@ import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.mockk
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runTest
 import java.time.Instant
@@ -334,5 +336,32 @@ class PartRenderCascadeTest {
         assertEquals("PART_REMOVED" to mapOf("partId" to prt), removed.reason to removed.details)
         assertTrue(parts.rows.isEmpty())
         assertTrue(followers.rows.isEmpty())
+    }
+
+    @Test
+    fun `twenty followers are all marked first, in placement order, then re-render at most four at once`() = runTest {
+        val ids = (1..20).map { n -> create(author, "Follower $n", TextBlock("Follower $n."), PartBlock(prt)) }
+        var inFlight = 0
+        var most = 0
+        var markedBeforeRendering: Int? = null
+        coEvery { instructionRepo.getLatestInstructionVersion(any(), any()) } coAnswers {
+            if (markedBeforeRendering == null) markedBeforeRendering = followers.rows.values.count { it.pendingRender == 2 }
+            inFlight++
+            most = maxOf(most, inFlight)
+            delay(10)
+            inFlight--
+            rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second }
+        }
+
+        assertEquals(2, commitPart("Cite every source."))
+
+        assertEquals(PartRenderCascade.RENDER_PARALLELISM, most)
+        assertEquals(20, markedBeforeRendering)
+        coVerifyOrder { ids.forEach { followers.repo.markPending(prt, it, 2, author, any()) } }
+        ids.forEachIndexed { i, id ->
+            assertEquals(2, latest(id).version)
+            assertEquals("Follower ${i + 1}.\n\nCite every source.", latest(id).instructions)
+        }
+        assertTrue(followers.rows.values.none { it.pendingRender != null })
     }
 }

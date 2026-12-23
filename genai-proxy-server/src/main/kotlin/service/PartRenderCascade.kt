@@ -12,6 +12,7 @@ import com.genflowly.di.AppScope
 import java.time.Duration
 import java.time.Instant
 import kotlin.random.Random
+import com.genflowly.utils.mapConcurrently
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -27,11 +28,13 @@ fun interface RenderHealer {
 /**
  * A part's new version re-rendered into every instruction that follows it
  * and whose owner can see it (an unshared follower keeps the text it had
- * until a share and the part's next commit): each, oldest placement first,
- * gets a version of its own through the system path (reason PART_UPDATED,
- * author the part's committer), one transaction each. A follower is marked before its re-render and cleared
- * after; one that fails keeps its mark, with the code when it was refused,
- * and the next read of its latest ([heal]) or the next [sweep] finishes it.
+ * until a share and the part's next commit): each gets a version of its own
+ * through the system path (reason PART_UPDATED, author the part's
+ * committer), one transaction each. Every follower is marked first, oldest
+ * placement first; then up to [RENDER_PARALLELISM] re-render at once, each
+ * clearing its own mark after. One that fails keeps its mark, with the code
+ * when it was refused, and the next read of its latest ([heal]) or the next
+ * [sweep] finishes it.
  */
 class PartRenderCascade(
     private val followers: PartFollowerRepository,
@@ -49,10 +52,10 @@ class PartRenderCascade(
             logger.error(e) { "Couldn't read the followers of part $partId; none re-rendered to v$version" }
             return
         }
-        val done = following.count { follower ->
+        val marked = following.filter { follower ->
             try {
                 followers.markPending(partId, follower.instructionId, version, authorId)
-                rerender(follower.instructionId, partId, version, authorId)
+                true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -60,6 +63,16 @@ class PartRenderCascade(
                 false
             }
         }
+        val done = marked.mapConcurrently(RENDER_PARALLELISM) { follower ->
+            try {
+                rerender(follower.instructionId, partId, version, authorId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Re-render of ${follower.instructionId} for part $partId v$version failed; it stays marked" }
+                false
+            }
+        }.count { it }
         if (following.isNotEmpty()) logger.info { "Re-rendered part $partId v$version into $done of ${following.size} instruction(s)" }
     }
 
@@ -161,10 +174,12 @@ class PartRenderCascade(
 
     private fun renderedVersion(instruction: Instruction, partId: String): Int = instruction.frozen[partId]?.version ?: 0
 
-    private companion object {
-        const val ATTEMPTS = 2
-        const val SWEEP_BATCH = 50
-        val MARK_AGE: Duration = Duration.ofMinutes(1)
+    companion object {
+        /** How many followers one part commit re-renders at once. */
+        const val RENDER_PARALLELISM = 4
+        private const val ATTEMPTS = 2
+        private const val SWEEP_BATCH = 50
+        private val MARK_AGE: Duration = Duration.ofMinutes(1)
     }
 }
 
