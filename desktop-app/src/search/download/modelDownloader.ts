@@ -63,7 +63,7 @@ export type ModelDownloadState =
   | { id: string; phase: 'failed'; code: ModelDownloadCode }
   | { id: string; phase: 'removed' };
 
-export type FeedFetch = (url: string, init: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<FetchResponse>;
+export type FeedFetch = (url: string, init: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'manual' }) => Promise<FetchResponse>;
 
 /** The parts of a fetch response the downloader reads. */
 export interface FetchResponse {
@@ -95,6 +95,23 @@ const MANIFEST_FILE = 'manifest.json';
 const PARTIAL_SUFFIX = '.partial';
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+/** How many redirects a package download follows, each to an address it may go to (packageAddressAllowed). */
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Where a package may come from (UA-465): https anywhere (the releases bucket's presigned link),
+ * or the feed's own origin, which is the API's. Nothing is fetched from an address that is neither,
+ * whether the feed names it or a redirect leads there.
+ */
+export function packageAddressAllowed(url: URL, feedUrl: string): boolean {
+  if (url.protocol === 'https:') return true;
+  try {
+    return url.origin === new URL(feedUrl).origin;
+  } catch {
+    return false;
+  }
+}
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
@@ -129,7 +146,9 @@ export function parseModelPackage(value: unknown, feedUrl: string): ModelPackage
   const variants = entry.variants && typeof entry.variants === 'object' ? Object.fromEntries(Object.entries(entry.variants as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string> : {};
   let url: string;
   try {
-    url = new URL(packageUrl, feedUrl).toString();
+    const resolved = new URL(packageUrl, feedUrl);
+    if (!packageAddressAllowed(resolved, feedUrl)) return null;
+    url = resolved.toString();
   } catch {
     return null;
   }
@@ -344,6 +363,29 @@ export class ModelDownloader {
     return installed;
   }
 
+  /**
+   * Fetches the package, following its redirects itself: at most MAX_REDIRECTS, each to an
+   * address the package may come from (https, or the feed's origin), with the same headers.
+   */
+  private async fetchPackage(url: string, init: { signal: AbortSignal; headers?: Record<string, string> }): Promise<FetchResponse> {
+    let current = url;
+    for (let hop = 0; ; hop++) {
+      const response = await this.fetchImpl(current, { ...init, redirect: 'manual' });
+      if (!REDIRECT_STATUSES.has(response.status)) return response;
+      const location = response.headers.get('location');
+      if (!location) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected nowhere.');
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected to an address that is not one.');
+      }
+      if (!packageAddressAllowed(next, this.options.feedUrl)) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected off https.');
+      if (hop >= MAX_REDIRECTS) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected too many times.');
+      current = next.toString();
+    }
+  }
+
   /** Downloads the zip, from where a cut-off download stopped when the server honours the range. */
   private async fetchZip(model: ModelPackage, zip: string, have: number, signal: AbortSignal): Promise<void> {
     let received = have;
@@ -353,7 +395,7 @@ export class ModelDownloader {
       received = 0;
     }
     this.emit({ id: model.id, phase: 'downloading', received, total: model.bytes });
-    const response = await this.fetchImpl(model.packageUrl, { signal, ...(received > 0 && { headers: { Range: `bytes=${received}-` } }) });
+    const response = await this.fetchPackage(model.packageUrl, { signal, ...(received > 0 && { headers: { Range: `bytes=${received}-` } }) });
     let append = received > 0;
     if (response.status === 200) {
       append = false;

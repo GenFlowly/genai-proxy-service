@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite';
+import { restrictSqliteFileModes } from './sqliteFileModes';
 import { migrateBuildStore } from './migrations';
 import { PARTITIONED_TABLES, SYNCED_TABLES, SyncedTable } from './schema';
 
@@ -624,22 +625,11 @@ export class BuildStore {
     this.db.exec('pragma journal_mode = wal');
     this.db.exec('pragma foreign_keys = on');
     this.migrated = migrateBuildStore(this.db);
-    this.restrictFileModes();
+    restrictSqliteFileModes(file);
   }
 
   close(): void {
     this.db.close();
-  }
-
-  /** The database and its WAL files are the person's alone (design: file mode 0600). */
-  private restrictFileModes(): void {
-    for (const suffix of ['', '-wal', '-shm']) {
-      try {
-        fs.chmodSync(`${this.file}${suffix}`, 0o600);
-      } catch {
-        // A WAL file that doesn't exist yet gets its mode from the next write's umask; it is restricted again on the next open.
-      }
-    }
   }
 
   /** The time now, UTC ISO-8601, from the store's clock: the one every row is stamped with, so a time a handler writes orders with the rows' own. */
