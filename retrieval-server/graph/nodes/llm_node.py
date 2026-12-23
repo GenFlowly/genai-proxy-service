@@ -157,7 +157,8 @@ def _is_transient_llm_error(e: BaseException) -> bool:
 
 # Exactly-once LLM step for the durable /runs path (P2). Registered only when DBOS
 # is constructed; on the stateless /retrieve path it's never used. Credentials are
-# resolved from DynamoDB INSIDE the step (never a step input/output), so no secret
+# resolved from DynamoDB INSIDE the step (never a step input/output), and a failed
+# call's exception leaves without the HTTP request that carried them, so no secret
 # is persisted to DBOS's system tables (DURABLE_AGENTS_DBOS_PLAN §5.5). On a
 # crash/redeploy the memoized response replays instead of re-billing the vendor.
 # retries_allowed + should_retry add bounded backoff on transient vendor failures
@@ -197,12 +198,33 @@ async def _llm_invoke_step(
         response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
     except Exception as e:
         _pooled_call_failed(credentials, e)
+        _drop_http_objects(e)
         raise
     _record_pooled_call(credentials, provider, model, response)
     out = {"response": response, "parsed": parsed, "parsing_error": parsing_error}
     if model != effective_model:
         out["model"] = model
     return out
+
+
+_PLAIN_ERROR_FIELDS = (str, bytes, int, float, bool, type(None), dict, list, tuple)
+
+
+def _drop_http_objects(e: Exception) -> None:
+    """A vendor SDK's exception keeps the HTTP request it sent, whose headers
+    carry the API key, and the response (which holds that request too). DBOS
+    pickles a failed step's exception into operation_outputs, and a run that
+    ends in error into workflow_status, so the step drops every field that
+    isn't plain data before the exception leaves it (DURABLE_AGENTS_DBOS_PLAN
+    §5.5). The class and the message stay: they are all the retry check and
+    the user-facing error read."""
+    fields = getattr(e, "__dict__", None)
+    if fields:
+        for name, value in list(fields.items()):
+            if not isinstance(value, _PLAIN_ERROR_FIELDS):
+                fields[name] = None
+    if any(not isinstance(a, _PLAIN_ERROR_FIELDS) for a in e.args):
+        e.args = tuple(a if isinstance(a, _PLAIN_ERROR_FIELDS) else type(a).__name__ for a in e.args)
 
 
 def _record_pooled_call(credentials, provider: str, model: str | None, response) -> None:
