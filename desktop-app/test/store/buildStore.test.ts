@@ -289,6 +289,29 @@ describe('the Build store', () => {
       expect(store.listConversations(other).items).toEqual([]);
       expect(store.accounts()).toEqual([]);
     });
+
+    it('removes a partition holding messages, job events and diff chunks, which stay append-only to everything else', () => {
+      for (const partition of [local, other]) {
+        const c = store.createConversation(partition, { title: partition });
+        const m = store.appendMessage(partition, { conversationId: c.id, role: 'user', content: 'hello', instructionId: 'ins', instructionVersion: '1' });
+        store.appendMessage(partition, { conversationId: c.id, role: 'assistant', content: 'hi', previousMessageId: m.id });
+        const job = store.putJob(partition, { status: 'finished', conversationId: c.id });
+        store.appendJobEvents(partition, job.id, [{ type: 'a' }, { type: 'b' }]);
+        store.appendJobDiff(partition, job.id, 'diff');
+      }
+      store.upsertAccount({ id: other, kind: 'customer', displayName: 'Them' });
+      store.removePartition(other);
+      for (const table of PARTITIONED_TABLES) expect([table, store.raw(`select count(*) as n from ${table} where account_id = ?`, other)[0].n]).toEqual([table, 0]);
+      expect(store.counts(local)).toMatchObject({ conversations: 1, messages: 2, jobs: 1 });
+      const [message] = store.messages(local, store.listConversations(local).items[0].id);
+      for (const sql of [`delete from build_messages`, `delete from build_job_events`, `delete from build_job_diffs`, `update build_messages set instruction_id = 'other'`, `update build_messages set content = 'x'`]) {
+        expect(() => store.raw(sql)).toThrow(/append-only/);
+      }
+      expect(store.message(local, message.id)).toMatchObject({ content: 'hello', instructionId: 'ins' });
+      store.removePartition(local);
+      expect(store.counts(local)).toMatchObject({ conversations: 0, messages: 0, jobs: 0 });
+      expect(store.raw('select count(*) as n from build_guard_release')[0].n).toBe(0);
+    });
   });
 
   describe('conversations and messages', () => {
@@ -601,6 +624,8 @@ describe('the Build store', () => {
         expect(() => migrated.raw(`update build_messages set content = 'changed' where id = 'm1'`)).toThrow(/append-only/);
         migrated.putInstruction(local, { id: INS, snapshot: instructionSnapshot(INS, 'New', [textBlock('x')]), origin: 'local' });
         expect(migrated.instructions(local).map((i) => i.id)).toEqual([INS]);
+        migrated.removePartition(local);
+        expect(migrated.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0 });
         migrated.close();
       }
       store = new BuildStore(file, { now: ticking() });

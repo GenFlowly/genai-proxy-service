@@ -323,6 +323,11 @@ export const MIGRATIONS: Migration[] = [
       `alter table build_messages add column instruction_version text`,
       `alter table build_jobs add column instruction_id text`,
       `alter table build_jobs add column instruction_version text`,
+      // Removing a partition deletes its messages, events and diff chunks, which v1's guards refused.
+      ...['build_messages', 'build_job_events', 'build_job_diffs'].flatMap((table) => [`drop trigger if exists ${table}_no_update`, `drop trigger if exists ${table}_no_delete`]),
+      ...releasableAppendOnlyGuard('build_messages', ['id', 'conversation_id', 'role', 'content', 'previous_message_id', 'sequence', 'activity_json', 'ai_vendor', 'model', 'forked_from_message_id', 'created_at', 'error_json', 'instruction_id', 'instruction_version']),
+      ...releasableAppendOnlyGuard('build_job_events', ['job_id', 'seq', 'event_json', 'created_at']),
+      ...releasableAppendOnlyGuard('build_job_diffs', ['job_id', 'chunk', 'text', 'created_at']),
     ],
   },
 ];
