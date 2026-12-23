@@ -555,7 +555,8 @@ export class BuildStore {
     }
   }
 
-  private stamp(): string {
+  /** The time now, UTC ISO-8601, from the store's clock: the one every row is stamped with, so a time a handler writes orders with the rows' own. */
+  stamp(): string {
     return this.now().toISOString();
   }
 

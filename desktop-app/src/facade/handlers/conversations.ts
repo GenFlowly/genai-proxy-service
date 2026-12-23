@@ -174,7 +174,7 @@ export function conversationHandlers(store: BuildStore): Record<string, Handler>
       const { id, conversation } = conversationOf(request, params);
       if (!id) return refuse(400, 'MISSING_PARAMETER', { name: 'conversationId' });
       if (!conversation) return refuse(403, 'FORBIDDEN');
-      store.updateConversation(request.partition, id, { pinnedAt: new Date().toISOString() });
+      store.updateConversation(request.partition, id, { pinnedAt: store.stamp() });
       return success();
     },
 
@@ -191,7 +191,7 @@ export function conversationHandlers(store: BuildStore): Record<string, Handler>
     'conversations.markRead': async (request, params) => {
       const { id, conversation } = conversationOf(request, params);
       if (!id) return refuse(400, 'MISSING_PARAMETER', { name: 'conversationId' });
-      if (conversation) store.updateConversation(request.partition, id, { lastReadAt: new Date().toISOString() });
+      if (conversation) store.updateConversation(request.partition, id, { lastReadAt: store.stamp() });
       return success();
     },
 

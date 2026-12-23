@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -16,10 +16,12 @@ import { TerminalSwitch } from '../agent-data/terminalSwitch';
 import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
-import { emptyHandlers } from '../facade/empties';
 import { createFacade } from '../facade/facade';
 import { HandlerRegistry } from '../facade/registry';
 import { buildRoutes } from '../facade/routes';
+import { knownIdsFrom, wireBuildHandlers } from '../facade/wiring';
+import { BuildStore } from '../store/buildStore';
+import { BuildStoreTooNewError } from '../store/migrations';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
@@ -594,6 +596,30 @@ function packagedWebBuild(): string | null {
   return fs.existsSync(path.join(dir, 'index.html')) ? dir : null;
 }
 
+/**
+ * Opens the Build store in the agent data folder's index. A store written by a newer app is
+ * refused before anything is touched (design rule 13): the person is told to update, and the app
+ * quits rather than run without its Build data.
+ */
+function openBuildStore(log: (event: string, fields: LogFields) => void): BuildStore | null {
+  const file = AgentDataPaths.under(app.getPath('userData')).indexFile;
+  try {
+    const store = new BuildStore(file);
+    log('build store opened', { schemaFrom: store.migrated.from, schemaTo: store.migrated.to });
+    return store;
+  } catch (error) {
+    if (error instanceof BuildStoreTooNewError) {
+      log('build store refused', { code: error.code, found: error.found, supported: error.supported });
+      dialog.showErrorBox('Update Unbiase Code', error.message);
+    } else {
+      log('build store failed', { error: error instanceof Error ? error.message : String(error) });
+      dialog.showErrorBox("Unbiase Code can't open its Build data", error instanceof Error ? error.message : String(error));
+    }
+    app.quit();
+    return null;
+  }
+}
+
 async function start(): Promise<void> {
   const config = resolveConfig({
     target: BUILD_TARGET,
@@ -620,13 +646,17 @@ async function start(): Promise<void> {
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
   const { updates, showUpdateRequired, identity: who, facadeLog } = startRunner(config, runnerId, adapters);
+  // The Build store: the page's conversations, projects, preferences, local MCP servers and Code agents on this Mac, in the agent data folder's index.
+  const buildStore = openBuildStore(facadeLog);
+  if (!buildStore) return;
+  app.on('will-quit', () => buildStore.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
-  registry.registerAll(emptyHandlers());
+  wireBuildHandlers(registry, buildStore);
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     api: createFacade({
-      routes: buildRoutes(),
+      routes: buildRoutes(knownIdsFrom(buildStore)),
       registry,
       identity: () => who.state,
       token: () => who.accessToken(),
