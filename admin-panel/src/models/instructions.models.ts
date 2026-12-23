@@ -15,6 +15,7 @@ export interface FrozenPart {
 export interface InstructionPart {
     partId: string
     name: string
+    /** The owner's username; also on an unavailable part that still exists, unless a block stands between them. */
     creatorName?: string | null
     visibility?: 'private' | 'shared' | 'public' | null
     role?: string | null
@@ -23,8 +24,10 @@ export interface InstructionPart {
     /** The part version this instruction version rendered with. */
     renderedVersion?: number | null
     latestVersion?: number | null
-    /** The account can't see the part: [text] is what it rendered with. */
+    /** The account can't see the part: [name] and [text] are what it rendered with. */
     unavailable?: boolean
+    /** The part no longer exists (and is unavailable). */
+    deleted?: boolean
     text: string
 }
 

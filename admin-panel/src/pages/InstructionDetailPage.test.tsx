@@ -85,6 +85,35 @@ describe('the instruction editor', () => {
         await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/instruction/share')).toHaveLength(1))
     })
 
+    it('says when a part is not shared with this account, naming its owner, and when it no longer exists', async () => {
+        mockApi(routes({
+            ...withParts,
+            'GET /api/v1/instructions': {
+                body: {
+                    instructions: [{
+                        id: 'INS9',
+                        name: 'Analyst',
+                        version: 4,
+                        instruction: 'Be brief.\n\nCite every source.\n\nUse bullet points.',
+                        role: 'OWNER',
+                        blocks: partBlocks,
+                        parts: [
+                            { partId: 'PRT-1', name: 'Citations', creatorName: 'sam', version: null, renderedVersion: 3, unavailable: true, text: 'Cite every source.' },
+                            { partId: 'PRT-2', name: 'Output format', version: 1, renderedVersion: 1, unavailable: true, deleted: true, text: 'Use bullet points.' },
+                        ],
+                    }],
+                },
+            },
+        }))
+        renderApp('/instructions/INS9')
+
+        expect(await screen.findByTestId('instruction-part-owner-PRT-1')).toHaveTextContent('@sam · not shared with this account')
+        expect(screen.getByTestId('instruction-part-owner-PRT-2')).toHaveTextContent('No longer available')
+        expect(screen.getByTestId('instruction-part-PRT-2')).not.toHaveTextContent('@')
+        expect(screen.getByTestId('instruction-part-PRT-2')).toHaveTextContent('Output format')
+        expect(screen.getByTestId('instruction-part-text-PRT-2')).toHaveTextContent('Use bullet points.')
+    })
+
     it('turns a removed part into a text block holding the text it had', async () => {
         const fetchMock = mockApi(routes(withParts))
         const { user } = renderApp('/instructions/INS9')

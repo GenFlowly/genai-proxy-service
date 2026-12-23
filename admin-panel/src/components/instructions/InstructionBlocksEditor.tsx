@@ -20,6 +20,12 @@ interface Props {
 }
 
 /** "Follows latest · v3", "Pinned to v2". */
+function owner(part?: InstructionPart): string {
+    if (part?.deleted) return 'No longer available'
+    if (part?.unavailable) return part.creatorName ? `@${part.creatorName} · not shared with this account` : 'Not shared with this account'
+    return part?.creatorName ? `@${part.creatorName}` : 'Owner unknown'
+}
+
 function placement(block: Extract<InstructionBlock, { type: 'part' }>, part?: InstructionPart): string {
     if (block.version != null) return `Pinned to v${block.version}`
     return part?.renderedVersion != null ? `Follows latest · v${part.renderedVersion}` : 'Follows latest'
@@ -84,9 +90,7 @@ export default function InstructionBlocksEditor({
                             <div className={styles.partHead}>
                                 <div className={styles.partTitle}>
                                     <span className={styles.partName}>{part?.name || 'Part'}</span>
-                                    <span className={styles.partMeta}>
-                                        {part?.unavailable ? 'Not shared with this account' : part?.creatorName ? `@${part.creatorName}` : 'Owner unknown'}
-                                    </span>
+                                    <span className={styles.partMeta} data-testid={`instruction-part-owner-${block.partId}`}>{owner(part)}</span>
                                 </div>
                                 <StatusPill kind="locked" data-testid={`instruction-part-placement-${block.partId}`}>{placement(block, part)}</StatusPill>
                                 <PillButton
