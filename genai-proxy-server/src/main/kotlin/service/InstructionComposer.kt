@@ -106,13 +106,24 @@ class InstructionComposer(private val parts: PartService?) {
         return row?.let { FrozenPart(it.name, it.version, it.text) } ?: previous ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
     }
 
-    /** One entry per part block of [blocks], as [readerId] sees that part. */
-    suspend fun describe(readerId: String, blocks: List<InstructionBlock>, frozen: Map<String, FrozenPart>): List<InstructionPartResponse> {
-        val names = mutableMapOf<String, String?>()
-        return blocks.filterIsInstance<PartBlock>().map { block ->
+    /**
+     * One entry per part block of [blocks], as [readerId] sees that part,
+     * through [seen] when the request has one for [readerId] (a list reads
+     * every instruction's parts through one), else through one of its own.
+     */
+    suspend fun describe(
+        readerId: String,
+        blocks: List<InstructionBlock>,
+        frozen: Map<String, FrozenPart>,
+        seen: PartService.Reader? = null,
+    ): List<InstructionPartResponse> {
+        val placed = blocks.filterIsInstance<PartBlock>()
+        if (placed.isEmpty()) return emptyList()
+        val reader = seen ?: parts?.readerFor(readerId)?.also { it.load(placed.map { block -> block.partId }) }
+        return placed.map { block ->
             val shown = frozen[block.partId]
-            val latest = parts?.latest(block.partId)
-            val access = latest?.let { parts?.accessOf(readerId, it) }
+            val latest = reader?.latest(block.partId)
+            val access = latest?.let { reader.access(it) }
             if (latest == null || access == null) {
                 InstructionPartResponse(
                     partId = block.partId,
@@ -126,7 +137,7 @@ class InstructionComposer(private val parts: PartService?) {
                 InstructionPartResponse(
                     partId = block.partId,
                     name = latest.name,
-                    creatorName = parts?.usernameOf(latest.creator, names),
+                    creatorName = reader.creatorName(latest.creator),
                     visibility = access.visibility,
                     role = access.role,
                     version = block.version,

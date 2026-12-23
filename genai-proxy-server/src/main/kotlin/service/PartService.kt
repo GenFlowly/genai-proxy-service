@@ -477,17 +477,79 @@ class PartService(
     }
 
     /** [customerId]'s access to [part]; null when it isn't shared with them, or a block stands between them. */
-    suspend fun accessOf(customerId: String, part: Part): Access? {
-        val shared = shares.getSharesForEntity(part.id)
+    suspend fun accessOf(customerId: String, part: Part): Access? =
+        accessFrom(customerId, part, shares.getSharesForEntity(part.id)) { blocks.isBlockedEitherWay(customerId, part.creator) }
+
+    /** [accessOf] given [part]'s shares, asking [blockedEitherWay] only when a share would let [customerId] see it. */
+    private suspend fun accessFrom(
+        customerId: String,
+        part: Part,
+        shared: List<Pair<String, ShareRole>>,
+        blockedEitherWay: suspend () -> Boolean,
+    ): Access? {
         val visibility = visibilityOf(shared)
         if (part.creator == customerId) return Access(ShareRole.OWNER, visibility)
         val specific = shared.find { it.first == customerId }
         val public = shared.find { it.first == PUBLIC_CUSTOMER_ID }
         if ((specific ?: public) == null) return null
-        if (customerId != PUBLIC_CUSTOMER_ID && blocks.isBlockedEitherWay(customerId, part.creator)) return null
+        if (customerId != PUBLIC_CUSTOMER_ID && blockedEitherWay()) return null
         val role = if (specific?.second == ShareRole.EDIT || public?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
         return Access(role, visibility)
     }
+
+    /** Whether [accessFrom] asks about a block between [customerId] and [part]'s creator. */
+    private fun asksAboutBlock(customerId: String, part: Part, shared: List<Pair<String, ShareRole>>): Boolean =
+        part.creator != customerId && customerId != PUBLIC_CUSTOMER_ID &&
+            shared.any { it.first == customerId || it.first == PUBLIC_CUSTOMER_ID }
+
+    /** One reader's view of parts within a request (see [Reader]). */
+    fun readerFor(readerId: String) = Reader(readerId)
+
+    /**
+     * Parts as [readerId] sees them within one request: each part's latest
+     * version, its shares, its creator's name and whether a block stands
+     * between them, each read at most once. [load] reads what many parts need
+     * at once, [PARALLEL_READS] at a time; a lookup it didn't cover reads on
+     * its own.
+     */
+    inner class Reader internal constructor(private val readerId: String) {
+        private val latestRows = mutableMapOf<String, Part?>()
+        private val shareLists = mutableMapOf<String, List<Pair<String, ShareRole>>>()
+        private val names = mutableMapOf<String, String?>()
+        private val blockedCreators = mutableMapOf<String, Boolean>()
+
+        suspend fun load(partIds: Collection<String>) {
+            val unknown = partIds.distinct().filter { it !in latestRows }
+            if (unknown.isEmpty()) return
+            val found = parts.getLatestMany(unknown)
+            unknown.forEach { latestRows[it] = found[it] }
+            val present = unknown.mapNotNull { found[it] }
+            val gate = Semaphore(PARALLEL_READS)
+            coroutineScope {
+                val lists = async { present.filter { it.id !in shareLists }.mapConcurrently(gate) { it.id to shares.getSharesForEntity(it.id) } }
+                val creators = async { usernamesOf(present.map { it.creator }.filter { it !in names }, gate) }
+                shareLists.putAll(lists.await())
+                names.putAll(creators.await())
+            }
+            present.filter { asksAboutBlock(readerId, it, shareLists[it.id].orEmpty()) }
+                .map { it.creator }.distinct().filter { it !in blockedCreators }
+                .mapConcurrently(gate) { it to blocks.isBlockedEitherWay(readerId, it) }
+                .forEach { (creator, blocked) -> blockedCreators[creator] = blocked }
+        }
+
+        suspend fun latest(partId: String): Part? =
+            if (partId in latestRows) latestRows[partId] else parts.getLatest(partId).also { latestRows[partId] = it }
+
+        suspend fun access(part: Part): Access? {
+            val shared = shareLists[part.id] ?: shares.getSharesForEntity(part.id).also { shareLists[part.id] = it }
+            return accessFrom(readerId, part, shared) {
+                blockedCreators[part.creator] ?: blocks.isBlockedEitherWay(readerId, part.creator).also { blockedCreators[part.creator] = it }
+            }
+        }
+
+        suspend fun creatorName(creator: String): String? = usernameOf(creator, names)
+    }
+
 
     suspend fun responseOf(part: Part, access: Access, names: MutableMap<String, String?> = mutableMapOf()): PartResponse =
         PartResponse(

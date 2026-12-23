@@ -6,6 +6,7 @@ import com.genflowly.di.AppScope
 import com.genflowly.models.CustomerProfile
 import com.genflowly.models.Instruction
 import com.genflowly.models.PartBlock
+import com.genflowly.models.PartVisibility
 import com.genflowly.models.ShareRole
 import com.genflowly.models.TextBlock
 import com.genflowly.models.VersionReason
@@ -15,9 +16,12 @@ import com.genflowly.repository.CacheVersionRepository.Resource
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.InstructionUsageCount
+import io.mockk.clearMocks
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -192,5 +196,38 @@ class InstructionListTest {
 
         assertEquals(2L to 1L, cache.of(owner, Resource.INSTRUCTIONS) to cache.of(owner, Resource.PARTS))
         assertTrue(cache.counters.keys.all { it.first == owner })
+    }
+
+    @Test
+    fun `the list reads each part its instructions place once, however many place it, and describes every box as one at a time did`() = runTest {
+        parts.seed("PRT-a", owner, "Citations", "Cite.")
+        parts.seed("PRT-b", sharee, "Tone", "Be kind.", "Be kinder.")
+        parts.share("PRT-b", owner, ShareRole.VIEW)
+        coEvery { profiles.getCustomerProfileByCustomerId(sharee) } returns
+            mapOf(DynamoDBConstants.USERNAME_KEY to AttributeValue.builder().s("bo").build())
+        repeat(5) { n ->
+            service.createInstruction(owner, "Both $n", "", null, blocks = listOf(TextBlock("$n."), PartBlock("PRT-a"), PartBlock("PRT-b", 1)))
+        }
+        clearMocks(parts.repo, parts.shareRepo, profiles, blocks, answers = false)
+
+        val listed = service.listInstructions(owner).instructions
+
+        assertEquals(5, listed.size)
+        listed.forEach { row ->
+            assertEquals(listOf("PRT-a", "PRT-b"), row.parts.map { it.partId })
+            val (citations, tone) = row.parts
+            assertEquals(listOf(ShareRole.OWNER, ShareRole.VIEW), listOf(citations.role, tone.role))
+            assertEquals(listOf(PartVisibility.PRIVATE, PartVisibility.SHARED), listOf(citations.visibility, tone.visibility))
+            assertEquals(listOf(null, 1), listOf(citations.version, tone.version))
+            assertEquals(listOf(1, 2), listOf(tone.renderedVersion, tone.latestVersion))
+            assertEquals("bo", tone.creatorName)
+            assertEquals("Be kind.", tone.text)
+        }
+        coVerify(exactly = 1) { parts.repo.getLatestMany(match { it.toSet() == setOf("PRT-a", "PRT-b") }, any()) }
+        coVerify(exactly = 0) { parts.repo.getLatest(any(), any()) }
+        coVerify(exactly = 1) { parts.shareRepo.getSharesForEntity("PRT-a") }
+        coVerify(exactly = 1) { parts.shareRepo.getSharesForEntity("PRT-b") }
+        coVerify(exactly = 1) { profiles.getCustomerProfileByCustomerId(sharee) }
+        coVerify(exactly = 1) { blocks.isBlockedEitherWay(owner, sharee) }
     }
 }

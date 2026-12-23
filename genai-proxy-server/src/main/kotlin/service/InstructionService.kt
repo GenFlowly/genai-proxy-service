@@ -29,6 +29,8 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
 import java.util.UUID
+import com.genflowly.utils.PARALLEL_READS
+import com.genflowly.utils.mapConcurrently
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -104,11 +106,12 @@ class InstructionService(
         return responseOf(instruction, role, customerId.takeIf { withParts })
     }
 
-    /** [instruction] as [role] sees it, with its part boxes as [partsReader] sees them when given. */
+    /** [instruction] as [role] sees it, with its part boxes as [partsReader] sees them when given, through [seen] when the request has one. */
     private suspend fun responseOf(
         instruction: com.genflowly.models.Instruction,
         role: ShareRole,
         partsReader: String? = null,
+        seen: PartService.Reader? = null,
     ) = InstructionResponse(
         id = instruction.id,
         version = instruction.version ?: 1,
@@ -121,8 +124,18 @@ class InstructionService(
         role = role,
         createdAt = instruction.createdAt,
         blocks = instruction.content,
-        parts = partsReader?.let { composer.describe(it, instruction.content, instruction.frozen) }.orEmpty(),
+        parts = partsReader?.let { composer.describe(it, instruction.content, instruction.frozen, seen) }.orEmpty(),
     )
+
+    /** A part reader for [readerId] with the parts every one of [rows] places already read; null without parts. */
+    private suspend fun readerOf(readerId: String, rows: Collection<com.genflowly.models.Instruction>): PartService.Reader? =
+        parts?.readerFor(readerId)?.also { reader -> reader.load(rows.flatMap { row -> row.content.filterIsInstance<PartBlock>().map { it.partId } }) }
+
+    /** The latest row of each of [ids] that exists, in [ids]' order, [PARALLEL_READS] at a time. */
+    private suspend fun latestRows(ids: Collection<String>): List<com.genflowly.models.Instruction> =
+        ids.mapConcurrently(PARALLEL_READS) { id ->
+            instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) }
+        }.filterNotNull()
 
     /** [blocks] as [authorId] publishes them on [instructionId] over [base] (see [InstructionComposer.compose]). */
     suspend fun compose(
@@ -600,15 +613,13 @@ class InstructionService(
         val system = instructionRepository.getInstructionsByCreator(DynamoDBConstants.SYSTEM_GRAPH_OWNER)
             .groupBy { it.id }.values.map { rows -> rows.maxBy { it.version ?: 1 } }
         val systemIds = system.map { it.id }.toSet()
-        val public = shareRepository.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, "INS-")
-            .map { it.first }.filter { it !in systemIds }.distinct()
-            .mapNotNull { id -> instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) } }
-        val names = mutableMapOf<String, String?>()
+        val public = latestRows(
+            shareRepository.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, "INS-").map { it.first }.filter { it !in systemIds }.distinct()
+        )
+        val shown = (system + public).filter { it.creator !in hidden }.sortedByDescending { it.createdAt.orEmpty() }
+        val seen = readerOf(customerId, shown)
         return GetCustomerInstructionListResponse(
-            instructions = (system + public)
-                .filter { it.creator !in hidden }
-                .sortedByDescending { it.createdAt.orEmpty() }
-                .map { row -> responseOf(row, roleOf(customerId, row) ?: ShareRole.VIEW, customerId) }
+            instructions = shown.map { row -> responseOf(row, roleOf(customerId, row) ?: ShareRole.VIEW, customerId, seen) }
         )
     }
 
@@ -640,19 +651,11 @@ class InstructionService(
         val hiddenCreators = if (customerId == PUBLIC_CUSTOMER_ID || roleMap.isEmpty()) emptySet()
             else blockService.relatedCustomerIds(customerId)
 
-        val sharedInstructions = mutableListOf<com.genflowly.models.Instruction>()
-        for (id in roleMap.keys) {
-            val latestVersion = instructionRepository.getLatestInstructionVersion(id)
-            if (latestVersion != null) {
-                val instruction = instructionRepository.getInstruction(id, latestVersion)
-                if (instruction != null && instruction.creator !in hiddenCreators) {
-                    sharedInstructions.add(instruction)
-                }
-            }
-        }
+        val sharedInstructions = latestRows(roleMap.keys).filter { it.creator !in hiddenCreators }
 
         val allInstructions = (ownedInstructions + sharedInstructions).distinctBy { it.id to it.version }
         val latest = allInstructions.groupBy { it.id }.mapValues { (_, rows) -> rows.maxOf { it.version ?: 1 } }
+        val seen = if (withParts) readerOf(customerId, allInstructions.filter { (it.version ?: 1) == latest[it.id] }) else null
 
         // Return all versions, sorted by ID and version desc; the latest of each with its part boxes.
         return allInstructions.sortedWith(
@@ -660,7 +663,7 @@ class InstructionService(
         ).map { instruction ->
             val role = if (instruction.creator == customerId) ShareRole.OWNER else roleMap[instruction.id] ?: ShareRole.VIEW
             val isLatest = (instruction.version ?: 1) == latest[instruction.id]
-            instruction to responseOf(instruction, role, customerId.takeIf { withParts && isLatest })
+            instruction to responseOf(instruction, role, customerId.takeIf { withParts && isLatest }, seen)
         }
     }
 
