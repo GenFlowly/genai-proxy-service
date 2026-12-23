@@ -50,6 +50,9 @@ final class AppRouter: ObservableObject {
         case instructionHistory(String) // "/instructions/:id/history"
         case instructionUsage(String)   // "/instructions/:id/usage"
         case parts(PartScope)           // "/instructions/parts?scope=", "/instructions/parts/library"
+        case partDetail(String?)        // "/instructions/parts/:partId", nil = a new part
+        case partHistory(String)        // a part's versions
+        case partFollowers(String)      // the instructions that use a part
         case settings(SettingsSection) // "/settings/:section"
         case privacyPolicy             // "/privacy-policy"
         case support                   // "/support"
@@ -114,10 +117,30 @@ final class AppRouter: ObservableObject {
     var pageMenu: MenuLayer {
         switch route {
         case .chat, .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory, .agents, .settings: return .l2
-        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts: return .l2
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts, .partDetail, .partHistory, .partFollowers: return .l2
         case .editAgent, .agentHistory, .newAgent, .privacyPolicy, .support: return .l1
         }
     }
+
+    /// The instruction a part goes into from the Library or a part's page.
+    enum PartTarget: Equatable {
+        case instruction(String)
+        /// The new instruction being written, not saved yet.
+        case newInstruction
+    }
+
+    /// A part to put into an instruction when its page opens next.
+    struct PartToAdd: Equatable {
+        var target: PartTarget
+        var part: PartResponse
+        /// A Library part goes in pinned to the version adopted.
+        var library: Bool
+    }
+
+    /// The instruction the Library was opened from (Browse the whole library): its rows offer Add to
+    /// this instruction.
+    @Published var addingPartTo: PartTarget?
+    @Published var partToAdd: PartToAdd?
 
     /// Each New instruction is a sheet of its own, even from the one not saved yet.
     @Published private(set) var newInstructionSession = 0
@@ -150,7 +173,7 @@ final class AppRouter: ObservableObject {
         case .chat: return "Chat"
         case .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory: return "Memory"
         case .agents, .editAgent, .agentHistory, .newAgent: return "Agents"
-        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts: return "Instructions"
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts, .partDetail, .partHistory, .partFollowers: return "Instructions"
         case .settings, .privacyPolicy, .support: return ""
         }
     }

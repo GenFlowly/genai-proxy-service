@@ -63,6 +63,10 @@ final class InstructionEditorModel: ObservableObject {
     @Published var naming: Naming?
     /// The picker is open, for this placement.
     @Published var picker: Placement?
+
+    /// The empty sheet's starters: a template, or a copy of one of yours.
+    enum Starter: Equatable { case template, copy }
+    @Published var starter: Starter?
     @Published private(set) var focusedItem: Int?
 
     var getToken: () async throws -> String = { throw APIError(status: 401, message: "Not signed in") }
@@ -358,6 +362,21 @@ final class InstructionEditorModel: ObservableObject {
         }
     }
 
+    /// Start from a template, or Copy an instruction: its blocks, and its name when there is none yet.
+    func start(from source: InstructionResponse) {
+        starter = nil
+        learn(source.parts ?? [])
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = source.name }
+        items = makeItems(source.content)
+        push()
+    }
+
+    /// A part picked elsewhere (the Library, a part's page) goes in at the end.
+    func add(_ part: PartResponse, library: Bool) {
+        picker = nil
+        pick(part, library: library)
+    }
+
     // MARK: Make this a part
 
     /// The selection becomes a part at once (v1 = the selection, named after its first line) and a
@@ -590,7 +609,40 @@ struct InstructionSheetEditor: View {
         }
     }
 
+    @ViewBuilder
     private var foot: some View {
+        if InstructionText.isBlank(model.snapshot) {
+            starters
+        } else {
+            words_
+        }
+    }
+
+    /// An empty sheet's starters: Add a part, Start from a template, Copy an instruction.
+    private var starters: some View {
+        FlowLayout(spacing: 8, lineSpacing: 8) {
+            PillButton(label: L("instructionsPage.sheet.addPart"), icon: "add-icon", style: .secondary, size: .sm, minWidth: nil) {
+                model.picker = .cursor
+            }
+            .fixedSize()
+            .accessibilityIdentifier("\(testId)-starter-part")
+            PillButton(label: L("instructionsPage.sheet.startFromTemplate"), style: .secondary, size: .sm, minWidth: nil) {
+                model.starter = .template
+            }
+            .fixedSize()
+            .accessibilityIdentifier("\(testId)-starter-template")
+            PillButton(label: L("instructionsPage.sheet.copyInstruction"), style: .secondary, size: .sm, minWidth: nil) {
+                model.starter = .copy
+            }
+            .fixedSize()
+            .accessibilityIdentifier("\(testId)-starter-copy")
+        }
+        .padding(.top, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(testId)-starters")
+    }
+
+    private var words_: some View {
         let blocks = InstructionEditorModel.blocks(model.items)
         let boxes = InstructionText.boxCount(blocks)
         let waiting = InstructionText.emptyNewParts(blocks) > 0

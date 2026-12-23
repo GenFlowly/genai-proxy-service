@@ -154,6 +154,8 @@ struct InstructionDetailView: View {
     @State private var pastFailed = false
     @State private var showShare = false
     @State private var confirmDelete = false
+    @State private var templates: [InstructionResponse]?
+    @State private var templatesFailed = false
     @StateObject private var moderation = SharedItemModeration()
 
     init(instructionId: String?, version: Int? = nil, restoreFrom: Int? = nil, onBack: (() -> Void)? = nil) {
@@ -245,6 +247,7 @@ struct InstructionDetailView: View {
                 onBrowse: {
                     model.picker = nil
                     model.draft.leave()
+                    router.addingPartTo = partTarget
                     router.navigate(.parts(.library))
                 },
                 onClose: { model.picker = nil }
@@ -253,6 +256,22 @@ struct InstructionDetailView: View {
             .presentationDragIndicator(.visible)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("part-picker")
+        }
+        .sheet(isPresented: Binding(get: { model.starter != nil }, set: { if !$0 { model.starter = nil } })) {
+            InstructionChoiceSheet(
+                title: L(model.starter == .template ? "instructionsPage.sheet.templates" : "instructionsPage.sheet.yourInstructions"),
+                instructions: model.starter == .template
+                    ? templates ?? []
+                    : auth.customerInstructions.filter { $0.role == "OWNER" && $0.id != currentId },
+                emptyText: L(model.starter == .template ? "instructionsPage.sheet.noTemplates" : "instructionsPage.sheet.noInstructionsToCopy"),
+                searchPlaceholder: L(model.starter == .template ? "instructionsPage.sheet.searchTemplates" : "instructionsPage.sheet.searchInstructions"),
+                loading: model.starter == .template && templates == nil && !templatesFailed,
+                failedText: model.starter == .template && templatesFailed ? L("instructionsPage.sheet.templatesFailed") : nil,
+                onPick: { model.start(from: $0) },
+                onClose: { model.starter = nil }
+            )
+            .presentationDetents([.medium, .large])
+            .task { if model.starter == .template { await loadTemplates() } }
         }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
@@ -338,6 +357,7 @@ struct InstructionDetailView: View {
     private func open() async {
         guard !opened else { return }
         let auth = auth
+        let router = router
         model.getToken = { try await auth.getAccessTokenSilently() }
         model.toast = { [toasts] in toasts.showToast($0) }
         model.onPartCreated = { auth.updatePart($0) }
@@ -354,10 +374,12 @@ struct InstructionDetailView: View {
                     draft: DraftInfo(baseVersion: 0, updatedAt: ISO8601DateFormatter().string(from: Date())), usageCount: 0
                 ))
                 InstructionsPageView.remember(id, customerId: auth.customerId)
+                if router.addingPartTo == .newInstruction { router.addingPartTo = .instruction(id) }
             }
             model.draft.start(published: Self.empty) { try await auth.getAccessTokenSilently() }
             model.sync(model.draft.snapshot)
             opened = true
+            takePartToAdd()
             return
         }
         guard let latest, latest.role != "VIEW", auth.isAuthenticated else { return }
@@ -368,6 +390,16 @@ struct InstructionDetailView: View {
         }
         model.sync(model.draft.snapshot)
         opened = true
+        takePartToAdd()
+    }
+
+    private func loadTemplates() async {
+        guard templates == nil, let token = try? await auth.getAccessTokenSilently() else { return }
+        do {
+            templates = try await InstructionService.templates(token: token)
+        } catch {
+            templatesFailed = true
+        }
     }
 
     private func committed(_ version: Int) {
@@ -393,8 +425,25 @@ struct InstructionDetailView: View {
         router.navigate(.instructions)
     }
 
-    /// The part's page, where its text changes; none until the parts pages exist.
-    private var openPart: ((String) -> Void)? { nil }
+    /// The part's page, where its text changes.
+    private var openPart: ((String) -> Void)? {
+        { partId in
+            model.draft.leave()
+            router.navigate(.partDetail(partId))
+        }
+    }
+
+    private var partTarget: AppRouter.PartTarget? {
+        if let currentId { return .instruction(currentId) }
+        return isNew ? .newInstruction : nil
+    }
+
+    /// A part picked in the Library or on a part's page for this instruction goes in now.
+    private func takePartToAdd() {
+        guard let add = router.partToAdd, add.target == partTarget else { return }
+        router.partToAdd = nil
+        model.add(add.part, library: add.library)
+    }
 
     // MARK: A past version
 

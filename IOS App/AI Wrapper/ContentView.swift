@@ -190,7 +190,7 @@ struct ContentView: View {
             MobileMenu(onClose: close) {
                 AgentsMenuContent(onClose: close)
             }
-        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts:
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts, .partDetail, .partHistory, .partFollowers:
             MobileMenu(
                 action: MobileMenuAction(label: L("instructionsPage.newInstruction"), icon: "compose") {
                     router.startNewInstruction()
@@ -251,6 +251,13 @@ struct ContentView: View {
         case .parts(let scope):
             PartsListView(scope: scope)
                 .id(scope.rawValue)
+        case .partDetail(let id):
+            PartDetailView(partId: id)
+                .id(id ?? "new-part#\(router.newInstructionSession)")
+        case .partHistory(let id):
+            PartHistoryView(partId: id)
+        case .partFollowers(let id):
+            PartFollowersView(partId: id)
         case .settings(let section):
             SettingsSectionPageView(section: section)
         case .privacyPolicy:

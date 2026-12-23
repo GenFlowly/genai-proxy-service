@@ -152,7 +152,8 @@ final class InstructionsUITests: XCTestCase {
         let app = try launch(["-instructionDetailId", vcId])
         let text = app.textViews["instruction-sheet-text-0"]
         XCTAssertTrue(text.waitForExistence(timeout: 15))
-        let slashes = { (text.value as? String ?? "").filter { $0 == "/" }.count }
+        // Every text view of the sheet: a part placed at the / splits the text around it.
+        let slashes = { app.textViews.allElementsBoundByIndex.map { ($0.value as? String ?? "").filter { $0 == "/" }.count }.reduce(0, +) }
         let before = slashes()
         text.tap()
         text.typeText(" /")
@@ -168,9 +169,8 @@ final class InstructionsUITests: XCTestCase {
             let app = try launch(["-instructionDetailId", vcId], theme: theme)
             let text = app.textViews["instruction-sheet-text-0"]
             XCTAssertTrue(text.waitForExistence(timeout: 15))
-            // Three taps take the paragraph under the finger: the first line, "Your profession -".
-            text.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.05)).tap()
-            text.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.05)).doubleTap()
+            // Three taps take the paragraph under the finger.
+            text.tap(withNumberOfTaps: 3, numberOfTouches: 1)
             let make = app.menuItems["Make this a part"].exists ? app.menuItems["Make this a part"] : app.buttons["Make this a part"]
             XCTAssertTrue(make.waitForExistence(timeout: 5))
             shot(app, "editor-make-part-menu-\(theme)")
@@ -202,6 +202,81 @@ final class InstructionsUITests: XCTestCase {
             shot(app, "editor-committed-\(theme)")
             app.terminate()
         }
+    }
+
+    // MARK: Parts (UA-542)
+
+    @MainActor
+    func testThePartPageShowsItsTextWhereItIsUsedAndItsVersions() throws {
+        for theme in Self.themes {
+            let app = try launch(["-route", "parts"], theme: theme)
+            let row = app.buttons["part-row-\(citationsId)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            shot(app, "parts-mine-\(theme)")
+            row.tap()
+            XCTAssertTrue(element(app, "part-sheet").waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["part-draft-back"].waitForExistence(timeout: 10), "Use in an instruction")
+            reveal(element(app, "part-rows"), in: app)
+            XCTAssertTrue(app.buttons["detail-row-part-used-in"].label.contains("instruction"))
+            shot(app, "part-page-\(theme)")
+            app.buttons["detail-row-part-used-in"].tap()
+            XCTAssertTrue(app.buttons["detail-row-follower-\(vcId)"].waitForExistence(timeout: 10))
+            shot(app, "part-used-in-\(theme)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testTheLibraryListsPublicPartsAndOneGoesIntoAnInstructionPinned() throws {
+        for theme in Self.themes {
+            let app = try launch(["-route", "library"], theme: theme)
+            let row = app.buttons["part-row-\(libraryPartId)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            XCTAssertTrue(row.label.contains("in the Library"), row.label)
+            shot(app, "library-\(theme)")
+            row.tap()
+            let use = app.buttons["part-use-in-instruction"]
+            XCTAssertTrue(use.waitForExistence(timeout: 10))
+            shot(app, "library-part-page-\(theme)")
+            use.tap()
+            let target = app.buttons["instruction-choice-\(vcId)"]
+            XCTAssertTrue(target.waitForExistence(timeout: 10))
+            target.tap()
+            let pinned = element(app, "part-box-2-pinned-note")
+            XCTAssertTrue(pinned.waitForExistence(timeout: 15))
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testAPartIsPublishedToTheLibrary() throws {
+        try requireFakeBackend()
+        let app = try launch(["-partDetailId", "PRT-output"])
+        let publish = app.buttons["part-publish"]
+        XCTAssertTrue(publish.waitForExistence(timeout: 15))
+        reveal(publish, in: app)
+        publish.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Output format is in the Library now.")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["part-unpublish"].waitForExistence(timeout: 10))
+        shot(app, "part-published")
+    }
+
+    @MainActor
+    func testAnEmptySheetStartsFromATemplate() throws {
+        try requireFakeBackend()
+        let app = try launch(["-route", "instructionsmenu"])
+        let new = app.buttons["New instruction"]
+        XCTAssertTrue(new.waitForExistence(timeout: 15))
+        new.tap()
+        let template = app.buttons["instruction-sheet-starter-template"]
+        XCTAssertTrue(template.waitForExistence(timeout: 10))
+        shot(app, "editor-empty-starters")
+        template.tap()
+        let research = app.buttons["instruction-choice-INS-tpl-research"]
+        XCTAssertTrue(research.waitForExistence(timeout: 10))
+        research.tap()
+        XCTAssertTrue(element(app, "part-box-0").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textFields["instruction-sheet-title"].value as? String, "Research assistant")
     }
 
     @MainActor

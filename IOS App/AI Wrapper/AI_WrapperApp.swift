@@ -101,6 +101,9 @@ struct AI_WrapperApp: App {
                         default: router.navigate(.instructionDetail(insId))
                         }
                     }
+                    if let partId = UserDefaults.standard.string(forKey: "partDetailId"), !partId.isEmpty {
+                        router.navigate(.partDetail(partId))
+                    }
                     if let memId = UserDefaults.standard.string(forKey: "memoryDetailId"), !memId.isEmpty {
                         switch detailPage {
                         case "history": router.navigate(.memoryHistory(memId))

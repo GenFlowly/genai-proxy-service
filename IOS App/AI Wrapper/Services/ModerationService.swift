@@ -14,10 +14,11 @@ enum ReportReason: String, CaseIterable, Encodable, Identifiable {
 enum SharedItem: Equatable, Hashable {
     case conversation(String)
     case instruction(String)
+    case part(String)
 
     var entityId: String {
         switch self {
-        case .conversation(let id), .instruction(let id): return id
+        case .conversation(let id), .instruction(let id), .part(let id): return id
         }
     }
 
@@ -25,6 +26,7 @@ enum SharedItem: Equatable, Hashable {
         switch self {
         case .conversation: return "CONVERSATION"
         case .instruction: return "INSTRUCTION"
+        case .part: return "PART"
         }
     }
 

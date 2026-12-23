@@ -143,6 +143,7 @@ struct InstructionsMenuContent: View {
         let active = activeParts == scope
         return Button {
             onClose()
+            router.addingPartTo = nil
             router.navigate(.parts(scope))
         } label: {
             row(label: label, muted: false, detail: detail, active: active)

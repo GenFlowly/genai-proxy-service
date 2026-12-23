@@ -66,7 +66,9 @@ final class SharedItemModeration: ObservableObject {
             switch item {
             case .conversation(let id): try await ConversationHistoryService.deleteConversation(token: token, conversationId: id)
             case .instruction(let id): try await InstructionService.unshareInstruction(token: token, instructionId: id, targetCustomerId: customerId)
+            case .part(let id): try await PartService.unshare(token: token, partId: id, targetCustomerId: customerId)
             }
+            if case .part = item { await auth.refreshParts(force: true) }
             toasts.showToast(L("moderation.report.removed"))
             isReportPresented = false
             await auth.refreshInstructions(force: true)
