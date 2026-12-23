@@ -49,6 +49,7 @@ final class AppRouter: ObservableObject {
         case instructionEdit(String?, version: Int? = nil)  // "/instructions/:id/edit", nil = "/instructions/new"
         case instructionHistory(String) // "/instructions/:id/history"
         case instructionUsage(String)   // "/instructions/:id/usage"
+        case parts(PartScope)           // "/instructions/parts?scope=", "/instructions/parts/library"
         case settings(SettingsSection) // "/settings/:section"
         case privacyPolicy             // "/privacy-policy"
         case support                   // "/support"
@@ -113,8 +114,15 @@ final class AppRouter: ObservableObject {
     var pageMenu: MenuLayer {
         switch route {
         case .chat, .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory, .agents, .settings: return .l2
-        case .editAgent, .agentHistory, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support: return .l1
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts: return .l2
+        case .editAgent, .agentHistory, .newAgent, .privacyPolicy, .support: return .l1
         }
+    }
+
+    /// The page's own redirect (`/instructions` opens an instruction): the route changes, the menus
+    /// stay as they are.
+    func replace(_ route: Route) {
+        self.route = route
     }
 
     func openPageMenu() {
@@ -134,7 +142,7 @@ final class AppRouter: ObservableObject {
         case .chat: return "Chat"
         case .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory: return "Memory"
         case .agents, .editAgent, .agentHistory, .newAgent: return "Agents"
-        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage: return "Instructions"
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts: return "Instructions"
         case .settings, .privacyPolicy, .support: return ""
         }
     }

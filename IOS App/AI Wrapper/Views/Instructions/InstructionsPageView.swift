@@ -1,93 +1,38 @@
 import SwiftUI
 
-/// InstructionsPage on a phone: transparent MobileHeader (Create in its kebab) over a
-/// full-screen scroller with the search box and one column of tiles.
+/// `/instructions` (InstructionsPage.tsx's root view): opens the instruction opened here last,
+/// else the first in the menu's order, else a new one. Its L2 Menu holds the list.
 struct InstructionsPageView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
-    @Environment(\.mobileHeaderInset) private var headerInset
-
-    @State private var search = ""
-
-    /// Only the latest version of each instruction.
-    private var latest: [InstructionResponse] {
-        var seen: [String: Int] = [:]
-        var order: [InstructionResponse] = []
-        for instruction in auth.customerInstructions {
-            if let index = seen[instruction.id] {
-                if instruction.version > order[index].version { order[index] = instruction }
-            } else {
-                seen[instruction.id] = order.count
-                order.append(instruction)
-            }
-        }
-        return order
-    }
-
-    /// Client-side search over name and instruction text.
-    private var visible: [InstructionResponse] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return latest }
-        return latest.filter { $0.name.lowercased().contains(query) || $0.instruction.lowercased().contains(query) }
-    }
 
     var body: some View {
-        PageScaffold(
-            title: L("instructionsPage.instructionsPage.title"),
-            menuItems: [MobileHeaderMenuItem(label: L("instructionsPage.instructionsPage.createInstruction")) { router.navigate(.instructionEdit(nil)) }]
-        ) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if !latest.isEmpty {
-                        InputTextWithHint(placeholder: L("instructionsPage.instructionsPage.searchPlaceholder"), text: $search)
-                            .padding(.bottom, 24)
-                    }
-                    if latest.isEmpty {
-                        emptyState(L("instructionsPage.instructionsPage.emptyState"))
-                    } else if visible.isEmpty {
-                        emptyState(L("instructionsPage.instructionsPage.noSearchResults"))
-                    } else {
-                        LazyVStack(spacing: 24) {
-                            ForEach(visible) { instruction in
-                                Button {
-                                    router.navigate(.instructionDetail(instruction.id))
-                                } label: {
-                                    InstructionTileView(
-                                        instruction: instruction,
-                                        // The list only knows the creator of the user's own.
-                                        owner: instruction.role == "OWNER" ? auth.customerPicture ?? "" : nil
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .lazyStackForAudit("instructions")
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, headerInset)
-                .padding(.bottom, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(AppTheme.background)
+        DetailScaffold(title: L("instructionsPage.title"), onLeading: router.openPageMenu) {
+            ProgressView().frame(maxWidth: .infinity).padding(.top, 64)
         }
         // Onboard also writes the list, in its own order; the refresh has to land after it.
         .task(id: auth.isOnboarding) {
-            if !auth.isOnboarding { await auth.refreshInstructions() }
+            guard !auth.isOnboarding else { return }
+            await auth.refreshInstructions()
+            guard router.route == .instructions else { return }
+            router.replace(Self.target(auth.customerInstructions, remembered: Self.remembered(customerId: auth.customerId)))
         }
     }
 
-    private func emptyState(_ text: String) -> some View {
-        Text(text)
-            .webText(17.6)
-            .foregroundStyle(AppTheme.textMuted)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .frame(height: 300)
-            .background(AppTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(WebDashedBorder(color: AppTheme.border, cornerRadius: 12))
+    /// Where `/instructions` lands.
+    static func target(_ instructions: [InstructionResponse], remembered: String?) -> AppRouter.Route {
+        if let remembered, instructions.contains(where: { $0.id == remembered }) { return .instructionDetail(remembered) }
+        if let first = InstructionLabels.sortedForMenu(instructions).first { return .instructionDetail(first.id) }
+        return .instructionEdit(nil)
+    }
+
+    static func remember(_ instructionId: String, customerId: String?) {
+        guard let customerId else { return }
+        CacheStore.shared.writeString(instructionId, key: StorageSuffix.customerKey(customerId, StorageSuffix.lastInstruction))
+    }
+
+    static func remembered(customerId: String?) -> String? {
+        customerId.flatMap { CacheStore.shared.readString(StorageSuffix.customerKey($0, StorageSuffix.lastInstruction)) }
     }
 }
 

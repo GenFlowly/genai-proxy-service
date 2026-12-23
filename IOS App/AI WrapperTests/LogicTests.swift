@@ -2571,7 +2571,7 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
-    @Test(arguments: [AppRouter.Route.chat, .memory, .agents, .settings(.account)])
+    @Test(arguments: [AppRouter.Route.chat, .memory, .agents, .settings(.account), .instructions, .instructionDetail("id"), .parts(.library)])
     func hamburgerOpensTheL2MenuWherePagesHaveOne(route: AppRouter.Route) {
         let router = AppRouter()
         router.navigate(route)
@@ -2580,7 +2580,7 @@ struct MenuFlowTests {
         #expect(!router.isAppMenuOpen)
     }
 
-    @Test(arguments: [AppRouter.Route.instructions, .instructionDetail("id"), .newAgent])
+    @Test(arguments: [AppRouter.Route.newAgent, .privacyPolicy, .support])
     func hamburgerOpensTheL1MenuWherePagesHaveNoL2Menu(route: AppRouter.Route) {
         let router = AppRouter()
         router.navigate(route)
@@ -2630,7 +2630,7 @@ struct MenuFlowTests {
 
     @Test(arguments: [
         (AppRouter.Route.chat, MenuLayer.l2), (.memoryDetail("id"), .l2), (.settings(.tools), .l2),
-        (.instructions, .l1), (.instructionDetail("id"), .l1), (.newAgent, .l1), (.support, .l1),
+        (.instructions, .l2), (.instructionDetail("id"), .l2), (.newAgent, .l1), (.support, .l1),
     ])
     func anEdgeSwipeOnAPageOpensWhatItsHamburgerDoes(route: AppRouter.Route, menu: MenuLayer) {
         let router = AppRouter()

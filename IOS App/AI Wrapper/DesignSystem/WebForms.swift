@@ -344,11 +344,11 @@ private struct StackedHint: View {
 
 /// The stacked layout's value row: 44pt, or the 16pt line with 4pt above and below once larger
 /// text needs more.
-private var stackedFieldHeight: CGFloat {
+var stackedFieldHeight: CGFloat {
     max(44, DSFont.uiArial(16).lineHeight.rounded(.up) + 8)
 }
 
-private extension View {
+extension View {
     /// `.readOnly`: the tertiary fill.
     func stackedFieldContainer(focused: Bool, readOnly: Bool = false) -> some View {
         padding(1)

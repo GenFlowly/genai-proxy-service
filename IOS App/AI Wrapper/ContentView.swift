@@ -190,7 +190,16 @@ struct ContentView: View {
             MobileMenu(onClose: close) {
                 AgentsMenuContent(onClose: close)
             }
-        case .editAgent, .agentHistory, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support:
+        case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts:
+            MobileMenu(
+                action: MobileMenuAction(label: L("instructionsPage.newInstruction"), icon: "compose") {
+                    router.navigate(.instructionEdit(nil))
+                },
+                onClose: close
+            ) {
+                InstructionsMenuContent(onClose: close)
+            }
+        case .editAgent, .agentHistory, .newAgent, .privacyPolicy, .support:
             // These pages have no L2 Menu; their hamburger opens the L1 Menu.
             EmptyView()
         }
@@ -239,6 +248,9 @@ struct ContentView: View {
             InstructionHistoryView(instructionId: id)
         case .instructionUsage(let id):
             InstructionUsedInView(instructionId: id)
+        case .parts(let scope):
+            PartsListView(scope: scope)
+                .id(scope.rawValue)
         case .settings(let section):
             SettingsSectionPageView(section: section)
         case .privacyPolicy:
