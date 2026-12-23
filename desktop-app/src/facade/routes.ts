@@ -310,7 +310,7 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/embedding-keys/:vendor', 'account'),
     forward('GET', '/v1/embedding-models', 'account'),
     forward('*', '/v1/instruction', 'instructions'),
-    local('GET', '/v1/instruction/:instructionId/usage', 'instructions.usage', ownedParam('instruction', 'instructionId')),
+    local('GET', '/v1/instruction/:instructionId/usage', 'instructions.usage', hostOnly),
     forward('*', '/v1/instruction/*', 'instructions'),
     forward('*', '/v1/instructions', 'instructions'),
     forward('*', '/v1/instructions/*', 'instructions'),

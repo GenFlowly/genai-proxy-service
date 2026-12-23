@@ -5,7 +5,8 @@ import { LocalJobApi, STOPPED_CODE, type FinishResult, type JobSignal } from '..
 import type { BuildStore, JobQuestion, McpServerRef, Partition } from '../../store/buildStore';
 import { forward, needsServer, refuseServerNeed } from '../handlers/agentNeeds';
 import { CODING_AGENT_NODE_TYPE, type AgentSpec } from '../handlers/agents';
-import { pickInstruction, type PickedInstruction } from '../handlers/instructions';
+import { fetchInstruction, pickInstruction, type PickedInstruction } from '../handlers/instructions';
+import type { ServerGet } from '../forward';
 import { bodyOf, isString, refuse } from '../handlers/replies';
 import type { FacadeRequest, HostIdentity } from '../types';
 import { ActivityEvent, CodingStepPlan, CodingTurnLog, persistedActivity } from './activity';
@@ -34,6 +35,8 @@ export interface OrchestratorOptions {
    * (SyncEngine.pullBeforeTurn), called while signed in; without it the turn starts at once.
    */
   pullBeforeTurn?: (conversationId: string) => Promise<void>;
+  /** Our API, with the account's token, for what a signed-in turn needs and the store lacks: a picked instruction's version. */
+  server?: ServerGet;
   now?: () => Date;
   newId?: () => string;
   timers?: StreamTimers;
@@ -253,7 +256,7 @@ export class LocalOrchestrator {
     }
     const steps: CodingStep[] = mainPath(agent).filter((n) => n.nodeType === CODING_AGENT_NODE_TYPE).map((node) => ({ node, config: parseConfig(node) }));
     if (!steps.length) return identity.mode === 'signedIn' ? forward() : refuseServerNeed(identity, 'steps');
-    const instructions = pickInstruction(this.options.store, partition, body.prompt.instructionId, body.prompt.instructionVersion);
+    const instructions = await this.instructionFor(identity, partition, body.prompt);
     if (instructions instanceof Response) return instructions;
 
     const prompt = body.prompt.prompt;
@@ -330,6 +333,22 @@ export class LocalOrchestrator {
     };
     void this.run(turn, agent, steps, context, { preference, workspace, vendor, model, previousMessageId: userMessageId, instructions });
     return this.withHeaders(turn.stream.response(0), { conversationId: turn.conversationId, messageId: userMessageId, responseMessageId: turn.responseMessageId, vendor });
+  }
+
+  /**
+   * The instruction the turn picked: from the Build store; signed in, from the server when the
+   * store doesn't have that version, kept for later (the Mac answers as the website does while it
+   * can reach the server). As This Mac or cached the store's refusal stands.
+   */
+  private async instructionFor(identity: HostIdentity, partition: Partition, prompt: GenerateBody['prompt']): Promise<PickedInstruction | null | Response> {
+    const local = pickInstruction(this.options.store, partition, prompt.instructionId, prompt.instructionVersion);
+    if (!(local instanceof Response) || identity.mode !== 'signedIn' || !this.options.server || !isString(prompt.instructionId)) return local;
+    try {
+      return (await fetchInstruction(this.options.server, this.options.store, partition, prompt.instructionId, prompt.instructionVersion)) ?? local;
+    } catch (failure) {
+      this.log('instruction not fetched', { message: (failure as Error).message });
+      return local;
+    }
   }
 
   /** The second request of a multi-vendor turn: the one-model answer, as the server gives it. */

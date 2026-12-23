@@ -1625,6 +1625,11 @@ export class BuildStore {
     return this.itemVersions('instruction', partition, instructionId);
   }
 
+  /** Keeps an account instruction's version under the server's own number, as fetched; false when that number is already kept. */
+  keepInstructionVersion(partition: Partition, instructionId: string, version: number, record: unknown): boolean {
+    return this.keepItemVersion('instruction', partition, instructionId, version, record);
+  }
+
   /** Puts a part in, replacing it whole. A local one is marked for sync once it has a version; one with version 0 never is. */
   putPart(partition: Partition, input: NewItem): StoredPart {
     return this.putItem('part', partition, input);
@@ -1774,6 +1779,14 @@ export class BuildStore {
       this.db.prepare(`insert into ${versions} (${idColumn}, version, account_id, record_json, created_at) values (?, ?, ?, ?, ?)`).run(id, version, partition, JSON.stringify(record), this.stamp());
       return version;
     });
+  }
+
+  private keepItemVersion(kind: ItemKind, partition: Partition, id: string, version: number, record: unknown): boolean {
+    const { versions, idColumn } = ITEM_TABLES[kind];
+    if (!this.item(kind, partition, id) || !Number.isInteger(version) || version < 1) return false;
+    const result = this.db.prepare(`insert or ignore into ${versions} (${idColumn}, version, account_id, record_json, created_at) values (?, ?, ?, ?, ?)`)
+      .run(id, version, partition, JSON.stringify(record), this.stamp());
+    return Number(result.changes) > 0;
   }
 
   private itemVersions(kind: ItemKind, partition: Partition, id: string): ItemVersion[] {

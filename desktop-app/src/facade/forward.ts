@@ -55,3 +55,20 @@ export async function forward(request: { method: string; url: URL; headers: Head
   const upstream = await options.fetch(url, init);
   return downstreamResponse(upstream);
 }
+
+/** A GET the Mac makes to our API itself, by the path below /api, with the account's token; null when there is no token or the server can't be reached. */
+export type ServerGet = (pathAndQuery: string) => Promise<Response | null>;
+
+/** The Mac's own GETs to our API, sent as a forward is (upstreamRequest): the account's token, the app's User-Agent. */
+export function serverGet(options: ForwardOptions & { token: () => Promise<string | null> }): ServerGet {
+  return async (pathAndQuery) => {
+    const token = await options.token();
+    if (!token) return null;
+    const url = new URL(`unbiase-app://app/api${pathAndQuery}`);
+    try {
+      return await forward({ method: 'GET', url, headers: new Headers() }, null, token, options);
+    } catch {
+      return null;
+    }
+  };
+}

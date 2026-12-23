@@ -1,8 +1,9 @@
 import { conversationHandlers } from '../../../src/facade/handlers/conversations';
 import { instructionHandlers, MAX_USAGE_CONVERSATIONS, pickInstruction } from '../../../src/facade/handlers/instructions';
 import type { Job } from '../../../src/runner/job';
+import { serverGet, type ServerGet } from '../../../src/facade/forward';
 import { call, LOCAL_IDENTITY } from '../handlers/fakeRequest';
-import { CACHED_IDENTITY, harness, readFrames, type Harness } from './harness';
+import { CACHED_IDENTITY, harness, readFrames, SIGNED_IN_IDENTITY, type Harness } from './harness';
 
 /*
  * A Build turn with an instruction picked (UA-547, design rule 30): the instruction comes from the
@@ -128,6 +129,74 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
     await stream.done;
     expect(t.store.instructionUses('local', INS)).toEqual([]);
     expect(t.store.listConversations('local').items).toEqual([]);
+  });
+
+  describe('signed in, an instruction the store lacks comes from the server (the Mac answers as the website while it can reach it)', () => {
+    const asked: string[] = [];
+    const ACCOUNT = 'INS-account';
+    const server: ServerGet = async (path) => {
+      asked.push(path);
+      if (path === `/v1/instruction/version?instructionId=${ACCOUNT}&version=4`) {
+        return new Response(JSON.stringify({ ...instruction(ACCOUNT, 4, 'The account\'s v4.'), createdAt: '2026-12-20T10:00:00.000Z' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'Instruction version not found', code: 'INSTRUCTION_VERSION_NOT_FOUND' }), { status: 404 });
+    };
+    beforeEach(() => {
+      t.cleanup();
+      asked.length = 0;
+      t = harness({ server });
+    });
+
+    it('fetches that version, keeps it as the account\'s, and a later turn while cached runs on the kept copy without asking', async () => {
+      const response = await t.generate({ agentId: CLAUDE, prompt: 'Go.', identity: SIGNED_IN_IDENTITY, instructionId: ACCOUNT, instructionVersion: '4' });
+      expect(response.status).toBe(200);
+      const stream = readFrames(response);
+      const job = await t.take();
+      expect(job.instructions).toEqual({ id: ACCOUNT, version: '4', text: 'The account\'s v4.' });
+      await finish(t, job);
+      await stream.done;
+      expect(asked).toEqual([`/v1/instruction/version?instructionId=${ACCOUNT}&version=4`]);
+      expect(t.store.instruction('cust_1', ACCOUNT)).toMatchObject({ origin: 'account', version: 4, updatedAt: '2026-12-20T10:00:00.000Z' });
+      expect(t.store.instructionVersions('cust_1', ACCOUNT).map((v) => [v.version, (v.record as { snapshot: { instruction: string } }).snapshot.instruction])).toEqual([[4, 'The account\'s v4.']]);
+      expect(t.store.pendingCount('cust_1', ['build_instructions'])).toBe(0);
+
+      const offline = readFrames(await t.generate({ agentId: CLAUDE, prompt: 'Again.', identity: CACHED_IDENTITY, instructionId: ACCOUNT, instructionVersion: '4' }));
+      const again = await t.take();
+      expect(again.instructions?.text).toBe('The account\'s v4.');
+      await finish(t, again);
+      await offline.done;
+      expect(asked).toHaveLength(1);
+    });
+
+    it('refuses with the store\'s code when the server hasn\'t it either, and never asks as This Mac or cached', async () => {
+      const refused = await t.generate({ agentId: CLAUDE, prompt: 'Go.', identity: SIGNED_IN_IDENTITY, instructionId: 'INS-nope', instructionVersion: '1' });
+      expect(refused.status).toBe(404);
+      expect(JSON.parse((await refused.text()).trim())).toMatchObject({ code: 'INSTRUCTION_NOT_FOUND' });
+      expect(asked).toEqual(['/v1/instruction/version?instructionId=INS-nope&version=1']);
+      expect(t.store.instruction('cust_1', 'INS-nope')).toBeNull();
+      for (const identity of [LOCAL_IDENTITY, CACHED_IDENTITY]) {
+        const response = await t.generate({ agentId: CLAUDE, prompt: 'Go.', identity, instructionId: ACCOUNT, instructionVersion: '4' });
+        expect(response.status).toBe(404);
+      }
+      expect(asked).toHaveLength(1);
+      expect(t.store.listConversations('cust_1').items).toEqual([]);
+    });
+  });
+
+  describe('serverGet: the Mac\'s own GET to our API', () => {
+    it('sends the path below /api with the account\'s token and the app\'s User-Agent; null without a token or a connection', async () => {
+      const sent: { url: string; init: RequestInit }[] = [];
+      const get = serverGet({ apiOrigin: 'https://api.example.test', userAgent: 'UnbiaseCode/1', token: async () => 'tok', fetch: async (url, init) => {
+        sent.push({ url, init });
+        return new Response('{}', { status: 200 });
+      } });
+      expect((await get('/v1/instruction/version?instructionId=a&version=2'))?.status).toBe(200);
+      expect(sent[0].url).toBe('https://api.example.test/api/v1/instruction/version?instructionId=a&version=2');
+      const headers = new Headers(sent[0].init.headers);
+      expect([sent[0].init.method, headers.get('authorization'), headers.get('user-agent')]).toEqual(['GET', 'Bearer tok', 'UnbiaseCode/1']);
+      expect(await serverGet({ apiOrigin: 'https://x', token: async () => null, fetch: async () => new Response('{}') })('/v1/x')).toBeNull();
+      expect(await serverGet({ apiOrigin: 'https://x', token: async () => 't', fetch: async () => { throw new Error('offline'); } })('/v1/x')).toBeNull();
+    });
   });
 
   describe('the Usage card: GET /instruction/:id/usage', () => {

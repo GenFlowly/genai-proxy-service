@@ -44,7 +44,7 @@ export type { AgentsEditDeps, StartTestRun } from './agentsEdit';
 export { conversationHandlers } from './conversations';
 export type { ActiveRun, ConversationHandlerOptions } from './conversations';
 export { emptyHandlers } from './empties';
-export { instructionHandlers, pickInstruction } from './instructions';
+export { fetchInstruction, instructionHandlers, pickInstruction } from './instructions';
 export type { PickedInstruction } from './instructions';
 export { mcpServerHandlers } from './mcpServers';
 export { preferenceHandlers } from './preferences';

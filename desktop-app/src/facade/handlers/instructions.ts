@@ -1,4 +1,5 @@
 import type { BuildStore, Partition } from '../../store/buildStore';
+import type { ServerGet } from '../forward';
 import type { Handler } from '../types';
 import { MESSAGES, MessageKey, json, refuse } from './replies';
 
@@ -58,10 +59,50 @@ export function pickInstruction(store: BuildStore, partition: Partition, instruc
   return { id: item.id, version: String(version), text };
 }
 
+/** Before any time a pull could carry: a row cached from one fetched version gives way to the account's own copy whenever sync brings it. */
+const FETCHED_ROW_UPDATED_AT = '1970-01-01T00:00:00.000Z';
+
+/**
+ * An account instruction this Mac doesn't hold at that version, from the server while signed in
+ * (GET /instruction/version, the route the website reads a pinned version by), kept in the store
+ * so a later turn offline finds it: the row when the store has none, and the version under the
+ * server's number when the row is the account's. Null when the server has no such version for the
+ * account, or can't be reached.
+ */
+export async function fetchInstruction(server: ServerGet, store: BuildStore, partition: Partition, instructionId: string, instructionVersion: unknown): Promise<PickedInstruction | null> {
+  const version = versionOf(instructionVersion);
+  const response = await server(`/v1/instruction/version?instructionId=${encodeURIComponent(instructionId)}&version=${version}`);
+  if (!response || response.status !== 200) return null;
+  let body: Record<string, unknown>;
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const text = renderedText(body);
+  if (text === null) return null;
+  store.atomically(() => {
+    const kept = store.raw('select origin from build_instructions where account_id = ? and id = ?', partition, instructionId)[0];
+    if (!kept) {
+      store.putInstruction(partition, {
+        id: instructionId, snapshot: body, origin: 'account', version, pendingSync: false,
+        updatedAt: typeof body.createdAt === 'string' && body.createdAt ? body.createdAt : FETCHED_ROW_UPDATED_AT,
+      });
+    }
+    if (!kept || kept.origin === 'account') {
+      store.keepInstructionVersion(partition, instructionId, version, {
+        snapshot: { name: body.name ?? '', instruction: text, blocks: body.blocks ?? [{ type: 'text', text }] }, reason: 'IMPORTED', message: null, details: {}, authorId: '', authorName: null,
+      });
+    }
+  });
+  return { id: instructionId, version: String(version), text };
+}
+
 /**
  * GET /instruction/:instructionId/usage (UA-547): the conversations of this partition the
  * instruction was used in, in the proxy's InstructionUsageResponse, so the Usage card works as
- * This Mac. A deleted conversation's row goes with it.
+ * This Mac and offline; signed in, the server answers, Chat included. A deleted conversation's row
+ * goes with it.
  */
 export function instructionHandlers(store: BuildStore): Record<string, Handler> {
   return {

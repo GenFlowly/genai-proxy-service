@@ -204,7 +204,7 @@ describe('the route table', () => {
     expect(await classOf('POST', '/v1/agents/g-local/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('local:agents.testRun');
     expect(await classOf('POST', '/v1/agents/g-server/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('forward:agents');
     expect(await classOf('GET', '/v1/message/usage?conversationId=c-local&messageId=m', SIGNED_IN, undefined, table)).toBe('local:empties.aiUsage');
-    expect(await classOf('GET', '/v1/instruction/i-local/usage', SIGNED_IN, undefined, table)).toBe('local:instructions.usage');
+    expect(await classOf('GET', '/v1/instruction/i-local/usage', SIGNED_IN, undefined, table)).toBe('forward:instructions');
     expect(await classOf('GET', '/v1/instruction/i-server/usage', SIGNED_IN, undefined, table)).toBe('forward:instructions');
   });
 
