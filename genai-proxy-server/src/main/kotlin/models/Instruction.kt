@@ -23,6 +23,8 @@ data class Instruction(
     val blocks: List<InstructionBlock>? = null,
     /** The part text each part block rendered with, by part id. */
     val frozen: Map<String, FrozenPart> = emptyMap(),
+    /** The Mac app's own id of an instruction it made offline; kept on v1 only. */
+    val syncClientId: String? = null,
 ) {
     /** The blocks, one text block holding [instructions] when it has no others. */
     val content: List<InstructionBlock> get() = blocks ?: listOf(TextBlock(instructions))

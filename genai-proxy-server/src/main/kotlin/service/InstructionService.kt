@@ -79,6 +79,7 @@ class InstructionService(
     private val followers: PartFollowerRepository? = null,
     private val healer: RenderHealer? = null,
     private val cacheVersions: CacheVersionService? = null,
+    private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -157,6 +158,7 @@ class InstructionService(
         bearerToken: String? = null,
         reason: VersionReason = VersionReason.CREATED,
         blocks: List<InstructionBlock>? = null,
+        syncClientId: String? = null,
     ): InstructionResponse {
         val latestOfExisting = existingInstructionId?.let { instructionRepository.getLatestInstructionVersion(it) }
         val instructionId = if (existingInstructionId != null && latestOfExisting == null) existingInstructionId else newId()
@@ -179,6 +181,7 @@ class InstructionService(
             category = category,
             blocks = composed?.blocks,
             frozen = composed?.frozen.orEmpty(),
+            syncClientId = syncClientId,
         )
 
         val copied = existingInstructionId != null && latestOfExisting != null
@@ -220,6 +223,29 @@ class InstructionService(
     }
 
     fun newId(): String = "INS-${UUID.randomUUID()}"
+
+    /** The instruction [customerId] made from the Mac's [clientId], if a push made one. */
+    suspend fun idForClient(customerId: String, clientId: String): String? =
+        instructionRepository.getInstructionsByCreator(customerId).firstOrNull { it.syncClientId == clientId }?.id
+
+    /** The Mac's id [instructionId] was made from, if a push made it. */
+    suspend fun clientIdOf(instructionId: String): String? = instructionRepository.getInstruction(instructionId, 1)?.syncClientId
+
+    /**
+     * The latest version of every instruction [customerId] made or has
+     * shared with them by name, with their role: what their Mac keeps. Public
+     * ones and those of blocked creators are left out.
+     */
+    suspend fun syncedInstructions(customerId: String): List<Pair<com.genflowly.models.Instruction, ShareRole>> {
+        val owned = instructionRepository.getInstructionsByCreator(customerId)
+            .groupBy { it.id }.values.map { rows -> rows.maxBy { it.version ?: 1 } to ShareRole.OWNER }
+        val shared = shareRepository.getSharedEntityIdsForCustomer(customerId, "INS-")
+        val hidden = if (shared.isEmpty()) emptySet() else blockService.relatedCustomerIds(customerId)
+        val ownedIds = owned.map { it.first.id }.toSet()
+        return owned + shared.filter { it.first !in ownedIds }.mapNotNull { (id, role) ->
+            latestRow(id)?.takeIf { it.creator !in hidden && it.creator != customerId }?.let { it to role }
+        }
+    }
 
     /** [customerId]'s draft of [instructionId] when that is all there is of it: a new instruction before its v1. */
     suspend fun unpublishedDraft(customerId: String, instructionId: String): EntityVersionRepository.DraftRow? {
@@ -306,6 +332,7 @@ class InstructionService(
         existingInstructionId: String?,
         bearerToken: String? = null,
         blocks: List<InstructionBlock>? = null,
+        syncClientId: String? = null,
     ): InstructionResponse {
         val previous = existingInstructionId?.let { id ->
             instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) }
@@ -325,6 +352,7 @@ class InstructionService(
             category = previous?.category,
             bearerToken = bearerToken,
             blocks = blocks,
+            syncClientId = syncClientId,
         )
         refreshPersonaAsync(customerId, created.id, created.version, created.instruction)
         return created
@@ -374,11 +402,12 @@ class InstructionService(
 
     /**
      * [instructionId] has a new version, a new share or is gone: its owner
-     * ([creator], read when not given) and everyone it's shared with read
-     * their instructions again (the System counter for PUBLIC and System).
+     * ([creator], read when not given), everyone it's shared with and [also]
+     * read their instructions again (the System counter for PUBLIC and
+     * System), their Macs on their next sync pull.
      */
-    suspend fun changed(instructionId: String, creator: String? = null) {
-        val cache = cacheVersions ?: return
+    suspend fun changed(instructionId: String, creator: String? = null, also: Collection<String> = emptyList()) {
+        if (cacheVersions == null && syncChanges == null) return
         val sharedWith = try {
             shareRepository.getSharesForEntity(instructionId).map { it.first }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -387,7 +416,9 @@ class InstructionService(
             logger.error(e) { "Couldn't read who $instructionId is shared with; their instructions may stay stale" }
             emptyList()
         }
-        cache.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, creator ?: latestRow(instructionId)?.creator, sharedWith)
+        val everyone = listOfNotNull(creator ?: latestRow(instructionId)?.creator) + sharedWith + also
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, everyone)
+        syncChanges?.mark(everyone.filter { it != PUBLIC_CUSTOMER_ID && it != DynamoDBConstants.SYSTEM_GRAPH_OWNER }, BuildSyncService.INSTRUCTIONS, instructionId)
     }
 
     /** [customerId] started or ended a draft: their list (which shows it) reads again. */
@@ -732,8 +763,7 @@ class InstructionService(
     suspend fun unshareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String) {
         if (targetCustomerId != sharedByCustomerId) requireOwnerOrEdit(sharedByCustomerId, instructionId)
         shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
-        changed(instructionId)
-        cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))
+        changed(instructionId, also = listOf(targetCustomerId))
     }
 
     private suspend fun requireOwnerOrEdit(customerId: String, instructionId: String): com.genflowly.models.Instruction? {

@@ -60,6 +60,17 @@ class PartVersionAdapter(
         )
     }
 
+    override suspend fun publishedForSystem(id: String): Published? {
+        val latest = parts.latest(id, consistent = true) ?: return null
+        return Published(
+            ownerId = latest.creator,
+            version = latest.version,
+            snapshot = PartSnapshot.of(latest).toJson(),
+            editable = true,
+            createdAt = latest.createdAt,
+        )
+    }
+
     override fun normalize(snapshot: JsonElement): JsonElement {
         val draft = PartSnapshot.from(snapshot)
         requireInput(draft.name.trim().length <= PartService.MAX_NAME_CHARS, PartMessage.PART_NAME_TOO_LONG, "max" to PartService.MAX_NAME_CHARS)

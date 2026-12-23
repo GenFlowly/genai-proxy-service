@@ -148,6 +148,7 @@ class InstructionRepository(
         if (instruction.frozen.isNotEmpty()) {
             itemMap[DynamoDBConstants.INSTRUCTION_FROZEN_KEY] = AttributeValue.builder().s(InstructionBlocksJson.encodeFrozen(instruction.frozen)).build()
         }
+        instruction.syncClientId?.let { itemMap[DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY] = AttributeValue.builder().s(it).build() }
         return withTimestamps(itemMap)
     }
 
@@ -284,6 +285,7 @@ class InstructionRepository(
             syncedWithVectorDb = item["is_synced_with_milvus"]?.bool() == true,
             blocks = item[DynamoDBConstants.INSTRUCTION_BLOCKS_KEY]?.s()?.let(InstructionBlocksJson::decodeBlocks),
             frozen = item[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty(),
+            syncClientId = item[DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY]?.s(),
         )
     }
 

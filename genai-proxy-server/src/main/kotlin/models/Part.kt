@@ -14,6 +14,8 @@ data class Part(
     val updatedAt: String? = null,
     /** This version's text is in the vector DB (stamped by the encoding-server store step). */
     val syncedWithVectorDb: Boolean = false,
+    /** The Mac app's own id of a part it made offline; kept on v1 only. */
+    val syncClientId: String? = null,
 )
 
 /** Who can see a part besides its creator. */

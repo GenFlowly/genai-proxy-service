@@ -1,0 +1,322 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
+import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
+import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
+import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
+import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
+import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.SyncMessage
+import com.genflowly.models.CustomerProfile
+import com.genflowly.models.Instruction
+import com.genflowly.models.InstructionBlock
+import com.genflowly.models.PartBlock
+import com.genflowly.models.ShareRole
+import com.genflowly.models.TextBlock
+import com.genflowly.models.VersionedType
+import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.CodingAuditRepository
+import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.EntityVersionRepository
+import com.genflowly.repository.InstructionRepository
+import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SyncChangeRepository
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mu.KotlinLogging
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Tag
+import java.time.Instant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Parts and instructions in the Build sync: a push creates them from the
+ * Mac's ids (parts first, so an instruction may place a part the same push
+ * made) and answers the id maps, a re-push finds the same items, known ones
+ * are last-writer-wins for their creator or an EDIT sharee, and a pull
+ * answers what the account keeps and what changed for it since a cursor.
+ * The sequence, the feed and the conversations run on DynamoDB Local; the
+ * parts and instructions over in-memory stores.
+ */
+@Tag("contract")
+class BuildSyncItemsTest {
+
+    private val ddb = DynamoDbLocal.client
+    private val logger = KotlinLogging.logger {}
+    private val cid = "CU-ada"
+    private val other = "CU-bo"
+
+    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val feed = SyncChangeRepository(ddb, sequence, logger)
+    private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
+    private val projects = ProjectRepository(ddb, logger, sequence)
+    private val audit = CodingAuditRepository(ddb, logger)
+
+    private val rows = sortedMapOf<Pair<String, Int>, Instruction>(compareBy<Pair<String, Int>> { it.first }.thenBy { it.second })
+    private val parts = FakePartStore()
+    private val followers = FakeFollowers()
+    private val builder = InstructionRepository(mockk(relaxed = true), mockk(relaxed = true))
+    private val store = FakeVersionStore(
+        onPut = { table, item ->
+            if (!parts.onPut(table, item) && table == INSTRUCTION_TABLE) builder.itemToInstruction(item)!!.let { rows[it.id to it.version!!] = it }
+        },
+        onUpdate = followers::onUpdate,
+        onDelete = followers::onDelete,
+    )
+    private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
+        coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
+        coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
+        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
+        coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
+        coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
+    }
+    private val resolver = mockk<SharedUsersResolver>().also {
+        coEvery { it.getUsersWithSharedEntity(any()) } answers {
+            parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
+        }
+    }
+    private val blocks = mockk<BlockService>(relaxed = true).also {
+        coEvery { it.isBlockedEitherWay(any(), any()) } returns false
+        coEvery { it.relatedCustomerIds(any()) } returns emptySet()
+    }
+    private val profiles = mockk<CustomerProfileRepository>(relaxed = true)
+    private lateinit var cascade: PartRenderCascade
+    private val partService = PartService(
+        parts.repo, parts.shareRepo, blocks, ContentFilter(emptyList()), profiles, store.repo,
+        followers = followers.repo, syncChanges = feed,
+    )
+    private val instructions: InstructionService = InstructionService(
+        instructionRepo, parts.shareRepo, profiles, resolver, mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), com.genflowly.di.AppScope(), entitlementServiceWith(), blocks, ContentFilter(emptyList()),
+        store.repo, parts = partService, followers = followers.repo, healer = RenderHealer { cascade.heal(it) }, syncChanges = feed,
+    )
+    private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(partService, cascade = { cascade })))
+    private val f = AgentSpecFixture().also { f ->
+        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
+    }
+    private val sync = BuildSyncService(
+        conversations, projects, mockk(relaxed = true), mockk(relaxed = true), f.graphRepo, f.graphService, f.specService, sequence, audit,
+        parts = partService, instructions = instructions, versioning = versioning, syncChanges = feed,
+    )
+
+    private val macPart = "7a0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"
+    private val macPart2 = "7a0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a02"
+    private val macInstruction = "7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b01"
+    private val macConversation = "7c0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5c01"
+    private val macMessage = "7d0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d01"
+    private val base: Instant = Instant.now().minusSeconds(3600)
+    private fun at(seconds: Long): String = base.plusSeconds(seconds).toString()
+
+    init {
+        cascade = PartRenderCascade(followers.repo, instructions, versioning)
+    }
+
+    @BeforeEach
+    fun setUp() {
+        DynamoDbLocal.recreate(CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE, ENTITY_VERSIONS_TABLE)
+    }
+
+    private fun json(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
+
+    private fun part(id: String, text: String, updatedAt: String, name: String = "Citations") =
+        """{"id":"$id","updatedAt":"$updatedAt","name":"$name","snapshot":{"name":"$name","text":"$text"}}"""
+
+    private fun instruction(id: String, blocks: String, updatedAt: String, name: String = "Analyst") =
+        """{"id":"$id","updatedAt":"$updatedAt","name":"$name","snapshot":{"name":"$name","blocks":$blocks}}"""
+
+    private fun push(vararg tables: Pair<String, List<String>>) = runBlocking {
+        sync.push(cid, json("{" + tables.joinToString(",") { (table, list) -> "\"$table\":[${list.joinToString(",")}]" } + "}"))
+    }
+
+    private fun latest(id: String) = rows.filterKeys { it.first == id }.values.maxBy { it.version!! }
+
+    @Test
+    fun `parts go before instructions, which place a part the same push made, and both come back as server ids`() {
+        val result = push(
+            "instructions" to listOf(instruction(macInstruction, """[{"type":"text","text":"Be brief."},{"type":"part","partId":"$macPart","version":null}]""", at(10))),
+            "parts" to listOf(part(macPart, "Cite every source.", at(5))),
+        )
+
+        val partId = result.partIds.getValue(macPart)
+        val instructionId = result.instructionIds.getValue(macInstruction)
+        assertTrue(partId.startsWith("PRT-") && instructionId.startsWith("INS-"), "$partId $instructionId")
+        assertEquals(emptyList(), result.rejected)
+        val made = latest(instructionId)
+        assertEquals(listOf<InstructionBlock>(TextBlock("Be brief."), PartBlock(partId, null)), made.blocks)
+        assertEquals("Be brief.\n\nCite every source.", made.instructions)
+        assertEquals(macInstruction, made.syncClientId)
+        assertEquals(macPart, parts.rows.getValue(partId to 1).syncClientId)
+        assertEquals(listOf("CREATED"), store.versionsOf(VersionedType.PART, partId).map { it.reason })
+        val reply = result.toJson()
+        assertEquals(partId, reply["partIds"]!!.jsonObject[macPart]!!.jsonPrimitive.content)
+        assertEquals(instructionId, reply["instructionIds"]!!.jsonObject[macInstruction]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `the same push again finds what the first made and answers the same maps, changing nothing`() {
+        val body = arrayOf(
+            "parts" to listOf(part(macPart, "Cite every source.", at(5))),
+            "instructions" to listOf(instruction(macInstruction, """[{"type":"part","partId":"$macPart","version":null}]""", at(10))),
+        )
+        val first = push(*body)
+        val versionsBefore = store.versions.size
+
+        val second = push(*body)
+
+        assertEquals(first.partIds to first.instructionIds, second.partIds to second.instructionIds)
+        assertEquals(versionsBefore, store.versions.size)
+        assertEquals(1, parts.rows.keys.count { it.first == first.partIds.getValue(macPart) })
+    }
+
+    @Test
+    fun `a later push wins with one IMPORTED version that renders, an earlier one loses and changes nothing`() {
+        val first = push(
+            "parts" to listOf(part(macPart, "Cite every source.", at(5))),
+            "instructions" to listOf(instruction(macInstruction, """[{"type":"text","text":"Be brief."},{"type":"part","partId":"$macPart","version":null}]""", at(10))),
+        )
+        val partId = first.partIds.getValue(macPart)
+        val instructionId = first.instructionIds.getValue(macInstruction)
+        val later = Instant.now().plusSeconds(60).toString()
+
+        push("instructions" to listOf(instruction(instructionId, """[{"type":"text","text":"Be very brief."},{"type":"part","partId":"$partId","version":null}]""", later)))
+        assertEquals(2 to "Be very brief.\n\nCite every source.", latest(instructionId).let { it.version to it.instructions })
+        assertEquals("IMPORTED" to cid, store.versionsOf(VersionedType.INSTRUCTION, instructionId).last().let { it.reason to it.authorId })
+
+        push("instructions" to listOf(instruction(instructionId, """[{"type":"text","text":"Stale."}]""", at(20))))
+        assertEquals(2, latest(instructionId).version)
+    }
+
+    @Test
+    fun `a synced part commit re-renders the instructions that follow it`() {
+        val first = push(
+            "parts" to listOf(part(macPart, "Cite every source.", at(5))),
+            "instructions" to listOf(instruction(macInstruction, """[{"type":"part","partId":"$macPart","version":null}]""", at(10))),
+        )
+        val partId = first.partIds.getValue(macPart)
+        val instructionId = first.instructionIds.getValue(macInstruction)
+
+        push("parts" to listOf(part(partId, "Cite every claim.", Instant.now().plusSeconds(60).toString())))
+
+        assertEquals(2, parts.latestOf(partId)!!.version)
+        assertEquals("Cite every claim.", latest(instructionId).instructions)
+        assertEquals("PART_UPDATED", store.versionsOf(VersionedType.INSTRUCTION, instructionId).last().reason)
+    }
+
+    @Test
+    fun `someone it's shared with to view can't change or delete it`() {
+        parts.seed("PRT-11111111-1111-4111-8111-111111111111", other, "Theirs", "Their text.")
+        parts.share("PRT-11111111-1111-4111-8111-111111111111", cid, ShareRole.VIEW)
+
+        val result = push(
+            "parts" to listOf(part("PRT-11111111-1111-4111-8111-111111111111", "Mine now.", Instant.now().plusSeconds(60).toString())),
+            "tombstones" to listOf("""{"table":"parts","id":"PRT-22222222-2222-4222-8222-222222222222"}"""),
+        )
+
+        assertEquals(listOf(SyncMessage.SYNC_FORBIDDEN), result.rejected.map { it.code })
+        assertEquals(1, parts.latestOf("PRT-11111111-1111-4111-8111-111111111111")!!.version)
+        val tomb = push("tombstones" to listOf("""{"table":"parts","id":"PRT-11111111-1111-4111-8111-111111111111"}"""))
+        assertEquals(listOf(SyncMessage.SYNC_FORBIDDEN to "tombstones"), tomb.rejected.map { it.code to it.table })
+        assertEquals(1, parts.rows.size)
+    }
+
+    @Test
+    fun `an instruction placing a part the server doesn't have is refused, and a pin past the part's latest is clamped`() {
+        val result = push(
+            "parts" to listOf(part(macPart, "Cite.", at(5))),
+            "instructions" to listOf(
+                instruction(macInstruction, """[{"type":"part","partId":"$macPart2","version":null}]""", at(10)),
+                instruction("7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02", """[{"type":"part","partId":"$macPart","version":5}]""", at(10), name = "Pinned"),
+            ),
+        )
+
+        assertEquals(listOf(Triple("instructions", macInstruction, SyncMessage.SYNC_UNKNOWN_PART)), result.rejected.map { Triple(it.table, it.id, it.code) })
+        assertEquals(macPart2, result.rejected.single().params["partId"])
+        assertTrue(macInstruction !in result.instructionIds)
+        val pinned = result.instructionIds.getValue("7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02")
+        assertEquals(PartBlock(result.partIds.getValue(macPart), 1), latest(pinned).blocks!!.single())
+        assertEquals(listOf("instructions" to "7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02"), result.clamped.map { it.table to it.id })
+    }
+
+    @Test
+    fun `the pull answers what the account keeps with roles, the parts its instructions place, and after a cursor only what changed`() = runBlocking {
+        parts.seed("PRT-33333333-3333-4333-8333-333333333333", other, "Shared", "Shared text.")
+        parts.share("PRT-33333333-3333-4333-8333-333333333333", cid, ShareRole.EDIT)
+        parts.seed("PRT-44444444-4444-4444-8444-444444444444", other, "Library", "Public text.")
+        parts.share("PRT-44444444-4444-4444-8444-444444444444", "PUBLIC")
+        parts.seed("PRT-55555555-5555-4555-8555-555555555555", other, "Not placed", "Public too.")
+        parts.share("PRT-55555555-5555-4555-8555-555555555555", "PUBLIC")
+        val first = sync.push(cid, json("""{"instructions":[${instruction(macInstruction, """[{"type":"part","partId":"PRT-44444444-4444-4444-8444-444444444444","version":1}]""", at(10))}]}"""))
+        val instructionId = first.instructionIds.getValue(macInstruction)
+
+        val history = sync.pull(cid, null, 50)
+        val pulledParts = history["parts"]!!.jsonArray.associate { it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject }
+        assertEquals(setOf("PRT-33333333-3333-4333-8333-333333333333", "PRT-44444444-4444-4444-8444-444444444444"), pulledParts.keys)
+        assertEquals("EDIT", pulledParts.getValue("PRT-33333333-3333-4333-8333-333333333333")["role"]!!.jsonPrimitive.content)
+        assertEquals("VIEW", pulledParts.getValue("PRT-44444444-4444-4444-8444-444444444444")["role"]!!.jsonPrimitive.content)
+        val pulled = history["instructions"]!!.jsonArray.single().jsonObject
+        assertEquals(Triple(instructionId, "OWNER", macInstruction), Triple(pulled["id"]!!.jsonPrimitive.content, pulled["role"]!!.jsonPrimitive.content, pulled["clientId"]!!.jsonPrimitive.content))
+        assertEquals("Public text.", pulled["snapshot"]!!.jsonObject["instruction"]!!.jsonPrimitive.content)
+
+        val quiet = sync.pull(cid, history["cursor"]!!.jsonPrimitive.content, 50)
+        assertTrue(quiet["parts"]!!.jsonArray.isEmpty() && quiet["instructions"]!!.jsonArray.isEmpty())
+
+        partService.deletePart(other, "PRT-33333333-3333-4333-8333-333333333333")
+        versioning.commitSnapshot(cid, VersionedType.INSTRUCTION, instructionId,
+            InstructionSnapshot("Analyst", blocks = listOf(TextBlock("Plain now."))).toJson(), com.genflowly.models.VersionReason.COMMITTED)
+        val changed = sync.pull(cid, quiet["cursor"]!!.jsonPrimitive.content, 50)
+
+        assertEquals(listOf("parts" to "PRT-33333333-3333-4333-8333-333333333333"),
+            changed["tombstones"]!!.jsonArray.map { it.jsonObject["table"]!!.jsonPrimitive.content to it.jsonObject["id"]!!.jsonPrimitive.content })
+        assertEquals(listOf("Plain now."), changed["instructions"]!!.jsonArray.map { it.jsonObject["snapshot"]!!.jsonObject["instruction"]!!.jsonPrimitive.content })
+        assertTrue(changed["parts"]!!.jsonArray.isEmpty())
+    }
+
+    @Test
+    fun `a pushed message and job name the instruction by its server id, and a user message records its use`() {
+        val first = push(
+            "instructions" to listOf(instruction(macInstruction, """[{"type":"text","text":"Be brief."}]""", at(5))),
+            "conversations" to listOf("""{"id":"$macConversation","title":"Build","createdAt":"${at(0)}","updatedAt":"${at(6)}"}"""),
+            "messages" to listOf(
+                """{"id":"$macMessage","conversationId":"$macConversation","role":"user","text":"Go","previousMessageId":null,"createdAt":"${at(7)}",
+                    "instructionId":"$macInstruction","instructionVersion":1}"""
+            ),
+            "jobs" to listOf("""{"record":{"jobId":"job_sync_1","status":"done","instructionId":"$macInstruction","instructionVersion":1}}"""),
+        )
+        val instructionId = first.instructionIds.getValue(macInstruction)
+
+        val stored = runBlocking { conversations.getMessagesForConversation(macConversation) }.single()
+        assertEquals(instructionId to "1", stored.instructionId to stored.instructionVersion)
+        coVerify { instructionRepo.markInstructionUsageSeenIfNew(cid, macConversation, instructionId) }
+        assertEquals(instructionId, runBlocking { audit.getLocalJob(cid, "job_sync_1") }!!.fields["instructionId"]?.s())
+    }
+
+    @Test
+    fun `a tombstone deletes the creator's part and instruction, and the account purge takes the feed with it`() = runBlocking {
+        val first = sync.push(cid, json("""{"parts":[${part(macPart, "Cite.", at(5))}],"instructions":[${instruction(macInstruction, """[{"type":"text","text":"Hi."}]""", at(5))}]}"""))
+        val partId = first.partIds.getValue(macPart)
+
+        val deleted = sync.push(cid, json("""{"tombstones":[{"table":"parts","id":"$partId"},{"table":"instructions","id":"$macInstruction"}]}"""))
+
+        assertEquals(emptyList(), deleted.rejected)
+        assertNull(parts.latestOf(partId))
+        assertTrue(rows.isEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isNotEmpty())
+        EntityVersionRepository(ddb, logger).deleteAllOf(cid)
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isEmpty())
+    }
+}

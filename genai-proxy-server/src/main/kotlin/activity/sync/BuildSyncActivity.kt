@@ -43,13 +43,17 @@ fun Route.registerBuildSyncRoutes(
         post(Routes.SYNC_BUILD, {
             tags("Sync")
             summary = "Push the Mac's offline Build changes"
-            description = "Body { agents[], conversations[], messages[], projects[], pins[], tombstones[], jobs[] }: every id a UUID " +
-                "the Mac made (400 SYNC_BAD_ID), at most $MAX_SYNC_ROWS_PER_TABLE rows per table and ${MAX_SYNC_PUSH_BYTES / 1024 / 1024} MB in " +
-                "all (413 SYNC_TOO_LARGE). Agents (specs) go first and come back as agentIds { macId: serverId }; titles, " +
-                "projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once after their " +
-                "parent; tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the audit " +
-                "record. Answers { cursor, agentIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}] }; " +
-                "the same body twice changes nothing more."
+            description = "Body { parts[], instructions[], agents[], conversations[], messages[], projects[], pins[], tombstones[], jobs[] }: " +
+                "every id a UUID the Mac made, or the server's id of a part (PRT-), an instruction (INS-) or a project (400 " +
+                "SYNC_BAD_ID), at most $MAX_SYNC_ROWS_PER_TABLE rows per table and ${MAX_SYNC_PUSH_BYTES / 1024 / 1024} MB in all (413 " +
+                "SYNC_TOO_LARGE). Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
+                "back as partIds, instructionIds and agentIds { macId: serverId }; parts and instructions are last-writer-wins by " +
+                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
+                "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
+                "clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
+                "after their parent; tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
+                "audit record. Answers { cursor, agentIds, partIds, instructionIds, rejected[{table, id, code, params}], " +
+                "clamped[{table, id, updatedAt}] }; the same body twice changes nothing more."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()
@@ -71,7 +75,9 @@ fun Route.registerBuildSyncRoutes(
             description = "Everything of the account's build space changed after ?since (a cursor from a push or a pull; none " +
                 "reads the whole history), at most ?limit conversations a page with their messages: { cursor, hasMore, " +
                 "conversations[], messages[], projects[], pins[], tombstones[{table, id, deletedAt}], agents[{id, clientId, updatedAt, " +
-                "spec}] }. Code agents only. 400 SYNC_CURSOR_INVALID for a cursor that isn't this account's."
+                "spec}], parts[] and instructions[] ({id, clientId, name, version, role, creatorName, updatedAt, snapshot}) }. Code " +
+                "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
+                "place. 400 SYNC_CURSOR_INVALID for a cursor that isn't this account's."
             request {
                 queryParameter<String>("since") { description = "The cursor to continue from"; required = false }
                 queryParameter<Int>("limit") { description = "Conversations per page"; required = false }

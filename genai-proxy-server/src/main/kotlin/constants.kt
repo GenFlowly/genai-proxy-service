@@ -214,6 +214,8 @@ object DynamoDBConstants {
     // The Mac app's own id of a graph it created offline, kept on the live
     // graph row so a push that names it again finds the same agent.
     const val GRAPH_SYNC_CLIENT_ID_KEY = "syncClientId"
+    // The same for a part or an instruction the Mac made, kept on its v1 row.
+    const val ITEM_SYNC_CLIENT_ID_KEY = "syncClientId"
     // Conversation this one was forked from (POST /conversation/fork). Never
     // removed or updated after creation; the sidebar uses it to draw the fork
     // tree. A dangling value (parent archived/deleted) renders the fork flat.

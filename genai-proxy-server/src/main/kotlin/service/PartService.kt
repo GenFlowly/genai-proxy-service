@@ -70,6 +70,7 @@ class PartService(
     private val retrieval: RetrievalServerClient? = null,
     private val entitlements: CustomerEntitlementService? = null,
     private val appScope: AppScope? = null,
+    private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -86,8 +87,9 @@ class PartService(
         text: String,
         fromInstructionId: String? = null,
         bearerToken: String? = null,
+        syncClientId: String? = null,
     ): PartResponse {
-        val (part, writes) = newPart(customerId, name, text, fromInstructionId)
+        val (part, writes) = newPart(customerId, name, text, fromInstructionId, syncClientId)
         check(versions.transact(writes, "create part ${part.id}")) { "Part ${part.id} exists already" }
         logger.info { "Created part ${part.id} for $customerId" }
         changed(part.id, customerId)
@@ -137,13 +139,26 @@ class PartService(
     }
 
     /** v1 of a new part and the writes that store it with its CREATED version, for a caller's transaction. */
-    fun newPart(customerId: String, name: String, text: String, fromInstructionId: String? = null): Pair<Part, List<TransactWriteItem>> {
-        return firstVersion(newId(), customerId, name, text, fromInstructionId)
+    fun newPart(
+        customerId: String,
+        name: String,
+        text: String,
+        fromInstructionId: String? = null,
+        syncClientId: String? = null,
+    ): Pair<Part, List<TransactWriteItem>> {
+        return firstVersion(newId(), customerId, name, text, fromInstructionId, syncClientId)
     }
 
     /** v1 of [id] as [creator] made it and the writes that store it with its CREATED version. */
-    private fun firstVersion(id: String, creator: String, name: String, text: String, fromInstructionId: String? = null): Pair<Part, List<TransactWriteItem>> {
-        val part = firstRow(id, creator, name, text)
+    private fun firstVersion(
+        id: String,
+        creator: String,
+        name: String,
+        text: String,
+        fromInstructionId: String? = null,
+        syncClientId: String? = null,
+    ): Pair<Part, List<TransactWriteItem>> {
+        val part = firstRow(id, creator, name, text).copy(syncClientId = syncClientId)
         val row = VersionRow(
             version = 1,
             ownerId = creator,
@@ -164,6 +179,17 @@ class PartService(
     }
 
     fun newId(): String = "$ID_PREFIX${UUID.randomUUID()}"
+
+    /** The part [customerId] made from the Mac's [clientId], if a push made one. */
+    suspend fun idForClient(customerId: String, clientId: String): String? =
+        parts.listByCreator(customerId).firstOrNull { it.syncClientId == clientId }?.id
+
+    /** The Mac's id [partId] was made from, if a push made it. */
+    suspend fun clientIdOf(partId: String): String? = parts.get(partId, 1)?.syncClientId
+
+    /** The latest version of every part [customerId] made or has shared with them by name, with their role: what their Mac keeps. */
+    suspend fun syncedParts(customerId: String): List<Pair<Part, ShareRole>> =
+        listed(customerId, PartScope.MINE) + listed(customerId, PartScope.SHARED)
 
     /** [customerId]'s draft of [partId] when that is all there is of it: a new part before its v1. */
     suspend fun unpublishedDraft(customerId: String, partId: String): EntityVersionRepository.DraftRow? {
@@ -243,11 +269,12 @@ class PartService(
 
     /**
      * [partId] has a new version, a new share or is gone: its owner
-     * ([creator], read when not given) and everyone it's shared with read
-     * their parts again (the System counter for the Library).
+     * ([creator], read when not given), everyone it's shared with and [also]
+     * read their parts again (the System counter for the Library), their
+     * Macs on their next sync pull.
      */
-    suspend fun changed(partId: String, creator: String? = null) {
-        val cache = cacheVersions ?: return
+    suspend fun changed(partId: String, creator: String? = null, also: Collection<String> = emptyList()) {
+        if (cacheVersions == null && syncChanges == null) return
         val sharedWith = try {
             shares.getSharesForEntity(partId).map { it.first }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -256,7 +283,9 @@ class PartService(
             logger.error(e) { "Couldn't read who $partId is shared with; their parts may stay stale" }
             emptyList()
         }
-        cache.bumpFor(CacheVersionRepository.Resource.PARTS, creator ?: parts.getLatest(partId)?.creator, sharedWith)
+        val everyone = listOfNotNull(creator ?: parts.getLatest(partId)?.creator) + sharedWith + also
+        cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, null, everyone)
+        syncChanges?.mark(everyone.filter { it != PUBLIC_CUSTOMER_ID }, BuildSyncService.PARTS, partId)
     }
 
     /** [customerId] started or ended a draft: their list (which shows it) reads again. */
@@ -424,8 +453,7 @@ class PartService(
         if (targetCustomerId != by) requireOwnerOrEdit(by, partId)
         shares.unshareEntityWithCustomer(partId, targetCustomerId)
         logger.info { "Unshared part $partId from $targetCustomerId by $by" }
-        changed(partId)
-        cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, null, listOf(targetCustomerId))
+        changed(partId, also = listOf(targetCustomerId))
         cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))
     }
 

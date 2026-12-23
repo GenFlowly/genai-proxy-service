@@ -1,5 +1,6 @@
 package com.genflowly.repository
 
+import com.genflowly.DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY
 import com.genflowly.DynamoDBConstants.PART_CREATOR_GSI
 import com.genflowly.DynamoDBConstants.PART_CREATOR_KEY
 import com.genflowly.DynamoDBConstants.PART_ID_KEY
@@ -139,7 +140,7 @@ class PartRepository(
             PART_CREATOR_KEY to s(part.creator),
             PART_NAME_KEY to s(part.name),
             PART_TEXT_KEY to s(part.text),
-        )
+        ) + listOfNotNull(part.syncClientId?.let { ITEM_SYNC_CLIENT_ID_KEY to s(it) })
     )
 
     private fun partOf(item: Map<String, AttributeValue>): Part? {
@@ -152,6 +153,7 @@ class PartRepository(
             createdAt = item["createdAt"]?.s(),
             updatedAt = item["updatedAt"]?.s(),
             syncedWithVectorDb = item[SYNCED_KEY]?.bool() == true,
+            syncClientId = item[ITEM_SYNC_CLIENT_ID_KEY]?.s(),
         )
     }
 

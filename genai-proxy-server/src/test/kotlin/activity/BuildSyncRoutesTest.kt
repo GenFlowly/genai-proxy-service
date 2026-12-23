@@ -117,6 +117,35 @@ class BuildSyncRoutesTest {
     }
 
     @Test
+    fun `a push answers the part and instruction id maps beside the agents', and a refused instruction with its code`() = testApplication {
+        setUp()
+        coEvery { sync.push("CU-A", any()) } returns BuildSyncService.PushResult(
+            cursor = "c1",
+            agentIds = emptyMap(),
+            rejected = listOf(BuildSyncService.Rejected("instructions", "7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b01", SyncMessage.SYNC_UNKNOWN_PART, mapOf("partId" to "p"))),
+            clamped = emptyList(),
+            partIds = mapOf("7a0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01" to "PRT-1"),
+            instructionIds = mapOf("7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02" to "INS-2"),
+        )
+
+        val reply = push("""{"parts":[],"instructions":[]}""").json()
+
+        assertEquals("PRT-1", reply["partIds"]!!.jsonObject["7a0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"]!!.jsonPrimitive.content)
+        assertEquals("INS-2", reply["instructionIds"]!!.jsonObject["7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02"]!!.jsonPrimitive.content)
+        assertEquals("SYNC_UNKNOWN_PART", reply["rejected"]!!.jsonArray.single().jsonObject["code"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `more than 500 parts or instructions in one push is too large`() = testApplication {
+        setUp()
+        val rows = (1..501).joinToString(",") { """{"id":"$conversation","updatedAt":"2026-12-22T10:00:00Z"}""" }
+
+        assertEquals(HttpStatusCode.PayloadTooLarge, push("""{"parts":[$rows]}""").status)
+        assertEquals(HttpStatusCode.PayloadTooLarge, push("""{"instructions":[$rows]}""").status)
+        confirmVerified(sync)
+    }
+
+    @Test
     fun `an id that isn't a UUID refuses the whole push`() = testApplication {
         setUp()
         coEvery { sync.push("CU-A", any()) } throws InvalidInputException(SyncMessage.SYNC_BAD_ID, mapOf("id" to "../etc", "table" to "conversations"))
