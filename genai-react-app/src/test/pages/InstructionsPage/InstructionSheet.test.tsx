@@ -375,9 +375,17 @@ describe('commits the server answers', () => {
             snapshot: { name: VC.name, blocks: [{ type: 'text', text: 'Old draft' }] },
         })
         renderAt('/instructions/INS-VC')
-        expect(await screen.findByTestId('instruction-stale')).toHaveTextContent('v3')
+        const stale = await screen.findByTestId('instruction-stale')
+        expect(stale).toHaveTextContent('v3')
         expect(screen.getByTestId('instruction-commit')).toBeDisabled()
         expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · changes since v3')
+
+        await userEvent.click(within(stale).getByRole('button', { name: 'Discard draft' }))
+        expect(screen.getByTestId('instruction-confirm')).toHaveTextContent('Discard your draft? Its changes are lost.')
+        expect(screen.getByTestId('instruction-confirm-confirm')).toHaveTextContent('Discard')
+        await userEvent.click(screen.getByTestId('instruction-confirm-confirm'))
+        await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-VC', 5))
+        await waitFor(() => expect(screen.queryByTestId('instruction-confirm')).not.toBeInTheDocument())
     })
 
     test('a 409 at commit says why and reloads the instruction', async () => {

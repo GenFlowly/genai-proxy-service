@@ -13,6 +13,7 @@ import {
     useVersionCommit,
 } from '@genflowly/component-library'
 import type { VersionCommitAction } from '@genflowly/component-library'
+import ConfirmDialog from '../../components/common/ConfirmDialog/ConfirmDialog'
 import { ConversationList } from '../../components/DetailPage/DetailParts'
 import ShareModal, { VisibilityMode } from '../../components/common/ShareModal/ShareModal'
 import VersionHistory from '../../components/VersionHistory/VersionHistory'
@@ -129,6 +130,7 @@ export default function InstructionWorkspace({
     const changed = canEdit && draft.changed
     const commit = useVersionCommit({ resetKey: publishedVersion, committing: draft.committing })
     const [shareOpen, setShareOpen] = useState(false)
+    const [confirming, setConfirming] = useState<'delete' | 'discard' | null>(null)
 
     const usageQuery = useInstructionUsage(instructionId ?? undefined, committed)
     const sharesQuery = useInstructionSharedUsers(instructionId ?? undefined, committed && canEdit && !accountHint)
@@ -204,7 +206,7 @@ export default function InstructionWorkspace({
     }
 
     const remove = async () => {
-        if (!instructionId || !window.confirm(t('instructionsPage.sheet.deleteConfirm'))) return
+        if (!instructionId) return
         try {
             await deleteInstruction(await getAccessTokenSilently(), instructionId)
             navigate(INSTRUCTIONS_PATH)
@@ -216,7 +218,6 @@ export default function InstructionWorkspace({
 
     const discard = async () => {
         if (!instructionId) return
-        if (!window.confirm(t(committed ? 'versionDraft.discardConfirm' : 'instructionsPage.sheet.discardNew'))) return
         if (!(await draft.discard())) {
             showToast(t('instructionsPage.sheet.discardFailed'))
             return
@@ -245,8 +246,8 @@ export default function InstructionWorkspace({
 
     const openHistory = instructionId && committed ? () => navigate(instructionPath(instructionId, '/history')) : undefined
     const menuActions: VersionCommitAction[] = [
-        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: discard, testId: 'instruction-menu-discard' }] : []),
-        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: remove, danger: true, testId: 'instruction-menu-delete' }] : []),
+        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setConfirming('discard'), testId: 'instruction-menu-discard' }] : []),
+        ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: () => setConfirming('delete'), danger: true, testId: 'instruction-menu-delete' }] : []),
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]
 
@@ -309,7 +310,7 @@ export default function InstructionWorkspace({
                     <span className={styles.noticeText}>
                         {t('serverMessages.VERSION_CHANGED_SINCE_DRAFT', { base: draft.draftBase, current: publishedVersion })}
                     </span>
-                    <button type="button" className={styles.textButton} onClick={discard}>{t('instructionsPage.sheet.discardDraft')}</button>
+                    <button type="button" className={styles.textButton} onClick={() => setConfirming('discard')}>{t('instructionsPage.sheet.discardDraft')}</button>
                     {openHistory && <button type="button" className={styles.textButton} onClick={openHistory}>{t('versionHistory.title')}</button>}
                 </div>
             )}
@@ -459,6 +460,22 @@ export default function InstructionWorkspace({
                 entityId={instructionId && committed ? instructionId : undefined}
                 fetchSharedUsers={async id => getInstructionSharedUsers(await getAccessTokenSilently(), id)}
             />
+            {confirming && (
+                <ConfirmDialog
+                    title={t(confirming === 'delete' ? 'instructionsPage.sheet.deleteInstruction' : 'instructionsPage.sheet.discardDraft')}
+                    message={confirming === 'delete'
+                        ? t('instructionsPage.sheet.deleteConfirm')
+                        : t(committed ? 'versionDraft.discardConfirm' : 'instructionsPage.sheet.discardNew')}
+                    confirmLabel={t(confirming === 'delete' ? 'common.deleteConfirm.delete' : 'versionDraft.discardButton')}
+                    busyLabel={t(confirming === 'delete' ? 'common.deleteConfirm.deleting' : 'versionDraft.discarding')}
+                    onConfirm={async () => {
+                        await (confirming === 'delete' ? remove() : discard())
+                        setConfirming(null)
+                    }}
+                    onClose={() => setConfirming(null)}
+                    data-testid="instruction-confirm"
+                />
+            )}
             {moderation.dialogs}
         </>
     )

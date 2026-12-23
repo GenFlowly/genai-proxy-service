@@ -3908,6 +3908,8 @@
         "close": "Close editor",
         "discard": "Discard draft",
         "discardConfirm": "Discard your draft? Its changes are lost.",
+        "discardButton": "Discard",
+        "discarding": "Discarding…",
         "restoreConfirm": "You have a draft. Replace it with v{{version}}?",
         "restoreYes": "Replace",
         "keepDraft": "Keep my draft",

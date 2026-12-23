@@ -43,6 +43,7 @@ import { formatServerDateOnly } from '../../../utils/timeUtils'
 import { KeyValue, VersionsCard } from '../dockCards'
 import { committedWhen } from '../instructionLabels'
 import { PARTS_PATH, instructionPath, partPath } from '../instructionPaths'
+import ConfirmDialog from '../../../components/common/ConfirmDialog/ConfirmDialog'
 import DeletePartDialog from './DeletePartDialog'
 import { hostRefusalText, useAccountHint } from '../hostAccess'
 import pageStyles from '../InstructionsPage.module.scss'
@@ -227,6 +228,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const commit = useVersionCommit({ resetKey: publishedVersion, committing: draft.committing })
     const [shareOpen, setShareOpen] = useState(false)
     const [deleting, setDeleting] = useState(false)
+    const [discarding, setDiscarding] = useState(false)
     const [usedInOpen, setUsedInOpen] = useState(false)
 
     const followersQuery = usePartFollowers(partId, committed)
@@ -310,7 +312,6 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     const discard = async () => {
         if (!partId) return
-        if (!window.confirm(t(committed ? 'versionDraft.discardConfirm' : 'instructionsPage.part.discardNew'))) return
         if (!(await draft.discard())) {
             showToast(t('instructionsPage.sheet.discardFailed'))
             return
@@ -325,7 +326,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     const openHistory = partId && committed ? () => navigate(partPath(partId, '/history')) : undefined
     const menuActions: VersionCommitAction[] = [
-        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: discard, testId: 'part-menu-discard' }] : []),
+        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setDiscarding(true), testId: 'part-menu-discard' }] : []),
         ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.part.deletePart'), onClick: () => setDeleting(true), danger: true, testId: 'part-menu-delete' }] : []),
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]
@@ -439,7 +440,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                     {stale && (
                         <div className={pageStyles.notice} role="alert" data-testid="part-stale">
                             <span className={pageStyles.noticeText}>{t('serverMessages.VERSION_CHANGED_SINCE_DRAFT', { base: draft.draftBase, current: publishedVersion })}</span>
-                            <button type="button" className={pageStyles.textButton} onClick={discard}>{t('instructionsPage.sheet.discardDraft')}</button>
+                            <button type="button" className={pageStyles.textButton} onClick={() => setDiscarding(true)}>{t('instructionsPage.sheet.discardDraft')}</button>
                         </div>
                     )}
                     {compact && canEdit && draft.status === 'failed' && (
@@ -567,6 +568,20 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                         dropPartFromLists(queryClient, partId)
                         navigate(PARTS_PATH)
                     }}
+                />
+            )}
+            {discarding && (
+                <ConfirmDialog
+                    title={t('instructionsPage.sheet.discardDraft')}
+                    message={t(committed ? 'versionDraft.discardConfirm' : 'instructionsPage.part.discardNew')}
+                    confirmLabel={t('versionDraft.discardButton')}
+                    busyLabel={t('versionDraft.discarding')}
+                    onConfirm={async () => {
+                        await discard()
+                        setDiscarding(false)
+                    }}
+                    onClose={() => setDiscarding(false)}
+                    data-testid="part-confirm"
                 />
             )}
             {moderation.dialogs}

@@ -225,6 +225,28 @@ describe('the part page', () => {
         expect(await screen.findByTestId('part-report')).toHaveTextContent('Report part')
     })
 
+    test('Discard draft asks in the dialog first, then drops the draft', async () => {
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 4, draft: { baseVersion: 4, rev: 2, updatedAt: 'now' }, snapshot: { name: 'Citations', text: `${CITATIONS_TEXT}\n5. Never cite a chat.` },
+        })
+        jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
+        renderAt('/instructions/parts/PRT-CIT')
+        await waitFor(() => expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toContain('Never cite a chat.'))
+
+        await userEvent.click(screen.getByTestId('part-more'))
+        await userEvent.click(screen.getByTestId('part-menu-discard'))
+        expect(screen.getByTestId('part-confirm')).toHaveTextContent('Discard your draft? Its changes are lost.')
+        await userEvent.click(screen.getByTestId('part-confirm-cancel'))
+        expect(versioningService.discardDraft).not.toHaveBeenCalled()
+
+        await userEvent.click(screen.getByTestId('part-more'))
+        await userEvent.click(screen.getByTestId('part-menu-discard'))
+        await userEvent.click(screen.getByTestId('part-confirm-confirm'))
+        await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'parts', 'PRT-CIT', 2))
+        await waitFor(() => expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toBe(CITATIONS_TEXT))
+        expect(window.confirm).not.toHaveBeenCalled()
+    })
+
     test('a part you can\'t see says so', async () => {
         renderAt('/instructions/parts/PRT-GONE')
         expect(await screen.findByTestId('part-not-found')).toHaveTextContent("This part doesn't exist, or it isn't shared with you.")
