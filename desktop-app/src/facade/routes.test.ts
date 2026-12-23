@@ -118,10 +118,21 @@ describe('the route table', () => {
     ['POST', '/v1/agents/g1/fork', 'local:agents.fork', 'forward:agents'],
     ['GET', '/v1/agents/g1/export?format=yaml', 'local:agents.export', 'forward:agents'],
     ['GET', '/v1/agents/g1/test-runs', 'forward:agents', 'forward:agents'],
-    ['POST', '/v1/agents/spec', 'forward:agents', 'forward:agents'],
-    ['POST', '/v1/agents/import', 'forward:agents', 'forward:agents'],
-    ['GET', '/v1/versioning/agents/g1/versions?limit=50', 'local:versioning.agents', 'forward:agents'],
-    ['GET', '/v1/versioning/instructions/i1/draft', 'forward:agents', 'forward:agents'],
+    ['DELETE', '/v1/agents/g1/test-runs/r1', 'forward:agents', 'forward:agents'],
+    ['POST', '/v1/agents/g1/test-runs', 'local:agents.testRun', 'forward:agents'],
+    ['POST', '/v1/agents/spec', 'local:agents.spec', 'forward:agents'],
+    ['POST', '/v1/agents/check', 'local:agents.check', 'forward:agents'],
+    ['POST', '/v1/agents/validate', 'local:agents.specValidate', 'forward:agents'],
+    ['POST', '/v1/agents/import', 'local:agents.import', 'forward:agents'],
+    ['GET', '/v1/versioning/agents/g1/draft', 'local:versioning.draftGet', 'forward:agents'],
+    ['PUT', '/v1/versioning/agents/g1/draft', 'local:versioning.draftPut', 'forward:agents'],
+    ['DELETE', '/v1/versioning/agents/g1/draft?rev=1', 'local:versioning.draftDelete', 'forward:agents'],
+    ['GET', '/v1/versioning/agents/g1/versions?limit=50', 'local:versioning.versions', 'forward:agents'],
+    ['GET', '/v1/versioning/agents/g1/versions/3', 'local:versioning.version', 'forward:agents'],
+    ['POST', '/v1/versioning/agents/g1/restore', 'local:versioning.restore', 'forward:agents'],
+    ['POST', '/v1/versioning/agents/g1/commit', 'local:versioning.commit', 'forward:agents'],
+    ['GET', '/v1/versioning/instructions/i1/draft', 'local:versioning.draftGet', 'forward:agents'],
+    ['GET', '/v1/versioning/agents/g1/elsewhere', 'forward:agents', 'forward:agents'],
     ['GET', '/v1/search?q=x&types=conversation&space=build', 'local:search.unified', 'local:search.unified'],
     ['GET', '/v1/search?q=x&types=conversation', 'forward:search', 'forward:search'],
     ['POST', '/v1/attachments', 'forward:attachments', 'forward:attachments'],
@@ -155,6 +166,11 @@ describe('the route table', () => {
     expect(await classOf('POST', '/v1/generate-text-stream', SIGNED_IN, { conversationId: 'c-server' })).toBe('forward:chat');
     expect(await classOf('POST', '/v1/agents/graph', SIGNED_IN, { category: 'CODE' })).toBe('local:agents.create');
     expect(await classOf('POST', '/v1/agents/graph', SIGNED_IN, { category: 'CONVERSATION' })).toBe('forward:agents');
+    expect(await classOf('POST', '/v1/agents/check', SIGNED_IN, { graph: { category: 'CODE' } })).toBe('local:agents.check');
+    expect(await classOf('POST', '/v1/agents/check', SIGNED_IN, { graph: { category: 'CONVERSATION' } })).toBe('forward:agents');
+    expect(await classOf('POST', '/v1/agents/spec', SIGNED_IN, { graph: { category: 'CODE' }, format: 'yaml' })).toBe('local:agents.spec');
+    expect(await classOf('POST', '/v1/agents/spec', SIGNED_IN, { graph: {}, format: 'yaml' })).toBe('forward:agents');
+    expect(await classOf('POST', '/v1/agents/spec', LOCAL, { graph: {}, format: 'yaml' })).toBe('local:agents.spec');
   });
 
   it('signed in, an item the Build store knows is local, by id', async () => {
@@ -178,7 +194,12 @@ describe('the route table', () => {
     expect(await classOf('POST', '/v1/generations/cancel?responseMessageId=m-local', SIGNED_IN, undefined, table)).toBe('local:generate.cancel');
     expect(await classOf('GET', '/v1/runs/r-local/stream?conversationId=c', SIGNED_IN, undefined, table)).toBe('local:runs.reattach');
     expect(await classOf('GET', '/v1/agents/g-local', SIGNED_IN, undefined, table)).toBe('local:agents.get');
-    expect(await classOf('GET', '/v1/versioning/agents/g-local/draft', SIGNED_IN, undefined, table)).toBe('local:versioning.agents');
+    expect(await classOf('GET', '/v1/versioning/agents/g-local/draft', SIGNED_IN, undefined, table)).toBe('local:versioning.draftGet');
+    expect(await classOf('GET', '/v1/versioning/agents/g-server/draft', SIGNED_IN, undefined, table)).toBe('forward:agents');
+    expect(await classOf('POST', '/v1/versioning/agents/g-local/commit', SIGNED_IN, { rev: 1 }, table)).toBe('local:versioning.commit');
+    expect(await classOf('GET', '/v1/versioning/instructions/g-local/draft', SIGNED_IN, undefined, table)).toBe('forward:agents');
+    expect(await classOf('POST', '/v1/agents/g-local/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('local:agents.testRun');
+    expect(await classOf('POST', '/v1/agents/g-server/test-runs', SIGNED_IN, { prompt: 'x' }, table)).toBe('forward:agents');
     expect(await classOf('GET', '/v1/message/usage?conversationId=c-local&messageId=m', SIGNED_IN, undefined, table)).toBe('local:empties.aiUsage');
   });
 

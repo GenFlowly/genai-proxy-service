@@ -11,9 +11,26 @@ const STILL_BUILDING = [
   'runs.reattach', 'runs.resume',
   'jobs.record', 'jobs.diff',
   'search.unified',
-  'agents.create', 'agents.update', 'agents.delete', 'agents.validation', 'agents.fork', 'agents.export',
-  'versioning.agents',
 ];
+
+/** The editor's create request for a one-step Code agent. */
+const CREATE_BODY = {
+  name: 'Fix the build',
+  maxIterations: 1,
+  entryPoint: 'new-1',
+  edges: JSON.stringify({ edges: [{ from: 'new-1', to: '__end__' }] }),
+  layout: JSON.stringify({ positions: { 'new-1': { x: 10, y: 20 }, __end__: { x: 10, y: 200 } } }),
+  category: 'CODE',
+  nodes: [{ tempId: 'new-1', nodeType: 'CODING_AGENT', name: 'Code', config: JSON.stringify({ agent: 'codex', workspace: 'repo', input_template: '{original_query}' }) }],
+};
+
+type AgentBody = { graphId: string; name: string; version: number; maxIterations: number; nodes: { nodeId: string; nodeType: string; name: string; config: string }[]; entryPoint: string; edges: string; layout: string | null; category: string };
+
+/** The editor's graph of a saved agent, as the check, spec and draft routes take it. */
+const graphOf = (agent: AgentBody) => ({
+  name: agent.name, category: agent.category, maxIterations: agent.maxIterations, entryPoint: agent.entryPoint, edges: agent.edges, layout: agent.layout,
+  nodes: agent.nodes.map((n) => ({ nodeId: n.nodeId, nodeType: n.nodeType, name: n.name, config: n.config })),
+});
 
 const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel' } };
 
@@ -115,6 +132,62 @@ describe('wireBuildHandlers', () => {
     expect(await send({ method: 'DELETE', path: `/v1/local-mcp-servers/${id}` })).toMatchObject({ handlerName: 'mcp.delete', status: 204 });
     expect(t.store.localServer('local', id)).toBeNull();
     expect(await send({ method: 'DELETE', path: '/v1/local-mcp-servers/nope' })).toMatchObject({ status: 404, body: { code: 'LOCAL_MCP_SERVER_NOT_FOUND', params: { id: 'nope' } } });
+  });
+
+  it('answers the agent routes: create, get, update, validation, fork, export, delete', async () => {
+    const created = await send({ method: 'POST', path: '/v1/agents/graph', body: CREATE_BODY });
+    expect(created).toMatchObject({ handlerName: 'agents.create', status: 200, body: { name: 'Fix the build', version: 1 } });
+    const agent = created.body as AgentBody;
+    expect(await send({ path: `/v1/agents/${agent.graphId}` })).toMatchObject({ handlerName: 'agents.get', status: 200, body: { graphId: agent.graphId } });
+    expect(await send({ method: 'PUT', path: `/v1/agents/${agent.graphId}`, body: { name: 'Fix the tests' } })).toMatchObject({ handlerName: 'agents.update', status: 200, body: { name: 'Fix the tests', version: 2 } });
+    expect(await send({ path: `/v1/agents/${agent.graphId}/validation` })).toMatchObject({ handlerName: 'agents.validation', status: 200, body: { valid: true } });
+    const forked = await send({ method: 'POST', path: '/v1/agents/bundled:codex/fork', body: {} });
+    expect(forked).toMatchObject({ handlerName: 'agents.fork', status: 201, body: { version: 1 } });
+    const exported = await send({ path: `/v1/agents/${agent.graphId}/export`, query: { format: 'json' } });
+    expect(exported).toMatchObject({ handlerName: 'agents.export', status: 200, body: { name: 'Fix the tests' } });
+    expect(await send({ method: 'DELETE', path: `/v1/agents/${agent.graphId}` })).toMatchObject({ handlerName: 'agents.delete', status: 204, body: null });
+    expect(t.store.agent('local', agent.graphId)).toBeNull();
+  });
+
+  it("answers the editor's check, spec, validate and import routes", async () => {
+    const agent = (await send({ method: 'POST', path: '/v1/agents/graph', body: CREATE_BODY })).body as AgentBody;
+    const graph = graphOf(agent);
+    expect(await send({ method: 'POST', path: '/v1/agents/check', body: { graph } })).toMatchObject({ handlerName: 'agents.check', status: 200, body: { valid: true, issues: [] } });
+    expect(await send({ method: 'POST', path: '/v1/agents/check', body: { graph: { ...graph, nodes: [] } } })).toMatchObject({ handlerName: 'agents.check', status: 200, body: { valid: false } });
+    const spec = await send({ method: 'POST', path: '/v1/agents/spec', body: { graph, format: 'yaml' } });
+    expect(spec).toMatchObject({ handlerName: 'agents.spec', status: 200, body: { spec: expect.stringContaining('Fix the build'), stepIds: expect.any(Object) } });
+    const text = (spec.body as { spec: string }).spec;
+    expect(await send({ method: 'POST', path: '/v1/agents/validate', body: { spec: text, format: 'yaml' } })).toMatchObject({ handlerName: 'agents.specValidate', status: 200, body: { valid: true } });
+    expect(await send({ method: 'POST', path: '/v1/agents/validate', body: { spec: 'name: [', format: 'yaml' } })).toMatchObject({ handlerName: 'agents.specValidate', status: 200, body: { valid: false } });
+    const imported = await send({ method: 'POST', path: '/v1/agents/import', body: { spec: text, format: 'yaml' } });
+    expect(imported).toMatchObject({ handlerName: 'agents.import', status: 200, body: { agent: { name: 'Fix the build', version: 1 }, helpersCreated: [] } });
+    const importedId = (imported.body as { agent: AgentBody }).agent.graphId;
+    expect(importedId).not.toBe(agent.graphId);
+    expect(t.store.agent('local', importedId)).not.toBeNull();
+  });
+
+  it("answers Try it on an agent's test-runs route: 501 without an orchestrator, 404 for an agent this Mac doesn't hold", async () => {
+    expect(await send({ method: 'POST', path: '/v1/agents/bundled:codex/test-runs', body: { prompt: 'Fix the tests' } })).toMatchObject({ handlerName: 'agents.testRun', status: 501, body: { code: 'NOT_IMPLEMENTED_LOCALLY' } });
+    expect(await send({ method: 'POST', path: '/v1/agents/nope/test-runs', body: { prompt: 'Fix the tests' } })).toMatchObject({ handlerName: 'agents.testRun', status: 404, body: { code: 'AGENT_GRAPH_NOT_FOUND', params: { graphId: 'nope' } } });
+  });
+
+  it("answers an agent's draft and version routes, and refuses another kind of item's as This Mac", async () => {
+    const agent = (await send({ method: 'POST', path: '/v1/agents/graph', body: CREATE_BODY })).body as AgentBody;
+    const at = `/v1/versioning/agents/${agent.graphId}`;
+    expect(await send({ path: `${at}/draft` })).toMatchObject({ handlerName: 'versioning.draftGet', status: 200, body: { publishedVersion: 1, draft: null, snapshot: null } });
+    const snapshot = { ...graphOf(agent), name: 'Renamed' };
+    expect(await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 1, rev: null, snapshot } })).toMatchObject({ handlerName: 'versioning.draftPut', status: 200, body: { draft: { rev: 1 }, snapshot: { name: 'Renamed' } } });
+    expect(await send({ path: `${at}/versions`, query: { limit: '50' } })).toMatchObject({ handlerName: 'versioning.versions', status: 200, body: { publishedVersion: 1, versions: [{ version: 1, reason: 'CREATED' }], draft: { rev: 1 } } });
+    expect(await send({ path: `${at}/versions/1` })).toMatchObject({ handlerName: 'versioning.version', status: 200, body: { summary: { version: 1 }, snapshot: { name: 'Fix the build' } } });
+    expect(await send({ path: `${at}/versions/9` })).toMatchObject({ handlerName: 'versioning.version', status: 404, body: { code: 'VERSION_NOT_FOUND' } });
+    expect(await send({ method: 'POST', path: `${at}/restore`, body: { version: 1, rev: 1 } })).toMatchObject({ handlerName: 'versioning.restore', status: 200, body: { draft: { rev: 2, restoredFrom: 1 } } });
+    expect(await send({ method: 'POST', path: `${at}/commit`, body: { rev: 2, message: 'Back to the first' } })).toMatchObject({ handlerName: 'versioning.commit', status: 200, body: { version: 2 } });
+    expect(await send({ path: `${at}/versions` })).toMatchObject({ body: { publishedVersion: 2, versions: [{ version: 2, reason: 'RESTORED', message: 'Back to the first' }, { version: 1 }], draft: null } });
+    expect(await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 2, rev: null, snapshot } })).toMatchObject({ status: 200, body: { draft: { rev: 1 } } });
+    expect(await send({ method: 'DELETE', path: `${at}/draft`, query: { rev: '1' } })).toMatchObject({ handlerName: 'versioning.draftDelete', status: 200, body: { publishedVersion: 2, draft: null } });
+    expect(await send({ path: '/v1/versioning/instructions/i1/draft' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'LOGIN_REQUIRED', params: { feature: 'account' } } });
+    const cached: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
+    expect(await send({ path: '/v1/versioning/instructions/i1/draft', identity: cached, partition: 'cus_1' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'OFFLINE' } });
   });
 });
 

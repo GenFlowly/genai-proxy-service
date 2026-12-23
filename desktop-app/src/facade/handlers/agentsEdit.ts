@@ -3,6 +3,7 @@ import type { AgentVersion, BuildStore, Partition } from '../../store/buildStore
 import type { FacadeRequest, Handler, RouteParams } from '../types';
 import { EditorGraph, EditorGraphNode, RuleCheck, ValidationIssue, categoryOf, checkAgent, needsAccount, tempIdProblem } from '../agentRules';
 import { SpecPlan, checkSpecText, isSpecFormat, remapGraph, renderSpec, slug, specOf } from '../agentSpec';
+import { VERSIONED_AGENTS } from '../routes';
 import { AgentCatalog, AgentSpec, BUNDLED_PREFIX, normalizeAgent } from './agents';
 import { MessageKey, bodyOf, isString, json, noContent, refuse } from './replies';
 
@@ -37,7 +38,6 @@ export interface DraftRecord {
   restoredFrom: number | null;
 }
 
-const VERSIONED_AGENTS = 'agents';
 const DEFAULT_MAX_ITERATIONS = 10;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 100;
@@ -511,11 +511,11 @@ export function agentsEditHandlers(store: BuildStore, deps: AgentsEditDeps): Rec
       return json({ version: agent.version });
     },
 
-    /** POST generate with testRun: Try it on a local agent, run by the orchestrator when the app has one. */
-    'agents.testRun': async (request) => {
+    /** POST /agents/:graphId/test-runs, or generate with testRun: Try it on a local agent, run by the orchestrator when the app has one. */
+    'agents.testRun': async (request, params) => {
       const body = await bodyOf(request);
       if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
-      const agentId = isString(body.agentId) ? body.agentId : isString(body.graphId) ? body.graphId : null;
+      const agentId = params.graphId || (isString(body.agentId) ? body.agentId : isString(body.graphId) ? body.graphId : null);
       if (!agentId) return refuse(400, 'MISSING_PARAMETER', { name: 'agentId' });
       const spec = catalog.get(request.partition, agentId);
       if (!spec) return notFound(agentId);
