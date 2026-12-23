@@ -45,7 +45,22 @@ jobs:
       - name: End-to-end tests (CI mode)
         run: npm run e2e
 
+      # release:check builds the production target, which needs the web app's Mac build (UA-443, UA-444).
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: genai-react-app
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Build the web app for the Mac
+        working-directory: genai-react-app
+        run: |
+          npm install
+          npm run build:mac:production
+
       - name: Universal release build, unsigned, with its checks
+        env:
+          GENFLOWLY_WEB_BUILD_DIR: ${{ github.workspace }}/genai-react-app/build-mac
         run: npm run release:check
 
       - name: Keep test results on failure
