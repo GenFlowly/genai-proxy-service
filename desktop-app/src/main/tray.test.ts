@@ -58,7 +58,9 @@ describe('the menu bar item', () => {
 
   it.each<[UpdateState, string, string, boolean, string | null]>([
     [{ kind: 'available', ...V, version: '0.2.0', notes: 'Faster.', dismissed: true }, 'Update available: 0.2.0', 'Update to 0.2.0…', true, 'update'],
-    [{ kind: 'downloading', ...V, version: '0.2.0' }, 'Downloading the update to 0.2.0…', 'Downloading 0.2.0…', false, null],
+    [{ kind: 'downloading', ...V, version: '0.2.0', progress: { received: 0, total: null, verifying: false } }, 'Downloading the update to 0.2.0…', 'Downloading 0.2.0…', false, null],
+    [{ kind: 'downloading', ...V, version: '0.2.0', progress: { received: 999, total: 1000, verifying: false } }, 'Downloading the update to 0.2.0… 99%', 'Downloading 0.2.0… 99%', false, null],
+    [{ kind: 'downloading', ...V, version: '0.2.0', progress: { received: 1000, total: 1000, verifying: true } }, 'Preparing the update to 0.2.0…', 'Preparing 0.2.0…', false, null],
     [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, afterImport: false, onQuit: false }, 'Update 0.2.0 ready: restart to update', 'Restart to Update', true, 'restart'],
     [{ kind: 'ready', ...V, version: '0.2.0', afterJob: true, afterImport: false, onQuit: false }, 'Update 0.2.0 ready: restarts when the coding job ends', 'Restart to Update', true, 'restart'],
     [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, afterImport: true, onQuit: false }, 'Update 0.2.0 ready: restarts when the import ends', 'Restart to Update', true, 'restart'],
@@ -83,6 +85,8 @@ describe('the menu bar item', () => {
   it.each<[Extract<UpdateState, { kind: 'update-required' }>, string]>([
     [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false }, 'Version 0.2.0 or later is needed to run coding agents'],
     [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: true, failed: false }, 'Downloading the update to 0.2.1…'],
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: true, progress: { received: 1, total: 4, verifying: false }, failed: false }, 'Downloading the update to 0.2.1… 25%'],
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', downloading: true, progress: { received: 4, total: 4, verifying: true }, failed: false }, 'Preparing the update to 0.2.0…'],
     [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', downloading: false, failed: true }, "The update to 0.2.0 didn't download"],
   ])('an update required: %j says "%s" under Update required, with the off icon, and Update and Restart… opens the dialog', (update, line) => {
     const act = actions();

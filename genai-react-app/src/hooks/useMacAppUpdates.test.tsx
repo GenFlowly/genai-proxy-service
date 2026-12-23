@@ -41,6 +41,8 @@ const current = { currentVersion: '0.1.0' }
 const idle: UpdateState = { kind: 'idle', ...current }
 const available: UpdateState = { kind: 'available', ...current, version: '0.2.0', notes: 'Faster start-up.', dismissed: false }
 const downloading: UpdateState = { kind: 'downloading', ...current, version: '0.2.0' }
+const progress = (received: number, total: number | null, verifying = false) => ({ received, total, verifying })
+const bar = () => within(screen.getByRole('status')).queryByRole('progressbar')
 const ready: UpdateState = { kind: 'ready', ...current, version: '0.2.0', afterJob: false, onQuit: false }
 const failed: UpdateState = { kind: 'failed', ...current, version: '0.2.0', dismissed: false }
 const required: UpdateState = { kind: 'update-required', ...current, minimumVersion: '0.3.0', downloading: false, failed: false }
@@ -114,6 +116,62 @@ describe('useMacAppUpdates', () => {
             })
 
             expect(screen.getByRole('status')).toHaveTextContent('Unbiase Code 0.2.0 is available.')
+        })
+    })
+
+    describe('the download', () => {
+        test('a Mac app that reports no progress gets the plain toast, with no bar', async () => {
+            installUpdater(downloading)
+            await renderHook()
+
+            expect(screen.getByRole('status')).toHaveTextContent('Downloading Unbiase Code 0.2.0…')
+            expect(bar()).toBeNull()
+        })
+
+        test('shows the percentage and a bar at it, redrawn in place as the download moves on, then Preparing', async () => {
+            const { send } = installUpdater({ ...downloading, progress: progress(0, null) })
+            await renderHook()
+            expect(screen.getByRole('status')).toHaveTextContent('Downloading Unbiase Code 0.2.0…')
+            expect(bar()).not.toHaveAttribute('aria-valuenow')
+            const first = screen.getByRole('status')
+
+            send({ ...downloading, progress: progress(430, 1000) })
+            expect(toasts()).toHaveLength(1)
+            expect(screen.getByRole('status')).toBe(first)
+            expect(screen.getByRole('status')).toHaveTextContent('Downloading Unbiase Code 0.2.0… 43%')
+            expect(bar()).toHaveAttribute('aria-valuenow', '43')
+
+            send({ ...downloading, progress: progress(1000, 1000, true) })
+            expect(screen.getByRole('status')).toBe(first)
+            expect(screen.getByRole('status')).toHaveTextContent('Preparing Unbiase Code 0.2.0…')
+            expect(bar()).toHaveAttribute('aria-valuenow', '100')
+
+            send(ready)
+            expect(screen.getByRole('status')).not.toBe(first)
+            expect(screen.getByRole('status')).toHaveTextContent('Unbiase Code 0.2.0 is ready.')
+        })
+
+        test('a required update downloading shows the same', async () => {
+            const { send } = installUpdater({ ...required, version: '0.3.1', downloading: true, progress: progress(1, 4) })
+            await renderHook()
+            expect(screen.getByRole('status')).toHaveTextContent('Downloading Unbiase Code 0.3.1… 25%')
+            expect(bar()).toHaveAttribute('aria-valuenow', '25')
+
+            send({ ...required, version: '0.3.1', downloading: true, progress: progress(4, 4, true) })
+            expect(screen.getByRole('status')).toHaveTextContent('Preparing Unbiase Code 0.3.1…')
+        })
+
+        test('a closed download toast stays closed as the download moves on', async () => {
+            const { send } = installUpdater({ ...downloading, progress: progress(0, 1000) })
+            await renderHook()
+
+            fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+            send({ ...downloading, progress: progress(500, 1000) })
+            send({ ...downloading, progress: progress(1000, 1000, true) })
+            expect(toasts()).toEqual([])
+
+            send(ready)
+            expect(screen.getByRole('status')).toHaveTextContent('Unbiase Code 0.2.0 is ready.')
         })
     })
 

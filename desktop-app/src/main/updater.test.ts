@@ -6,6 +6,12 @@ import {
 
 const FEED_URL = 'https://api.example.com/api/v1/desktop/releases';
 const ZIP_URL = 'https://bucket.s3.amazonaws.com/0.2.0/Unbiase%20Code.zip?X-Amz-Signature=abc123';
+/** The feed the fake files serve to Squirrel from this Mac. */
+const LOCAL_FEED = 'http://127.0.0.1:49152/0123456789abcdef0123456789abcdef/feed.json';
+const ZIP_FILE = '/Users/someone/Library/Application Support/Unbiase Code/updates/Unbiase Code 0.2.0.zip';
+/** The pieces the fake download reports, as [received, total]. */
+const PIECES: [number, number | null][] = [[0, 1000], [500, 1000], [1000, 1000]];
+const progress = (received: number, total: number | null, verifying = false) => ({ received, total, verifying });
 
 function feed(currentRelease: string, extra: { minimumVersion?: string; notes?: string } = {}) {
   return {
@@ -28,8 +34,22 @@ class FakeSquirrel extends EventEmitter implements AutoUpdaterLike {
   }
 }
 
-function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; jobRunning?: boolean; importRunning?: boolean } = {}) {
+function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; jobRunning?: boolean; importRunning?: boolean; pieces?: [number, number | null][] } = {}) {
   let reply = options.reply ?? { status: 200, body: feed('0.2.0') };
+  let release: (() => void) | null = null;
+  let hold = false;
+  const files = {
+    download: jest.fn(async (_url: string, version: string, onProgress: (received: number, total: number | null) => void) => {
+      if (hold) {
+        hold = false;
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      for (const [received, total] of options.pieces ?? PIECES) onProgress(received, total);
+      return ZIP_FILE.replace('0.2.0', version);
+    }),
+    offer: jest.fn(async () => LOCAL_FEED),
+    discard: jest.fn(async () => undefined),
+  };
   const fetchImpl = jest.fn(async (_url: string, _init: object) => {
     if (reply instanceof Error) throw reply;
     const { status, body } = reply;
@@ -43,12 +63,18 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
     jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }),
     importRunning: () => importRunning, cancelImport: jest.fn(async () => { importRunning = false; }),
   };
-  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', autoUpdater: squirrel, host, log, fetch: fetchImpl });
+  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', autoUpdater: squirrel, host, files, log, fetch: fetchImpl });
   const states: UpdateState[] = [];
   updater.onState((state) => states.push(state));
   return {
-    updater, squirrel, log, host, fetchImpl, states,
-    kinds: () => states.map((s) => s.kind),
+    updater, squirrel, log, host, files, fetchImpl, states,
+    /** The kinds of the states so far, with a run of downloading states as one. */
+    kinds: () => states.map((s) => s.kind).filter((kind, i, all) => kind !== 'downloading' || all[i - 1] !== 'downloading'),
+    /** What each downloading state said of the download. */
+    progress: () => states.flatMap((s) => (s.kind === 'downloading' ? [s.progress] : s.kind === 'update-required' && s.progress ? [s.progress] : [])),
+    /** The next download waits until finishDownload. */
+    holdNext: () => { hold = true; },
+    finishDownload: () => release?.(),
     answer: (next: typeof reply) => { reply = next; },
     setJob: (running: boolean) => { jobRunning = running; },
     setImport: (running: boolean) => { importRunning = running; },
@@ -76,9 +102,15 @@ describe('versions', () => {
 describe('the feed', () => {
   it("reads the current release, its notes and the minimum version from Squirrel's JSON format", () => {
     expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({
-      currentRelease: { version: '0.2.1', notes: 'Fixes.' }, minimumVersion: '0.2.0',
+      currentRelease: { version: '0.2.1', notes: 'Fixes.' }, minimumVersion: '0.2.0', url: ZIP_URL,
     });
-    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: { version: '0.2.1', notes: 'Faster runs.' }, minimumVersion: null });
+    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: { version: '0.2.1', notes: 'Faster runs.' }, minimumVersion: null, url: ZIP_URL });
+  });
+
+  it('reads the download link only as an http(s) URL', () => {
+    const withUrl = (url: unknown) => ({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', updateTo: { url } }] });
+    expect(parseFeed(withUrl('http://127.0.0.1:8080/Unbiase%20Code.zip'))!.url).toBe('http://127.0.0.1:8080/Unbiase%20Code.zip');
+    for (const bad of [undefined, 42, 'file:///tmp/x.zip', 'ftp://x/y.zip', '/relative.zip']) expect(parseFeed(withUrl(bad))!.url).toBeNull();
   });
 
   it('keeps at most MAX_NOTES of the notes, and reads missing notes as none', () => {
@@ -221,19 +253,103 @@ describe('Updater', () => {
     expect(t.squirrel.eventNames()).toEqual([]);
   });
 
-  it('Update hands the feed to Squirrel, which downloads it: downloading, then ready', async () => {
+  it('Update reads the feed again, downloads its zip with progress, and hands it to Squirrel from this Mac: downloading, then ready', async () => {
     const t = setup();
     await t.updater.action('check');
     await t.updater.action('later');
     await t.updater.action('update');
-    expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: FEED_URL, serverType: 'json' }]]);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.0', expect.any(Function));
+    expect(t.files.offer).toHaveBeenCalledWith({ version: '0.2.0', notes: 'Faster runs.', file: ZIP_FILE });
+    expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: LOCAL_FEED, serverType: 'json' }]]);
     expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
-    expect(t.updater.state).toEqual({ kind: 'downloading', currentVersion: '0.1.0', version: '0.2.0' });
+    expect(t.progress()).toEqual([progress(0, null), progress(0, 1000), progress(500, 1000), progress(1000, 1000), progress(1000, 1000, true)]);
+    expect(t.updater.state).toEqual({ kind: 'downloading', currentVersion: '0.1.0', version: '0.2.0', progress: progress(1000, 1000, true) });
+    expect(t.files.discard).not.toHaveBeenCalled();
     t.squirrel.emit('update-available');
     t.squirrel.emit('update-downloaded', {}, 'notes', 'Unbiase Code 0.2.0', new Date(), ZIP_URL);
     expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.0', afterJob: false, afterImport: false, onQuit: false });
     expect(t.kinds()).toEqual(['available', 'available', 'downloading', 'ready']);
+    expect(t.files.discard).toHaveBeenCalledTimes(1);
     expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('the state moves at each percent, and at each MiB while the whole is not known', async () => {
+    const MiB = 1_048_576;
+    const steps = setup({ pieces: [[0, 10_000], [50, 10_000], [99, 10_000], [100, 10_000], [150, 10_000], [10_000, 10_000]] });
+    await steps.updater.action('check');
+    await steps.updater.action('update');
+    expect(steps.progress()).toEqual([progress(0, null), progress(0, 10_000), progress(100, 10_000), progress(10_000, 10_000), progress(10_000, 10_000, true)]);
+
+    const unknown = setup({ pieces: [[0, null], [MiB - 1, null], [MiB, null], [MiB + 5, null], [3 * MiB, null]] });
+    await unknown.updater.action('check');
+    await unknown.updater.action('update');
+    expect(unknown.progress()).toEqual([progress(0, null), progress(MiB, null), progress(3 * MiB, null), progress(3 * MiB, null, true)]);
+    expect(unknown.log.mock.calls.filter(([event]) => event === 'update').map(([, fields]) => fields.state)).toEqual(['available', 'downloading']);
+  });
+
+  it('downloads the release the feed offers now, even one later than the one shown', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    t.answer({ status: 200, body: feed('0.2.1') });
+    await t.updater.action('update');
+    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.1', expect.any(Function));
+    expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.1' });
+    t.squirrel.emit('update-downloaded');
+    expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.1' });
+  });
+
+  it.each<[string, { status: number; body?: unknown } | Error, string]>([
+    ['unreachable', new TypeError('fetch failed'), 'The feed could not be read'],
+    ['taken down', { status: 404 }, 'The feed offers no release'],
+    ['without a link', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: {} }] } }, 'The feed has no download link'],
+    ['back at this version', { status: 200, body: feed('0.1.0') }, 'The feed offers 0.1.0, which is not later than this version'],
+  ])('a feed that is %s at Update is a failed download, and asks nothing of Squirrel', async (_label, reply, message) => {
+    const t = setup();
+    await t.updater.action('check');
+    t.answer(reply);
+    await t.updater.action('update');
+    expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message });
+    expect(t.squirrel.touched).toBe(0);
+    expect(t.files.download).not.toHaveBeenCalled();
+    expect(t.files.discard).toHaveBeenCalledTimes(1);
+  });
+
+  it('a download that breaks off, or a zip that cannot be served, is a failed download; Try again downloads afresh', async () => {
+    const t = setup();
+    t.files.download.mockRejectedValueOnce(new Error(`The download stopped at 10 of 1000 bytes: ${ZIP_URL}`));
+    await t.updater.action('check');
+    await t.updater.action('update');
+    expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: 'The download stopped at 10 of 1000 bytes: [url]' });
+    expect(t.squirrel.touched).toBe(0);
+    t.files.offer.mockRejectedValueOnce(new Error('listen EADDRINUSE'));
+    await t.updater.action('retry');
+    expect(t.updater.state).toMatchObject({ kind: 'failed' });
+    expect(t.files.download).toHaveBeenCalledTimes(2);
+    await t.updater.action('retry');
+    expect(t.updater.state).toMatchObject({ kind: 'downloading', progress: progress(1000, 1000, true) });
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it("an error of Squirrel's during a download fails it, and the bytes that come in after change nothing", async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('error', new Error('offline'));
+    expect(t.updater.state.kind).toBe('failed');
+    t.holdNext();
+    const held = t.updater.action('retry');
+    expect(t.updater.state).toMatchObject({ kind: 'downloading', progress: progress(0, null) });
+    t.squirrel.emit('error', new Error('Squirrel gave up'));
+    expect(t.updater.state).toMatchObject({ kind: 'failed', version: '0.2.0' });
+    t.finishDownload();
+    await held;
+    expect(t.updater.state.kind).toBe('failed');
+    expect(t.files.offer).toHaveBeenCalledTimes(1);
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(t.progress().slice(-1)).toEqual([progress(0, null)]);
   });
 
   it('downloads one at a time', async () => {
@@ -260,6 +376,7 @@ describe('Updater', () => {
     expect(t.updater.state).toMatchObject({ kind: 'failed', dismissed: true });
     await t.updater.action('retry');
     expect(t.updater.state.kind).toBe('downloading');
+    expect(t.files.discard).toHaveBeenCalledTimes(1);
     expect(t.squirrel.setFeedURL).toHaveBeenCalledTimes(1);
     expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(2);
     t.squirrel.emit('update-not-available');
@@ -414,7 +531,8 @@ describe('Updater', () => {
     t.squirrel.emit('update-downloaded');
     await t.updater.action('restart');
     const events = t.log.mock.calls.map(([event, fields]) => (event === 'update' ? `update:${fields.state}` : event));
-    expect(events).toEqual(['update feed', 'update:available', 'update:downloading', 'update:ready', 'update installing']);
+    expect(events).toEqual(['update feed', 'update:available', 'update download started', 'update:downloading', 'update feed', 'update downloaded', 'update:ready', 'update installing']);
+    expect(t.logged()).not.toContain('progress');
     expect(t.logged()).not.toMatch(/https?:/);
     expect(t.logged()).not.toContain('Secret-ish notes');
   });
@@ -424,7 +542,7 @@ describe('Updater', () => {
     await t.updater.action('check');
     await t.updater.action('update');
     t.squirrel.emit('error', new Error(`ENOENT /Users/someone/Library/Caches/com.unbiase.code.ShipIt ${ZIP_URL}`));
-    expect(JSON.stringify(t.states)).not.toMatch(/https?:|\/Users\/|ENOENT/);
+    expect(JSON.stringify(t.states)).not.toMatch(/https?:|\/Users\/|ENOENT|\.zip/);
   });
 
   it('knows its actions', () => {
@@ -481,14 +599,18 @@ describe('Updater', () => {
       expect(t.updater.state).toMatchObject({ kind: 'update-required', minimumVersion: '0.2.5' });
     });
 
-    it('Update and Restart downloads, shows it, and restarts once it is in', async () => {
-      const t = setup({ reply: { status: 404 } });
+    it('Update and Restart downloads, shows it with its progress, and restarts once it is in', async () => {
+      const t = setup();
       t.updater.required('0.2.0', null);
       await t.updater.action('update-and-restart');
-      expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: FEED_URL, serverType: 'json' }]]);
-      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.0', downloading: true, failed: false });
+      expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: LOCAL_FEED, serverType: 'json' }]]);
+      expect(t.progress()).toEqual([progress(0, null), progress(0, 1000), progress(500, 1000), progress(1000, 1000), progress(1000, 1000, true)]);
+      expect(t.updater.state).toEqual({
+        kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.0', downloading: true, progress: progress(1000, 1000, true), failed: false,
+      });
       t.squirrel.emit('error', new Error('offline'));
       expect(t.updater.state).toMatchObject({ kind: 'update-required', downloading: false, failed: true });
+      expect(t.updater.state).not.toHaveProperty('progress');
       await t.updater.action('retry');
       expect(t.updater.state).toMatchObject({ kind: 'update-required', downloading: true, failed: false });
       t.squirrel.emit('update-downloaded');
@@ -497,7 +619,7 @@ describe('Updater', () => {
     });
 
     it('a running coding job is ended and reported stopped before the restart, never waited for', async () => {
-      const t = setup({ jobRunning: true, reply: { status: 404 } });
+      const t = setup({ jobRunning: true, reply: { status: 200, body: feed('0.2.1') } });
       t.updater.required('0.2.0', '0.2.1');
       await t.updater.action('update-and-restart');
       t.squirrel.emit('update-downloaded');
@@ -512,7 +634,7 @@ describe('Updater', () => {
     });
 
     it('a running import is cancelled, and a running job ended, before the restart, never waited for', async () => {
-      const t = setup({ jobRunning: true, importRunning: true, reply: { status: 404 } });
+      const t = setup({ jobRunning: true, importRunning: true, reply: { status: 200, body: feed('0.2.1') } });
       let cancelled: () => void = () => undefined;
       t.host.cancelImport.mockImplementationOnce(() => new Promise<void>((resolve) => { cancelled = resolve; }));
       t.updater.required('0.2.0', '0.2.1');
@@ -529,7 +651,7 @@ describe('Updater', () => {
     });
 
     it('restarts even when cancelling the import fails', async () => {
-      const t = setup({ importRunning: true, reply: { status: 404 } });
+      const t = setup({ importRunning: true, reply: { status: 200, body: feed('0.2.1') } });
       t.host.cancelImport.mockRejectedValueOnce(new Error('stuck'));
       t.updater.required('0.2.0', '0.2.1');
       await t.updater.action('update-and-restart');
@@ -541,7 +663,7 @@ describe('Updater', () => {
     });
 
     it('restarts even when ending the job fails', async () => {
-      const t = setup({ jobRunning: true, reply: { status: 404 } });
+      const t = setup({ jobRunning: true, reply: { status: 200, body: feed('0.2.1') } });
       t.host.endJob.mockRejectedValueOnce(new Error('stuck'));
       t.updater.required('0.2.0', '0.2.1');
       await t.updater.action('update-and-restart');

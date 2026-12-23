@@ -28,6 +28,8 @@ export interface RouteReply {
   json?: unknown;
   html?: string;
   redirect?: string;
+  /** Raw bytes, sent a piece at a time with a pause between, so a download's progress can be watched. */
+  bytes?: { contentType: string; pieces: Buffer[]; pauseMs: number };
 }
 
 export type RouteHandler = (request: RecordedRequest) => RouteReply | Promise<RouteReply>;
@@ -94,6 +96,12 @@ export interface FakeMcpCall {
   tool: string;
   arguments?: Record<string, unknown>;
 }
+
+/** The zip the feed's link serves: four pieces of 256 KiB, a pause apart, so a download's progress shows. */
+export const FAKE_ZIP_PIECES = 4;
+export const FAKE_ZIP_PIECE_BYTES = 256 * 1024;
+export const FAKE_ZIP_BYTES = FAKE_ZIP_PIECES * FAKE_ZIP_PIECE_BYTES;
+const FAKE_ZIP_PAUSE_MS = 150;
 
 /** A release on the update feed, as the release workflow publishes it. */
 export interface FakeRelease {
@@ -227,6 +235,11 @@ export class FakeServer {
           version, name: `Unbiase Code ${version}`, notes: release.notes ?? '', pub_date: new Date().toISOString(), url: `${this.url}/api/v1/desktop/releases/${version}/zip`,
         } }],
       } };
+    });
+    this.route('GET /api/v1/desktop/releases/:version/zip', (req) => {
+      const release = this.release;
+      if (!release || req.params.version !== release.currentRelease) return { status: 404, json: { code: 'DESKTOP_RELEASE_NOT_FOUND' } };
+      return { bytes: { contentType: 'application/zip', pieces: Array.from({ length: FAKE_ZIP_PIECES }, () => Buffer.alloc(FAKE_ZIP_PIECE_BYTES, 0x5a)), pauseMs: FAKE_ZIP_PAUSE_MS } };
     });
     this.route('GET /api/v1/connectors', () => ({ json: { connectors: this.connectors } }));
     this.route('GET /api/v1/local-mcp-servers', () => ({ json: { servers: this.localServers } }));
@@ -488,6 +501,17 @@ export class FakeServer {
     if (result.html !== undefined) {
       res.writeHead(result.status ?? 200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(result.html);
+      return;
+    }
+    if (result.bytes !== undefined) {
+      const { contentType, pieces, pauseMs } = result.bytes;
+      res.writeHead(result.status ?? 200, { 'content-type': contentType, 'content-length': pieces.reduce((sum, piece) => sum + piece.length, 0) });
+      for (const [i, piece] of pieces.entries()) {
+        if (i > 0) await new Promise((r) => setTimeout(r, pauseMs));
+        if (res.destroyed) return;
+        res.write(piece);
+      }
+      res.end();
       return;
     }
     if (result.status === 204) {

@@ -1,4 +1,4 @@
-import { parseUpdateAnswer, UPDATE_URL, updateRequiredPage, UpdateRequiredView } from './updateDialog';
+import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_URL, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 
 const html = (url: string) => decodeURIComponent(url.replace('data:text/html;charset=utf-8,', ''));
 const REQUIRED: UpdateRequiredView = { kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false };
@@ -17,11 +17,35 @@ describe('the Update required dialog', () => {
     expect(page).not.toMatch(/<script/i);
   });
 
-  it('while downloading, says so and keeps Update and Restart from being pressed again', () => {
+  it('while downloading, says so with a moving bar, and keeps Update and Restart from being pressed again', () => {
     const page = html(updateRequiredPage({ ...REQUIRED, downloading: true }, '0.2.0'));
-    expect(page).toContain('<p class="note" role="status">Downloading Unbiase Code 0.2.1…</p>');
+    expect(page).toContain('<p class="note" role="status">Downloading Unbiase Code 0.2.1…</p><progress class="download" max="100"></progress>');
     expect(page).toContain('<button class="primary" type="submit" autofocus disabled>Update and Restart</button>');
     expect(page).toContain('Not now');
+  });
+
+  it('shows the percentage and the bar at it once the whole is known, then Preparing while Squirrel checks the file', () => {
+    const halfway = html(updateRequiredPage({ ...REQUIRED, downloading: true, progress: { received: 5_200, total: 10_000, verifying: false } }, '0.2.0'));
+    expect(halfway).toContain('<p class="note" role="status">Downloading Unbiase Code 0.2.1… 52%</p><progress class="download" max="100" value="52"></progress>');
+    const preparing = html(updateRequiredPage({ ...REQUIRED, downloading: true, progress: { received: 10_000, total: 10_000, verifying: true } }, '0.2.0'));
+    expect(preparing).toContain('<p class="note" role="status">Preparing Unbiase Code 0.2.1…</p><progress class="download" max="100" value="100"></progress>');
+    expect(html(updateRequiredPage({ ...REQUIRED, failed: true }, '0.2.0'))).not.toContain('<progress');
+  });
+
+  it('a download moving on is the same page, drawn in place; anything else is a new page', () => {
+    const downloading: UpdateRequiredView = { ...REQUIRED, downloading: true, progress: { received: 0, total: null, verifying: false } };
+    const further: UpdateRequiredView = { ...downloading, progress: { received: 3, total: 4, verifying: false } };
+    expect(sameDownload(downloading, further)).toBe(true);
+    expect(sameDownload(further, { ...further, progress: { received: 4, total: 4, verifying: true } })).toBe(true);
+    expect(sameDownload(REQUIRED, downloading)).toBe(false);
+    expect(sameDownload(downloading, { ...REQUIRED, failed: true })).toBe(false);
+    expect(sameDownload(downloading, { ...further, version: '0.2.2' })).toBe(false);
+    expect(sameDownload(downloading, { kind: 'ready', currentVersion: '0.1.0', version: '0.2.1', afterJob: false, afterImport: false, onQuit: false })).toBe(false);
+    const script = progressScript(further, '0.2.0');
+    expect(script).toContain(`status.textContent = "Downloading Unbiase Code 0.2.1… 75%"`);
+    expect(script).toContain('bar.value = 75;');
+    expect(progressScript(downloading, '0.2.0')).toContain("bar.removeAttribute('value');");
+    expect(progressScript({ ...further, version: undefined }, '0.2.0')).toContain('"Downloading Unbiase Code 0.2.0… 75%"');
   });
 
   it("after a failed download, says it didn't finish and offers Try again", () => {

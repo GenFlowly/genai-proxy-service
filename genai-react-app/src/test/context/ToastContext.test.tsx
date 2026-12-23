@@ -153,3 +153,25 @@ describe('ToastContext', () => {
         expect(screen.getByTestId('toast-item')).toBeInTheDocument()
     })
 // Trigger coverage run
+
+test('updateToast redraws a showing toast in place, and does nothing once it is gone', () => {
+    let api: ReturnType<typeof useToast> | null = null
+    const Probe = () => {
+        api = useToast()
+        return null
+    }
+    render(<ToastProvider><Probe /></ToastProvider>)
+    let id = ''
+    act(() => { id = api!.showToast('Downloading… 10%', { sticky: true, progress: 0.1 }) })
+    const first = screen.getByTestId('toast-item')
+    expect(first).toHaveTextContent('Downloading… 10%')
+
+    act(() => { api!.updateToast(id, 'Downloading… 60%', { sticky: true, progress: 0.6 }) })
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(1)
+    expect(screen.getByTestId('toast-item')).toBe(first)
+    expect(screen.getByTestId('toast-item')).toHaveTextContent('Downloading… 60%')
+
+    act(() => { api!.dismissToast(id) })
+    act(() => { api!.updateToast(id, 'Gone', { sticky: true }) })
+    expect(screen.queryAllByTestId('toast-item')).toEqual([])
+})

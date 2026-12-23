@@ -7,7 +7,7 @@ import { version as VERSION } from '../../package.json';
 import type { UpdateState } from '../../src/main/updater';
 import { FakeHome, layClaudeCodeHome } from '../agent-data/fakeHomes';
 import { fixturePath } from '../fake-cli/fakeCli';
-import { contractJob, FakeServer } from '../fake-server/fakeServer';
+import { contractJob, FAKE_ZIP_BYTES, FakeServer } from '../fake-server/fakeServer';
 import {
   CLAIM_MS, clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim, windowTitled,
 } from './app';
@@ -31,6 +31,27 @@ interface UpdateProbe {
     tray(): { toolTip: string; items: { id: string | null; label: string | null; enabled: boolean }[] };
     clickTray(id: string): void;
   };
+}
+
+/** The feed the app serves Squirrel from this Mac: 127.0.0.1, a port of the system's choosing, a path of its own. */
+const LOCAL_FEED = expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/feed\.json$/);
+
+/** The downloading states among these, as what they said of the download. */
+function downloads(states: UpdateState[]): { received: number; total: number | null; verifying: boolean }[] {
+  return states.flatMap((state) => (state.kind === 'downloading' ? [state.progress] : state.kind === 'update-required' && state.progress ? [state.progress] : []));
+}
+
+/** A download seen whole: from nothing, through growing counts of the zip's bytes, to all of them, then Squirrel's check. */
+function expectWholeDownload(progress: { received: number; total: number | null; verifying: boolean }[]): void {
+  expect(progress[0]).toEqual({ received: 0, total: null, verifying: false });
+  expect(progress.at(-1)).toEqual({ received: FAKE_ZIP_BYTES, total: FAKE_ZIP_BYTES, verifying: true });
+  const counted = progress.slice(1, -1);
+  expect(counted.length).toBeGreaterThanOrEqual(2);
+  for (const [i, step] of counted.entries()) {
+    expect(step.total).toBe(FAKE_ZIP_BYTES);
+    expect(step.verifying).toBe(false);
+    if (i > 0) expect(step.received).toBeGreaterThan(counted[i - 1].received);
+  }
 }
 
 function updates(app: ElectronApplication): Promise<{ state: UpdateState; calls: FakeCalls }> {
@@ -152,17 +173,22 @@ test.describe('Updates, CI mode', () => {
     await expect.poll(() => updateKind(app), { timeout: 15_000 }).toBe('available');
     await clickMenuItem(app, 'update');
     await expect.poll(() => updateKind(app)).toBe('downloading');
-    expect(await appMenuItem(app, 'update')).toEqual({ label: `Downloading ${NEXT}…`, enabled: false });
+    const item = await appMenuItem(app, 'update');
+    expect(item?.enabled).toBe(false);
+    expect(item?.label).toMatch(new RegExp(`^(Downloading ${NEXT.replace(/\./g, '\\.')}…( \\d+%)?|Preparing ${NEXT.replace(/\./g, '\\.')}…)$`));
     await expect.poll(() => updateKind(app)).toBe('ready');
     expect(await appMenuItem(app, 'update')).toEqual({ label: 'Restart to Update', enabled: true });
-    expect((await updates(app)).calls).toEqual({
-      setFeedURL: [{ url: `${server.url}/api/v1/desktop/releases`, serverType: 'json' }], checkForUpdates: 1, quitAndInstall: 0,
-    });
+    expect((await updates(app)).calls).toEqual({ setFeedURL: [{ url: LOCAL_FEED, serverType: 'json' }], checkForUpdates: 1, quitAndInstall: 0 });
+    expect(server.requests.filter((r) => r.path === `/api/v1/desktop/releases/${NEXT}/zip`)).toHaveLength(1);
     await clickTray(app, 'update');
     await expect.poll(async () => (await updates(app)).calls.quitAndInstall).toBe(1);
     const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
+    expect(log).toContain('"event":"update download started"');
+    expect(log).toContain('"event":"update downloaded"');
     expect(log).toContain('"event":"update installing"');
     expect(log).not.toContain('/api/v1/desktop/releases');
+    expect(log).not.toContain('127.0.0.1');
+    expect(log).not.toContain('"progress"');
   });
 
   test('the page hears every change over the bridge and drives the updater: Not now, Check, Update, Restart', async () => {
@@ -196,11 +222,12 @@ test.describe('Updates, CI mode', () => {
     await expect.poll(async () => (await heard(window)).at(-1)?.kind).toBe('ready');
     await bridge(window, 'updateAction', 'restart');
     await expect.poll(async () => (await updates(app)).calls.quitAndInstall).toBe(1);
-    await expect.poll(() => heard(window)).toEqual([
-      available, { ...available, dismissed: true }, available,
-      { kind: 'downloading', currentVersion: VERSION, version: NEXT },
-      { kind: 'ready', currentVersion: VERSION, version: NEXT, afterJob: false, afterImport: false, onQuit: false },
-    ]);
+    const all = await heard(window);
+    expect(all.slice(0, 3)).toEqual([available, { ...available, dismissed: true }, available]);
+    expect(all.at(-1)).toEqual({ kind: 'ready', currentVersion: VERSION, version: NEXT, afterJob: false, afterImport: false, onQuit: false });
+    const downloading = all.slice(3, -1);
+    expect(downloading.every((state) => state.kind === 'downloading' && state.currentVersion === VERSION && state.version === NEXT)).toBe(true);
+    expectWholeDownload(downloads(downloading));
     expect(await window.evaluate(() => (window as unknown as BridgePage).__later)).toEqual([available]);
     await expect(bridge(window, 'updateAction', 'quit')).rejects.toThrow('Not an update action.');
     await expect(bridge(window, 'updateAction', { action: 'restart' })).rejects.toThrow('Not an update action.');
@@ -307,9 +334,10 @@ test.describe('Updates, CI mode', () => {
     await listen(window);
     await dialog.getByRole('button', { name: 'Update and Restart' }).click();
     await expect.poll(async () => (await updates(app)).calls.quitAndInstall).toBe(1);
-    expect((await heard(window)).map((state) => [state.kind, 'downloading' in state ? state.downloading : null])).toEqual([
-      ['update-required', true], ['ready', null],
-    ]);
+    const all = await heard(window);
+    const flags = all.map((state) => [state.kind, 'downloading' in state ? state.downloading : null] as const);
+    expect(flags.filter((flag, i) => i === 0 || flag[0] !== flags[i - 1][0] || flag[1] !== flags[i - 1][1])).toEqual([['update-required', true], ['ready', null]]);
+    expectWholeDownload(downloads(all));
     expect(queued.status).toBe('queued');
     expect(server.requests.some((r) => r.path.endsWith('/jobs/next'))).toBe(false);
   });
