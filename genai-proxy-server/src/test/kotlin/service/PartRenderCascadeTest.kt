@@ -329,7 +329,7 @@ class PartRenderCascadeTest {
         service.deleteInstruction(other, theirs)
         partService.deletePart(author, prt, freezeOwn = true)
 
-        assertEquals(listOf<InstructionBlock>(TextBlock("Be brief."), TextBlock("Cite sources.")), latest(mine).content)
+        assertEquals(listOf<InstructionBlock>(TextBlock("Be brief.\n\nCite sources.")), latest(mine).content)
         assertEquals("Be brief.\n\nCite sources.", latest(mine).instructions)
         assertEquals("Cite sources.", latest(pinned).instructions)
         val removed = store.versionsOf(VersionedType.INSTRUCTION, mine).last()

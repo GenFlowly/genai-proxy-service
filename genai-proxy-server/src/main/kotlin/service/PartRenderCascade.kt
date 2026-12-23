@@ -4,9 +4,7 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.models.Instruction
 import com.genflowly.models.Part
-import com.genflowly.models.PartBlock
 import com.genflowly.models.ShareRole
-import com.genflowly.models.TextBlock
 import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.PartFollowerRepository
@@ -198,7 +196,7 @@ class PartRenderCascade(
     suspend fun freeze(customerId: String, instructionId: String, partId: String) {
         val latest = instructions.latestRow(instructionId) ?: return
         val text = latest.frozen[partId]?.text.orEmpty()
-        val blocks = latest.content.map { if (it is PartBlock && it.partId == partId) TextBlock(text) else it }
+        val blocks = InstructionRenderer.partAsText(latest.content, partId, text)
         val snapshot = InstructionSnapshot(latest.name, latest.instructions, blocks, latest.frozen - partId)
         versioning.commitSystem(customerId, VersionedType.INSTRUCTION, instructionId, snapshot.toJson(), VersionReason.PART_REMOVED, mapOf("partId" to partId))
     }

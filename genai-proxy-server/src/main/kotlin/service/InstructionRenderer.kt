@@ -34,6 +34,31 @@ object InstructionRenderer {
         }.joinToString(SEPARATOR)
     }
 
+    /**
+     * [blocks] with [partId]'s box turned into [text], and every run of text
+     * blocks side by side joined into one the way [render] joins segments, so
+     * the instruction reads the same and the sheet shows one paragraph break
+     * where the box was.
+     */
+    fun partAsText(blocks: List<InstructionBlock>, partId: String, text: String): List<InstructionBlock> {
+        val joined = mutableListOf<InstructionBlock>()
+        val run = mutableListOf<TextBlock>()
+        fun flush() {
+            if (run.size == 1) joined += run.single()
+            else if (run.size > 1) joined += TextBlock(run.map { trimSegment(it.text) }.filter { it.isNotEmpty() }.joinToString(SEPARATOR))
+            run.clear()
+        }
+        for (block in blocks) {
+            val shown = if (block is PartBlock && block.partId == partId) TextBlock(text) else block
+            if (shown is TextBlock) run += shown else {
+                flush()
+                joined += shown
+            }
+        }
+        flush()
+        return joined
+    }
+
     /** [segment] without ' ', '\t', '\r' and '\n' at either end; other whitespace (a non-breaking space) stays. */
     fun trimSegment(segment: String): String = segment.trim { it == ' ' || it == '\t' || it == '\r' || it == '\n' }
 

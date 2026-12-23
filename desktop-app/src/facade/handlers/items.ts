@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { BuildStore, ItemVersion, Partition, StoredItem } from '../../store/buildStore';
-import { blocksOf, FrozenPart, frozenOf, InstructionBlock, PartBlock, renderBlocks } from '../instructionRenderer';
+import { blocksOf, FrozenPart, frozenOf, InstructionBlock, PartBlock, partAsText, renderBlocks } from '../instructionRenderer';
 import type { FacadeRequest } from '../types';
 import { refuse } from './replies';
 
@@ -536,7 +536,7 @@ export class Items {
     if (!item || item.version < 1) return;
     const base = this.published(item);
     const text = base.frozen[partId]?.text ?? '';
-    const blocks = contentOf(base).map((b): InstructionBlock => (b.type === 'part' && b.partId === partId ? { type: 'text', text } : b));
+    const blocks = partAsText(contentOf(base), partId, text);
     const composed = this.compose(partition, blocks, base, true);
     if (composed instanceof Response) return;
     this.writeInstruction(partition, { id: item.id, version: item.version + 1, name: item.name, composed, current: item, author, reason: 'PART_REMOVED', details: { partId } });

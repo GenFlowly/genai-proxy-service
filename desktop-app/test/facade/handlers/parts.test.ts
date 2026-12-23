@@ -121,7 +121,7 @@ describe('part handlers (UA-545)', () => {
     const frozen = await h['parts.delete'](fakeRequest({ method: 'DELETE', query: { freezeOwn: 'true' } }), { partId: id });
     expect(frozen.status).toBe(204);
     const alpha = (await send('instructions.version', { query: { instructionId: a, version: '2' } })).body as Body;
-    expect(alpha).toMatchObject({ instruction: 'Intro.\n\nCite sources.\n\nOutro.', blocks: [text('Intro.'), text('Cite sources.'), text('Outro.')], parts: [] });
+    expect(alpha).toMatchObject({ instruction: 'Intro.\n\nCite sources.\n\nOutro.', blocks: [text('Intro.\n\nCite sources.\n\nOutro.')], parts: [] });
     expect((await send('versioning.versions', {}, { type: 'instructions', entityId: b })).body).toMatchObject({ publishedVersion: 2, versions: [{ version: 2, reason: 'PART_REMOVED', details: { partId: id } }, { version: 1 }] });
     expect(t.store.followersOf('local', id)).toEqual([]);
     expect(await send('parts.get', {}, { partId: id })).toMatchObject({ status: 404 });

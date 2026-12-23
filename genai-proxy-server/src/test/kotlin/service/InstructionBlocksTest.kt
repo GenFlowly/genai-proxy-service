@@ -171,6 +171,25 @@ class InstructionBlocksTest {
     }
 
     @Test
+    fun `a part turned into text joins the text beside it, and the instruction reads the same`() {
+        val frozen = mapOf("PRT-2" to FrozenPart("Other", 1, "Other part."))
+        val before = listOf(TextBlock("Be brief.\n\n"), PartBlock("PRT-1"), TextBlock("  More.  "), PartBlock("PRT-2"), TextBlock("\n"), TextBlock("Last."))
+        val after = InstructionRenderer.partAsText(before, "PRT-1", "Cite sources.\n")
+
+        assertEquals(
+            listOf(TextBlock("Be brief.\n\nCite sources.\n\nMore."), PartBlock("PRT-2"), TextBlock("Last.")),
+            after,
+        )
+        val texts = mapOf("PRT-1" to "Cite sources.\n")
+        assertEquals(
+            InstructionRenderer.render(before, frozen) { texts[it.partId] },
+            InstructionRenderer.render(after, frozen),
+        )
+        assertEquals(listOf<InstructionBlock>(TextBlock("Only.")), InstructionRenderer.partAsText(listOf(PartBlock("PRT-1")), "PRT-1", "Only."))
+        assertEquals(listOf<InstructionBlock>(TextBlock(" Kept as typed ")), InstructionRenderer.partAsText(listOf(TextBlock(" Kept as typed ")), "PRT-1", "x"))
+    }
+
+    @Test
     fun `a commit renders its text, a part that follows latest and a pinned part into the row every reader uses`() = runTest {
         seedParts()
         seedInstruction(TextBlock("Be brief."), text = "Be brief.")

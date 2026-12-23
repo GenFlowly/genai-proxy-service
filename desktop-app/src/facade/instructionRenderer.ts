@@ -45,6 +45,31 @@ export function renderBlocks(blocks: readonly InstructionBlock[], frozen: Readon
   return segments.join(SEPARATOR);
 }
 
+/**
+ * `blocks` with `partId`'s box turned into `text`, and every run of text blocks side by side joined
+ * into one the way `renderBlocks` joins segments (the proxy's InstructionRenderer.partAsText): the
+ * instruction reads the same, and the sheet shows one paragraph break where the box was.
+ */
+export function partAsText(blocks: readonly InstructionBlock[], partId: string, text: string): InstructionBlock[] {
+  const joined: InstructionBlock[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length === 1) joined.push({ type: 'text', text: run[0] });
+    else if (run.length > 1) joined.push({ type: 'text', text: run.map(trimSegment).filter(Boolean).join(SEPARATOR) });
+    run = [];
+  };
+  for (const block of blocks) {
+    if (block.type === 'text') run.push(block.text);
+    else if (block.type === 'part' && block.partId === partId) run.push(text);
+    else {
+      flush();
+      joined.push(block);
+    }
+  }
+  flush();
+  return joined;
+}
+
 /** A block from JSON as the proxy reads one leniently (missing text is empty, missing version follows latest); null for anything else. */
 function blockOf(value: unknown): InstructionBlock | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

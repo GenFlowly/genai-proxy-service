@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { blocksOf, FrozenPart, frozenOf, InstructionBlock, renderBlocks, trimSegment } from '../../src/facade/instructionRenderer';
+import { blocksOf, FrozenPart, frozenOf, InstructionBlock, partAsText, renderBlocks, trimSegment } from '../../src/facade/instructionRenderer';
 import cases from './fixtures/render/cases.json';
 
 /** A case of the proxy's exported fixtures (InstructionBlocksTest's Fixture). */
@@ -45,6 +45,19 @@ describe('the block renderer, byte-equal with the proxy (UA-545)', () => {
     expect(blocksOf([{ type: 'html', text: 'x' }])).toBeNull();
     expect(blocksOf('text')).toBeNull();
     expect(frozenOf({ p: { name: 'P', version: 2, text: 't' }, q: 'junk' })).toEqual({ p: { name: 'P', version: 2, text: 't' } });
+  });
+
+  it('a part turned into text joins the text beside it, and the instruction reads the same (the proxy\'s partAsText)', () => {
+    const frozen: Record<string, FrozenPart> = { 'PRT-2': { name: 'Other', version: 1, text: 'Other part.' } };
+    const before: InstructionBlock[] = [
+      { type: 'text', text: 'Be brief.\n\n' }, { type: 'part', partId: 'PRT-1', version: null }, { type: 'text', text: '  More.  ' },
+      { type: 'part', partId: 'PRT-2', version: null }, { type: 'text', text: '\n' }, { type: 'text', text: 'Last.' },
+    ];
+    const after = partAsText(before, 'PRT-1', 'Cite sources.\n');
+    expect(after).toEqual([{ type: 'text', text: 'Be brief.\n\nCite sources.\n\nMore.' }, { type: 'part', partId: 'PRT-2', version: null }, { type: 'text', text: 'Last.' }]);
+    expect(renderBlocks(after, frozen)).toBe(renderBlocks(before, frozen, (b) => (b.partId === 'PRT-1' ? 'Cite sources.\n' : null)));
+    expect(partAsText([{ type: 'part', partId: 'PRT-1', version: null }], 'PRT-1', 'Only.')).toEqual([{ type: 'text', text: 'Only.' }]);
+    expect(partAsText([{ type: 'text', text: ' Kept as typed ' }], 'PRT-1', 'x')).toEqual([{ type: 'text', text: ' Kept as typed ' }]);
   });
 
   it('the refresh script copies a fixtures file and checks the copy', () => {
