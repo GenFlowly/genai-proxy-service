@@ -3,6 +3,7 @@ import { conversationHandlers } from '../../../src/facade/handlers/conversations
 import { cappedPreference, jobIdFor, mainPath, timeLimitMinutes } from '../../../src/facade/orchestrator/orchestrator';
 import type { Job } from '../../../src/runner/job';
 import { STOPPED_CODE } from '../../../src/runner/localJobApi';
+import { connectorKeys, MemoryVault } from '../../../src/runner/secrets';
 import type { Message } from '../../../src/store/buildStore';
 import { LOCAL_IDENTITY } from '../handlers/fakeRequest';
 import { agentSpec, CACHED_IDENTITY, harness, readFrames, SIGNED_IN_IDENTITY, until, wait, type Frame, type Harness } from './harness';
@@ -540,6 +541,42 @@ describe('the local orchestrator (UA-453)', () => {
       const forwarded = await t.generate({ agentId: `${codingOnly.graphId}-cust_1`, prompt: 'Go', identity: SIGNED_IN_IDENTITY, conversationId: conversation.id });
       expect(isForward(forwarded)).toBe(true);
       expect(t.store.messages('cust_1', conversation.id)).toEqual([]);
+    });
+
+    it("coding with a connector this Mac holds: run with it, as This Mac and signed in, and one without its key here is left out, said so (UA-570)", async () => {
+      t.cleanup();
+      const vault = new MemoryVault();
+      t = harness({}, connectorKeys(vault));
+      await connectorKeys(vault).set('WIKI', { token: 'x' });
+      for (const [identity, partition] of [[LOCAL_IDENTITY, 'local'], [SIGNED_IN_IDENTITY, 'cust_1']] as const) {
+        const agentId = agentIn(partition, codingOnly);
+        t.store.putConnector(partition, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', tools: [{ name: 'ask', description: '' }] });
+        t.store.putConnector(partition, { id: 'notes', kind: 'mcp', label: 'Notes', ref: 'https://notes.example/mcp', credentialRef: 'NOTES', tools: [{ name: 'find', description: '' }] });
+        const conversation = t.store.createConversation(partition);
+        t.store.savePreference(partition, { scope: 'chat', id: conversation.id, level: 'edit', mcpServers: [{ kind: 'connector', id: 'wiki' }] });
+        const response = await t.generate({ agentId, prompt: 'Go', identity, conversationId: conversation.id });
+        expect([partition, isForward(response)]).toEqual([partition, false]);
+        const stream = readFrames(response);
+        const job = await t.take();
+        expect(job.preferences?.mcpServers).toEqual([{ kind: 'connector', id: 'wiki', name: 'Wiki' }]);
+        await runToTheEnd(t, job);
+        await stream.done;
+        expect(codingEvents(stream.frames).filter((e) => String(e.text).includes('left out'))).toEqual([]);
+      }
+      const conversation = t.store.createConversation('local');
+      t.store.savePreference('local', { scope: 'chat', id: conversation.id, level: 'edit', mcpServers: [{ kind: 'connector', id: 'notes' }, { kind: 'connector', id: 'wiki' }] });
+      const response = await t.generate({ agentId: agentIn('local', codingOnly), prompt: 'Go', conversationId: conversation.id });
+      const stream = readFrames(response);
+      const job = await t.take();
+      expect(job.preferences?.mcpServers).toEqual([{ kind: 'connector', id: 'wiki', name: 'Wiki' }]);
+      await stream.until((frames) => stepTypes(frames).includes('step.coding'));
+      expect(codingEvents(stream.frames)[0]).toEqual({ seq: -2, type: 'message', text: "The connector Notes is left out of this run: its key isn't on this Mac." });
+      await runToTheEnd(t, job);
+      await stream.done;
+      // Signed in, a connector this Mac doesn't hold still sends the turn to the cloud.
+      const signedIn = t.store.createConversation('cust_1');
+      t.store.savePreference('cust_1', { scope: 'chat', id: signedIn.id, level: 'edit', mcpServers: [{ kind: 'connector', id: 'notes' }] });
+      expect(isForward(await t.generate({ agentId: agentIn('cust_1', codingOnly), prompt: 'Go', identity: SIGNED_IN_IDENTITY, conversationId: signedIn.id }))).toBe(true);
     });
 
     it('an attachment needs the server\'s store', async () => {

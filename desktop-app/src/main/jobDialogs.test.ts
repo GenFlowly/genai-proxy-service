@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, SECRETS_EXPOSED, secretPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage, secretsExposed } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -53,7 +53,7 @@ describe("the run dialog's MCP servers", () => {
     expect(html(approvalPage(REQUEST))).not.toContain('class="note"');
   });
 
-  it("says under a local server with secrets that the run's commands can read them, while such a level is chosen (UA-233)", () => {
+  it("says under a local server with secrets that the run leaves it out, its commands could read them, while such a level is chosen (UA-233, UA-571)", () => {
     const request: ApprovalRequest = {
       ...REQUEST, cli: 'Codex', levels: ['read', 'edit', 'edit_and_run'], serverSecretsReadableAt: ['edit_and_run'],
       servers: [
@@ -63,13 +63,13 @@ describe("the run dialog's MCP servers", () => {
       ],
     };
     const page = html(approvalPage(request));
-    expect(SECRETS_EXPOSED).toBe("Its secrets can be read by this run's commands.");
+    expect(secretsExposed('Browser')).toBe('Browser is left out of this run: at this level, commands could read its key.');
     // One line, under the local server that has secrets; not under a connector or a server without any.
     expect(page.match(/data-testid="secrets-exposed"/g)).toHaveLength(1);
-    expect(page).toContain(`<span>Browser<small>On this Mac</small><small class="exposed" data-testid="secrets-exposed">${SECRETS_EXPOSED}</small></span>`);
+    expect(page).toContain(`<span>Browser<small>On this Mac</small><small class="exposed" data-testid="secrets-exposed">${secretsExposed('Browser')}</small></span>`);
     expect(page).toContain('<span>Notes<small>On this Mac</small></span>');
     // Only the levels whose commands can read it mark themselves; the stylesheet shows the line
-    // when one of them and the server are both ticked, and hides it otherwise. It never blocks the run.
+    // when one of them and the server are both ticked, and hides it otherwise. The run then leaves the server out.
     expect(page).toContain('<input type="radio" name="level" value="edit_and_run" data-exposes>');
     expect(page).not.toMatch(/value="(read|edit)"[^>]*data-exposes/);
     expect(page).toContain('small.exposed{display:none;');

@@ -6,7 +6,9 @@ import { runHandlers } from '../../../src/facade/handlers/runs';
 import { LocalOrchestrator, type OrchestratorOptions } from '../../../src/facade/orchestrator/orchestrator';
 import type { FacadeRequest, Handler, HostIdentity } from '../../../src/facade/types';
 import type { Job } from '../../../src/runner/job';
+import { HeldConnectors } from '../../../src/connectors/held';
 import { LocalJobApi } from '../../../src/runner/localJobApi';
+import type { ConnectorKeys } from '../../../src/runner/secrets';
 import type { BuildStore, Partition } from '../../../src/store/buildStore';
 import { fakeRequest, LOCAL_IDENTITY, tempStore, type FakeRequestInit } from '../handlers/fakeRequest';
 import { assertValid } from '../validateSchema';
@@ -121,15 +123,18 @@ export interface Harness {
   cleanup(): void;
 }
 
-export function harness(options: Partial<OrchestratorOptions> = {}): Harness {
+/** The orchestrator over a temporary store; with `keys`, the connectors whose keys they hold are this Mac's (P-UA-41). */
+export function harness(options: Partial<OrchestratorOptions> = {}, keys?: ConnectorKeys): Harness {
   const temp = tempStore();
   const stopped: string[] = [];
-  const local = new LocalJobApi(temp.store, { sleep: (ms) => wait(Math.min(ms, 10)) });
+  const connectors = keys ? new HeldConnectors(temp.store, keys) : undefined;
+  const local = new LocalJobApi(temp.store, { sleep: (ms) => wait(Math.min(ms, 10)), connectors });
   const catalog = new AgentCatalog(temp.store, loadBundledAgents());
   const orchestrator = new LocalOrchestrator({
     store: temp.store,
     agents: catalog,
     jobs: local,
+    connectors,
     stopJob: (jobId) => stopped.push(jobId),
     keepAliveMs: 60_000,
     ...options,

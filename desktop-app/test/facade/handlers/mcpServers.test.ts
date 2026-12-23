@@ -71,6 +71,20 @@ describe('the local MCP server handlers', () => {
     expect(t.store.localServers(local)).toEqual([]);
   });
 
+  it('refuses an argument that looks like a key, on a new server and a changed one, and keeps nothing of it (UA-571)', async () => {
+    const decoys = plant('argument');
+    for (const arg of [decoys.key, decoys.token, `--api-key=${decoys.password}`, `--header=Authorization: Bearer ${decoys.password}`]) {
+      const refused = await call(h['mcp.create'], { body: { name: 'Typed', command: 'npx', args: ['-y', '@acme/server', arg] } });
+      expect(refused).toEqual({ status: 400, body: { error: 'That argument looks like a key. Add a secret name for it instead.', code: 'LOCAL_MCP_SERVER_ARG_SECRET', params: null } });
+    }
+    const created = await call(h['mcp.create'], { body: { name: 'Typed', command: 'npx', args: ['-y', '@acme/server', '--port=8080', '/Users/someone/servers/notes/index.js'], secretNames: ['API_KEY'] } });
+    expect(created.status).toBe(201);
+    const id = (created.body as { id: string }).id;
+    expect(await call(h['mcp.update'], { method: 'PUT', body: { name: 'Typed', command: 'npx', args: [decoys.key] } }, { serverId: id })).toMatchObject({ status: 400, body: { code: 'LOCAL_MCP_SERVER_ARG_SECRET' } });
+    expect(t.store.localServer(local, id)!.args).toEqual(['-y', '@acme/server', '--port=8080', '/Users/someone/servers/notes/index.js']);
+    expect(scan(decoys, { files: [t.file] })).toEqual([]);
+  });
+
   it('keeps no secret value: decoys sent beside the names are nowhere in the database, while a message typed as content is', async () => {
     const dialog = plant('dialog');
     const typed = plant('typed');

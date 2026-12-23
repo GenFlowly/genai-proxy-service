@@ -61,6 +61,7 @@ export const PRELOAD_CHANNELS = {
   resumeIndexing: 'unbiase:resume-indexing',
   setActiveModel: 'unbiase:set-active-model',
   codingModels: 'unbiase:coding-models',
+  device: 'unbiase:device',
 } as const;
 export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';

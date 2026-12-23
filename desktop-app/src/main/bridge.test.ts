@@ -61,6 +61,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
       resume: jest.fn(),
       setActiveModel: jest.fn(() => SEARCH_STATUS),
     },
+    device: { id: 'runner-1', name: 'Neel’s MacBook Pro' },
     log,
     ...overrides,
   };
@@ -394,6 +395,17 @@ describe("the main window's page", () => {
     expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
     expect(PRELOAD_UPDATE_EVENT).toBe(UPDATE_EVENT);
     expect(PRELOAD_ORIGINS_SWITCH).toBe(APP_ORIGINS_SWITCH);
+  });
+});
+
+describe('this Mac (P-UA-41)', () => {
+  it("names this Mac as the connectors list does: the runner's id and the host name, and nothing more", async () => {
+    const { bridge, cleanup } = setup();
+    try {
+      expect(await bridge.device('ignored')).toEqual({ id: 'runner-1', name: 'Neel’s MacBook Pro' });
+    } finally {
+      cleanup();
+    }
   });
 });
 

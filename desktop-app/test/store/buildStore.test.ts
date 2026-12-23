@@ -520,6 +520,54 @@ describe('the Build store', () => {
     });
   });
 
+  describe('remote connectors (P-UA-41)', () => {
+    const DEEPWIKI = { id: 'deepwiki', kind: 'mcp' as const, label: 'DeepWiki', ref: 'https://mcp.deepwiki.com/mcp', credentialRef: '', tools: [{ name: 'ask_question', description: 'Asks.', inputSchema: { type: 'object' } }] };
+
+    it('keeps a connector by partition, never a key, and marks it for sync, not yet in the cloud', () => {
+      const kept = store.putConnector(local, { ...DEEPWIKI, headers: { Authorization: 'Bearer {{credential.token}}' }, credentialRef: 'DEEPWIKI' });
+      expect(kept).toMatchObject({ id: 'deepwiki', accountId: local, kind: 'mcp', label: 'DeepWiki', credentialRef: 'DEEPWIKI', headers: { Authorization: 'Bearer {{credential.token}}' }, inCloud: false, operations: [] });
+      expect(kept.tools).toEqual(DEEPWIKI.tools);
+      expect(store.connector(other, 'deepwiki')).toBeNull();
+      expect(store.connectors(local).map((c) => c.id)).toEqual(['deepwiki']);
+      expect(store.pendingChanges(local).build_connectors).toEqual([{ id: 'deepwiki' }]);
+      expect(store.connectorRefOf(local, 'deepwiki')).toBe(DEEPWIKI.ref);
+      expect(store.connectorRefOf(local, 'other')).toBeNull();
+    });
+
+    it('a reconnect replaces it whole and keeps when it was first connected; a removed one comes back new', () => {
+      const first = store.putConnector(local, DEEPWIKI);
+      const again = store.putConnector(local, { ...DEEPWIKI, label: 'Wiki', tools: [] });
+      expect(again).toMatchObject({ label: 'Wiki', tools: [], createdAt: first.createdAt });
+      expect(again.updatedAt > first.updatedAt).toBe(true);
+      store.savePreference(local, { scope: 'chat', id: 'c1', level: 'read', mcpServers: [{ kind: 'connector', id: 'deepwiki' }, { kind: 'local', id: 'lms_1' }] });
+      expect(store.deleteConnector(local, 'deepwiki')).toBe(true);
+      expect(store.connector(local, 'deepwiki')).toBeNull();
+      expect(store.connectors(local)).toEqual([]);
+      expect(store.preference(local, 'chat', 'c1')!.mcpServers).toEqual([{ kind: 'local', id: 'lms_1' }]);
+      expect(store.deleteConnector(local, 'deepwiki')).toBe(false);
+      // The id stays held by its address while tombstoned, so another server isn't given it.
+      expect(store.connectorRefOf(local, 'deepwiki')).toBe(DEEPWIKI.ref);
+      const back = store.putConnector(local, DEEPWIKI);
+      expect(back.createdAt > first.createdAt).toBe(true);
+    });
+
+    it("moves with the partition on attach and goes with it on removal, and keeps a local job's own connector calls in order", () => {
+      store.putConnector(local, DEEPWIKI);
+      store.putJob(local, { id: 'j1', status: 'running' });
+      expect(store.addJobMcpCall(local, 'j1', { tool: 'ask_question', status: 'used' })).toBe(1);
+      expect(store.addJobMcpCall(local, 'j1', { tool: 'read_wiki_structure', status: 'failed', code: 'MCP_TIMEOUT' })).toBe(2);
+      expect(store.addJobMcpCall(other, 'j1', { tool: 'x' })).toBeNull();
+      expect(store.jobMcpCalls(local, 'j1')).toEqual([{ tool: 'ask_question', status: 'used', call: 1 }, { tool: 'read_wiki_structure', status: 'failed', code: 'MCP_TIMEOUT', call: 2 }]);
+      store.attachPartition(local, 'cust_1');
+      expect(store.connector('cust_1', 'deepwiki')).toMatchObject({ accountId: 'cust_1' });
+      expect(store.jobMcpCalls('cust_1', 'j1')).toHaveLength(2);
+      expect(store.pendingChanges('cust_1').build_connectors).toEqual([{ id: 'deepwiki' }]);
+      store.removePartition('cust_1');
+      expect(store.connectors('cust_1')).toEqual([]);
+      expect(store.jobMcpCalls('cust_1', 'j1')).toEqual([]);
+    });
+  });
+
   describe('agents', () => {
     it('keeps local and cached agents, local first, with drafts and versions, and tombstones a deleted one', () => {
       store.putAgent(local, { id: 'cached-1', spec: { name: 'Cached' }, origin: 'account', updatedAt: '2026-12-01T00:00:00.000Z' });
@@ -590,7 +638,7 @@ describe('the Build store', () => {
     const INS = '8b3e4d5c-6f7a-4b82-8c3d-4e5f6a7b8c9d';
     const INS_2 = '9c4f5e6d-7a8b-4c93-9d4e-5f6a7b8c9d0e';
 
-    it('migrates a v1 and a v2 store to v3 with every row kept, the new tables empty and the new columns null', () => {
+    it('migrates a v1 and a v2 store to the latest with every row kept, the new tables empty and the new columns null', () => {
       store.close();
       for (const past of [1, 2]) {
         const old = path.join(dir, `kept-v${past}.sqlite`);
@@ -606,13 +654,13 @@ describe('the Build store', () => {
         db.close();
 
         const migrated = new BuildStore(old, { now: ticking() });
-        expect(migrated.migrated).toEqual({ from: past, to: 3 });
+        expect(migrated.migrated).toEqual({ from: past, to: BUILD_SCHEMA_VERSION });
         const check = new DatabaseSync(old);
         const after = rowCounts(check);
         check.close();
         expect(Object.keys(before).length).toBe(14);
         for (const [table, n] of Object.entries(before)) expect([table, after[table]]).toEqual([table, n]);
-        for (const table of ['build_parts', 'build_part_drafts', 'build_part_versions', 'build_instructions', 'build_instruction_drafts', 'build_instruction_versions', 'build_part_followers', 'build_instruction_usage', 'build_guard_release']) {
+        for (const table of ['build_parts', 'build_part_drafts', 'build_part_versions', 'build_instructions', 'build_instruction_drafts', 'build_instruction_versions', 'build_part_followers', 'build_instruction_usage', 'build_guard_release', 'build_connectors', 'build_job_mcp_calls']) {
           expect([table, after[table]]).toEqual([table, 0]);
         }
         expect(migrated.message(local, 'm1')).toMatchObject({ content: 'hello', errorJson: past >= 2 ? '{"code":"X"}' : null, instructionId: null, instructionVersion: null });

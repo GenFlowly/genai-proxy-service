@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun } from './jobLoop';
+import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { Workspaces } from './workspaces';
 
@@ -220,7 +220,7 @@ describe('the recall switch (UA-477)', () => {
     try {
       t.loop.start();
       await until(() => t.finished.length === 2);
-      expect(runs).toEqual([{ jobId: 'job_1', folder: t.repo, recallOn: false }, { jobId: 'job_2', folder: on, recallOn: true }]);
+      expect(runs).toEqual([expect.objectContaining({ jobId: 'job_1', folder: t.repo, recallOn: false }), expect.objectContaining({ jobId: 'job_2', folder: on, recallOn: true })]);
       expect(packs).toEqual([{ folder: t.repo, recallOn: false }, { folder: on, recallOn: true }]);
     } finally {
       t.cleanup();
@@ -240,7 +240,7 @@ describe('the recall switch (UA-477)', () => {
     try {
       t.loop.start();
       await until(() => t.finished.length === 1);
-      expect(runs).toEqual([{ folder: t.repo, recallOn: false }]);
+      expect(runs).toEqual([expect.objectContaining({ folder: t.repo, recallOn: false })]);
     } finally {
       t.cleanup();
     }
@@ -1005,7 +1005,7 @@ describe('JobLoop', () => {
     /** A stand-in for the MCP host: its folder, its servers, and whether it was closed. */
     const fakeMcp = (skipped: McpRun['skipped'] = []) => {
       const runs: { job: string; closed: boolean }[] = [];
-      const make = jest.fn(async (j: Job): Promise<McpRun> => {
+      const make = jest.fn(async (j: Job, _signal?: AbortSignal, _ask?: unknown, _run?: McpRunContext): Promise<McpRun> => {
         const state = { job: j.jobId, closed: false };
         runs.push(state);
         return {
@@ -1074,6 +1074,18 @@ describe('JobLoop', () => {
       expect(t.saved).toEqual([{ scope: 'chat', id: 'C1', level: 'read', servers: [{ kind: 'connector', id: 'deepwiki' }] }]);
       expect(mcp.make.mock.calls[0][0].preferences?.mcpServers).toEqual([{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki' }]);
       expect(t.starts[0].mcp?.servers).toHaveLength(1);
+    });
+
+    it("tells the host the run's level and the levels the CLI's commands can read a server's secrets at, and says a coded left-out in its words with its code (UA-571)", async () => {
+      const left = fakeMcp([{ name: 'Browser', reason: 'at this level, commands could read its key', message: { code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'Browser' }, text: 'Browser is left out of this run: at this level, commands could read its key.' } }]);
+      const t = setup([withServers()], {}, {}, { mcp: left.make });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(left.make.mock.calls[0][3]).toMatchObject({ level: 'edit', secretsReadableAt: [] });
+      expect(t.events.job_1.find((e) => e.text?.startsWith('Browser'))).toMatchObject({
+        type: 'message', text: 'Browser is left out of this run: at this level, commands could read its key.', code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'Browser' },
+      });
     });
 
     it('a server left out is said in the run, and a setup that fails leaves the run without servers', async () => {

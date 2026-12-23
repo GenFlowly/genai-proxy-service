@@ -214,6 +214,50 @@ export interface NewLocalMcpServer {
   secretNames: string[];
 }
 
+/** A tool an MCP connector offers, as the person approved it: what a run is told, whatever the server says later. */
+export interface ConnectorTool {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export type ConnectorKind = 'mcp' | 'openapi';
+
+/**
+ * A remote connector this Mac keeps (P-UA-41): an MCP server by its address, or the operations of an
+ * OpenAPI spec. Never a key: that is the vault's, under `credentialRef`.
+ */
+export interface StoredConnector {
+  id: string;
+  accountId: Partition;
+  kind: ConnectorKind;
+  label: string;
+  /** The MCP server's address, or the spec's. */
+  ref: string;
+  /** The name the vault keeps its key under; empty when it needs none. */
+  credentialRef: string;
+  /** The MCP server's request headers: each a literal, or a `{{credential.x}}` filled in at call time. */
+  headers: Record<string, string>;
+  tools: ConnectorTool[];
+  /** The OpenAPI operations, each a tool record as the cloud's import keeps it. */
+  operations: unknown[];
+  /** Whether the cloud has it. */
+  inCloud: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewConnector {
+  id: string;
+  kind: ConnectorKind;
+  label: string;
+  ref: string;
+  credentialRef: string;
+  headers?: Record<string, string>;
+  tools?: ConnectorTool[];
+  operations?: unknown[];
+}
+
 export interface StoredAgent {
   id: string;
   accountId: Partition;
@@ -685,6 +729,24 @@ function serverFrom(row: Row): LocalMcpServer {
     secretNames: jsonList<string>(row.secret_names_json),
     tools: jsonList<LocalMcpTool>(row.tools_json),
     toolsReportedAt: str(row.tools_reported_at),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function connectorFrom(row: Row): StoredConnector {
+  const headers = json(row.headers_json);
+  return {
+    id: String(row.id),
+    accountId: String(row.account_id),
+    kind: String(row.kind) as ConnectorKind,
+    label: String(row.label),
+    ref: String(row.ref),
+    credentialRef: String(row.credential_ref),
+    headers: headers && typeof headers === 'object' && !Array.isArray(headers) ? (headers as Record<string, string>) : {},
+    tools: jsonList<ConnectorTool>(row.tools_json),
+    operations: jsonList<unknown>(row.operations_json),
+    inCloud: Number(row.in_cloud) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -1520,6 +1582,66 @@ export class BuildStore {
       .run(JSON.stringify(tools), now, now, partition, id);
     if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0 ? this.localServer(partition, id) : null;
+  }
+
+  // Connectors
+
+  /** Puts a connector in, replacing the partition's one with that id whole: a reconnect, or one removed before. */
+  putConnector(partition: Partition, input: NewConnector): StoredConnector {
+    const now = this.stamp();
+    this.db.prepare(`insert into build_connectors (id, account_id, kind, label, ref, credential_ref, headers_json, tools_json, operations_json, created_at, updated_at, deleted_at, pending_sync)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, 1)
+      on conflict(account_id, id) do update set kind = excluded.kind, label = excluded.label, ref = excluded.ref, credential_ref = excluded.credential_ref,
+        headers_json = excluded.headers_json, tools_json = excluded.tools_json, operations_json = excluded.operations_json,
+        created_at = case when build_connectors.deleted_at is null then build_connectors.created_at else excluded.created_at end,
+        updated_at = excluded.updated_at, deleted_at = null, pending_sync = 1`)
+      .run(input.id, partition, input.kind, input.label, input.ref, input.credentialRef, JSON.stringify(input.headers ?? {}), JSON.stringify(input.tools ?? []),
+        JSON.stringify(input.operations ?? []), now, now);
+    this.touched(partition);
+    return this.connector(partition, input.id)!;
+  }
+
+  connector(partition: Partition, id: string): StoredConnector | null {
+    const row = this.db.prepare('select * from build_connectors where account_id = ? and id = ? and deleted_at is null').get(partition, id);
+    return row ? connectorFrom(row) : null;
+  }
+
+  connectors(partition: Partition): StoredConnector[] {
+    return this.db.prepare('select * from build_connectors where account_id = ? and deleted_at is null order by created_at, id').all(partition).map(connectorFrom);
+  }
+
+  /** The address of the partition's connector by that id, a removed one included, or null when the id is free. */
+  connectorRefOf(partition: Partition, id: string): string | null {
+    const row = this.db.prepare('select ref from build_connectors where account_id = ? and id = ?').get(partition, id);
+    return row ? String(row.ref) : null;
+  }
+
+  /** Tombstones a connector and takes it out of every preference that allowed it. */
+  deleteConnector(partition: Partition, id: string): boolean {
+    return this.transaction(() => {
+      const now = this.stamp();
+      const result = this.db.prepare('update build_connectors set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
+      if (Number(result.changes) === 0) return false;
+      this.removeServerFromPreferences(partition, { kind: 'connector', id });
+      this.touched(partition);
+      return true;
+    });
+  }
+
+  /** Keeps a call a job made to a connector from this Mac (the job record's mcpCalls), numbered from 1; null when the partition has no such job. */
+  addJobMcpCall(partition: Partition, jobId: string, record: Record<string, unknown>): number | null {
+    if (!this.job(partition, jobId)) return null;
+    return this.transaction(() => {
+      const last = this.db.prepare('select max(call) as n from build_job_mcp_calls where account_id = ? and job_id = ?').get(partition, jobId);
+      const call = Number(last?.n ?? 0) + 1;
+      this.db.prepare('insert into build_job_mcp_calls (job_id, call, account_id, record_json, created_at) values (?, ?, ?, ?, ?)')
+        .run(jobId, call, partition, JSON.stringify({ ...record, call }), this.stamp());
+      return call;
+    });
+  }
+
+  jobMcpCalls(partition: Partition, jobId: string): unknown[] {
+    return this.db.prepare('select record_json from build_job_mcp_calls where account_id = ? and job_id = ? order by call').all(partition, jobId).map((row) => json(row.record_json));
   }
 
   // Code agents

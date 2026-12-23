@@ -15,6 +15,9 @@ export interface ServerEvent {
   status?: string;
   /** A question's answer, once the person gave it. */
   answer?: string;
+  /** A coded message's code and params, for the apps to translate it by. */
+  code?: string;
+  params?: Record<string, string>;
   /** An MCP call's server, its arguments (as JSON) and how long it took. */
   server?: string;
   arguments?: string;
@@ -32,7 +35,7 @@ export function inFolder(event: AgentEvent, folder: string): AgentEvent {
 export function toServerEvent(event: AgentEvent): Omit<ServerEvent, 'seq' | 'at'> {
   switch (event.type) {
     case 'message':
-      return { type: 'message', text: event.text };
+      return { type: 'message', text: event.text, ...(event.code && { code: event.code, params: event.params ?? {} }) };
     case 'command':
       if (event.status === 'started') return { type: 'command', status: 'started', command: event.command };
       if (event.status === 'refused') return { type: 'command', status: 'refused', command: event.command, text: event.text };

@@ -7,12 +7,17 @@ import { CODING_AGENT_NODE_TYPE, type AgentSpec } from './agents';
  * What a turn needs our server for, if anything (UA-454, design rule 16): the first thing found,
  * in this order. Any step that isn't a Coding agent step (an LLM, memory, human check, tools, web
  * search or flow step) runs on the server: `steps`. A coding preference that allows a remote
- * connector calls our server through the MCP bridge: `connectors`. An attachment lives in the
- * server's store: `attachments`. Null when the Mac can run the whole turn.
+ * connector this Mac doesn't hold (`holds`, P-UA-41) calls our server through the MCP bridge:
+ * `connectors`. An attachment lives in the server's store: `attachments`. Null when the Mac can run
+ * the whole turn.
  */
-export function needsServer(agent: Pick<AgentSpec, 'nodes'>, context: { mcpServers?: McpServerRef[] | null; attachments?: unknown[] | null } = {}): Feature | null {
+export function needsServer(
+  agent: Pick<AgentSpec, 'nodes'>,
+  context: { mcpServers?: McpServerRef[] | null; attachments?: unknown[] | null } = {},
+  holds: (connectorId: string) => boolean = () => false,
+): Feature | null {
   if (agent.nodes.some((node) => node.nodeType !== CODING_AGENT_NODE_TYPE)) return 'steps';
-  if ((context.mcpServers ?? []).some((server) => server.kind === 'connector')) return 'connectors';
+  if ((context.mcpServers ?? []).some((server) => server.kind === 'connector' && !holds(server.id))) return 'connectors';
   if ((context.attachments ?? []).length) return 'attachments';
   return null;
 }

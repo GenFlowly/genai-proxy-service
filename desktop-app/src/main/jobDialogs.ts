@@ -1,3 +1,4 @@
+import { leftOutText } from '../runner/mcp-bridge/host';
 import { parseServerKey } from '../runner/mcpServers';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import { Approval, ApprovalRequest, Remember } from '../runner/jobLoop';
@@ -12,8 +13,10 @@ export const LEVEL_LABELS: Record<PermissionLevel, { label: string; detail: stri
   edit_and_run: { label: 'Edit files and run commands', detail: 'It edits files and runs commands, such as tests. Commands can change files only in the folder and connect only to package registries and GitHub.' },
 };
 
-/** Under a ticked local server with secrets, at a level whose commands can read them (UA-233). */
-export const SECRETS_EXPOSED = "Its secrets can be read by this run's commands.";
+/** Under a ticked local server with secrets, at a level whose commands could read them (UA-233): the run leaves it out, and says the same (UA-571). */
+export function secretsExposed(server: string): string {
+  return leftOutText('LOCAL_MCP_SERVER_KEY_READABLE', { name: server });
+}
 
 const REMEMBER_LABELS: Record<Remember, string> = { chat: 'For this chat', project: 'For this project', run: 'For this run only' };
 
@@ -50,8 +53,8 @@ export function approvalPage(request: ApprovalRequest): string {
     ['Coding agent', request.cli],
     ['Folder', request.folder],
   ].filter((fact): fact is string[] => !!fact);
-  // A local server's secrets go into its environment, which commands at some levels can read (UA-233):
-  // a line under a ticked server with secrets says so while such a level is chosen (CSS only).
+  // A local server's secrets go into its environment, which commands at some levels can read (UA-233), so the
+  // run leaves it out at those (UA-571): a line under a ticked server with secrets says so while such a level is chosen (CSS only).
   const exposes = new Set(request.serverSecretsReadableAt ?? []);
   const levels = request.levels.map((level) => `<label><input type="radio" name="level" value="${level}"${level === request.suggested ? ' checked' : ''}${exposes.has(level) ? ' data-exposes' : ''}>
 <span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(request.levelDetails?.[level] ?? LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
@@ -59,7 +62,7 @@ export function approvalPage(request: ApprovalRequest): string {
 <span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
   const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}">
 <span>${escapeText(server.name)}<small>${server.kind === 'connector' ? 'Connector' : 'On this Mac'}</small>${server.kind === 'local' && server.hasSecrets && exposes.size
-    ? `<small class="exposed" data-testid="secrets-exposed">${escapeText(SECRETS_EXPOSED)}</small>` : ''}</span></label>`).join('');
+    ? `<small class="exposed" data-testid="secrets-exposed">${escapeText(secretsExposed(server.name))}</small>` : ''}</span></label>`).join('');
   const title = `Run ${request.cli}?`;
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
 <dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${escapeText(value)}</dd>`).join('')}</dl>

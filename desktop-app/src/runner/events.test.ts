@@ -129,5 +129,8 @@ describe('toServerEvent', () => {
     expect(toServerEvent({ type: 'usage', inputTokens: 6, outputTokens: 630, cacheReadTokens: 17297, cacheWriteTokens: 9395, costUsd: 0.0024 }))
       .toEqual({ type: 'usage', text: '26698 tokens in, 630 out, $0.0024' });
     expect(toServerEvent({ type: 'final', text: 'Done.', isError: false })).toEqual({ type: 'final', text: 'Done.', status: 'ok' });
+    expect(toServerEvent({ type: 'message', text: 'Hi.' })).toEqual({ type: 'message', text: 'Hi.' });
+    expect(toServerEvent({ type: 'message', text: 'B is left out.', code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'B' } }))
+      .toEqual({ type: 'message', text: 'B is left out.', code: 'LOCAL_MCP_SERVER_KEY_READABLE', params: { name: 'B' } });
   });
 });

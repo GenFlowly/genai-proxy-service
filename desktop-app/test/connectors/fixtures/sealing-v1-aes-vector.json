@@ -1,0 +1,10 @@
+{
+  "description": "P-UA-41 sealed key v1: the deterministic AES-256-GCM part. Fixed key and iv (test only). RSA-OAEP-SHA256 wrapping is randomized: test it with a key pair made in the test.",
+  "customerId": "CU_TEST_0001",
+  "toolType": "LINEAR",
+  "aad": "gfy-tool-credential:v1\nCU_TEST_0001\nLINEAR",
+  "plaintext": "{\"token\":\"test-token-not-real-123\"}",
+  "aesKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "iv": "ZGVmZ2hpamtsbW5v",
+  "ciphertext": "MzmqCRKMOLwEQCuNqRFHiS2pY2SmApwGiqPJKZeOlHqnyz0niaFNhIVUUmfQrxFgjXrD"
+}

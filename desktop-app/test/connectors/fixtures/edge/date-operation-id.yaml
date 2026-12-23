@@ -1,0 +1,8 @@
+openapi: 3.0.0
+info: {title: Dated}
+servers: [{url: https://dated.example.com}]
+paths:
+  /a:
+    get:
+      operationId: 2021-06-01
+      summary: An operation whose id YAML reads as a date
