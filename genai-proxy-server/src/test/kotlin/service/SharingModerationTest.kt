@@ -142,7 +142,10 @@ class SharingModerationTest {
         coEvery { resolver.getUsersWithSharedEntity(ins) } returns emptyList()
         instructionService.unshareInstruction(ins, editor, editor)
         coVerify { shareRepo.unshareEntityWithCustomer(ins, editor) }
-        assertFailsWith<SecurityException> { instructionService.unshareInstruction(ins, target, editor) }
+        val refused = assertFailsWith<InstructionForbiddenException> { instructionService.unshareInstruction(ins, target, editor) }
+        assertEquals(com.genflowly.messages.InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN, refused.serverMessage)
+        instructionService.unshareInstruction(ins, target, owner)
+        coVerify { shareRepo.unshareEntityWithCustomer(ins, target) }
     }
 
     @Test

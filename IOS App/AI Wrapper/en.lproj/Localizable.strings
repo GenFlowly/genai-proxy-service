@@ -2663,6 +2663,7 @@
 "serverMessages.INSTRUCTION_SEARCH_FAILED" = "Failed to search instructions";
 "serverMessages.INSTRUCTION_TEXT_BLANK" = "An instruction needs some text.";
 "serverMessages.INSTRUCTION_EDIT_FORBIDDEN" = "Customer {{customerId}} does not own or have EDIT rights to instruction {{instructionId}}";
+"serverMessages.INSTRUCTION_SHARE_FORBIDDEN" = "Only the instruction's creator and people it's shared with to edit can change who it's shared with.";
 "serverMessages.INSTRUCTION_HAS_PARTS" = "This instruction has parts, so it can only be saved with its blocks. Update the app to change it.";
 "serverMessages.INSTRUCTION_NEW_PART_EMPTY" = "A new part needs a name and some text before you commit.";
 "serverMessages.INSTRUCTION_PART_DUPLICATE" = "An instruction can hold each part only once.";

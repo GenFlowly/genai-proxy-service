@@ -735,7 +735,7 @@ class InstructionService(
         val instruction = if (latestVersion != null) instructionRepository.getInstruction(instructionId, latestVersion) else null
 
         if (instruction?.creator != customerId && !hasEditAccess(customerId, instructionId, instruction?.creator.orEmpty())) {
-            throw editForbidden(customerId, instructionId)
+            throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
         }
         return instruction
     }

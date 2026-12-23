@@ -11,6 +11,7 @@ enum class InstructionMessage(override val english: String) : ServerMessage {
     INSTRUCTION_SEARCH_FAILED("Failed to search instructions"),
     INSTRUCTION_TEXT_BLANK("An instruction needs some text."),
     INSTRUCTION_EDIT_FORBIDDEN("Customer {customerId} does not own or have EDIT rights to instruction {instructionId}"),
+    INSTRUCTION_SHARE_FORBIDDEN("Only the instruction's creator and people it's shared with to edit can change who it's shared with."),
     INSTRUCTION_HAS_PARTS("This instruction has parts, so it can only be saved with its blocks. Update the app to change it."),
     INSTRUCTION_NEW_PART_EMPTY("A new part needs a name and some text before you commit."),
     INSTRUCTION_PART_DUPLICATE("An instruction can hold each part only once."),
