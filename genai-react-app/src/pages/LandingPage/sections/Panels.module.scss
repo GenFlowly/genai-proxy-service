@@ -42,7 +42,8 @@ $font-family-reading: 'Source Serif 4', Georgia, 'Times New Roman', serif;
 .teal { color: $color-accent-teal; }
 .indigo { color: var(--color-accent-indigo); }
 .violet { color: $color-accent-violet; }
-.amber { color: $color-accent-amber; }
+// The library's light amber reads at 4.28:1 on white at 11–12px; a little black takes it past 4.5:1 without changing the hue.
+.amber { color: color-mix(in srgb, #{$color-accent-amber} 85%, black); }
 .primary { color: $color-primary; }
 .fuchsia { color: var(--color-accent-fuchsia); }
 
