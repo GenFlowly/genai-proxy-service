@@ -177,4 +177,35 @@ class SecretRedactionTest {
         repeat(50) { deep = RuntimeException("level $it", deep) }
         assertTrue(generateSequence(deep.redactedForLog()) { it.cause }.count() <= 9)
     }
+
+    @Test
+    fun `a log line loses keys, bearer tokens and JWTs but keeps ids`() {
+        val key = fakeKey("sk-proj-", 40, seed = 71)
+        val jwt = listOf("eyJ" + fakeKey("", 30, seed = 72), "eyJ" + fakeKey("", 40, seed = 73), fakeKey("", 43, seed = 74))
+            .joinToString(".")
+        val mistral = fakeKey("", 32, seed = 75) + "9aZ"
+        val line = "run_b549ca72bc46d79f590b090f4fc3d8 conv 3f6a2d1e-7b8c-4d5e-9f0a-1b2c3d4e5f6a CU92726CAF17F6 " +
+            "sha 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 " +
+            "ANTHROPIC_CONTEXT_OVERFLOW_ERROR_CODE_NAME /aws/lambda/encoding-service-production-create-and-store-lambda " +
+            "Authorization: Bearer $key token=$jwt mistral $mistral\n  at line two"
+
+        val out = SecretRedaction.redactLog(line)!!
+
+        // The random parts only: "-pro" of the prefix also sits in "…-production-…".
+        assertNoSliceOf(key.removePrefix("sk-proj-"), out)
+        jwt.split(".").forEach { assertNoSliceOf(it.removePrefix("eyJ"), out) }
+        assertNoSliceOf(mistral, out)
+        listOf(
+            "run_b549ca72bc46d79f590b090f4fc3d8", "3f6a2d1e-7b8c-4d5e-9f0a-1b2c3d4e5f6a", "CU92726CAF17F6",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "ANTHROPIC_CONTEXT_OVERFLOW_ERROR_CODE_NAME",
+            "/aws/lambda/encoding-service-production-create-and-store-lambda", "\n  at line two",
+        ).forEach { assertKept(it, out) }
+    }
+
+    @Test
+    fun `a log line with nothing to hide is reported unchanged`() {
+        assertNull(SecretRedaction.redactLog("Durable run run_1 ended without its terminal event"))
+        assertNull(SecretRedaction.redactLog(""))
+        assertNull(SecretRedaction.redactLog(null))
+    }
 }

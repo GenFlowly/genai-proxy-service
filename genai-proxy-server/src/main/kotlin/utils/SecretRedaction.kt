@@ -36,13 +36,18 @@ object SecretRedaction {
     )
     private val QUERY_PARAM = Regex("(?i)([?&][a-z_\\-]*(?:key|token|secret|signature|sig)=)[^&\\s\"'#]+")
     private val BEARER = Regex("(?i)\\bbearer\\s+[A-Za-z0-9._~+/=\\-]+")
+    private val JWT = Regex("\\beyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}")
     private val VENDOR_PREFIXED = Regex(
-        "(?<![A-Za-z0-9])(?:sk-|sk_|xai-|gsk_|pa-|AIza|hf_)(?:[$KEY_CHARS*\\u2026]|\\.{2,})++"
+        "(?<![A-Za-z0-9])(?:sk-|sk_|xai-|gsk_|pa-|AIza|hf_|tvly-|ek_|gfy_|fm2_|ghp_|github_pat_|xoxb-|xoxp-)" +
+            "(?:[$KEY_CHARS*\\u2026]|\\.{2,})++"
     )
     private val MASKED_WITH_TAIL = Regex("(?<![$KEY_CHARS])[$KEY_CHARS]*+(?:\\*{2,}|\\u2026|\\.{3,})[$KEY_CHARS]++")
     private val MASKED_WITH_HEAD = Regex("(?<![$KEY_CHARS])[$KEY_CHARS]{2,}+\\*{2,}+")
     private val LONG_RUN = Regex("(?<![$KEY_CHARS+/])[$KEY_CHARS+/]{20,}+=*+")
+    private val SECRET_RUN = Regex("(?<![$KEY_CHARS+/])[$KEY_CHARS+/]{32,}+=*+")
     private val PLAIN_WORDS = Regex("[a-z]+(?:[_/\\-][a-z]+)+")
+    private val UUID = Regex("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val HEX = Regex("(?i)[0-9a-f_\\-]+")
     private val WHITESPACE = Regex("\\s+")
     private val TRAILING_FRAGMENT = Regex("[^\\s]*$")
 
@@ -57,14 +62,38 @@ object SecretRedaction {
         for (secret in secrets) {
             if (secret != null && secret.length >= MIN_SECRET_LENGTH) out = out.replace(secret, MARKER)
         }
-        out = LABELLED.replace(out) { "${it.groupValues[1]}${it.groupValues[2]}$MARKER" }
-        out = QUERY_PARAM.replace(out) { "${it.groupValues[1]}$MARKER" }
-        out = BEARER.replace(out, "Bearer $MARKER")
-        out = VENDOR_PREFIXED.replace(out, MARKER)
-        out = MASKED_WITH_TAIL.replace(out, MARKER)
-        out = MASKED_WITH_HEAD.replace(out, MARKER)
+        out = patterns(out)
         out = LONG_RUN.replace(out) { if (PLAIN_WORDS.matches(it.value)) it.value else MARKER }
         return out.replace(WHITESPACE, " ").trim().take(maxLength).trim().takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * [text] for a log line: the same tokens as [redact] replaced, but no
+     * cut, no cap, whitespace kept, and only runs that look like a secret and
+     * not like an id masked (32+ characters mixing cases and digits), so
+     * uuids, hex hashes and `run_…` ids stay readable in Grafana. Null when
+     * nothing changed, which is what a logstash ValueMasker means by "leave it".
+     */
+    fun redactLog(text: String?): String? {
+        if (text.isNullOrEmpty()) return null
+        var out = patterns(text)
+        out = SECRET_RUN.replace(out) { if (looksLikeSecret(it.value)) MARKER else it.value }
+        return out.takeIf { it != text }
+    }
+
+    private fun patterns(text: String): String {
+        var out = LABELLED.replace(text) { "${it.groupValues[1]}${it.groupValues[2]}$MARKER" }
+        out = QUERY_PARAM.replace(out) { "${it.groupValues[1]}$MARKER" }
+        out = BEARER.replace(out, "Bearer $MARKER")
+        out = JWT.replace(out, MARKER)
+        out = VENDOR_PREFIXED.replace(out, MARKER)
+        out = MASKED_WITH_TAIL.replace(out, MARKER)
+        return MASKED_WITH_HEAD.replace(out, MARKER)
+    }
+
+    private fun looksLikeSecret(run: String): Boolean {
+        if (UUID.matches(run) || HEX.matches(run)) return false
+        return run.any { it.isLowerCase() } && run.any { it.isUpperCase() } && run.any { it.isDigit() }
     }
 }
 

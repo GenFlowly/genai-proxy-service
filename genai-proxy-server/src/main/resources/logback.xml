@@ -13,6 +13,11 @@
                 <levelValue>[ignore]</levelValue>
             </fieldNames>
             <customFields>{"service":"genai-proxy-server"}</customFields>
+            <!-- Every string value is scrubbed of key-shaped tokens on the way
+                 out (utils/LogValueMasker), so no log call has to remember to. -->
+            <jsonGeneratorDecorator class="net.logstash.logback.mask.MaskingJsonGeneratorDecorator">
+                <valueMasker class="com.genflowly.utils.LogValueMasker"/>
+            </jsonGeneratorDecorator>
         </encoder>
     </appender>
     <!-- Level from the environment: production sets LOG_LEVEL=WARN
