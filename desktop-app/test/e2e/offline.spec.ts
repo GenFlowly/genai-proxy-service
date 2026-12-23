@@ -127,6 +127,11 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await expect(window.getByTestId('activity-panel')).toBeVisible();
     await expect(window.getByTestId('thinking-step').first()).toBeVisible();
     await expect(window.getByTestId('activity-panel')).toContainText('changed 1 file');
+    // The step reads as the server's does: the agent, no id and no key this Mac files the chat's folder under (UA-555).
+    await expect(window.getByTestId('thinking-step').first()).toContainText('Codex');
+    const panelText = await window.getByTestId('activity-panel').innerText();
+    expect(panelText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(panelText).not.toMatch(/\b(chat|agent):/);
     await screenshot(app, path.join(screenshotsDir(test.info()), '31-offline-codex-turn.png'));
 
     // The Mac: the edit landed, the job record is finished, and nothing was refused.

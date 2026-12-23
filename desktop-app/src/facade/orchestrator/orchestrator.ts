@@ -426,7 +426,8 @@ export class LocalOrchestrator {
         const prompt = renderTemplate(isString(config.input_template) ? config.input_template : '', context, this.now());
         const minutes = timeLimitMinutes(config);
         const outputKey = isString(config.output_key) && config.output_key ? config.output_key : DEFAULT_OUTPUT_KEY;
-        const workspace = isString(config.workspace) && config.workspace && !config.workspace.includes('{workspace}') ? config.workspace : input.workspace;
+        const named = isString(config.workspace) && config.workspace && !config.workspace.includes('{workspace}') ? config.workspace : null;
+        const workspace = named ?? input.workspace;
         const agentCli = isString(config.agent) ? config.agent : '';
         const model = isString(config.model) && config.model ? config.model : null;
         const jobId = jobIdFor(turn.runId, node.nodeId, runNumber);
@@ -449,7 +450,8 @@ export class LocalOrchestrator {
           preferences: cappedPreference(input.preference, config.max_level, servers),
           ...(input.instructions && { instructions: input.instructions }),
         };
-        const plan: CodingStepPlan = { node: node.nodeId, name: node.name, agent: agentCli, workspace, model, outputKey };
+        // The step shows the workspace the agent names, as the server's recorder does; the key this Mac files a placeholder's folder under is no name.
+        const plan: CodingStepPlan = { node: node.nodeId, name: node.name, agent: agentCli, workspace: named ?? '', model, outputKey };
         emit(turn.log.stepStart(plan));
         if (skipped.length) {
           emit(turn.log.coding(skipped.map((left, i) => ({ type: 'message', seq: -2 - i, text: `The connector ${left.name} is left out of this run: ${left.reason}.` }))));
