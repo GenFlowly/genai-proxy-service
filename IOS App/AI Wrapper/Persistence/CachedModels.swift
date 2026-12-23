@@ -26,6 +26,9 @@ final class CacheEntry {
 enum StorageSuffix {
     static let aiPreferences = "ai_preferences"
     static let instructions = "instructions"
+    static let parts = "parts_cache_v1"
+    /// The instruction the Instructions page opens on next time.
+    static let lastInstruction = "last_instruction"
     static let profile = "profile_cache_v1"
     static let systemPrompt = "system_prompt"
     static let selectedInstructionId = "selected_instruction_id"

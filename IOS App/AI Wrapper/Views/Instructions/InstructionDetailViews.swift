@@ -360,7 +360,15 @@ private struct InstructionDraftEditView: View {
     private var latest: InstructionResponse? { auth.versions(of: instructionId).first }
 
     private static func snapshot(_ instruction: InstructionResponse) -> InstructionSnapshot {
-        InstructionSnapshot(name: instruction.name, instruction: instruction.instruction)
+        InstructionSnapshot(name: instruction.name, blocks: instruction.content)
+    }
+
+    /// The text this editor can change: an instruction that is one text block.
+    private static func plainText(_ snapshot: InstructionSnapshot?) -> String? {
+        guard let snapshot else { return nil }
+        if snapshot.blocks.isEmpty { return "" }
+        guard snapshot.blocks.count == 1, case .text(let text) = snapshot.blocks[0] else { return nil }
+        return text
     }
 
     var body: some View {
@@ -373,7 +381,7 @@ private struct InstructionDraftEditView: View {
                 VersionDraftActions(
                     draft: draft,
                     testId: "instruction-draft",
-                    invalid: snapshot.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    invalid: InstructionRenderer.render(snapshot.blocks).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     onBack: back,
                     onCommitted: committed
                 )
@@ -389,20 +397,21 @@ private struct InstructionDraftEditView: View {
                             get: { draft.snapshot?.name ?? "" },
                             set: { name in
                                 guard let current = draft.snapshot else { return }
-                                draft.update(InstructionSnapshot(name: name, instruction: current.instruction))
+                                draft.update(InstructionSnapshot(name: name, blocks: current.blocks))
                             }
                         )
                     )
                     InstructionTextEditor(
                         text: Binding(
-                            get: { draft.snapshot?.instruction ?? "" },
+                            get: { Self.plainText(draft.snapshot) ?? InstructionRenderer.render(draft.snapshot?.blocks ?? [], parts: latest?.parts ?? []) },
                             set: { text in
-                                guard let current = draft.snapshot else { return }
+                                guard let current = draft.snapshot, Self.plainText(current) != nil else { return }
                                 draft.update(InstructionSnapshot(name: current.name, instruction: text))
                             }
                         ),
                         focused: $focused
                     )
+                    .disabled(Self.plainText(draft.snapshot) == nil)
                     .accessibilityIdentifier("instruction-draft-text")
                 }
             } else if latest == nil && auth.isInstructionsLoaded {

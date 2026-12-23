@@ -264,6 +264,9 @@ struct LlmInstructionPane: View {
                 }
             }
         }
+        .task(id: "\(instructionId)#\(version ?? 0)#\(selected != nil)") {
+            if let version, !instructionId.isEmpty { await model.loadVersionText(instructionId: instructionId, version: version) }
+        }
     }
 
     private func instructionOptions(canInline: Bool, inline: Bool, instructionId: String, known: Bool) -> [InputSelectWithHint.Option] {

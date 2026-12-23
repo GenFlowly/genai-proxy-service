@@ -19,6 +19,8 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
 
     @Published private(set) var snapshot: Snapshot?
     @Published private(set) var draftBase: Int?
+    /// The draft is behind the published version only by parts re-rendered since: it commits onto it.
+    @Published private(set) var rebaseable = false
     @Published private(set) var replacing: Replacing?
     @Published private(set) var committing = false
     @Published private(set) var failure: String?
@@ -45,6 +47,7 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
                 token: try await self.getToken(), type: self.type, id: self.id,
                 request: SaveDraftRequest(baseVersion: baseVersion, rev: rev, snapshot: snapshot)
             )
+            self.rebaseable = saved.rebaseable == true
             return saved.draft?.rev
         }
         autosave.discard = { [weak self] rev in
@@ -94,6 +97,7 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
         let saved = state.draft != nil ? state.snapshot : nil
         snapshot = saved ?? published
         draftBase = saved != nil ? state.draft?.baseVersion : nil
+        rebaseable = saved != nil && state.rebaseable == true
         autosave.reset(baseVersion: state.draft?.baseVersion ?? state.publishedVersion, rev: state.draft?.rev, snapshot: saved)
     }
 
@@ -119,6 +123,8 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
                 request: CommitDraftRequest(rev: rev, message: trimmed.isEmpty ? nil : trimmed)
             )
             autosave.reset(baseVersion: committed.version, rev: nil)
+            draftBase = nil
+            rebaseable = false
             message = ""
             return committed.version
         } catch {
@@ -169,6 +175,6 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
     var error: String? {
         failure
             ?? (autosave.status == .failed ? autosave.error : nil)
-            ?? VersionLabels.staleWarning(draftBase: draftBase, published: publishedVersion)
+            ?? VersionLabels.staleWarning(draftBase: draftBase, published: publishedVersion, rebaseable: rebaseable)
     }
 }

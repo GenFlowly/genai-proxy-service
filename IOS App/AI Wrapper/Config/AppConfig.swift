@@ -121,6 +121,30 @@ enum Endpoints {
     static func searchInstructions(_ q: String) -> URL { URL(string: "\(base)/instructions/search?q=\(enc(q))")! }
     static func search(_ q: String, types: [String]) -> URL { URL(string: "\(base)/search?q=\(enc(q))&types=\(types.joined(separator: ","))")! }
     static func recentInstructions(limit: Int = 3) -> URL { URL(string: "\(base)/instructions/recent?limit=\(limit)")! }
+    static var createInstructionDraft: URL { URL(string: "\(base)/instruction/draft")! }
+    static var instructionTemplates: URL { URL(string: "\(base)/instructions/templates")! }
+    static func instructionVersion(_ instructionId: String, version: Int) -> URL {
+        URL(string: "\(base)/instruction/version?instructionId=\(enc(instructionId))&version=\(version)")!
+    }
+    static var createPart: URL { URL(string: "\(base)/part")! }
+    static var createPartDraft: URL { URL(string: "\(base)/part/draft")! }
+    static func parts(scope: String, cursor: String? = nil, limit: Int? = nil) -> URL {
+        URL(string: "\(base)/parts?scope=\(enc(scope))" + (cursor.map { "&cursor=\(enc($0))" } ?? "") + (limit.map { "&limit=\($0)" } ?? ""))!
+    }
+    static func searchParts(_ q: String, scope: String, limit: Int? = nil) -> URL {
+        URL(string: "\(base)/parts/search?q=\(enc(q))&scope=\(enc(scope))" + (limit.map { "&limit=\($0)" } ?? ""))!
+    }
+    static func part(_ partId: String) -> URL { URL(string: "\(base)/parts/\(enc(partId))")! }
+    static func partVersion(_ partId: String, version: Int) -> URL { URL(string: "\(base)/parts/\(enc(partId))/version?version=\(version)")! }
+    static func partFollowers(_ partId: String) -> URL { URL(string: "\(base)/parts/\(enc(partId))/followers")! }
+    static func deletePart(_ partId: String, freezeOwn: Bool) -> URL {
+        URL(string: "\(base)/parts/\(enc(partId))" + (freezeOwn ? "?freezeOwn=true" : ""))!
+    }
+    static var partShare: URL { URL(string: "\(base)/parts/share")! }
+    static func partUnshare(_ partId: String, targetCustomerId: String) -> URL {
+        URL(string: "\(base)/parts/share?partId=\(enc(partId))&targetCustomerId=\(enc(targetCustomerId))")!
+    }
+    static func partSharedUsers(_ partId: String) -> URL { URL(string: "\(base)/parts/shared?partId=\(enc(partId))")! }
     static var createConversationTitle: URL { URL(string: "\(base)/conversation/title")! }
     static var conversationShare: URL { URL(string: "\(base)/conversation/share")! }
     static func conversationSharedUsers(_ conversationId: String) -> URL { URL(string: "\(base)/conversation/shared?conversationId=\(enc(conversationId))")! }

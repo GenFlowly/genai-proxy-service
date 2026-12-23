@@ -51,7 +51,7 @@ final class SharedItemModeration: ObservableObject {
             try await ModerationService.block(token: token, customerId: owner.ownerCustomerId)
             toasts.showToast(L("moderation.block.done", ["name": owner.label]))
             isReportPresented = false
-            await auth.refreshInstructions()
+            await auth.refreshInstructions(force: true)
             onGone()
         } catch {
             blockError = L("moderation.block.failed", ["name": owner.label])
@@ -69,7 +69,7 @@ final class SharedItemModeration: ObservableObject {
             }
             toasts.showToast(L("moderation.report.removed"))
             isReportPresented = false
-            await auth.refreshInstructions()
+            await auth.refreshInstructions(force: true)
             onGone()
         } catch {
             toasts.showToast(L("moderation.report.removeFailed"))

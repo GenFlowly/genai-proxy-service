@@ -2370,19 +2370,35 @@ struct InstructionListSourceTests {
         return store
     }
 
-    @Test func onboardLandingAfterTheFullListKeepsEveryVersion() {
-        let store = makeStore()
-        store.applyFetchedInstructions([version(3), version(2), version(1)], signedIn: true)
-        store.applyOnboardInstructions([version(3)])
-        #expect(store.customerInstructions.count == 3)
+    private func used(_ number: Int, chats: Int) -> InstructionResponse {
+        var instruction = version(number)
+        instruction.usageCount = chats
+        return instruction
     }
 
-    @Test func theFullListLandingAfterOnboardReplacesIt() {
+    @Test func onboardLandingAfterTheFetchedListKeepsItsUsage() {
+        let store = makeStore()
+        store.applyFetchedInstructions([used(3, chats: 44)], signedIn: true)
+        store.applyOnboardInstructions([version(3)])
+        #expect(store.customerInstructions.map(\.usageCount) == [44])
+    }
+
+    @Test func theFetchedListLandingAfterOnboardReplacesIt() {
         let store = makeStore()
         store.applyOnboardInstructions([version(3)])
         #expect(store.customerInstructions.count == 1)
+        store.applyFetchedInstructions([used(3, chats: 44)], signedIn: true)
+        #expect(store.customerInstructions.map(\.usageCount) == [44])
+    }
+
+    @Test func theStoreKeepsOnlyTheLatestVersion() {
+        let store = makeStore()
         store.applyFetchedInstructions([version(3), version(2), version(1)], signedIn: true)
-        #expect(store.customerInstructions.count == 3)
+        #expect(store.customerInstructions.map(\.version) == [3])
+        store.updateInstruction(version(2))
+        #expect(store.customerInstructions.map(\.version) == [3])
+        store.updateInstruction(version(4))
+        #expect(store.customerInstructions.map(\.version) == [4])
     }
 
     @Test func aListFetchedWithoutASessionDoesNotCount() {
