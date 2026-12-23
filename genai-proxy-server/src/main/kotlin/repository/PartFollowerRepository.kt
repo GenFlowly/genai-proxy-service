@@ -4,12 +4,16 @@ import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_TABLE
 import com.genflowly.DynamoDBConstants.PART_FOLLOWER_FAILED_CODE_KEY
 import com.genflowly.DynamoDBConstants.PART_FOLLOWER_INSTRUCTION_ID_KEY
 import com.genflowly.DynamoDBConstants.PART_FOLLOWER_MODE_KEY
+import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_PENDING_GSI
+import com.genflowly.DynamoDBConstants.PART_FOLLOWER_PENDING_AT_KEY
 import com.genflowly.DynamoDBConstants.PART_FOLLOWER_PENDING_BY_KEY
+import com.genflowly.DynamoDBConstants.PART_FOLLOWER_PENDING_FLAG_KEY
 import com.genflowly.DynamoDBConstants.PART_FOLLOWER_PENDING_RENDER_KEY
 import com.genflowly.DynamoDBConstants.PART_FOLLOWER_PINNED_VERSION_KEY
 import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_INSTRUCTION_GSI
 import com.genflowly.DynamoDBConstants.PART_ID_KEY
 import com.genflowly.models.PartBlock
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -37,6 +41,8 @@ data class PartFollower(
     val pendingBy: String? = null,
     /** The code the last try at [pendingRender] was refused with. */
     val failedCode: String? = null,
+    /** When [pendingRender] was marked, or last claimed by a sweep. */
+    val pendingAt: String? = null,
     /** When the instruction first placed the part. */
     val createdAt: String? = null,
 ) {
@@ -114,31 +120,63 @@ class PartFollowerRepository(private val dynamoDbClient: DynamoDbClient) {
             Delete.builder().tableName(PART_FOLLOWERS_TABLE).key(key(partId, instructionId)).build()
         ).build()
 
-    /** Marks [instructionId] as waiting for [partId] v[version], committed by [by]; a mark for a later version stays. */
-    suspend fun markPending(partId: String, instructionId: String, version: Int, by: String) = update(
+    /** Marks [instructionId] as waiting for [partId] v[version], committed by [by], at [now]; a mark for a later version stays. */
+    suspend fun markPending(partId: String, instructionId: String, version: Int, by: String, now: String = Instant.now().toString()) = update(
         partId, instructionId,
-        "SET #p = :v, #b = :by REMOVE #f",
-        mapOf("#p" to PART_FOLLOWER_PENDING_RENDER_KEY, "#b" to PART_FOLLOWER_PENDING_BY_KEY, "#f" to PART_FOLLOWER_FAILED_CODE_KEY),
-        mapOf(":v" to n(version), ":by" to s(by)),
+        "SET #p = :v, #b = :by, #g = :one, #t = :now REMOVE #f",
+        mapOf(
+            "#p" to PART_FOLLOWER_PENDING_RENDER_KEY, "#b" to PART_FOLLOWER_PENDING_BY_KEY, "#f" to PART_FOLLOWER_FAILED_CODE_KEY,
+            "#g" to PART_FOLLOWER_PENDING_FLAG_KEY, "#t" to PART_FOLLOWER_PENDING_AT_KEY,
+        ),
+        mapOf(":v" to n(version), ":by" to s(by), ":one" to s(PENDING), ":now" to s(now)),
         "attribute_exists(#pk) AND (attribute_not_exists(#p) OR #p <= :v)",
     )
 
     /** Clears the mark once [instructionId] rendered [partId] v[rendered] or later; a mark for a later version stays. */
     suspend fun clearPending(partId: String, instructionId: String, rendered: Int) = update(
         partId, instructionId,
-        "REMOVE #p, #b, #f",
-        mapOf("#p" to PART_FOLLOWER_PENDING_RENDER_KEY, "#b" to PART_FOLLOWER_PENDING_BY_KEY, "#f" to PART_FOLLOWER_FAILED_CODE_KEY),
+        "REMOVE #p, #b, #f, #g, #t",
+        mapOf(
+            "#p" to PART_FOLLOWER_PENDING_RENDER_KEY, "#b" to PART_FOLLOWER_PENDING_BY_KEY, "#f" to PART_FOLLOWER_FAILED_CODE_KEY,
+            "#g" to PART_FOLLOWER_PENDING_FLAG_KEY, "#t" to PART_FOLLOWER_PENDING_AT_KEY,
+        ),
         mapOf(":v" to n(rendered)),
         "attribute_exists(#pk) AND #p <= :v",
     )
 
-    /** Records that the re-render [instructionId] waits for was refused with [code]; the mark stays. */
+    /** Records that the re-render [instructionId] waits for was refused with [code]; the mark stays, out of the sweep's reach. */
     suspend fun markFailed(partId: String, instructionId: String, code: String) = update(
         partId, instructionId,
-        "SET #f = :c",
-        mapOf("#f" to PART_FOLLOWER_FAILED_CODE_KEY),
+        "SET #f = :c REMOVE #g",
+        mapOf("#f" to PART_FOLLOWER_FAILED_CODE_KEY, "#g" to PART_FOLLOWER_PENDING_FLAG_KEY),
         mapOf(":c" to s(code)),
         "attribute_exists(#pk)",
+    )
+
+    /** Up to [limit] marks the sweep may finish, marked or last claimed before [cutoff], oldest first. */
+    suspend fun pendingBefore(cutoff: String, limit: Int): List<PartFollower> = withContext(Dispatchers.IO) {
+        dynamoDbClient.query(
+            QueryRequest.builder()
+                .tableName(PART_FOLLOWERS_TABLE)
+                .indexName(PART_FOLLOWERS_PENDING_GSI)
+                .keyConditionExpression("#g = :one AND #t < :cutoff")
+                .expressionAttributeNames(mapOf("#g" to PART_FOLLOWER_PENDING_FLAG_KEY, "#t" to PART_FOLLOWER_PENDING_AT_KEY))
+                .expressionAttributeValues(mapOf(":one" to s(PENDING), ":cutoff" to s(cutoff)))
+                .limit(limit)
+                .build()
+        ).items().mapNotNull(::followerOf)
+    }
+
+    /**
+     * Claims a mark a sweep read as marked at [seenAt]: moves it to [now], so
+     * another instance's sweep that read the same mark claims nothing.
+     */
+    suspend fun claimPending(partId: String, instructionId: String, seenAt: String, now: String) = update(
+        partId, instructionId,
+        "SET #t = :now",
+        mapOf("#t" to PART_FOLLOWER_PENDING_AT_KEY, "#g" to PART_FOLLOWER_PENDING_FLAG_KEY),
+        mapOf(":now" to s(now), ":seen" to s(seenAt)),
+        "attribute_exists(#pk) AND attribute_exists(#g) AND #t = :seen",
     )
 
     /** Deletes one placement: [instructionId] is gone. */
@@ -211,6 +249,7 @@ class PartFollowerRepository(private val dynamoDbClient: DynamoDbClient) {
             pendingRender = item[PART_FOLLOWER_PENDING_RENDER_KEY]?.n()?.toIntOrNull(),
             pendingBy = item[PART_FOLLOWER_PENDING_BY_KEY]?.s(),
             failedCode = item[PART_FOLLOWER_FAILED_CODE_KEY]?.s(),
+            pendingAt = item[PART_FOLLOWER_PENDING_AT_KEY]?.s(),
             createdAt = item[CREATED_AT]?.s(),
         )
     }
@@ -221,6 +260,7 @@ class PartFollowerRepository(private val dynamoDbClient: DynamoDbClient) {
     companion object {
         const val MODE_LATEST = "latest"
         const val MODE_PINNED = "pinned"
+        private const val PENDING = "1"
         private const val CREATED_AT = "createdAt"
         private const val UPDATED_AT = "updatedAt"
         private const val MAX_BATCH = 25

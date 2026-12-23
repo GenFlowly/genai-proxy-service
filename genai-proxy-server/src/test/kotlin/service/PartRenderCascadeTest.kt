@@ -24,6 +24,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runTest
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -223,6 +224,52 @@ class PartRenderCascadeTest {
         assertEquals(2 to "Be brief.\n\nCite every source.", read.version to read.instructions)
         assertEquals("PART_UPDATED", store.versionsOf(VersionedType.INSTRUCTION, id).last().reason)
         assertNull(followers.of(prt, id)!!.pendingRender)
+    }
+
+    /** A follower whose re-render failed, still marked for the part's v2, and when it was marked. */
+    private suspend fun leftMarked(): Pair<String, Instant> {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        store.refuseCommits = { it == "INSTRUCTION#$id" }
+        commitPart("Cite every source.")
+        store.refuseCommits = { false }
+        return id to Instant.parse(followers.of(prt, id)!!.pendingAt!!)
+    }
+
+    @Test
+    fun `a sweep finishes a mark left more than a minute ago, and leaves a fresh one`() = runTest {
+        val (id, markedAt) = leftMarked()
+
+        assertEquals(0, cascade.sweep(markedAt.plusSeconds(10)))
+        assertEquals(1, latest(id).version)
+        assertEquals(1, cascade.sweep(markedAt.plusSeconds(120)))
+
+        assertEquals(2 to "Be brief.\n\nCite every source.", latest(id).let { it.version to it.instructions })
+        assertEquals("PART_UPDATED" to author, store.versionsOf(VersionedType.INSTRUCTION, id).last().let { it.reason to it.authorId })
+        assertNull(followers.of(prt, id)!!.pendingRender)
+    }
+
+    @Test
+    fun `two sweeps that read the same mark make one version`() = runTest {
+        val (id, markedAt) = leftMarked()
+        val later = markedAt.plusSeconds(120)
+        val due = followers.repo.pendingBefore(later.minusSeconds(60).toString(), 50)
+        coEvery { followers.repo.pendingBefore(any(), any()) } returns due
+
+        assertEquals(1 to 0, cascade.sweep(later) to cascade.sweep(later))
+        assertEquals(2, latest(id).version)
+        assertEquals(2, store.versionsOf(VersionedType.INSTRUCTION, id).size)
+    }
+
+    @Test
+    fun `a sweep leaves a re-render the content filter refused`() = runTest {
+        val shared = create(author, "Shared", PartBlock(prt))
+        instructionShares[shared] = listOf("CU9" to ShareRole.VIEW)
+        parts.shares.remove(prt)
+        commitPart("A badword here.")
+
+        assertEquals(0, cascade.sweep(Instant.now().plusSeconds(600)))
+        assertEquals(1, latest(shared).version)
+        assertEquals("CONTENT_BLOCKED", followers.of(prt, shared)!!.failedCode)
     }
 
     @Test

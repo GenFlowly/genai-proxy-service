@@ -101,6 +101,19 @@ class DynamoDbSchemaContractTest {
             byInstruction.keySchema.map { it.attributeName }
         )
         assertEquals("ALL", byInstruction.projection.projectionType)
+        val pending = followers.index(DynamoDBConstants.PART_FOLLOWERS_PENDING_GSI)
+        assertEquals(
+            listOf(DynamoDBConstants.PART_FOLLOWER_PENDING_FLAG_KEY, DynamoDBConstants.PART_FOLLOWER_PENDING_AT_KEY),
+            pending.keySchema.map { it.attributeName }
+        )
+        assertEquals("INCLUDE", pending.projection.projectionType)
+        assertEquals(
+            setOf(
+                DynamoDBConstants.PART_FOLLOWER_PENDING_RENDER_KEY, DynamoDBConstants.PART_FOLLOWER_PENDING_BY_KEY,
+                DynamoDBConstants.PART_FOLLOWER_FAILED_CODE_KEY, DynamoDBConstants.PART_FOLLOWER_MODE_KEY,
+            ),
+            pending.projection.nonKeyAttributes?.toSet()
+        )
     }
 
     @Test

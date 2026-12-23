@@ -259,6 +259,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.PartRenderCascade(get(), get(), get()) }
+    single { com.genflowly.service.PartRenderSweep(get(), get()) }
     single {
         com.genflowly.service.VersioningService(
             get(), get(),

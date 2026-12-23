@@ -1318,6 +1318,14 @@
         {
           "AttributeName": "partId",
           "AttributeType": "S"
+        },
+        {
+          "AttributeName": "pendingAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "pendingFlag",
+          "AttributeType": "S"
         }
       ],
       "KeySchema": [
@@ -1345,6 +1353,28 @@
           ],
           "Projection": {
             "ProjectionType": "ALL"
+          }
+        },
+        {
+          "IndexName": "pendingIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "pendingFlag",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "pendingAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "pendingRender",
+              "pendingBy",
+              "failedCode",
+              "mode"
+            ],
+            "ProjectionType": "INCLUDE"
           }
         }
       ]

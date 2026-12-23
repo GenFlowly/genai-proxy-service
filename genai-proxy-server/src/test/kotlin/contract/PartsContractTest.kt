@@ -155,4 +155,31 @@ class PartsContractTest {
         assertTrue(versions.transact(followers.changes("INS-1", listOf(PartBlock("PRT-1", 2)), emptyList(), "2026-12-22T00:00:00Z"), "drop"))
         assertEquals(emptyList(), followers.partsOf("INS-1"))
     }
+
+    @Test
+    fun `the pending index holds the marks a sweep may finish, and a claim is taken once`() = runTest {
+        assertTrue(versions.transact(followers.changes("INS-1", emptyList(), listOf(PartBlock("PRT-1", null), PartBlock("PRT-2", null)), "t0"), "place"))
+        assertTrue(followers.markPending("PRT-1", "INS-1", 2, "CU1", "2026-12-23T00:00:00Z"))
+        assertTrue(followers.markPending("PRT-2", "INS-1", 4, "CU1", "2026-12-23T00:00:30Z"))
+        assertTrue(followers.markFailed("PRT-2", "INS-1", "CONTENT_BLOCKED"))
+
+        val due = followers.pendingBefore("2026-12-23T00:01:00Z", 10)
+        assertEquals(listOf(Triple("PRT-1", 2, "CU1")), due.map { Triple(it.partId, it.pendingRender, it.pendingBy) })
+        assertEquals(emptyList(), followers.pendingBefore("2026-12-22T23:59:00Z", 10))
+
+        assertTrue(followers.claimPending("PRT-1", "INS-1", "2026-12-23T00:00:00Z", "2026-12-23T00:02:00Z"))
+        assertFalse(followers.claimPending("PRT-1", "INS-1", "2026-12-23T00:00:00Z", "2026-12-23T00:02:00Z"))
+        assertEquals(emptyList(), followers.pendingBefore("2026-12-23T00:01:00Z", 10))
+        assertTrue(followers.clearPending("PRT-1", "INS-1", 2))
+        assertEquals(emptyList(), followers.pendingBefore("2026-12-24T00:00:00Z", 10))
+    }
+
+    @Test
+    fun `a second commit of the same instruction version is refused by its condition`() = runTest {
+        val repo = com.genflowly.repository.InstructionRepository(DynamoDbLocal.client, logger)
+        val v2 = com.genflowly.models.Instruction("INS-1", "CU1", "Analyst", "re-rendered", version = 2)
+
+        assertTrue(versions.transact(listOf(repo.instructionPut(v2)), "first re-render"))
+        assertFalse(versions.transact(listOf(repo.instructionPut(v2.copy(instructions = "again"))), "second re-render"))
+    }
 }

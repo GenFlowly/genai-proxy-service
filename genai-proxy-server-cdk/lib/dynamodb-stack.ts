@@ -441,7 +441,9 @@ export class DynamoDBStack extends cdk.Stack {
         // Which instructions place which part, and how (follow latest or
         // pinned), kept with each instruction version: PK partId, SK
         // instructionId. instructionIdIndex answers the instruction side
-        // (its parts, and the rows to delete with it).
+        // (its parts, and the rows to delete with it); the sparse
+        // pendingIndex holds only the re-renders still to land
+        // (pendingFlag "1", by when they were marked), for the proxy's sweep.
         const partFollowersTableProps: CreateTableProps = {
             tableName: 'PartFollowers',
             partitionKey: {
@@ -464,6 +466,19 @@ export class DynamoDBStack extends cdk.Stack {
                         type: dynamodb.AttributeType.STRING
                     },
                     projectionType: dynamodb.ProjectionType.ALL,
+                },
+                {
+                    indexName: 'pendingIndex',
+                    partitionKey: {
+                        name: 'pendingFlag',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    sortKey: {
+                        name: 'pendingAt',
+                        type: dynamodb.AttributeType.STRING
+                    },
+                    projectionType: dynamodb.ProjectionType.INCLUDE,
+                    nonKeyAttributes: ['pendingRender', 'pendingBy', 'failedCode', 'mode'],
                 },
             ],
         };

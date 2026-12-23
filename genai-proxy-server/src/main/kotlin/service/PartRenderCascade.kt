@@ -8,7 +8,13 @@ import com.genflowly.models.TextBlock
 import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.PartFollowerRepository
+import com.genflowly.di.AppScope
+import java.time.Duration
+import java.time.Instant
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
@@ -25,7 +31,7 @@ fun interface RenderHealer {
  * gets a version of its own through the system path (reason PART_UPDATED,
  * author the part's committer), one transaction each. A follower is marked before its re-render and cleared
  * after; one that fails keeps its mark, with the code when it was refused,
- * and the next read of its latest finishes it ([heal]).
+ * and the next read of its latest ([heal]) or the next [sweep] finishes it.
  */
 class PartRenderCascade(
     private val followers: PartFollowerRepository,
@@ -120,6 +126,27 @@ class PartRenderCascade(
     }
 
     /**
+     * Finishes the marks a crash or a failure left: those marked (or last
+     * claimed) more than [MARK_AGE] before [now], not refused with a code.
+     * Each is claimed first, so another instance's sweep that read the same
+     * mark leaves it; a second re-render of the same version would be refused
+     * by the commit's own condition anyway. Returns how many it re-rendered.
+     */
+    suspend fun sweep(now: Instant = Instant.now()): Int {
+        var healed = 0
+        for (mark in followers.pendingBefore(now.minus(MARK_AGE).toString(), SWEEP_BATCH)) {
+            val to = mark.pendingRender ?: continue
+            val seenAt = mark.pendingAt ?: continue
+            if (mark.failedCode != null) continue
+            if (!followers.claimPending(mark.partId, mark.instructionId, seenAt, now.toString())) continue
+            val by = mark.pendingBy ?: instructions.latestRow(mark.instructionId)?.creator ?: continue
+            if (rerender(mark.instructionId, mark.partId, to, by)) healed++
+        }
+        if (healed > 0) logger.info { "Sweep re-rendered $healed instruction(s) a part commit left marked" }
+        return healed
+    }
+
+    /**
      * Commits [instructionId] with [partId]'s box turned into the text it last
      * rendered with, by [customerId] (reason PART_REMOVED): the part is being
      * deleted.
@@ -136,5 +163,40 @@ class PartRenderCascade(
 
     private companion object {
         const val ATTEMPTS = 2
+        const val SWEEP_BATCH = 50
+        val MARK_AGE: Duration = Duration.ofMinutes(1)
+    }
+}
+
+/**
+ * Runs [PartRenderCascade.sweep] soon after start and every few minutes,
+ * each instance at its own jittered times. Safe on every instance: marks
+ * are claimed conditionally.
+ */
+class PartRenderSweep(
+    private val cascade: PartRenderCascade,
+    private val appScope: AppScope,
+    private val random: Random = Random.Default,
+) {
+    fun start() {
+        appScope.launch {
+            logger.info { "Part re-render sweep started (every ${INTERVAL.toMinutes()} min)" }
+            delay(random.nextLong(JITTER.toMillis()))
+            while (true) {
+                try {
+                    cascade.sweep()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn(e) { "Part re-render sweep failed" }
+                }
+                delay(INTERVAL.toMillis() + random.nextLong(JITTER.toMillis()))
+            }
+        }
+    }
+
+    private companion object {
+        val INTERVAL: Duration = Duration.ofMinutes(3)
+        val JITTER: Duration = Duration.ofSeconds(30)
     }
 }

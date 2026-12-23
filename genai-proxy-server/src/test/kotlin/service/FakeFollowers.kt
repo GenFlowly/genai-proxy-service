@@ -29,18 +29,29 @@ class FakeFollowers {
         }
         coEvery { repo.partsOf(any()) } answers { rows.values.filter { it.instructionId == firstArg() } }
         every { repo.changes(any(), any(), any(), any()) } answers { builder.changes(firstArg(), secondArg(), thirdArg(), arg(3)) }
-        coEvery { repo.markPending(any(), any(), any(), any()) } answers {
+        coEvery { repo.markPending(any(), any(), any(), any(), any()) } answers {
             val at = firstArg<String>() to secondArg<String>()
             val row = rows[at]
             if (row == null || (row.pendingRender ?: 0) > thirdArg<Int>()) return@answers false
-            rows[at] = row.copy(pendingRender = thirdArg(), pendingBy = arg(3), failedCode = null)
+            rows[at] = row.copy(pendingRender = thirdArg(), pendingBy = arg(3), failedCode = null, pendingAt = arg(4))
             true
         }
         coEvery { repo.clearPending(any(), any(), any()) } answers {
             val at = firstArg<String>() to secondArg<String>()
             val row = rows[at]
             if (row?.pendingRender == null || row.pendingRender > thirdArg<Int>()) return@answers false
-            rows[at] = row.copy(pendingRender = null, pendingBy = null, failedCode = null)
+            rows[at] = row.copy(pendingRender = null, pendingBy = null, failedCode = null, pendingAt = null)
+            true
+        }
+        coEvery { repo.pendingBefore(any(), any()) } answers {
+            rows.values.filter { it.pendingRender != null && it.failedCode == null && it.pendingAt.orEmpty() < firstArg<String>() }
+                .sortedBy { it.pendingAt }.take(secondArg())
+        }
+        coEvery { repo.claimPending(any(), any(), any(), any()) } answers {
+            val at = firstArg<String>() to secondArg<String>()
+            val row = rows[at]
+            if (row?.pendingRender == null || row.failedCode != null || row.pendingAt != thirdArg<String>()) return@answers false
+            rows[at] = row.copy(pendingAt = arg(3))
             true
         }
         coEvery { repo.markFailed(any(), any(), any()) } answers {

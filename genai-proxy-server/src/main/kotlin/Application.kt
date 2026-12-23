@@ -443,6 +443,9 @@ fun Application.module() {
     // Deletion job sweep: resumes account, conversation and note deletions a
     // restart or failure interrupted, and runs each one's final sweep.
     get<com.genflowly.service.PurgeJobWorker>().start()
+    // Part re-render sweep: finishes the re-renders a part commit left marked
+    // (an instance stopped mid-cascade), so no follower serves stale text for long.
+    get<com.genflowly.service.PartRenderSweep>().start()
     // One-time: emailLower (the emailIndex key) on profiles written before onboarding set it.
     get<com.genflowly.service.ProfileEmailLowerBackfill>().start()
     // One-time: accountClass (BYOK or PAYGO) on profiles written before classes existed.

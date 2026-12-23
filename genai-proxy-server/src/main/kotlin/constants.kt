@@ -110,6 +110,12 @@ object DynamoDBConstants {
     // re-render was refused with (the content filter's), kept until one lands.
     const val PART_FOLLOWER_PENDING_BY_KEY = "pendingBy"
     const val PART_FOLLOWER_FAILED_CODE_KEY = "failedCode"
+    // A mark the sweep may finish: pendingFlag "1" (sparse) and when it was
+    // marked or last claimed, the keys of pendingIndex. A refused re-render
+    // drops out of it until the part's next commit marks it again.
+    const val PART_FOLLOWER_PENDING_FLAG_KEY = "pendingFlag"
+    const val PART_FOLLOWER_PENDING_AT_KEY = "pendingAt"
+    const val PART_FOLLOWERS_PENDING_GSI = "pendingIndex"
     const val PART_FOLLOWERS_INSTRUCTION_GSI = "instructionIdIndex"
 
     const val CUSTOMER_GRAPH_NODES_TABLE = "CustomerGraphNodes"
