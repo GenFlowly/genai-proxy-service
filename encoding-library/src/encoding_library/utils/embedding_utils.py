@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from encoding_library.utils.paygo import LimitReached, NoPlatformKey
+from encoding_library.utils.platform_keys import REJECTED, classify_exception
 from encoding_library.utils.platform_keys import report_failure as report_platform_key_failure
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,31 @@ class EmbeddingKeyMissing(Exception):
             f"No API key available for embedding provider '{provider}' — "
             "the customer has not stored one."
         )
+
+
+class EmbeddingKeyRejected(Exception):
+    """The embedding vendor refused the key (a 401/403, an invalid key). The
+    message names only the provider: the vendor's own words can quote the
+    key, and this error ends in the lambdas' logs and the Step Functions
+    execution history (UA-513)."""
+
+    code = "EMBEDDING_KEY_REJECTED"
+
+    def __init__(self, provider: str):
+        self.provider = provider
+        super().__init__(f"The embedding provider '{provider}' rejected the key")
+
+
+def _embedding_failed(error: BaseException, provider: Optional[str], platform_key_id: Optional[str]) -> None:
+    """A vendor embed call failed: a platform key is reported (a refused key
+    becomes INVALID, a rate-limited one cools down), and a refused key is
+    raised as EmbeddingKeyRejected with the vendor's text dropped; anything
+    else is raised as it is."""
+    if platform_key_id:
+        report_platform_key_failure(platform_key_id, error, "an embedding")
+    if provider and classify_exception(error) == REJECTED:
+        raise EmbeddingKeyRejected(provider) from None
+    raise error
 
 
 class EmbeddingLimitReached(EmbeddingKeyMissing, LimitReached):
@@ -311,6 +337,8 @@ def create_chunks(
         if chunk_overlap is not None:
             size_kwargs["chunk_overlap"] = int(chunk_overlap)
 
+    if resolved_type == ChunkingType.SEMANTIC.value and encoder is not None:
+        encoder = _guarded_encoder(encoder)
     chunker = ChunkerFactory.get_chunker(
         chunking_type=resolved_type,
         technique=chunking_technique or RecursiveTechnique.TOKEN.value,
@@ -319,6 +347,52 @@ def create_chunks(
     )
 
     return chunker.chunk(text_to_encode)
+
+def _provider_of(encoder: Any) -> Optional[str]:
+    """"voyage" or "openai" for a hosted encoder, None for a local model."""
+    if isinstance(encoder, VoyageContextualizedEmbeddings):
+        return "voyage"
+    try:
+        from langchain_voyageai import VoyageAIEmbeddings
+        if isinstance(encoder, VoyageAIEmbeddings):
+            return "voyage"
+    except ImportError:
+        pass
+    openai_class = _openai_encoder_class()
+    if openai_class is not None and isinstance(encoder, openai_class):
+        return "openai"
+    return None
+
+
+def _guarded_encoder(encoder: Any) -> Any:
+    """[encoder] as semantic chunking calls it (LangChain's SemanticChunker
+    embeds the sentences itself): each call with the vendor retry rule, a
+    refused platform key reported and a refused key raised as
+    EmbeddingKeyRejected, as create_embeddings does (UA-513). A local model
+    is returned as it is."""
+    provider = _provider_of(encoder)
+    if provider is None:
+        return encoder
+    from langchain_core.embeddings import Embeddings
+    from encoding_library.utils.retry import is_retriable_vendor_error, retry_call
+
+    platform_key_id = platform_key_of(encoder)
+
+    def call(fn: Callable, arg: Any) -> Any:
+        try:
+            return retry_call(fn, arg, operation="embedding", retry_if=is_retriable_vendor_error)
+        except Exception as e:
+            _embedding_failed(e, provider, platform_key_id)
+
+    class _Guarded(Embeddings):
+        def embed_documents(self, texts: List[str]) -> List[List[float]]:
+            return call(encoder.embed_documents, texts)
+
+        def embed_query(self, text: str) -> List[float]:
+            return call(encoder.embed_query, text)
+
+    return _Guarded()
+
 
 def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List[float]], Optional[int], int]:
     """
@@ -332,7 +406,7 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
     swap of which call extracts the result from each batch. Returns the
     vectors, the tokens and the number of API calls made.
     """
-    from encoding_library.utils.retry import retry_call
+    from encoding_library.utils.retry import is_retriable_vendor_error, retry_call
 
     vectors: List[List[float]] = []
     total_tokens = 0
@@ -350,7 +424,8 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
                 enable_auto_chunking=True,
             )
             response = retry_call(
-                encoder._client.contextualized_embed, operation="embedding", **kwargs
+                encoder._client.contextualized_embed, operation="embedding",
+                retry_if=is_retriable_vendor_error, **kwargs
             )
             vectors.extend(emb for result in response.results for emb in result.embeddings)
         else:
@@ -362,6 +437,7 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
                 truncation=encoder.truncation,
                 output_dimension=encoder.output_dimension,
                 operation="embedding",
+                retry_if=is_retriable_vendor_error,
             )
             vectors.extend(response.embeddings)
         calls += 1
@@ -509,7 +585,7 @@ def create_embeddings(
     if not chunks:
         return []
 
-    from encoding_library.utils.retry import retry_call
+    from encoding_library.utils.retry import is_retriable_vendor_error, retry_call
 
     vendor: Optional[str] = None
     model: Optional[str] = None
@@ -536,15 +612,15 @@ def create_embeddings(
             embeddings = embeddings[0]
         elif openai_class is not None and isinstance(encoder, openai_class):
             vendor, model = "OPENAI", encoder.model
-            embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
+            embeddings = retry_call(
+                encoder.embed_documents, chunks, operation="embedding", retry_if=is_retriable_vendor_error
+            )
             count_usage = functools.partial(_openai_embedding_usage, encoder, list(chunks))
         else:
             # Local sentence-transformer path: no vendor, no cost.
             embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
     except Exception as e:
-        if platform_key_id:
-            report_platform_key_failure(platform_key_id, e, "an embedding")
-        raise
+        _embedding_failed(e, vendor.lower() if vendor else None, platform_key_id)
 
     _record_embedding_usage_safe(customer_id, vendor, model, total_tokens, calls, platform_key_id, count_usage)
 
