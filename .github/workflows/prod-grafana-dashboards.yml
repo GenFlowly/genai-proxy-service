@@ -15,6 +15,12 @@ on:
       - '.github/workflows/prod-grafana-dashboards.yml'
   workflow_dispatch:
 
+# One deploy at a time, so the newest push is the last one published. A newer push waits, and
+# replaces an older one that's still waiting.
+concurrency:
+  group: grafana-dashboards-production
+  cancel-in-progress: false
+
 env:
   STAGE: production
 

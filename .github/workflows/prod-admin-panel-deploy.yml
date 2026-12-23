@@ -10,6 +10,12 @@ on:
       - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
+# One deploy at a time, so the newest push is the last one published. A newer push waits, and
+# replaces an older one that's still waiting.
+concurrency:
+  group: admin-panel-deploy-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Production

@@ -11,6 +11,12 @@ on:
       - '.github/workflows/dev-workers-deploy.yml'
   workflow_dispatch:
 
+# One deploy at a time, so the newest push is the last one published. A newer push waits, and
+# replaces an older one that's still waiting.
+concurrency:
+  group: workers-deploy-development
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Beta
