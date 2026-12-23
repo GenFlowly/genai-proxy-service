@@ -51,7 +51,7 @@ describe('the model registry', () => {
 
   it('reads a model folder from its manifest, choosing the preferred variant whose files are all there', () => {
     const folder = lay(path.join(dir, 'bundled'), 'granite-test', { pooling: 'cls', queryPrefix: 'query: ' });
-    expect(readInstalled(folder, 'bundled')).toEqual({ id: 'granite-test', dims: 4, maxTokens: 512, documentPrefix: '', queryPrefix: 'query: ', pooling: 'cls', dir: folder, origin: 'bundled', variant: 'int8', license: 'Apache-2.0' });
+    expect(readInstalled(folder, 'bundled')).toEqual({ id: 'granite-test', dims: 4, maxTokens: 512, documentPrefix: '', queryPrefix: 'query: ', pooling: 'cls', dir: folder, origin: 'bundled', variant: 'int8', license: 'Apache-2.0', sizeBytes: 5 });
     expect(readInstalled(folder, 'bundled', 'fp32')).toBeNull();
     fs.writeFileSync(path.join(folder, 'onnx', 'model_quantized.onnx'), 'wrong size');
     expect(readInstalled(folder, 'bundled')).toBeNull();

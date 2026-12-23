@@ -5,7 +5,7 @@ import { fakeModel } from '../../src/search/embedding/fakeModel';
 import type { InstalledModel } from '../../src/search/embedding/types';
 import { dot } from '../../src/search/embedding/types';
 
-const installed: InstalledModel = { id: 'fake-hash-64', dims: 64, maxTokens: 512, documentPrefix: '', queryPrefix: '', pooling: 'cls', dir: '', origin: 'builtin', variant: 'builtin', license: null };
+const installed: InstalledModel = { id: 'fake-hash-64', dims: 64, maxTokens: 512, documentPrefix: '', queryPrefix: '', pooling: 'cls', dir: '', origin: 'builtin', variant: 'builtin', license: null, sizeBytes: 0 };
 
 /** Both ends of a worker in one process: the handle the client holds and the port the worker runs on. */
 function inProcessWorker(options: { exit?: (code: number) => void; json?: boolean } = {}) {

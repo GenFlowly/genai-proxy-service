@@ -254,6 +254,7 @@ export class ChunkIndex {
   generation = 0;
 
   private depth = 0;
+  private readonly removeListeners: ((ids: number[]) => void)[] = [];
 
   constructor(readonly file: string) {
     if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -327,6 +328,26 @@ export class ChunkIndex {
       chunk.run(id);
       trigram.run(id);
     }
+    for (const listener of this.removeListeners) listener(ids);
+  }
+
+  /** Hears the ids of chunks this connection deletes, so what holds their vectors in memory can drop them. Returns the unsubscribe. */
+  onRemove(listener: (ids: number[]) => void): () => void {
+    this.removeListeners.push(listener);
+    return () => {
+      const at = this.removeListeners.indexOf(listener);
+      if (at >= 0) this.removeListeners.splice(at, 1);
+    };
+  }
+
+  /** How many chunks of each kind are in, within the filters. */
+  countByKind(filters: ChunkFilters = {}): Record<ChunkKind, number> {
+    const { where, params } = filterClauses(filters);
+    const out: Record<ChunkKind, number> = { turn: 0, message: 0, note: 0 };
+    for (const row of this.db.prepare(`select kind, count(*) as n from chunks c ${where.length ? `where ${where.join(' and ')}` : ''} group by kind`).all(...params)) {
+      out[String(row.kind) as ChunkKind] = Number(row.n);
+    }
+    return out;
   }
 
   /** Indexes one turn of a conversation; the same text again is skipped. */
@@ -404,6 +425,11 @@ export class ChunkIndex {
   /** The sources of a kind that are indexed, for finding the ones that are gone. */
   sourceIds(kind: ChunkKind): string[] {
     return this.db.prepare('select distinct source_id from chunk_sources where kind = ?').all(kind).map((row) => String(row.source_id));
+  }
+
+  /** The Build conversations the index holds messages of, each with its account. */
+  messageSources(): { accountId: string | null; sourceId: string }[] {
+    return this.db.prepare("select distinct account_id, source_id from chunks where kind = 'message'").all().map((row) => ({ accountId: str(row.account_id), sourceId: String(row.source_id) }));
   }
 
   chunk(id: number): Chunk | null {

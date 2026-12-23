@@ -37,6 +37,7 @@ export function readInstalled(dir: string, origin: InstalledModel['origin'], pre
   if (!variant) return null;
   const weights = manifest.variants[variant];
   const needed = manifest.files.filter((f) => !f.path.startsWith('onnx/') || f.path.startsWith(weights.replace(/\.onnx$/, '')));
+  let sizeBytes = 0;
   for (const entry of needed) {
     const target = path.join(dir, entry.path);
     try {
@@ -44,6 +45,7 @@ export function readInstalled(dir: string, origin: InstalledModel['origin'], pre
     } catch {
       return null;
     }
+    sizeBytes += entry.size;
   }
   return {
     id: manifest.id,
@@ -56,6 +58,7 @@ export function readInstalled(dir: string, origin: InstalledModel['origin'], pre
     origin,
     variant,
     license: manifest.license ?? null,
+    sizeBytes,
   };
 }
 
@@ -80,7 +83,7 @@ export class ModelRegistry {
   installed(): InstalledModel[] {
     const variant = this.options.preferredVariant ?? DEFAULT_VARIANT;
     const builtin = (this.options.builtin ?? []).map<InstalledModel>((model) => ({
-      id: model.id, dims: model.dims, maxTokens: model.maxTokens, documentPrefix: model.documentPrefix, queryPrefix: model.queryPrefix, pooling: 'cls', dir: '', origin: 'builtin', variant: 'builtin', license: null,
+      id: model.id, dims: model.dims, maxTokens: model.maxTokens, documentPrefix: model.documentPrefix, queryPrefix: model.queryPrefix, pooling: 'cls', dir: '', origin: 'builtin', variant: 'builtin', license: null, sizeBytes: 0,
     }));
     return [...scan(this.options.bundledDir, 'bundled', variant), ...scan(this.options.downloadedDir, 'downloaded', variant), ...builtin];
   }
