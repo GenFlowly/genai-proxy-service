@@ -187,16 +187,27 @@ export interface MacNote {
     bytes: number
 }
 
+/**
+ * How far the Mac app's download is: the bytes so far, the whole when the server said, and
+ * whether the app is checking the downloaded file (the bytes are all in). Mac apps up to 0.2.9
+ * report none.
+ */
+export interface DownloadProgress {
+    received: number
+    total: number | null
+    verifying: boolean
+}
+
 /** Where the Mac app is with its own updates. */
 export type UpdateState =
     | { kind: 'idle'; currentVersion: string }
     | { kind: 'up-to-date'; currentVersion: string }
     | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
-    | { kind: 'downloading'; currentVersion: string; version: string }
+    | { kind: 'downloading'; currentVersion: string; version: string; progress?: DownloadProgress }
     /** `afterImport` comes from Mac app versions after 0.2.0; earlier ones wait for coding jobs only. */
     | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport?: boolean; onQuit: boolean }
     | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
-    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean }
+    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean }
 
 /** What the person chose on an update toast. */
 export type UpdateAction = 'update' | 'update-and-restart' | 'later' | 'restart' | 'install-on-quit' | 'retry' | 'check'

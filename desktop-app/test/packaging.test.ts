@@ -50,6 +50,7 @@ describe('the manifest', () => {
     ['production', 'com.unbiase.code'],
     ['development', 'com.unbiase.code.development'],
     ['local', 'com.unbiase.code.local'],
+    ['prod-local', 'com.unbiase.code.prod-local'],
   ])('%s is %s', (target, id) => {
     expect(packaging.packagerOptions(target, { now: NOW }).appBundleId).toBe(id);
   });
@@ -252,7 +253,7 @@ describe('the web build', () => {
     expect(() => packaging.stageWebBuild('development', dir, { stageRoot: path.join(dir, 'out') })).toThrow(/no index.html/);
   });
 
-  it.each(['local', 'development'])('may be left out of a %s build for now, with a note', (target) => {
+  it.each(['local', 'development', 'prod-local'])('may be left out of a %s build for now, with a note', (target) => {
     const log = jest.fn();
     expect(packaging.stageWebBuild(target, undefined, { log })).toBeNull();
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/no web build given/));
@@ -328,5 +329,30 @@ describe('signing', () => {
     const env = { APPLE_API_KEY: '/k.p8', APPLE_API_KEY_ID: 'K', APPLE_API_ISSUER: 'I' };
     expect(release.notarizeCredentials(env)).toEqual({ appleApiKey: '/k.p8', appleApiKeyId: 'K', appleApiIssuer: 'I' });
     expect(release.notarizeCredentials({ ...env, APPLE_API_ISSUER: undefined })).toBeNull();
+  });
+});
+
+describe("the prod-local build's icon", () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { targetIcon, ICON } = require('../scripts/targetIcon.js') as { targetIcon(target: string, options?: { source?: string; outDir?: string }): string; ICON: string };
+  const space = (png: string) => /space: (\w+)/.exec(execFileSync('sips', ['-g', 'space', png], { encoding: 'utf8' }))?.[1];
+
+  it('is the app icon in grayscale, with its transparency, so the Dock tells it from the installed app; the other targets keep the icon', () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'icons-'));
+    const gray = targetIcon('prod-local', { outDir });
+    expect(gray).toBe(path.join(outDir, 'prod-local.icns'));
+    expect(fs.statSync(gray).size).toBeGreaterThan(0);
+    const iconset = path.join(outDir, 'check.iconset');
+    execFileSync('iconutil', ['-c', 'iconset', gray, '-o', iconset]);
+    const png = path.join(iconset, 'icon_128x128.png');
+    expect(space(png)).toBe('Gray');
+    expect(execFileSync('sips', ['-g', 'hasAlpha', png], { encoding: 'utf8' })).toMatch(/hasAlpha: yes/);
+    const again = fs.statSync(gray).mtimeMs;
+    expect(targetIcon('prod-local', { outDir })).toBe(gray);
+    expect(fs.statSync(gray).mtimeMs).toBe(again);
+    for (const target of ['production', 'development', 'local']) expect(targetIcon(target, { outDir })).toBe(ICON);
+    expect(packaging.packagerOptions('production').icon).toBe(ICON);
+    expect(packaging.packagerOptions('prod-local', { icon: gray }).icon).toBe(gray);
+    fs.rmSync(outDir, { recursive: true, force: true });
   });
 });

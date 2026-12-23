@@ -3,7 +3,9 @@
  * web app the window shows when no web build is packaged:
  *   node scripts/package.js               -> http://localhost:3500, the local stack (local)
  *   node scripts/package.js development   -> https://development.genflowly.com, the dev Fly apps
- *   node scripts/package.js production    -> https://genflowly.com
+ *   node scripts/package.js production    -> https://genflowly.com (a release's build; needs the web build)
+ *   node scripts/package.js prod-local    -> https://genflowly.com too, as Unbiase Code Prod: a build of this
+ *                                            Mac's code against production, next to the installed app
  * Local is the default so a build made to try something out never wakes the development apps,
  * which stop when idle. Unsigned and for this Mac's architecture. A signed, notarized universal
  * release is scripts/release.js.
@@ -21,7 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const TARGETS = ['local', 'development', 'production'];
+const TARGETS = ['local', 'development', 'production', 'prod-local'];
 const ROOT = path.join(__dirname, '..');
 const { productName, version } = require(path.join(ROOT, 'package.json'));
 const TEAM_ID = 'FQ229A9NBM';
@@ -57,6 +59,7 @@ function nativeBinaries(arch) {
 }
 const MINIMUM_MACOS = '13.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
+const { targetIcon } = require('./targetIcon');
 
 /**
  * Electron's switches built into its binary, set off where the app doesn't need them (Electron's
@@ -98,7 +101,7 @@ function bundleId(target) {
  * development build installs next to the production one.
  */
 function appName(target) {
-  return { production: productName, development: `${productName} Dev`, local: `${productName} Local` }[target];
+  return { production: productName, development: `${productName} Dev`, local: `${productName} Local`, 'prod-local': `${productName} Prod` }[target];
 }
 
 /**
@@ -106,11 +109,12 @@ function appName(target) {
  * and, for a release, how it's signed and notarized.
  *   arch    'universal' for a release, else this Mac's.
  *   build   the build number (CFBundleVersion); the version itself is package.json's.
+ *   icon    the .icns to use; the target's own (scripts/targetIcon.js: gray for prod-local) by default.
  *   sign    { identity } signs with the hardened runtime and our entitlements.
  *   notarize { appleApiKey, appleApiKeyId, appleApiIssuer } notarizes and staples the app.
  *   webBuild the staged web build, and models the models folder, each an extra resource.
  */
-function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date(), webBuild, models } = {}) {
+function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date(), webBuild, models, icon } = {}) {
   return {
     dir: ROOT,
     name: appName(target),
@@ -118,7 +122,7 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
     overwrite: true,
     platform: 'darwin',
     arch,
-    icon: path.join(ROOT, 'assets', 'icon.icns'),
+    icon: icon || targetIcon(target),
     appBundleId: bundleId(target),
     appVersion: version,
     buildVersion: build || version,

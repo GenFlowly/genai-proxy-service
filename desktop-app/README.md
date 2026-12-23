@@ -35,6 +35,7 @@ A packaged app with a web build (see Scripts, `--web`) shows it from its own sch
 | Command | What it does |
 | --- | --- |
 | `npm start` | Builds and opens the app on http://localhost:3500. Start the web app for it first with `npm run start:mac` in `genai-react-app/`; ports 3000–4999 are left for other work. |
+| `npm run start:prod` | The same unpackaged app against production: the window shows https://genflowly.com, the runner and sign-in use production's API and Auth0, and it runs as **Unbiase Code Prod** with a profile of its own, next to the installed app. For trying this Mac's code against production without a release. |
 | `npm test` | Unit tests (Jest). `npm run test:coverage` adds coverage, with the thresholds in `jest.config.js`. |
 | `npm run lint` | ESLint. |
 | `npm run typecheck` | TypeScript, including the tests. |
@@ -43,13 +44,14 @@ A packaged app with a web build (see Scripts, `--web`) shows it from its own sch
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
 | `npm run package` | An unsigned app in `out/local/` against the local stack. Without `-- --web <dir>` it shows http://localhost:3500, like `npm start`; with a web build (`genai-react-app`'s Mac build) it shows that from the app scheme. |
 | `npm run package:dev` | The same for development (https://api-development.genflowly.com), in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
+| `npm run package:prod` | An unsigned app in `out/prod-local/` against production, as **Unbiase Code Prod**: the same as `start:prod`, packaged (fuses set, so it behaves as a release does). Without `-- --web <dir>` it shows the live site; with `genai-react-app`'s `npm run build:mac:production` output it serves that. It reads production's update feed, and an update of an unsigned app fails: ignore the offer and rebuild instead. |
 | `npm run package:release` | The same for production, in `out/production/`. A production build must be given a web build: `-- --web <dir>`, or `GENFLOWLY_WEB_BUILD_DIR`. |
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. `-- --arch arm64` makes it for Apple silicon alone. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
 ### One Mac, several builds
 
-Each build target runs under its own name: **Unbiase Code** for production, **Unbiase Code Dev** for development and **Unbiase Code Local** for a local build or `npm start` (`targetAppName` in `src/main/buildTarget.ts`, `appName` in `scripts/package.js`). The bundle is named after it, so a development build installs next to the production one, and so are its profile (`~/Library/Application Support/<name>`), its logs (`~/Library/Logs/<name>`) and the Keychain item that locks its secrets (`<name> Safe Storage`). Builds share none of them, and switching between them asks for no Keychain access. A profile given with `--user-data-dir` keeps its logs in its own `logs` folder.
+Each build target runs under its own name: **Unbiase Code** for production, **Unbiase Code Dev** for development, **Unbiase Code Local** for a local build or `npm start`, and **Unbiase Code Prod** for a prod-local build or `npm run start:prod` (this Mac's code against production; its icon is the app icon in grayscale, made at build time by `scripts/targetIcon.js`, so the Dock tells it from the installed app) (`targetAppName` in `src/main/buildTarget.ts`, `appName` in `scripts/package.js`). The bundle is named after it, so a development build installs next to the production one, and so are its profile (`~/Library/Application Support/<name>`), its logs (`~/Library/Logs/<name>`) and the Keychain item that locks its secrets (`<name> Safe Storage`). Builds share none of them, and switching between them asks for no Keychain access. A profile given with `--user-data-dir` keeps its logs in its own `logs` folder.
 
 Don't rename a target that has been released. An update to a bundle of another name installs under the new name, but Squirrel then reopens the app through the old path, which is gone, so the app stays closed until it's opened by hand. This happened once, when development's 0.2.0 ("Unbiase Code") updated to 0.2.1 ("Unbiase Code Dev").
 

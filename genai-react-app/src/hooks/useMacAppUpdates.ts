@@ -3,11 +3,36 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { ToastAction } from '@genflowly/component-library'
 import { ToastOptions, useToast } from '../context/ToastContext'
-import { UpdateAction, UpdateState, macUpdates } from '../utils/macBridge'
+import { DownloadProgress, UpdateAction, UpdateState, macUpdates } from '../utils/macBridge'
 
 interface UpdateToast {
     message: string
     options: ToastOptions
+}
+
+/** The whole number of percent downloaded, or null while the whole isn't known (or the Mac app reports none). */
+export function percentDownloaded(progress: DownloadProgress | undefined): number | null {
+    if (!progress) return null
+    if (progress.verifying) return 100
+    if (progress.total === null) return null
+    return Math.min(100, Math.floor((progress.received / progress.total) * 100))
+}
+
+/** The download toast: the percentage and a bar at it once the whole is known, Preparing once the bytes are in. */
+function downloadingToast(version: string, progress: DownloadProgress | undefined, t: TFunction): UpdateToast {
+    if (progress?.verifying) return { message: t('macApp.update.preparing', { version }), options: { sticky: true, progress: 1 } }
+    const percent = percentDownloaded(progress)
+    if (percent === null) return { message: t('macApp.update.downloading', { version }), options: { sticky: true, progress: progress ? null : undefined } }
+    return { message: t('macApp.update.downloadingPercent', { version, percent }), options: { sticky: true, progress: percent / 100 } }
+}
+
+/**
+ * What makes a state the same toast as the last one: everything but the download's progress, so
+ * a download moving on redraws its toast in place (and a toast the person closed stays closed).
+ */
+function toastKey(state: UpdateState): string {
+    const { progress: _progress, ...rest } = state as UpdateState & { progress?: DownloadProgress }
+    return JSON.stringify(rest)
 }
 
 /** The toast for an update state, or null when that state shows none. */
@@ -32,7 +57,7 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
             ])
         }
         case 'downloading':
-            return sticky(t('macApp.update.downloading', { version: state.version }))
+            return downloadingToast(state.version, state.progress, t)
         case 'ready':
             if (state.afterJob && state.afterImport) return { message: t('macApp.update.afterJobAndImport'), options: {} }
             if (state.afterJob) return { message: t('macApp.update.afterJob'), options: {} }
@@ -52,7 +77,7 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
             return { message: t('macApp.update.upToDate'), options: {} }
         case 'update-required': {
             const version = state.version ?? state.minimumVersion
-            if (state.downloading) return sticky(t('macApp.update.downloading', { version }))
+            if (state.downloading) return downloadingToast(version, state.progress, t)
             if (state.failed) {
                 return sticky(t('macApp.update.failed', { version }), [
                     button(t('macApp.update.tryAgain'), 'update-and-restart', true),
@@ -69,18 +94,20 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
 
 /**
  * The Mac app's updates as one toast at a time: each new state replaces the
- * last state's toast. The same state sent again leaves things as they are, so
- * a toast the person closed stays closed. Does nothing outside the Mac app or
- * in one too old to update itself.
+ * last state's toast, except a download moving on, which redraws its toast in
+ * place. The same state sent again leaves things as they are, so a toast the
+ * person closed stays closed. Does nothing outside the Mac app or in one too
+ * old to update itself.
  */
 export function useMacAppUpdates(): void {
     const { t } = useTranslation()
-    const { showToast, dismissToast } = useToast()
+    const { showToast, updateToast: redrawToast, dismissToast } = useToast()
 
     useEffect(() => {
         const updates = macUpdates()
         if (!updates) return
         let toastId: string | null = null
+        let lastKey = ''
         let lastState = ''
         let heard = false
         let unmounted = false
@@ -89,11 +116,17 @@ export function useMacAppUpdates(): void {
             updates.updateAction(action).catch((error) => console.error(error))
         }
         const show = (state: UpdateState) => {
-            const key = JSON.stringify(state)
-            if (key === lastState) return
-            lastState = key
-            if (toastId) dismissToast(toastId)
+            const exact = JSON.stringify(state)
+            if (exact === lastState) return
+            lastState = exact
+            const key = toastKey(state)
             const toast = updateToast(state, t, send)
+            if (key === lastKey) {
+                if (toastId && toast) redrawToast(toastId, toast.message, toast.options)
+                return
+            }
+            lastKey = key
+            if (toastId) dismissToast(toastId)
             toastId = toast ? showToast(toast.message, toast.options) : null
         }
 
@@ -113,5 +146,5 @@ export function useMacAppUpdates(): void {
             unsubscribe()
             if (toastId) dismissToast(toastId)
         }
-    }, [t, showToast, dismissToast])
+    }, [t, showToast, redrawToast, dismissToast])
 }

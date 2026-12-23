@@ -67,6 +67,7 @@ import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, originOf, permissionHandler } from './security';
 import { AutoUpdaterLike, Updater, UpdateState } from './updater';
+import { LocalUpdateFiles } from './updateFiles';
 import { buildUserAgent, desktopMarker } from './userAgent';
 
 // Looked up on every call, so end-to-end tests can replace shell.openExternal in this process.
@@ -539,10 +540,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   const backend = updateBackend();
   const firstCheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS) : undefined;
+  // The zip downloads to the app's own folder, through Chromium's network stack (the system's proxies), and Squirrel gets it from there.
+  const updateFiles = new LocalUpdateFiles({
+    dir: path.join(app.getPath('userData'), 'updates'),
+    fetch: (url, init) => net.fetch(url, init),
+    log: (event, fields) => log.write(event, fields),
+  });
   const updates = new Updater({
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     currentVersion: app.getVersion(),
     autoUpdater: backend,
+    files: updateFiles,
     host: {
       jobRunning: () => jobs.running !== null,
       holdJobs: () => jobs.pause(),

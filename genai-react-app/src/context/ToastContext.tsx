@@ -1,12 +1,18 @@
 import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react'
 import { Toast, ToastContainer, ToastMessage } from '@genflowly/component-library'
 
-/** How long a toast shows, or its buttons and whether it stays until one of them, or its close button, is pressed. */
-export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'>
+/**
+ * How long a toast shows, or its buttons and whether it stays until one of them, or its close
+ * button, is pressed; `progress` draws a bar under the message, from 0 to 1, or one that moves on
+ * its own with null.
+ */
+export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'> & { progress?: number | null }
 
 interface ToastContextType {
-    /** Shows a toast and returns its id, for `dismissToast`. */
+    /** Shows a toast and returns its id, for `dismissToast` and `updateToast`. */
     showToast: (message: string, durationOrOptions?: number | ToastOptions) => string
+    /** Changes a showing toast's message and options in place; nothing happens once it's gone. */
+    updateToast: (id: string, message: string, options?: ToastOptions) => void
     dismissToast: (id: string) => void
 }
 
@@ -22,12 +28,16 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
         return id
     }, [])
 
+    const updateToast = useCallback((id: string, message: string, options: ToastOptions = {}) => {
+        setToasts((prev) => prev.map((t) => (t.id === id ? { id, message, ...options } : t)))
+    }, [])
+
     const removeToast = useCallback((id: string) => {
         setToasts((prev) => prev.filter((t) => t.id !== id))
     }, [])
 
     return (
-        <ToastContext.Provider value={{ showToast, dismissToast: removeToast }}>
+        <ToastContext.Provider value={{ showToast, updateToast, dismissToast: removeToast }}>
             {children}
             <ToastContainer>
                 {toasts.map((toast) => (

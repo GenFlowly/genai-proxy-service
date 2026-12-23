@@ -1,16 +1,21 @@
 /** The app's name, as the Mac shows it (package.json productName) and its own pages say it. */
 export const APP_NAME = 'Unbiase Code';
 
-/** Which web app a build shows: the local dev server, development, or production. */
-export type BuildTarget = 'local' | 'development' | 'production';
+/**
+ * Which web app a build shows: the local dev server, development, or production. prod-local is a
+ * build made on this Mac, with no release, that talks to production's web app, API and Auth0 under
+ * its own name, to try a change against production (`npm run package:prod`, `npm run start:prod`).
+ */
+export type BuildTarget = 'local' | 'development' | 'production' | 'prod-local';
 
-export const BUILD_TARGETS: readonly BuildTarget[] = ['local', 'development', 'production'];
+export const BUILD_TARGETS: readonly BuildTarget[] = ['local', 'development', 'production', 'prod-local'];
 
 /** The web app's origins per build. The first one is where the window starts. */
 export const APP_ORIGINS: Record<BuildTarget, readonly string[]> = {
   local: ['http://localhost:3500'],
   development: ['https://development.genflowly.com'],
   production: ['https://genflowly.com', 'https://www.genflowly.com'],
+  'prod-local': ['https://genflowly.com', 'https://www.genflowly.com'],
 };
 
 /**
@@ -21,6 +26,7 @@ export const API_ORIGINS: Record<BuildTarget, string> = {
   local: 'http://localhost:3500',
   development: 'https://api-development.genflowly.com',
   production: 'https://api.genflowly.com',
+  'prod-local': 'https://api.genflowly.com',
 };
 
 /** Our Auth0, where the web app's sign-in starts. */
@@ -50,6 +56,8 @@ export interface Auth0Target {
 export const AUTH0_TARGETS: Record<Exclude<BuildTarget, 'local'>, Auth0Target> = {
   development: { domain: 'auth.genflowly.com', clientId: 'VSKaAyEXLKM0LuZzJVhvH6RTT11LiNgE', audience: 'https://api-development.genflowly.com' },
   production: { domain: 'auth.genflowly.com', clientId: 'or3B2COf3BZX5HFPLHNVppkZanQYY8h1', audience: 'https://api.genflowly.com' },
+  // prod-local is production's web app, so it signs in with production's application.
+  'prod-local': { domain: 'auth.genflowly.com', clientId: 'or3B2COf3BZX5HFPLHNVppkZanQYY8h1', audience: 'https://api.genflowly.com' },
 };
 
 /**
