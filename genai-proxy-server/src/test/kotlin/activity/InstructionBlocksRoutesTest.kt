@@ -3,6 +3,8 @@ package com.genflowly.activity
 import com.genflowly.activity.instruction.registerCreateInstructionRoutes
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.PartMessage
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.Instruction
 import com.genflowly.models.PartBlock
@@ -38,7 +40,11 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** POST /instruction on an existing instruction: blocks go through to the commit, and a text-only save of one with parts is a 409. */
+/**
+ * POST /instruction on an existing instruction: blocks go through to the
+ * commit, a text-only save of one with parts is a 409, and a block naming a
+ * part the author can't see is a 400 naming the part by name and id.
+ */
 class InstructionBlocksRoutesTest {
 
     private val instructions = mockk<InstructionService>()
@@ -88,5 +94,21 @@ class InstructionBlocksRoutesTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(listOf(TextBlock("Hi."), PartBlock("PRT-1", null)), InstructionSnapshot.from(snapshot.captured).blocks)
+    }
+
+    @Test
+    fun `a block naming a part the author can't see answers 400 PART_NOT_FOUND with the part's name and id`() = testApplication {
+        setUp()
+        coEvery { versioning.commitSnapshot("CU-1", VersionedType.INSTRUCTION, "INS-1", any(), any(), any(), any(), any()) } throws
+            InvalidInputException(PartMessage.PART_NOT_FOUND, mapOf("name" to "Tone", "partId" to "PRT-1"))
+
+        val response = save(
+            """{"instructionName":"Analyst","existingInstructionId":"INS-1","blocks":[{"type":"part","partId":"PRT-1","version":null}]}"""
+        )
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        assertEquals("PART_NOT_FOUND", body["code"]?.jsonPrimitive?.content)
+        assertEquals(mapOf("name" to "Tone", "partId" to "PRT-1"), body["params"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content })
     }
 }

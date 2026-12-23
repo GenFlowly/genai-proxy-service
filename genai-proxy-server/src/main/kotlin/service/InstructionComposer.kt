@@ -86,15 +86,15 @@ class InstructionComposer(private val parts: PartService?) {
 
     private suspend fun rendered(authorId: String, block: PartBlock, unchanged: Boolean, previous: FrozenPart?): FrozenPart {
         val name = previous?.name ?: block.partId
-        val parts = parts ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
-        val latest = parts.latest(block.partId, consistent = true) ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
+        val parts = parts ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name, "partId" to block.partId)
+        val latest = parts.latest(block.partId, consistent = true) ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name, "partId" to block.partId)
         if (parts.accessOf(authorId, latest) == null) {
             if (unchanged && previous != null) return previous
-            invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
+            invalidInput(PartMessage.PART_NOT_FOUND, "name" to name, "partId" to block.partId)
         }
         val row = block.version?.let { pinned ->
             parts.versionOf(block.partId, pinned)
-                ?: invalidInput(PartMessage.PART_VERSION_NOT_FOUND, "name" to latest.name, "version" to pinned)
+                ?: invalidInput(PartMessage.PART_VERSION_NOT_FOUND, "name" to latest.name, "version" to pinned, "partId" to block.partId)
         } ?: latest
         return FrozenPart(row.name, row.version, row.text)
     }
@@ -103,7 +103,7 @@ class InstructionComposer(private val parts: PartService?) {
         val name = previous?.name ?: block.partId
         val latest = parts?.latest(block.partId, consistent = true)?.takeIf { parts.accessOf(owner, it) != null }
         val row = if (latest == null) null else if (block.version != null) parts?.versionOf(block.partId, block.version) else latest
-        return row?.let { FrozenPart(it.name, it.version, it.text) } ?: previous ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name)
+        return row?.let { FrozenPart(it.name, it.version, it.text) } ?: previous ?: invalidInput(PartMessage.PART_NOT_FOUND, "name" to name, "partId" to block.partId)
     }
 
     /**

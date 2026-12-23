@@ -237,19 +237,19 @@ class InstructionBlocksTest {
 
         val e = assertFailsWith<InvalidInputException> { commit(owner, draft(TextBlock("x"), PartBlock(cite, 7))) }
 
-        assertEquals(PartMessage.PART_VERSION_NOT_FOUND to mapOf("name" to "Citations", "version" to "7"), e.serverMessage to e.params)
+        assertEquals(PartMessage.PART_VERSION_NOT_FOUND to mapOf("name" to "Citations", "version" to "7", "partId" to cite), e.serverMessage to e.params)
     }
 
     @Test
-    fun `a part the author can't see is refused, and a deleted one is named by its frozen name`() = runTest {
+    fun `a part the author can't see is refused naming its id, and a deleted one by its frozen name and id`() = runTest {
         parts.seed("PRT-private", stranger, "Secret", "hidden")
         seedInstruction(TextBlock("x"), PartBlock("PRT-gone"), frozen = mapOf("PRT-gone" to FrozenPart("Old tone", 2, "Be warm.")))
 
         val hidden = assertFailsWith<InvalidInputException> { commit(owner, draft(TextBlock("x"), PartBlock("PRT-private"))) }
-        assertEquals(PartMessage.PART_NOT_FOUND to mapOf("name" to "PRT-private"), hidden.serverMessage to hidden.params)
+        assertEquals(PartMessage.PART_NOT_FOUND to mapOf("name" to "PRT-private", "partId" to "PRT-private"), hidden.serverMessage to hidden.params)
 
         val gone = assertFailsWith<InvalidInputException> { commit(owner, draft(TextBlock("y"), PartBlock("PRT-gone"))) }
-        assertEquals(PartMessage.PART_NOT_FOUND to mapOf("name" to "Old tone"), gone.serverMessage to gone.params)
+        assertEquals(PartMessage.PART_NOT_FOUND to mapOf("name" to "Old tone", "partId" to "PRT-gone"), gone.serverMessage to gone.params)
     }
 
     @Test
@@ -266,7 +266,7 @@ class InstructionBlocksTest {
         assertEquals(Triple(true, "Citations", "Cite sources."), Triple(box.unavailable, box.name, box.text))
         assertNull(box.latestVersion)
         val pinned = assertFailsWith<InvalidInputException> { commit(editor, draft(TextBlock("Be very brief."), PartBlock(cite, 1)), base = version) }
-        assertEquals(PartMessage.PART_NOT_FOUND, pinned.serverMessage)
+        assertEquals(PartMessage.PART_NOT_FOUND to mapOf("name" to "Citations", "partId" to cite), pinned.serverMessage to pinned.params)
     }
 
     @Test
