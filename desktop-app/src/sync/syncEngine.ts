@@ -1,11 +1,13 @@
 import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
+import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
 import {
-  BuildStore, Conversation, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES, PushedKey, syncTableOf,
+  BuildStore, Conversation, ID_MAP_REPLY_KEYS, ID_MAPPED_KINDS, IdKind, IdMaps, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES,
+  PushedKey, StoredAgent, StoredItem, syncTableOf,
 } from '../store/buildStore';
 import type { SyncedTable } from '../store/schema';
-import { Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushJob, PushReply, Rejection, SyncClient } from './syncClient';
+import { Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushJob, PushReply, PushTombstone, Rejection, SyncClient } from './syncClient';
 
 /** A local write starts a sync this long after the last one. */
 export const DEBOUNCE_MS = 10_000;
@@ -35,6 +37,8 @@ export interface AttachOffer {
   conversations: number;
   agents: number;
   jobs: number;
+  instructions: number;
+  parts: number;
 }
 
 export interface SyncStatus {
@@ -49,7 +53,7 @@ export interface SyncStatus {
   lastError: string | null;
   nextRetryAt: string | null;
   /** What the `local` partition holds, not attached to any account. */
-  local: { conversations: number; agents: number; jobs: number };
+  local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number };
   offer: AttachOffer | null;
   /** The account is gone from the server; its data here stays until removed. */
   detached: boolean;
@@ -100,9 +104,11 @@ export class SyncError extends Error {
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/** A part's or an instruction's id once the server has mapped it: its own prefix on a UUIDv4. */
+const SERVER_ITEM_ID = /^(PRT|INS)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/** Per-row refusals that keep the row pending: it goes again after the next pull. */
-const REQUEUE_CODES = new Set(['SYNC_UNKNOWN_PARENT']);
+/** Per-row refusals that keep the row pending: it goes again after the next pull (a parent, or a part the server doesn't have yet). */
+const REQUEUE_CODES = new Set(['SYNC_UNKNOWN_PARENT', 'SYNC_UNKNOWN_PART']);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
@@ -120,9 +126,54 @@ export function jobRecord(job: Job): PushJob['record'] {
 interface Batch {
   body: PushBody;
   pushed: PushedKey[];
-  /** The batch carries agents only: their ids are mapped before anything that names them goes. */
-  agentsOnly: boolean;
+  /** The kind the batch carries alone, its ids mapped by the reply before anything that names them goes; null for the rest. */
+  mapped: IdKind | null;
 }
+
+/**
+ * The kinds whose ids the server maps on their first push (design rule 33), in dependency order:
+ * a part before the instructions that place it, an instruction before the turns that ran with it,
+ * an agent before its conversations. Each goes alone while any of it is pending. A row that can't
+ * be pushed is let go: a bundled or an account's agent, a deleted agent, an instruction or part
+ * with no version yet (rule 37) or one this account may only read (a Library part, rule 34). A
+ * deleted part or instruction goes as a tombstone with the rest.
+ */
+interface MappedKind<R> {
+  kind: IdKind;
+  body: 'parts' | 'instructions' | 'agents';
+  table: 'build_parts' | 'build_instructions' | 'build_agents';
+  pending(store: BuildStore, partition: Partition): R[];
+  unpushable(row: R): boolean;
+  tombstone(row: R): PushTombstone | null;
+  row(row: R): unknown;
+}
+
+const itemRow = (snapshot: (item: StoredItem) => unknown) => (item: StoredItem) => ({ id: item.id, updatedAt: item.updatedAt, name: item.name, snapshot: snapshot(item) });
+const itemTombstone = (table: 'parts' | 'instructions') => (item: StoredItem): PushTombstone | null => (item.deletedAt ? { table, id: item.id, deletedAt: item.deletedAt } : null);
+
+const MAPPED_KINDS: { [K in IdKind]: MappedKind<K extends 'agent' ? StoredAgent : StoredItem> } = {
+  part: {
+    kind: 'part', body: 'parts', table: 'build_parts',
+    pending: (store, partition) => store.pendingParts(partition),
+    unpushable: (item) => item.version < 1 || item.role === 'VIEW',
+    tombstone: itemTombstone('parts'),
+    row: itemRow(publishedPartOf),
+  },
+  instruction: {
+    kind: 'instruction', body: 'instructions', table: 'build_instructions',
+    pending: (store, partition) => store.pendingInstructions(partition),
+    unpushable: (item) => item.version < 1 || item.role === 'VIEW',
+    tombstone: itemTombstone('instructions'),
+    row: itemRow(publishedInstructionOf),
+  },
+  agent: {
+    kind: 'agent', body: 'agents', table: 'build_agents',
+    pending: (store, partition) => store.pendingAgents(partition),
+    unpushable: (agent) => !!agent.deletedAt || agent.origin !== 'local' || agent.id.startsWith('bundled:'),
+    tombstone: () => null,
+    row: (agent) => ({ id: agent.id, updatedAt: agent.updatedAt, spec: agent.spec }),
+  },
+};
 
 /**
  * The Build store's mirror to the account (UA-458): one loop per signed-in account, pushing what
@@ -203,7 +254,7 @@ export class SyncEngine {
       pendingCount: account ? this.deps.store.pendingCount(account, PUSHED_TABLES) : 0,
       lastError: this.lastError,
       nextRetryAt: this.nextRetryAt,
-      local: { conversations: local.conversations, agents: local.localAgents, jobs: local.jobs },
+      local: { conversations: local.conversations, agents: local.localAgents, jobs: local.jobs, instructions: local.instructions, parts: local.parts },
       offer: this.offer,
       detached: this.deps.identity.detached(),
     };
@@ -315,9 +366,9 @@ export class SyncEngine {
 
   private raiseOffer(user: HostUser): void {
     const counts = this.deps.store.counts(LOCAL_PARTITION);
-    if (counts.conversations + counts.jobs + counts.localAgents === 0) return;
-    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs };
-    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs });
+    if (counts.conversations + counts.jobs + counts.localAgents + counts.instructions + counts.parts === 0) return;
+    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts };
+    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts });
     for (const listener of this.offerListeners) listener(this.offer);
   }
 
@@ -465,7 +516,7 @@ export class SyncEngine {
         continue;
       }
       if (reply.status === 400 && code === 'SYNC_BAD_ID') {
-        const bad = batch.pushed.filter(({ key }) => Object.values(key).some((value) => typeof value === 'string' && !UUID_V4.test(value) && !String(value).startsWith('bundled:')));
+        const bad = batch.pushed.filter(({ key }) => Object.values(key).some((value) => typeof value === 'string' && !UUID_V4.test(value) && !SERVER_ITEM_ID.test(value) && !String(value).startsWith('bundled:')));
         if (!bad.length) throw new SyncError(code);
         this.refuseRows(partition, bad, code);
         continue;
@@ -486,7 +537,7 @@ export class SyncEngine {
     this.deps.store.markPushed(partition, rows, {});
   }
 
-  /** The next push: pending agents alone when there are any, else everything else pending, in the server's order and under the caps. */
+  /** The next push: the first kind with an id map that has rows pending, alone (MAPPED_KINDS); else everything else pending, in the server's order and under the caps. */
   private buildBatch(partition: Partition, requeued: Set<string>): Batch | null {
     const store = this.deps.store;
     const pushed: PushedKey[] = [];
@@ -499,31 +550,38 @@ export class SyncEngine {
       return true;
     };
 
-    const agents = store.pendingAgents(partition);
-    const unpushable = agents.filter((a) => a.deletedAt || a.origin !== 'local' || a.id.startsWith('bundled:'));
-    if (unpushable.length) store.clearPending(partition, 'build_agents', unpushable.map((a) => ({ id: a.id })));
-    const pushable = agents.filter((a) => !unpushable.includes(a));
-    if (pushable.length) {
-      body.agents = [];
-      for (const agent of pushable) {
-        if (!fits(agent.spec, body.agents.length)) break;
-        body.agents.push({ id: agent.id, updatedAt: agent.updatedAt, spec: agent.spec });
-        pushed.push({ table: 'build_agents', key: { id: agent.id } });
+    const itemTombstones: { row: PushTombstone; key: PushedKey }[] = [];
+    for (const kind of ID_MAPPED_KINDS) {
+      const spec = MAPPED_KINDS[kind] as MappedKind<StoredAgent | StoredItem>;
+      const pending = spec.pending(store, partition);
+      const gone = pending.map((row) => ({ row, tombstone: spec.tombstone(row) })).filter((entry) => entry.tombstone);
+      for (const { row, tombstone } of gone) itemTombstones.push({ row: tombstone!, key: { table: spec.table, key: { id: row.id } } });
+      const unpushable = pending.filter((row) => !gone.some((g) => g.row === row) && spec.unpushable(row));
+      if (unpushable.length) store.clearPending(partition, spec.table, unpushable.map((row) => ({ id: row.id })));
+      const pushable = pending.filter((row) => !gone.some((g) => g.row === row) && !unpushable.includes(row) && !requeued.has(`${spec.table}:${row.id}`));
+      if (!pushable.length) continue;
+      const rows: unknown[] = [];
+      for (const row of pushable) {
+        const sent = spec.row(row);
+        if (!fits(sent, rows.length)) break;
+        rows.push(sent);
+        pushed.push({ table: spec.table, key: { id: row.id } });
       }
-      return { body, pushed, agentsOnly: true };
+      (body as Record<string, unknown[]>)[spec.body] = rows;
+      return { body, pushed, mapped: kind };
     }
 
     const projects = store.pendingProjects(partition);
     const conversations = store.pendingConversations(partition);
-    const tombstones = [
-      ...projects.filter((p) => p.deletedAt).map((p) => ({ table: 'projects' as const, id: p.id, deletedAt: p.deletedAt!, key: { table: 'build_projects' as SyncedTable, key: { id: p.id } } })),
-      ...conversations.filter((c) => c.deletedAt).map((c) => ({ table: 'conversations' as const, id: c.id, deletedAt: c.deletedAt!, key: { table: 'build_conversations' as SyncedTable, key: { id: c.id } } })),
+    const tombstones: { row: PushTombstone; key: PushedKey }[] = [
+      ...itemTombstones,
+      ...projects.filter((p) => p.deletedAt).map((p) => ({ row: { table: 'projects' as const, id: p.id, deletedAt: p.deletedAt! }, key: { table: 'build_projects' as SyncedTable, key: { id: p.id } } })),
+      ...conversations.filter((c) => c.deletedAt).map((c) => ({ row: { table: 'conversations' as const, id: c.id, deletedAt: c.deletedAt! }, key: { table: 'build_conversations' as SyncedTable, key: { id: c.id } } })),
     ];
     let rows = 0;
     for (const tombstone of tombstones) {
-      const row = { table: tombstone.table, id: tombstone.id, deletedAt: tombstone.deletedAt };
-      if (!fits(row, rows)) break;
-      (body.tombstones ??= []).push(row);
+      if (!fits(tombstone.row, rows)) break;
+      (body.tombstones ??= []).push(tombstone.row);
       pushed.push(tombstone.key);
       rows++;
     }
@@ -586,14 +644,22 @@ export class SyncEngine {
       rows++;
       if (!allEvents) break;
     }
-    return pushed.length ? { body, pushed, agentsOnly: false } : null;
+    return pushed.length ? { body, pushed, mapped: null } : null;
   }
 
   /** A 200: the refused rows are sorted out, then the rest is marked pushed in one transaction with the id map and the clamps. */
   private accept(partition: Partition, batch: Batch, reply: PushReply, requeued: Set<string>): void {
     let pushed = batch.pushed;
     const gaps: { jobId: string; expectedSeq: number }[] = [];
+    const restored: { kind: 'part' | 'instruction'; id: string }[] = [];
     for (const rejection of list<Rejection>(reply.rejected)) {
+      if (rejection.table === 'tombstones') {
+        // A part or instruction the server keeps (someone else's, or a part someone else's instruction places): the account's copy stands, here too.
+        const entry = batch.pushed.find((e) => (e.table === 'build_parts' || e.table === 'build_instructions') && e.key.id === rejection.id);
+        if (entry) restored.push({ kind: entry.table === 'build_parts' ? 'part' : 'instruction', id: rejection.id });
+        this.deps.log('tombstone refused', { table: entry ? (entry.table === 'build_parts' ? 'parts' : 'instructions') : 'tombstones', code: rejection.code });
+        continue;
+      }
       const table = syncTableOf(rejection.table);
       if (!table) continue;
       const ofJob = (entry: PushedKey) => (entry.table === 'build_job_events' || entry.table === 'build_job_diffs') && entry.key.job_id === rejection.id;
@@ -609,12 +675,22 @@ export class SyncEngine {
         if (Number.isFinite(expected)) gaps.push({ jobId: rejection.id, expectedSeq: expected });
         continue;
       }
-      this.deps.log('row refused', { table: rejection.table, code: rejection.code });
+      // SYNC_FORBIDDEN (a change to an instruction or part this account may not make, design rule 35) and every other refusal clear the mark.
+      this.deps.log(rejection.code === 'SYNC_FORBIDDEN' ? 'row forbidden' : 'row refused', { table: rejection.table, code: rejection.code });
     }
-    const agentIds = isRecord(reply.agentIds) ? Object.fromEntries(Object.entries(reply.agentIds).filter(([, v]) => typeof v === 'string')) as Record<string, string> : undefined;
-    this.deps.store.markPushed(partition, pushed, { agentIds, clamped: list<Clamp>(reply.clamped).filter((c) => isRecord(c) && typeof c.updatedAt === 'string') });
+    const maps: IdMaps = {};
+    for (const kind of ID_MAPPED_KINDS) {
+      const key = ID_MAP_REPLY_KEYS[kind];
+      const given = (reply as Record<string, unknown>)[key];
+      if (isRecord(given)) maps[key] = Object.fromEntries(Object.entries(given).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
+    }
+    this.deps.store.markPushed(partition, pushed, { ...maps, clamped: list<Clamp>(reply.clamped).filter((c) => isRecord(c) && typeof c.updatedAt === 'string') });
+    for (const item of restored) this.deps.store.restoreDeleted(partition, item.kind, item.id);
     for (const gap of gaps) this.deps.store.markJobEventsPending(partition, gap.jobId, gap.expectedSeq);
-    if (agentIds && Object.keys(agentIds).length) this.deps.log('agents mapped', { agents: Object.keys(agentIds).length });
+    for (const kind of ID_MAPPED_KINDS) {
+      const mapped = Object.keys(maps[ID_MAP_REPLY_KEYS[kind]] ?? {}).length;
+      if (mapped) this.deps.log(`${kind}s mapped`, { [`${kind}s`]: mapped });
+    }
   }
 
   // Pull
@@ -708,6 +784,7 @@ function messageRow(message: Message): NonNullable<PushBody['messages']>[number]
     createdAt: message.createdAt,
     ...(message.aiVendor && { aiConfig: [{ aiVendor: message.aiVendor, model: message.model }] }),
     ...(message.activityJson && { activityJson: message.activityJson }),
+    ...(message.instructionId && { instructionId: message.instructionId, instructionVersion: message.instructionVersion }),
   };
 }
 

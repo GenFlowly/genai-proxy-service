@@ -6,9 +6,9 @@ import { PRELOAD_ATTACH_OFFER_EVENT, PRELOAD_CHANNELS, PRELOAD_SYNC_STATUS_EVENT
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
 const STATUS: SyncStatus = {
   account: 'cus_1', phase: 'idle', online: true, lastSyncAt: '2026-12-22T10:00:00.000Z', pendingCount: 2, lastError: null, nextRetryAt: null,
-  local: { conversations: 1, agents: 0, jobs: 0 }, offer: null, detached: false,
+  local: { conversations: 1, agents: 0, jobs: 0, instructions: 0, parts: 0 }, offer: null, detached: false,
 };
-const OFFER: AttachOffer = { account: { id: 'cus_1', name: 'Neel K' }, conversations: 3, agents: 1, jobs: 2 };
+const OFFER: AttachOffer = { account: { id: 'cus_1', name: 'Neel K' }, conversations: 3, agents: 1, jobs: 2, instructions: 1, parts: 2 };
 
 function setup() {
   const log = jest.fn();

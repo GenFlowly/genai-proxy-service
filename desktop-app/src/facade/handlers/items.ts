@@ -185,6 +185,19 @@ function rowFrozen(snapshot: Record<string, unknown>): Record<string, FrozenPart
   return out;
 }
 
+/** An instruction row's latest version as a version keeps it (InstructionSnapshot.of): what a commit compares and sync pushes. */
+export function publishedInstructionOf(item: StoredItem): InstructionSnapshot {
+  const s = isRecord(item.snapshot) ? item.snapshot : {};
+  const instruction = typeof s.instruction === 'string' ? s.instruction : '';
+  return { name: item.name, instruction, blocks: blocksOf(s.blocks) ?? [{ type: 'text', text: instruction }], frozen: rowFrozen(s) };
+}
+
+/** A part row's latest version as a version keeps it (PartSnapshot.of). */
+export function publishedPartOf(item: StoredItem): PartSnapshot {
+  const text = isRecord(item.snapshot) ? item.snapshot.text : null;
+  return { name: item.name, text: typeof text === 'string' ? text : '' };
+}
+
 const recordOf = <S>(version: ItemVersion, read: (value: unknown) => S | null): (VersionRecord<S> & { version: number; createdAt: string }) | null => {
   const r = version.record as VersionRecord<unknown>;
   if (!isRecord(r)) return null;
@@ -244,9 +257,16 @@ export class Items {
     return [{ snapshot: { name: part.name, text: this.partText(part) }, reason: 'BASELINE', message: null, details: {}, authorId: this.creatorOf(part), authorName: null, version: part.version, createdAt: part.updatedAt }];
   }
 
+  /** Who made the part: kept on the row when known; this partition for its own; unknown (empty) for one the sync pulled from someone else. */
   creatorOf(part: StoredItem): string {
     const id = isRecord(part.snapshot) ? part.snapshot.creatorId : null;
-    return typeof id === 'string' ? id : part.accountId;
+    return typeof id === 'string' ? id : part.role === 'OWNER' ? part.accountId : '';
+  }
+
+  /** Who else can see the part: kept on the row when known; else private for this partition's own, shared for one shared with it. */
+  visibilityOf(part: StoredItem): string {
+    const visibility = isRecord(part.snapshot) ? part.snapshot.visibility : null;
+    return typeof visibility === 'string' ? visibility : part.role === 'OWNER' ? 'private' : 'shared';
   }
 
   /** PartResponse. */
@@ -260,7 +280,7 @@ export class Items {
       role: part.role,
       creatorId: this.creatorOf(part),
       creatorName: typeof s.creatorName === 'string' ? s.creatorName : null,
-      visibility: typeof s.visibility === 'string' ? s.visibility : 'private',
+      visibility: this.visibilityOf(part),
       createdAt: typeof s.createdAt === 'string' ? s.createdAt : part.createdAt,
       updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : part.updatedAt,
       draft: extras.draft ?? null,
@@ -301,10 +321,7 @@ export class Items {
 
   /** The instruction as its latest version keeps it. */
   published(item: StoredItem): InstructionSnapshot {
-    const s = isRecord(item.snapshot) ? item.snapshot : {};
-    const blocks = blocksOf(s.blocks) ?? undefined;
-    const instruction = typeof s.instruction === 'string' ? s.instruction : '';
-    return { name: item.name, instruction, blocks: blocks ?? [{ type: 'text', text: instruction }], frozen: rowFrozen(s) };
+    return publishedInstructionOf(item);
   }
 
   /** An instruction's versions, oldest first; one this Mac has no history of shows its published copy as the baseline. */
@@ -329,7 +346,7 @@ export class Items {
       const s = isRecord(latest.snapshot) ? latest.snapshot : {};
       return {
         partId: block.partId, name: latest.name, creatorName: typeof s.creatorName === 'string' ? s.creatorName : null,
-        visibility: typeof s.visibility === 'string' ? s.visibility : 'private', role: latest.role, version: block.version,
+        visibility: this.visibilityOf(latest), role: latest.role, version: block.version,
         renderedVersion: shown?.version ?? null, latestVersion: latest.version, unavailable: false, text: shown?.text ?? '',
       };
     });

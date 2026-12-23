@@ -26,12 +26,23 @@ export interface PushMessage {
   createdAt: string;
   aiConfig?: { aiVendor: string; model: string | null }[];
   activityJson?: string | null;
+  /** The instruction the turn ran with (design rule 30): the server translates a Mac id through the push's map. */
+  instructionId?: string;
+  instructionVersion?: string | null;
 }
-export interface PushTombstone { table: 'conversations' | 'projects'; id: string; deletedAt: string }
+/**
+ * A part or an instruction (design rule 33): the Mac's UUIDv4 until the server has mapped it, then
+ * the server's id. An instruction's snapshot is InstructionSnapshot {name, instruction, blocks,
+ * frozen}; a part's is {name, text}.
+ */
+export interface PushItem { id: string; updatedAt: string; name: string; snapshot: unknown }
+export interface PushTombstone { table: 'conversations' | 'projects' | 'parts' | 'instructions'; id: string; deletedAt: string }
 export interface PushJob { record: Record<string, unknown> & { jobId: string; status: string }; events: { seq: number; [key: string]: unknown }[]; diffChunks?: string[] }
 
 /** One push: every table optional, each under the server's caps. */
 export interface PushBody {
+  parts?: PushItem[];
+  instructions?: PushItem[];
   agents?: PushAgent[];
   projects?: PushProject[];
   conversations?: PushConversation[];
@@ -42,10 +53,13 @@ export interface PushBody {
 }
 
 export interface Rejection { table: string; id: string; code: string; params?: Record<string, unknown> }
-export interface Clamp { table: string; id: string; updatedAt: string }
+/** A row the server took with a value of its own: a clock too far ahead, or (instructions) a part block pinned past the part's latest, with the snapshot it kept. */
+export interface Clamp { table: string; id: string; updatedAt: string; snapshot?: unknown }
 
 export interface PushReply {
   cursor?: string | null;
+  partIds?: Record<string, string>;
+  instructionIds?: Record<string, string>;
   agentIds?: Record<string, string>;
   rejected?: Rejection[];
   clamped?: Clamp[];
@@ -61,6 +75,9 @@ export interface PullPage {
   pins?: unknown[];
   tombstones?: unknown[];
   agents?: unknown[];
+  /** The account's parts and instructions, latest version each, with the account's role (and a part's creator), and every part an instruction of it places. */
+  parts?: unknown[];
+  instructions?: unknown[];
 }
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>

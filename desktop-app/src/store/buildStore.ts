@@ -355,7 +355,16 @@ export interface PulledItem {
   name?: string;
   role?: string;
   version?: number;
+  /** The Mac id the server made it from: that local row is this item under its server id (rewritten before the write). */
+  clientId?: string | null;
+  /** A part's creator and who else can see it (PartResponse's), kept on the row for the part boxes. */
+  creatorId?: string;
+  creatorName?: string | null;
+  visibility?: string;
 }
+
+/** The fields of a pulled row kept on the stored snapshot, beside what the snapshot itself carries. */
+const PULLED_META = ['version', 'role', 'creatorId', 'creatorName', 'visibility'] as const;
 
 export interface PulledConversation {
   id: string;
@@ -381,6 +390,8 @@ export interface PulledMessage {
   createdAt: string;
   aiConfig?: { aiVendor?: string | null; model?: string | null }[] | null;
   activityJson?: string | null;
+  instructionId?: string | null;
+  instructionVersion?: string | number | null;
 }
 
 export interface PulledProject {
@@ -1921,7 +1932,7 @@ export class BuildStore {
    * instructions and agents it gave server ids are rewritten everywhere they are named (in that
    * order), the timestamps it clamped are taken, and the sync state records the push and its cursor.
    */
-  markPushed(partition: Partition, pushed: PushedKey[], reply: IdMaps & { clamped?: { table: string; id: string; updatedAt: string }[]; cursor?: string | null }): void {
+  markPushed(partition: Partition, pushed: PushedKey[], reply: IdMaps & { clamped?: { table: string; id: string; updatedAt: string; snapshot?: unknown }[]; cursor?: string | null }): void {
     this.transaction(() => {
       const byTable = new Map<SyncedTable, Record<string, string | number>[]>();
       for (const { table, key } of pushed) byTable.set(table, [...(byTable.get(table) ?? []), key]);
@@ -1930,7 +1941,12 @@ export class BuildStore {
         const map = reply[ID_MAP_REPLY_KEYS[kind]];
         if (map) this.rewriteIds(partition, kind, map);
       }
-      for (const clamp of reply.clamped ?? []) this.applyClamped(partition, clamp.table, clamp.id, clamp.updatedAt);
+      const maps: Record<string, Record<string, string> | undefined> = { parts: reply.partIds, instructions: reply.instructionIds, agents: reply.agentIds };
+      for (const clamp of reply.clamped ?? []) {
+        const map = Object.prototype.hasOwnProperty.call(maps, clamp.table) ? maps[clamp.table] : undefined;
+        const id = map && Object.prototype.hasOwnProperty.call(map, clamp.id) ? map[clamp.id] : clamp.id;
+        this.applyClamped(partition, clamp.table, id, clamp.updatedAt, clamp.snapshot);
+      }
       this.setSyncState(partition, { lastPushAt: this.stamp(), ...(reply.cursor !== undefined && { cursor: reply.cursor }) });
     });
   }
@@ -1970,11 +1986,49 @@ export class BuildStore {
     });
   }
 
-  /** The server clamped a row's `updatedAt` (a clock too far ahead): the row takes the server's. */
-  applyClamped(partition: Partition, table: string, id: string, updatedAt: string): void {
+  /**
+   * The server refused a tombstone (the item is someone else's, or a part someone else's instruction
+   * places): the account still has it, so this Mac does too. The row is live again and not pending;
+   * an instruction's followers rows come back with it.
+   */
+  restoreDeleted(partition: Partition, kind: 'part' | 'instruction', id: string): boolean {
+    const { items } = ITEM_TABLES[kind];
+    const row = this.db.prepare(`select * from ${items} where account_id = ? and id = ? and deleted_at is not null`).get(partition, id);
+    if (!row) return false;
+    const item = itemFrom(row);
+    this.putItem(kind, partition, { id, name: item.name, snapshot: item.snapshot, origin: item.origin, role: item.role, version: item.version, updatedAt: item.updatedAt, pendingSync: false });
+    return true;
+  }
+
+  /**
+   * The server took a row with a value of its own: its `updatedAt` (a clock too far ahead), and for
+   * a part or an instruction the snapshot it kept (a part block pinned past the part's latest is
+   * pinned to the latest). The row takes the server's and isn't pending any more.
+   */
+  applyClamped(partition: Partition, table: string, id: string, updatedAt: string, snapshot?: unknown): void {
     const target = syncTableOf(table);
     if (!target || target === 'build_messages') return;
-    this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(updatedAt, partition, id);
+    const kind = target === 'build_parts' ? 'part' : target === 'build_instructions' ? 'instruction' : null;
+    if (kind && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
+      // The server kept a value of its own, as the version it made in this push (in the same millisecond at the earliest): the next pull must win.
+      const at = Date.parse(updatedAt);
+      const before = Number.isFinite(at) ? new Date(at - 1).toISOString() : updatedAt;
+      this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(before, partition, id);
+      return;
+    }
+    if (!kind || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+      this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(updatedAt, partition, id);
+      return;
+    }
+    const row = this.db.prepare(`select * from ${target} where account_id = ? and id = ? and deleted_at is null`).get(partition, id);
+    if (!row) return;
+    const current = itemFrom(row);
+    const kept = snapshot as Record<string, unknown>;
+    const fields = kind === 'part' ? ['name', 'text'] : ['name', 'instruction', 'blocks', 'frozen'];
+    const merged = { ...(current.snapshot && typeof current.snapshot === 'object' ? current.snapshot as Record<string, unknown> : {}), ...Object.fromEntries(fields.filter((f) => kept[f] !== undefined).map((f) => [f, kept[f]])) };
+    this.putItem(kind, partition, {
+      id, name: typeof kept.name === 'string' ? kept.name : current.name, snapshot: merged, origin: current.origin, role: current.role, version: current.version, updatedAt, pendingSync: false,
+    });
   }
 
   /**
@@ -1992,12 +2046,17 @@ export class BuildStore {
       for (const [kind, rows, count] of [['part', batch.parts, 'parts'], ['instruction', batch.instructions, 'instructions']] as const) {
         for (const pulled of rows ?? []) {
           if (!pulled || typeof pulled.id !== 'string' || !pulled.id || typeof pulled.updatedAt !== 'string') continue;
+          // A lost push reply leaves the item here under the Mac's id: it takes the server's before anything is compared.
+          if (typeof pulled.clientId === 'string' && pulled.clientId && pulled.clientId !== pulled.id
+            && this.db.prepare(`select 1 from ${ITEM_TABLES[kind].items} where account_id = ? and id = ?`).get(partition, pulled.clientId)) {
+            this.rewriteIds(partition, kind, { [pulled.clientId]: pulled.id });
+          }
           const local = this.db.prepare(`select updated_at, deleted_at from ${ITEM_TABLES[kind].items} where account_id = ? and id = ?`).get(partition, pulled.id);
           if (local && (!isAfter(pulled.updatedAt, String(local.updated_at)) || local.deleted_at)) continue;
-          this.putItem(kind, partition, {
-            id: pulled.id, snapshot: pulled.snapshot, name: pulled.name, version: pulled.version, origin: 'account', updatedAt: pulled.updatedAt, pendingSync: false,
-            role: pulled.role ?? fieldOf(pulled.snapshot, 'role', 'string') ?? PULLED_ROLE_DEFAULT,
-          });
+          const role = pulled.role ?? fieldOf(pulled.snapshot, 'role', 'string') ?? PULLED_ROLE_DEFAULT;
+          const meta = Object.fromEntries(PULLED_META.filter((key) => pulled[key] !== undefined).map((key) => [key, pulled[key]]));
+          const snapshot = pulled.snapshot && typeof pulled.snapshot === 'object' && !Array.isArray(pulled.snapshot) ? { ...pulled.snapshot, id: pulled.id, ...meta, role } : pulled.snapshot;
+          this.putItem(kind, partition, { id: pulled.id, snapshot, name: pulled.name, version: pulled.version, origin: 'account', updatedAt: pulled.updatedAt, pendingSync: false, role });
           applied[count]++;
         }
       }
@@ -2038,12 +2097,15 @@ export class BuildStore {
         this.db.prepare('update build_conversations set pinned_at = ? where account_id = ? and id = ?').run(pin.pinnedAt ?? null, partition, pin.id);
         applied.pins++;
       }
-      const insertMessage = this.db.prepare(`insert or ignore into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model, created_at, pending_sync)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
+      const insertMessage = this.db.prepare(`insert or ignore into build_messages (id, account_id, conversation_id, role, content, previous_message_id, sequence, activity_json, ai_vendor, model,
+          instruction_id, instruction_version, created_at, pending_sync)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
       for (const m of batch.messages ?? []) {
         const sequence = m.sequence ?? Number(this.db.prepare('select coalesce(max(sequence), 0) + 1 as n from build_messages where conversation_id = ?').get(m.conversationId)!.n);
         const config = m.aiConfig?.[0];
-        const result = insertMessage.run(m.id, partition, m.conversationId, m.role, m.text, m.previousMessageId ?? null, sequence, m.activityJson ?? null, config?.aiVendor ?? null, config?.model ?? null, m.createdAt);
+        const instructionVersion = m.instructionVersion === null || m.instructionVersion === undefined ? null : String(m.instructionVersion);
+        const result = insertMessage.run(m.id, partition, m.conversationId, m.role, m.text, m.previousMessageId ?? null, sequence, m.activityJson ?? null, config?.aiVendor ?? null, config?.model ?? null,
+          m.instructionId || null, instructionVersion, m.createdAt);
         applied.messages += Number(result.changes);
         if (Number(result.changes)) this.wrote(this.message(partition, m.id));
       }

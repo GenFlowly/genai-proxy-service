@@ -888,15 +888,17 @@ describe('the Build store', () => {
       expect(store.pendingCount(P)).toBe(1);
     });
 
-    it('takes a clamped updatedAt back into a part or an instruction', () => {
+    it('takes a clamp into a part or an instruction just before the server\'s time, so the version the server made then wins the next pull (UA-549)', () => {
       store.putPart(local, { id: PART, snapshot: partSnapshot(PART, 'P', 't'), origin: 'local' });
       store.putInstruction(local, { id: INS, snapshot: instructionSnapshot(INS, 'I', []), origin: 'local' });
       store.markPushed(local, [{ table: 'build_parts', key: { id: PART } }, { table: 'build_instructions', key: { id: INS } }], {
         clamped: [{ table: 'parts', id: PART, updatedAt: '2026-12-22T00:00:00.000Z' }, { table: 'instructions', id: INS, updatedAt: '2026-12-22T00:00:01.000Z' }],
       });
-      expect(store.part(local, PART)!.updatedAt).toBe('2026-12-22T00:00:00.000Z');
-      expect(store.instruction(local, INS)!.updatedAt).toBe('2026-12-22T00:00:01.000Z');
+      expect(store.part(local, PART)!.updatedAt).toBe('2026-12-21T23:59:59.999Z');
+      expect(store.instruction(local, INS)!.updatedAt).toBe('2026-12-22T00:00:00.999Z');
       expect(store.pendingCount(local)).toBe(0);
+      store.applyPull(local, { instructions: [{ id: INS, updatedAt: '2026-12-22T00:00:01.000Z', version: 2, snapshot: instructionSnapshot(INS, 'Server kept', []) }] });
+      expect(store.instruction(local, INS)!.name).toBe('Server kept');
     });
 
     it('pushes parts, then instructions, then agents: the registries and the order their id maps are applied in', () => {
