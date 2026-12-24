@@ -2,6 +2,15 @@ import type { BuildStore, CodingPreference, CodingScope, LocalMcpServer, McpServ
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
+/** A learned memory as the recall tools read it (UA-619): the engine's CustomerMemory, cut to what a run may see. */
+export interface RecalledMemory {
+  id: string;
+  text: string;
+  /** The memory's category when it has one, else its kind in lower case ("episodic"). */
+  about: string;
+  createdAt: string | null;
+}
+
 /** A saved level and its allowed servers, as a run resolves them (BuildStore.resolvePreference). */
 export type ResolvedPreference = ReturnType<BuildStore['resolvePreference']>;
 export type SavedPreference = Pick<CodingPreference, 'scope' | 'id' | 'level' | 'mcpServers' | 'setBy' | 'setAt'>;
@@ -10,7 +19,8 @@ export type SavedPreference = Pick<CodingPreference, 'scope' | 'id' | 'level' | 
  * Where the runs on this Mac read the Mac-run servers, the remote connectors and the coding
  * preferences (UA-613, UA-614): the Build store while no engine runs, the engine sidecar's item
  * layer while it does. The reads are synchronous over what `load` last fetched for the partition;
- * every async caller (a job's start, an MCP call, a gateway call) loads first.
+ * every async caller (a job's start, an MCP call, a gateway call) loads first. The learned
+ * memories (UA-619) are the engine's alone and are read as asked: the Build store holds none.
  */
 export interface ItemSource {
   load(partition: Partition): Promise<void>;
@@ -20,11 +30,16 @@ export interface ItemSource {
   preference(partition: Partition, scope: CodingScope, id: string): Pick<CodingPreference, 'level' | 'mcpServers'> | null;
   resolvePreference(partition: Partition, query: { conversationId?: string | null; agentId?: string | null; testRun?: boolean }): ResolvedPreference;
   savePreference(partition: Partition, input: { scope: CodingScope; id: string; level: string; mcpServers?: McpServerRef[] }): Promise<SavedPreference>;
+  /** The partition's memories that match, best first, at most `limit`. */
+  memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]>;
+  memory(partition: Partition, id: string): Promise<RecalledMemory | null>;
 }
 
-/** The Build store as an item source: nothing to load. */
+/** The Build store as an item source: nothing to load, and no memories. */
 export function storeItems(store: BuildStore): ItemSource {
   return {
+    memories: async () => [],
+    memory: async () => null,
     load: async () => undefined,
     connector: (partition, id) => store.connector(partition, id),
     localServer: (partition, id) => store.localServer(partition, id),
@@ -50,6 +65,8 @@ export class SwitchedItems implements ItemSource {
   preference(partition: Partition, scope: CodingScope, id: string) { return this.current.preference(partition, scope, id); }
   resolvePreference(partition: Partition, query: Parameters<ItemSource['resolvePreference']>[1]): ResolvedPreference { return this.current.resolvePreference(partition, query); }
   savePreference(partition: Partition, input: Parameters<ItemSource['savePreference']>[1]): Promise<SavedPreference> { return this.current.savePreference(partition, input); }
+  memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]> { return this.current.memories(partition, query, limit); }
+  memory(partition: Partition, id: string): Promise<RecalledMemory | null> { return this.current.memory(partition, id); }
 }
 
 interface Snapshot {
@@ -120,6 +137,16 @@ function connectorsFrom(partition: Partition, listed: Row[], tools: Row[]): Map<
   return out;
 }
 
+/** A memory as the engine's search lists it (`/search?types=memory`: `key`, `title` the text, `snippet` its category or kind) or `/memories/{id}` answers it. */
+function memoryFrom(row: Row | null): RecalledMemory | null {
+  if (!row) return null;
+  const id = isString(row.key) ? row.key : isString(row.memoryId) ? row.memoryId : null;
+  const text = isString(row.title) ? row.title : isString(row.text) ? row.text : '';
+  if (!id || !text) return null;
+  const about = isString(row.snippet) ? row.snippet : isString(row.category) && row.category ? row.category : String(row.kind ?? 'episodic').toLowerCase();
+  return { id, text, about, createdAt: isString(row.createdAt) ? row.createdAt : null };
+}
+
 /**
  * The engine sidecar's item layer as an item source (UA-613, UA-614): `load` reads the partition's
  * connectors, tools, Mac-run servers and coding preferences over the api socket, as the app (the
@@ -186,6 +213,27 @@ export class EngineItems implements ItemSource {
 
   preference(partition: Partition, scope: CodingScope, id: string) {
     return this.snapshot(partition).preferences.get(`${scope}#${id}`) ?? null;
+  }
+
+  /** A read the sidecar can't answer (restarting) is no memories, never a failed tool call. */
+  private async read(partition: Partition, path: string): Promise<Row | null> {
+    try {
+      return await this.get(partition, path);
+    } catch {
+      return null;
+    }
+  }
+
+  async memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]> {
+    const found = await this.read(partition, `/search?q=${encodeURIComponent(query)}&types=memory&limit=${Math.max(1, Math.floor(limit))}`);
+    const rows = Array.isArray(found?.results) ? found.results : [];
+    return rows.filter((r): r is Row => !!r && typeof r === 'object' && r.type === 'memory').map(memoryFrom).filter((m): m is RecalledMemory => m !== null);
+  }
+
+  async memory(partition: Partition, id: string): Promise<RecalledMemory | null> {
+    const found = await this.read(partition, `/memories/${encodeURIComponent(id)}`);
+    const row = found?.memory;
+    return memoryFrom(row && typeof row === 'object' ? (row as Row) : null);
   }
 
   /** As the Build store resolves it; the conversation's project is the job's to name (jobFrom). */

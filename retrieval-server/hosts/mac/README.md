@@ -97,7 +97,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /engine/search/query` | `{"q", "kinds"?, "workspaceIds"?, "limit"?}` over the agent-data folder; `{"mode", "hits": [{"kind", "sourceId", "sourceRef", "workspaceId", "vendor", "createdAt", "text", "chunk", "score", "keywordRank", "vectorRank"}]}` |
 
 | `GET POST DELETE /api/v1/memories`, `GET PUT DELETE /api/v1/memories/{id}`, `POST …/move`, `POST …/copy`, `GET …/usage`, `GET …/inference/{runId}` | the proxy's memory routes and shapes (MemoryActivity.kt); refusals with its MemoryMessage codes |
-| `GET /api/v1/conversation/learned-facts?conversationId=&messageId=` | `{"status": "pending"}` until the reply is learned from, then `{"status": "done", "facts": [...]}` |
+| `GET /api/v1/conversation/learned-facts?conversationId=&messageId=` | `{"status": "pending"}` until the reply is learned from, then `{"status": "done", "facts": [...]}`; without a vendor key on this Mac the list and a `done` answer carry `"notice": {"code": "MEMORY_NEEDS_KEY"}`, which the page shows |
 
 **Routers:** `routes/__init__.py` lists the `/api/v1` router modules, one per line, alphabetical; `api.py` includes them in that order. Any other `/api/v1` path, or a served path with another method, answers 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`: Electron's relay then answers the call itself, with its route table, until this engine serves the route. A refusal raised with a code (`HTTPException(detail={"code": ...})`) answers that body itself, never FastAPI's `{"detail": ...}`. The relay's view of these answers is the golden file `desktop-app/test/facade/fixtures/relay.golden.json` (`tests/test_relay_contract.py`).
 

@@ -4,7 +4,7 @@ import type { MemoryInferenceData } from '@genflowly/component-library'
 import { getMemories, getMemoryDetail, getMemoryInference, getMemoryUsage, memoriesCache } from '../../services/memoriesService'
 import { getProjects } from '../../services/conversationHistoryService'
 import { loadHistoryCache } from '../../components/widgets/ConversationHistoryWidget/historyCache'
-import { CustomerMemory, MemoryDetailResponse } from '../../models/memory.models'
+import { GetMemoriesResponse, MemoryDetailResponse } from '../../models/memory.models'
 import { Project, Space } from '../../models/conversationHistory.models'
 import { MEMORIES_QUERY_KEY, MEMORY_DETAIL_QUERY_KEY, MEMORY_INFERENCE_QUERY_KEY, MEMORY_USAGE_QUERY_KEY, PROJECTS_QUERY_KEY } from './queryKeys'
 
@@ -16,14 +16,17 @@ import { MEMORIES_QUERY_KEY, MEMORY_DETAIL_QUERY_KEY, MEMORY_INFERENCE_QUERY_KEY
 export function useMemories() {
     const { isAuthenticated, customerId, getAccessTokenSilently } = useAuth()
 
-    return useQuery<CustomerMemory[]>({
+    return useQuery<GetMemoriesResponse>({
         queryKey: [MEMORIES_QUERY_KEY, customerId],
         queryFn: async () => {
-            const memories = await getMemories(await getAccessTokenSilently())
-            memoriesCache.save(customerId, memories)
-            return memories
+            const page = await getMemories(await getAccessTokenSilently())
+            memoriesCache.save(customerId, page.memories)
+            return page
         },
-        placeholderData: () => memoriesCache.load(customerId) ?? undefined,
+        placeholderData: () => {
+            const stored = memoriesCache.load(customerId)
+            return stored ? { memories: stored, notice: null } : undefined
+        },
         refetchOnMount: 'always',
         enabled: isAuthenticated && !!customerId,
     })

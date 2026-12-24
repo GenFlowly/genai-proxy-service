@@ -7,10 +7,18 @@ import json
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from hosts.mac import memory
+from hosts.mac import keys, memory
 from hosts.mac.identity import identity_of
 
 router = APIRouter(prefix="/api/v1")
+
+NEEDS_KEY = "MEMORY_NEEDS_KEY"
+
+
+def _notice(partition: str) -> dict:
+    """What the page says next to the list or a reply's learned facts: nothing is learned on
+    this Mac until a vendor key is in the vault (memory.pick_model finds none)."""
+    return {} if keys.any_llm_key(partition) else {"notice": {"code": NEEDS_KEY}}
 
 
 def _refused(error: memory.MemoryRefused) -> JSONResponse:
@@ -41,7 +49,9 @@ def _invalid() -> JSONResponse:
 async def list_memories(request: Request):
     ident = identity_of(request)
     found = await _run(memory.service().list, ident.partition)
-    return found if isinstance(found, JSONResponse) else {"memories": found}
+    if isinstance(found, JSONResponse):
+        return found
+    return {"memories": found, **await asyncio.to_thread(_notice, ident.partition)}
 
 
 @router.post("/memories")
@@ -128,4 +138,7 @@ async def learned_facts(request: Request):
     if not conversation_id or not message_id:
         return JSONResponse({"code": "MISSING_PARAMETER", "params": {"name": "conversationId, messageId"}},
                             status_code=400)
-    return await _run(memory.service().learned_facts, ident.partition, conversation_id, message_id)
+    facts = await _run(memory.service().learned_facts, ident.partition, conversation_id, message_id)
+    if isinstance(facts, JSONResponse) or facts.get("status") != "done":
+        return facts
+    return {**facts, **await asyncio.to_thread(_notice, ident.partition)}

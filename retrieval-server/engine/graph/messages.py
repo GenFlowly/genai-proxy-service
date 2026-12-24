@@ -77,6 +77,9 @@ _HOST: dict[str, str] = {
     # thinking panel shows the two as a step's name and its detail (activity.schema.run_notice).
     "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
     "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
+    # The Mac's engine learns from chats with the person's own key; without one, the Memory page and
+    # a reply's learned facts say so instead of showing nothing.
+    "MEMORY_NEEDS_KEY": "Memory needs an API key on this Mac to learn from your chats. Add one in Settings.",
     # An attached image couldn't be prepared for the model.
     "ATTACHMENT_EMPTY": "The attached file is empty.",
     "ATTACHMENT_EMPTY_DECLARED": "The attached file is empty (declared {mediaType}).",

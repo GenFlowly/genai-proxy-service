@@ -1,3 +1,5 @@
+import type { ServerMessage } from '../utils/serverMessage'
+
 export type MemoryKind = 'CORE' | 'EPISODIC'
 
 export type MemorySourceType = 'CONVERSATION' | 'NOTE' | 'USER'
@@ -67,6 +69,8 @@ export interface MemoryUsage {
 
 export interface GetMemoriesResponse {
     memories: CustomerMemory[]
+    /** What the page says next to the list: on a Mac with no API key, memory learns nothing (MEMORY_NEEDS_KEY). */
+    notice?: ServerMessage | null
 }
 
 export interface MemoryResponse {

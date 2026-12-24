@@ -3945,7 +3945,8 @@
         "KEY_REPLACED_ELSEWHERE": "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.",
         "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
         "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
-        "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off."
+        "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
+        "MEMORY_NEEDS_KEY": "Memory needs an API key on this Mac to learn from your chats. Add one in Settings."
     },
     "connectivity": {
         "noInternet": "No internet. Nothing works until you're back online."

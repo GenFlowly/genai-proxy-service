@@ -18,6 +18,13 @@ const ANSWERS: Record<string, unknown> = {
   ] },
   '/api/v1/local-mcp-servers': { servers: [{ id: 'files', name: 'files', command: 'npx', args: ['-y', 'server-files'], secretNames: ['TOKEN'], tools: [{ name: 'read_file', description: null }], macs: [] }] },
   '/api/v1/coding-preferences': { preferences: [{ scope: 'chat', id: 'c1', level: 'edit', mcpServers: [{ kind: 'local', id: 'files' }, { kind: 'connector', id: 'linear' }] }] },
+  '/api/v1/search?q=pnpm%20or%20npm&types=memory&limit=3': { results: [
+    { type: 'memory', key: 'MEM#1', title: 'Builds the app with pnpm.', snippet: 'tools', createdAt: '2026-12-20T10:00:00Z', match: 'keyword' },
+    { type: 'conversation', key: 'c1', title: 'Not a memory' },
+    { type: 'memory', key: 'MEM#2', title: 'Prefers short answers.', snippet: 'episodic', createdAt: null },
+  ] },
+  '/api/v1/memories/MEM%231': { memory: { memoryId: 'MEM#1', text: 'Builds the app with pnpm.', category: 'tools', kind: 'CORE', createdAt: '2026-12-20T10:00:00Z' } },
+  '/api/v1/memories/MEM%233': { memory: { memoryId: 'MEM#3', text: 'Lives in Porto.', category: null, kind: 'EPISODIC', createdAt: '2026-12-21T10:00:00Z' } },
 };
 
 function fakeEngine() {
@@ -75,6 +82,31 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     expect((await port.servers('local')).map((s) => [s.id, s.tools.map((tool) => tool.name), s.askBeforeAgentUse])).toEqual([['files', ['read_file'], true]]);
     await port.call('local', 'files', 'read_file', {});
     expect(called).toEqual(['files:read_file:tok']);
+  });
+
+  it('reads the partition\'s learned memories as asked, as the Build store has none (UA-619)', async () => {
+    const engine = fakeEngine();
+    const items = new EngineItems(engine.request);
+    expect(await items.memories('local', 'pnpm or npm', 3)).toEqual([
+      { id: 'MEM#1', text: 'Builds the app with pnpm.', about: 'tools', createdAt: '2026-12-20T10:00:00Z' },
+      { id: 'MEM#2', text: 'Prefers short answers.', about: 'episodic', createdAt: null },
+    ]);
+    expect(engine.seen.map((r) => [r.path, r.partition])).toEqual([['/api/v1/search?q=pnpm%20or%20npm&types=memory&limit=3', 'local']]);
+    expect(await items.memory('local', 'MEM#1')).toEqual({ id: 'MEM#1', text: 'Builds the app with pnpm.', about: 'tools', createdAt: '2026-12-20T10:00:00Z' });
+    expect(await items.memory('local', 'MEM#3')).toMatchObject({ about: 'episodic' });
+    expect(await items.memory('local', 'MEM#9')).toBeNull();
+    engine.down();
+    expect(await items.memories('local', 'pnpm or npm', 3)).toEqual([]);
+    const t = tempStore();
+    try {
+      const switched = new SwitchedItems(storeItems(t.store));
+      expect(await switched.memories('local', 'pnpm', 5)).toEqual([]);
+      expect(await switched.memory('local', 'MEM#1')).toBeNull();
+      switched.use(new EngineItems(fakeEngine().request));
+      expect((await switched.memory('local', 'MEM#1'))?.text).toBe('Builds the app with pnpm.');
+    } finally {
+      t.cleanup();
+    }
   });
 
   it('keeps what it read last while the sidecar is down, saves a level through it, and switches from the Build store', async () => {

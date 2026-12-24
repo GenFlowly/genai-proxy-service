@@ -3136,6 +3136,7 @@
 "serverMessages.PARTITION_BUSY" = "Runs are still going on this Mac. Let them finish or stop them, then try again.";
 "serverMessages.RUN_PAUSED_FOR_SLEEP" = "Paused while this Mac slept";
 "serverMessages.RUN_RESUMED_AFTER_SLEEP" = "Picking up where it left off.";
+"serverMessages.MEMORY_NEEDS_KEY" = "Memory needs an API key on this Mac to learn from your chats. Add one in Settings.";
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";
 "agentsPage.detailsSheet.viewSteps" = "View steps";

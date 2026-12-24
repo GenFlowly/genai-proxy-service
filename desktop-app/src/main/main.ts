@@ -50,7 +50,7 @@ import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
 import { LocalJobApi } from '../runner/localJobApi';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
-import { engineSearcher } from '../runner/mcp-bridge/recallSearcher';
+import { engineSearcher, memoryRecall } from '../runner/mcp-bridge/recallSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
@@ -588,8 +588,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields ?? {}),
     removable: (id) => id !== ENGINE_EMBEDDING_MODEL,
   });
-  // The recall tools' searcher (UA-477, UA-620): the sidecar's hybrid search over the agent data folder.
-  const recallSearcher = engineSearcher(agentDataStore, search);
+  // The recall tools' searcher (UA-477, UA-620, UA-619): the sidecar's hybrid search over the agent data folder, and the partition's learned memories from the item layer.
+  const recallSearcher = (partition: string) => engineSearcher(agentDataStore, search, undefined, memoryRecall(items, partition));
+  const jobPartition = (jobId: string): string => localJobs.partitionFor(jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION;
   // One source over both queues: the server's is polled only with a token and a connected runner; a local job never waits on it.
   const source: JobSource = new JobSource({
     server: api,
@@ -641,7 +642,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       jobId: job.jobId,
       servers: job.preferences?.mcpServers ?? [],
       ask,
-      ...(run.recallOn && { recall: { searcher: recallSearcher, workspaceId: agentDataStore.workspace(run.folder, job.settings.workspace).id } }),
+      ...(run.recallOn && { recall: { searcher: recallSearcher(jobPartition(job.jobId)), workspaceId: agentDataStore.workspace(run.folder, job.settings.workspace).id } }),
       api: {
         mcpTools: (jobId) => api.mcpTools(runnerId, jobId),
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
@@ -649,7 +650,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
       level: run.level,
       secretsReadableAt: run.secretsReadableAt,
-      connectors: await heldFor(localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION),
+      connectors: await heldFor(jobPartition(job.jobId)),
       recordCall: (record) => void localJobs.recordMcpCall(job.jobId, record),
       secrets,
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),

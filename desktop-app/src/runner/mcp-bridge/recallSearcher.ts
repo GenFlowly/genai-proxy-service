@@ -3,12 +3,15 @@ import path from 'path';
 import { parseNote } from '../../agent-data/frontmatter';
 import { VENDOR_NAMES, Vendor } from '../../agent-data/model';
 import type { AgentDataStore } from '../../agent-data/store';
+import type { ItemSource, RecalledMemory } from '../../engine/items';
 import type { AgentDataHit, AgentDataKind, EngineSearch } from '../../engine/search';
+import type { Partition } from '../../store/buildStore';
 import { RECALL_READ_CHARS, RECALL_SNIPPET_CHARS, RecallFilters, RecallHit, RecallKind, RecallText, Searcher } from './recall';
 
-/** A ref names a turn by its conversation and seq, or a note by its path within the agent data folder. */
+/** A ref names a turn by its conversation and seq, a note by its path within the agent data folder, or a memory by its id. */
 const TURN_REF = /^turn:(\d+):(.+)$/;
 const NOTE_REF = /^note:(.+)$/;
+const MEMORY_REF = /^memory:(.+)$/;
 
 export function turnRef(conversationId: string, seq: number | string): string {
   return `turn:${seq}:${conversationId}`;
@@ -18,7 +21,35 @@ export function noteRef(sourceId: string): string {
   return `note:${sourceId}`;
 }
 
-const CHUNK_KINDS: Record<RecallKind, AgentDataKind> = { conversation: 'turn', note: 'note' };
+export function memoryRef(id: string): string {
+  return `memory:${id}`;
+}
+
+const CHUNK_KINDS: Partial<Record<RecallKind, AgentDataKind>> = { conversation: 'turn', note: 'note' };
+
+/**
+ * The learned memories a run may recall (UA-619): what the app has learned about the person, read
+ * from the engine's item layer for the job's partition. Without the engine there are none.
+ */
+export interface MemoryRecall {
+  search(query: string, limit: number): Promise<RecalledMemory[]>;
+  read(id: string): Promise<RecalledMemory | null>;
+}
+
+export function memoryRecall(items: Pick<ItemSource, 'memories' | 'memory'>, partition: Partition): MemoryRecall {
+  return {
+    search: (query, limit) => items.memories(partition, query, limit),
+    read: (id) => items.memory(partition, id),
+  };
+}
+
+function memorySource(memory: RecalledMemory): string {
+  return `Memory: ${memory.about} (${day(memory.createdAt)})`;
+}
+
+function memoryHit(memory: RecalledMemory, query: string): RecallHit {
+  return { ref: memoryRef(memory.id), kind: 'memory', source: memorySource(memory), snippet: snippetAround(memory.text, query, RECALL_SNIPPET_CHARS - 2).slice(0, RECALL_SNIPPET_CHARS), at: memory.createdAt };
+}
 
 /** What a hit is made of: a chunk of a turn or a note, as the sidecar answers it. */
 export type RecallChunk = Pick<AgentDataHit, 'kind' | 'sourceId' | 'sourceRef' | 'workspaceId' | 'createdAt' | 'text'>;
@@ -148,39 +179,61 @@ export function recallReaders(store: AgentDataStore): RecallReaders {
   };
 }
 
-/** The chunk kind a recall kind filter asks for. */
+/** The chunk kind a recall kind filter asks for; none for memories, which the item layer answers. */
 export function chunkKindOf(kind: RecallKind | undefined): AgentDataKind | undefined {
   return kind ? CHUNK_KINDS[kind] : undefined;
 }
 
 /**
  * The recall tools' searcher (UA-477, UA-620): the sidecar's hybrid search over the agent data
- * folder, by words and by meaning, within the workspace records the job may see. It reads the
- * conversations' titles from the history index and a note's name from its file, both inside the
- * agent data folder, and never a file outside it. With the sidecar down a search finds nothing.
+ * folder, by words and by meaning, within the workspace records the job may see, and the learned
+ * memories of the job's partition after them (UA-619). It reads the conversations' titles from the
+ * history index and a note's name from its file, both inside the agent data folder, and never a
+ * file outside it. With the sidecar down a search finds nothing.
  */
-export function engineSearcher(store: AgentDataStore, search: Pick<EngineSearch, 'query'>, readers: RecallReaders = recallReaders(store)): Searcher {
+export function engineSearcher(store: AgentDataStore, search: Pick<EngineSearch, 'query'>, readers: RecallReaders = recallReaders(store), memories?: MemoryRecall): Searcher {
+  const agentData = async (query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> => {
+    const kind = chunkKindOf(filters.kind);
+    let found: AgentDataHit[];
+    try {
+      found = (await search.query(query, { workspaceIds: [...filters.workspaceIds], ...(kind && { kinds: [kind] }), limit: limit * 2 })).hits;
+    } catch {
+      return [];
+    }
+    const hits: RecallHit[] = [];
+    const seen = new Set<string>();
+    for (const chunk of found) {
+      if (!filters.workspaceIds.includes(chunk.workspaceId) || (kind && chunk.kind !== kind)) continue;
+      const made = readers.hitFor(chunk, query, filters.workspaceIds);
+      if (!made || seen.has(made.ref)) continue;
+      seen.add(made.ref);
+      hits.push(made);
+      if (hits.length >= limit) break;
+    }
+    return hits;
+  };
+  const learned = async (query: string, limit: number): Promise<RecallHit[]> => {
+    if (!memories || limit <= 0) return [];
+    try {
+      return (await memories.search(query, limit)).map((m) => memoryHit(m, query));
+    } catch {
+      return [];
+    }
+  };
   return {
     async search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> {
-      const kind = chunkKindOf(filters.kind);
-      let found: AgentDataHit[];
-      try {
-        found = (await search.query(query, { workspaceIds: [...filters.workspaceIds], ...(kind && { kinds: [kind] }), limit: limit * 2 })).hits;
-      } catch {
-        return [];
-      }
-      const hits: RecallHit[] = [];
-      const seen = new Set<string>();
-      for (const chunk of found) {
-        if (!filters.workspaceIds.includes(chunk.workspaceId) || (kind && chunk.kind !== kind)) continue;
-        const made = readers.hitFor(chunk, query, filters.workspaceIds);
-        if (!made || seen.has(made.ref)) continue;
-        seen.add(made.ref);
-        hits.push(made);
-        if (hits.length >= limit) break;
-      }
-      return hits;
+      if (filters.kind === 'memory') return learned(query, limit);
+      const hits = await agentData(query, filters, limit);
+      if (filters.kind) return hits;
+      return [...hits, ...(await learned(query, limit - hits.length))];
     },
-    read: (ref, offset, filters) => readers.read(ref, offset, filters),
+    async read(ref, offset, filters) {
+      const memory = MEMORY_REF.exec(ref);
+      if (!memory) return readers.read(ref, offset, filters);
+      const found = memories ? await memories.read(memory[1]).catch(() => null) : null;
+      if (!found) return null;
+      const start = Math.min(offset, found.text.length);
+      return { ref, source: memorySource(found), text: found.text.slice(start, start + RECALL_READ_CHARS), offset: start, total: found.text.length };
+    },
   };
 }
