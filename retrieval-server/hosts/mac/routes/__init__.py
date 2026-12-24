@@ -15,8 +15,11 @@ MODULES = [
     "coding_preferences",
     "connectors",
     "conversations",
+    "instructions",
     "mcp_servers",
+    "parts",
     "projects",
+    "versions",
 ]
 
 ROUTE_UNKNOWN = "ENGINE_ROUTE_UNKNOWN"
