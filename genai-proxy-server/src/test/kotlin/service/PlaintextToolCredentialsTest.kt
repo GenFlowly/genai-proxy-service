@@ -28,7 +28,7 @@ class PlaintextToolCredentialsTest {
     private val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT).also { Metrics.init(it, service = "test-svc") }
 
     init {
-        coEvery { kms.encrypt(any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
     }
 
     private fun service(refuse: Boolean) = CustomerCredentialsService(
@@ -55,7 +55,7 @@ class PlaintextToolCredentialsTest {
 
         assertEquals(KeyMessage.KEY_PLAINTEXT_REFUSED, refused.serverMessage)
         assertEquals(1.0, counted("refused"))
-        coVerify(exactly = 0) { kms.encrypt(any()) }
+        coVerify(exactly = 0) { kms.encrypt(any(), any()) }
         coVerify(exactly = 0) { repository.saveCustomerToolCredentials(any(), any(), any(), any(), any()) }
     }
 
