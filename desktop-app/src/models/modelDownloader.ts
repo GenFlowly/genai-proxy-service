@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import type { LogFields } from '../../runner/log';
-import { readInstalled } from '../embedding/registry';
-import type { InstalledModel, ModelManifest, Pooling } from '../embedding/types';
+import type { LogFields } from '../runner/log';
+import { readInstalled } from './registry';
+import type { InstalledModel, ModelManifest, Pooling } from './types';
 import { FeedFetch, fetchResumable, FetchResponse, packageAddressAllowed, PackageFetchError, sha256Of } from './packageFetch';
 import { extractEntry, listZip, safeEntryPath, ZipError } from './zip';
 

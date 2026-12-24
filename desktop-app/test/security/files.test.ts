@@ -7,7 +7,6 @@ import type { TokenSet } from '../../src/main/auth0';
 import { EMPTY_IDENTITY_RECORD, IdentityDeps, IdentityRecord, IdentityService } from '../../src/main/identity';
 import { JsonFile } from '../../src/runner/jsonFile';
 import { Encryptor, keychainOnly, SECRETS_FILE, SecretVault } from '../../src/runner/secrets';
-import { ChunkIndex } from '../../src/search/chunks';
 import { BuildStore } from '../../src/store/buildStore';
 import { idToken } from '../idToken';
 import { plant, scan } from '../helpers/secretScan';
@@ -47,11 +46,7 @@ describe('files on disk are the person\'s alone (probe 5)', () => {
     for (const suffix of ['', '-wal', '-shm']) expect(mode(`${history.file}${suffix}`)).toBe(0o600);
     history.close();
 
-    const chunks = new ChunkIndex(path.join(dir, 'c', 'index.sqlite'));
-    for (const suffix of ['', '-wal', '-shm']) expect(mode(`${chunks.file}${suffix}`)).toBe(0o600);
-    chunks.close();
-
-    // The three share one file in the app; a later holder keeps the mode a looser umask would have left.
+    // The two share one file in the app; a later holder keeps the mode a looser umask would have left.
     const shared = path.join(dir, 'd', 'index.sqlite');
     fs.mkdirSync(path.dirname(shared));
     fs.writeFileSync(shared, '', { mode: 0o644 });

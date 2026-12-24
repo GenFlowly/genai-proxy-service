@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { FetchResponse, ModelDownloader, packageAddressAllowed, parseModelsFeed } from '../../src/search/download/modelDownloader';
-import { makeZip } from '../search/fakeZip';
+import { FetchResponse, ModelDownloader, packageAddressAllowed, parseModelsFeed } from '../../src/models/modelDownloader';
+import { makeZip } from '../models/fakeZip';
 
 /*
  * Security probes of the model packages (UA-465, probe 7): a package the feed doesn't describe is

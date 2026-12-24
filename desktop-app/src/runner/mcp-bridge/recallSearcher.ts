@@ -3,7 +3,7 @@ import path from 'path';
 import { parseNote } from '../../agent-data/frontmatter';
 import { VENDOR_NAMES, Vendor } from '../../agent-data/model';
 import type { AgentDataStore } from '../../agent-data/store';
-import { Chunk, ChunkIndex, ChunkKind, KeywordHit, snippetAround } from '../../search/chunks';
+import type { AgentDataHit, AgentDataKind, EngineSearch } from '../../engine/search';
 import { RECALL_READ_CHARS, RECALL_SNIPPET_CHARS, RecallFilters, RecallHit, RecallKind, RecallText, Searcher } from './recall';
 
 /** A ref names a turn by its conversation and seq, or a note by its path within the agent data folder. */
@@ -18,7 +18,35 @@ export function noteRef(sourceId: string): string {
   return `note:${sourceId}`;
 }
 
-const CHUNK_KINDS: Record<RecallKind, ChunkKind> = { conversation: 'turn', note: 'note' };
+const CHUNK_KINDS: Record<RecallKind, AgentDataKind> = { conversation: 'turn', note: 'note' };
+
+/** What a hit is made of: a chunk of a turn or a note, as the sidecar answers it. */
+export type RecallChunk = Pick<AgentDataHit, 'kind' | 'sourceId' | 'sourceRef' | 'workspaceId' | 'createdAt' | 'text'>;
+
+function words(query: string): string[] {
+  return query.split(/\s+/).map((word) => word.replace(/["*]/g, '').trim()).filter(Boolean);
+}
+
+/** Marks the first matching word of the query in a window of the text. */
+export function snippetAround(text: string, query: string, window = 160): string {
+  const flat = text.replace(/\s+/g, ' ');
+  const lower = flat.toLowerCase();
+  const list = words(query).sort((a, b) => b.length - a.length);
+  let at = -1;
+  let hit = '';
+  for (const word of list) {
+    const found = lower.indexOf(word.toLowerCase());
+    if (found >= 0 && (at < 0 || found < at)) {
+      at = found;
+      hit = word;
+    }
+  }
+  if (at < 0) return flat.length > window ? `${flat.slice(0, window)}…` : flat;
+  const start = Math.max(0, at - Math.floor(window / 3));
+  const end = Math.min(flat.length, at + hit.length + Math.floor((window * 2) / 3));
+  const marked = `${flat.slice(start, at)}[${flat.slice(at, at + hit.length)}]${flat.slice(at + hit.length, end)}`;
+  return `${start > 0 ? '…' : ''}${marked}${end < flat.length ? '…' : ''}`;
+}
 
 /** The kind of note a path in the agent data folder names, for the hit's source line. */
 function noteKind(sourceId: string): string {
@@ -47,7 +75,7 @@ function day(at: string | null): string {
 /** What a searcher reads of a hit: the turn's or note's source line and the ref, and a window of its text for read_memory. */
 export interface RecallReaders {
   /** The hit for a chunk within the records the run may see; null when the chunk is out of scope or its source is gone. */
-  hitFor(chunk: Chunk, query: string, workspaceIds: readonly string[]): RecallHit | null;
+  hitFor(chunk: RecallChunk, query: string, workspaceIds: readonly string[]): RecallHit | null;
   read(ref: string, offset: number, filters: Pick<RecallFilters, 'workspaceIds'>): Promise<RecallText | null>;
 }
 
@@ -84,7 +112,7 @@ export function recallReaders(store: AgentDataStore): RecallReaders {
   };
 
   return {
-    hitFor(chunk: Chunk, query: string, workspaceIds: readonly string[]): RecallHit | null {
+    hitFor(chunk: RecallChunk, query: string, workspaceIds: readonly string[]): RecallHit | null {
       const snippet = snippetAround(chunk.text, query, RECALL_SNIPPET_CHARS - 2).slice(0, RECALL_SNIPPET_CHARS);
       if (chunk.kind === 'turn') {
         const source = turnSource(chunk.sourceId, workspaceIds, chunk.createdAt);
@@ -121,31 +149,30 @@ export function recallReaders(store: AgentDataStore): RecallReaders {
 }
 
 /** The chunk kind a recall kind filter asks for. */
-export function chunkKindOf(kind: RecallKind | undefined): ChunkKind | undefined {
+export function chunkKindOf(kind: RecallKind | undefined): AgentDataKind | undefined {
   return kind ? CHUNK_KINDS[kind] : undefined;
 }
 
 /**
- * The recall tools' default searcher: the chunk index's keyword search (bm25 over words, trigrams
- * over identifiers), run per workspace record the job may see and merged by score. It reads the
+ * The recall tools' searcher (UA-477, UA-620): the sidecar's hybrid search over the agent data
+ * folder, by words and by meaning, within the workspace records the job may see. It reads the
  * conversations' titles from the history index and a note's name from its file, both inside the
- * agent data folder, and never a file outside it.
+ * agent data folder, and never a file outside it. With the sidecar down a search finds nothing.
  */
-export function keywordSearcher(store: AgentDataStore, index: ChunkIndex, readers: RecallReaders = recallReaders(store)): Searcher {
+export function engineSearcher(store: AgentDataStore, search: Pick<EngineSearch, 'query'>, readers: RecallReaders = recallReaders(store)): Searcher {
   return {
     async search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> {
       const kind = chunkKindOf(filters.kind);
-      const found: KeywordHit[] = [];
-      for (const workspaceId of filters.workspaceIds) {
-        found.push(...index.keywordSearch(query, { accountId: null, workspaceId, ...(kind && { kind }) }, limit * 2));
+      let found: AgentDataHit[];
+      try {
+        found = (await search.query(query, { workspaceIds: [...filters.workspaceIds], ...(kind && { kinds: [kind] }), limit: limit * 2 })).hits;
+      } catch {
+        return [];
       }
-      found.sort((a, b) => b.score - a.score || a.chunkId - b.chunkId);
-      const chunks = new Map(index.chunks(found.map((h) => h.chunkId)).map((c) => [c.id, c]));
       const hits: RecallHit[] = [];
       const seen = new Set<string>();
-      for (const hit of found) {
-        const chunk = chunks.get(hit.chunkId);
-        if (!chunk || !filters.workspaceIds.includes(chunk.workspaceId) || (kind && chunk.kind !== kind)) continue;
+      for (const chunk of found) {
+        if (!filters.workspaceIds.includes(chunk.workspaceId) || (kind && chunk.kind !== kind)) continue;
         const made = readers.hitFor(chunk, query, filters.workspaceIds);
         if (!made || seen.has(made.ref)) continue;
         seen.add(made.ref);

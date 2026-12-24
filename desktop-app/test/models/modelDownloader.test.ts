@@ -5,10 +5,9 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { AddressInfo } from 'net';
-import { ChunkIndex } from '../../src/search/chunks';
-import { manifestOf, ModelDownloadError, ModelDownloader, ModelDownloadState, ModelPackage, parseModelsFeed } from '../../src/search/download/modelDownloader';
-import { extractEntry, listZip, safeEntryPath } from '../../src/search/download/zip';
-import { ModelRegistry } from '../../src/search/embedding/registry';
+import { manifestOf, ModelDownloadError, ModelDownloader, ModelDownloadState, ModelPackage, parseModelsFeed } from '../../src/models/modelDownloader';
+import { extractEntry, listZip, safeEntryPath } from '../../src/models/zip';
+import { installedModels } from '../../src/models/registry';
 import { makeZip } from './fakeZip';
 
 const sha = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex');
@@ -197,10 +196,7 @@ describe('the model downloader (UA-475)', () => {
     expect(states.map((s) => s.phase)).toEqual(expect.arrayContaining(['downloading', 'verifying', 'installed']));
     expect(states[states.length - 1]).toEqual({ id: 'fake-int8', phase: 'installed' });
     expect(feed.requests.map((r) => r.url)).toEqual(['/api/v1/desktop/releases', '/api/v1/desktop/releases', '/api/v1/desktop/releases/download?model=fake-int8', '/signed/fake-int8/package.zip?sig=abc']);
-    const index = new ChunkIndex(':memory:');
-    const registry = new ModelRegistry(index, { downloadedDir: dir });
-    expect(registry.installed().map((m) => [m.id, m.origin])).toEqual([['fake-int8', 'downloaded']]);
-    index.close();
+    expect(installedModels({ downloadedDir: dir }).map((m) => [m.id, m.origin])).toEqual([['fake-int8', 'downloaded']]);
     expect(downloader.installed('fake-int8')?.id).toBe('fake-int8');
     await expect(downloader.download('fake-int8')).rejects.toMatchObject({ code: 'MODEL_ALREADY_INSTALLED' });
     expect(JSON.stringify(log.mock.calls)).not.toContain('/signed/');

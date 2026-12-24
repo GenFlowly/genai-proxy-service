@@ -10,9 +10,9 @@ import type { LocalServer } from '../runner/mcpServers';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
-import type { SearchService, SearchStatus } from '../search/searchService';
-import type { ModelDownloadState, ModelPackage } from '../search/download/modelDownloader';
-import type { InstalledModel } from '../search/embedding/types';
+import type { PauseReason, SearchStatus } from '../engine/search';
+import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader';
+import type { InstalledModel } from '../models/types';
 import type { AttachOffer, SyncEngine, SyncStatus } from '../sync/syncEngine';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
@@ -151,7 +151,13 @@ export interface SettingsBridgeDeps {
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461). */
   sync: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'>;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
-  search?: Pick<SearchService, 'status' | 'indexNow' | 'pause' | 'resume' | 'setActiveModel'>;
+  search?: {
+    status(): Promise<SearchStatus>;
+    indexNow(): Promise<void>;
+    pause(reason: PauseReason): void;
+    resume(reason: PauseReason): void;
+    setActiveModel(id: string): Promise<SearchStatus>;
+  };
   /** The embedding models: the ones installed, the ones the feed offers, and their downloads (UA-475). Absent, the page gets none. */
   models?: ModelsBridgeDeps;
   /** Each coding CLI's models, as the CLI lists them on this Mac, for the step's Model picker (UA-561). Absent, the page gets none. */

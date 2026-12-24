@@ -48,9 +48,8 @@ export interface RecallText {
 
 /**
  * What the tools ask of the app: ranked hits within the filters, and a window of one hit's text.
- * The app fills it from the search service (hybrid search when a model is ready), or from the
- * keyword-only searcher in keywordSearcher.ts. Both must keep to the filters: nothing from another
- * workspace, nothing that isn't a turn or a note.
+ * The app fills it from the engine sidecar's search (recallSearcher.ts). It must keep to the
+ * filters: nothing from another workspace, nothing that isn't a turn or a note.
  */
 export interface Searcher {
   search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]>;

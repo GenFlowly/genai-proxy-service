@@ -155,14 +155,15 @@ describe('the agent data service', () => {
     await importers()['claude-code']!.run(t.context);
     const all = await service.conversations({});
     const [first, second, third] = all.items;
-    const search = jest.fn(async (): Promise<{ hits: { chunk: { sourceId: string } }[]; mode: 'semantic' | 'keyword' }> => ({
-      hits: [{ chunk: { sourceId: third.id } }, { chunk: { sourceId: third.id } }, { chunk: { sourceId: 'claude-code:gone' } }, { chunk: { sourceId: first.id } }],
+    const search = jest.fn(async (): Promise<{ hits: { sourceId: string; vendor: string }[]; mode: 'semantic' | 'keyword' }> => ({
+      hits: [{ sourceId: third.id, vendor: 'claude-code' }, { sourceId: third.id, vendor: 'claude-code' }, { sourceId: 'claude-code:gone', vendor: 'claude-code' },
+        { sourceId: 'codex:other', vendor: 'codex' }, { sourceId: first.id, vendor: 'claude-code' }],
       mode: 'semantic',
     }));
     const deps = (service as unknown as { deps: ConstructorParameters<typeof AgentDataService>[0] }).deps;
-    const searching = new AgentDataService({ ...deps, search: { search: search as never } });
+    const searching = new AgentDataService({ ...deps, search: { query: search as never } });
     const page = await searching.conversations({ query: 'flaky tests', folderId: first.folderId, vendor: 'claude-code', limit: 2 });
-    expect(search).toHaveBeenCalledWith('flaky tests', { kind: 'turn', accountId: null, workspaceId: first.folderId, vendor: 'claude-code' }, 100);
+    expect(search).toHaveBeenCalledWith('flaky tests', { kinds: ['turn'], workspaceIds: [first.folderId], limit: 100 });
     expect(page.mode).toBe('semantic');
     expect(page.items.map((c) => c.id)).toEqual([third.id, first.id]);
     expect(page.total).toBeGreaterThanOrEqual(2);

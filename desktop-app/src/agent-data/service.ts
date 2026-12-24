@@ -1,6 +1,5 @@
 import type { LogFields } from '../runner/log';
-import type { ChunkFilters } from '../search/chunks';
-import type { SearchMode, SearchResult } from '../search/searchService';
+import type { AgentDataResult, EngineSearch, SearchMode } from '../engine/search';
 import { buildHandoff, HandoffBox } from './handoff';
 import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
@@ -45,7 +44,7 @@ export interface ExistingServer {
 
 /** The local search, for the Imported conversations page's query (UA-473): hybrid over the imported turns. */
 export interface ConversationSearch {
-  search(query: string, filters: ChunkFilters, limit: number): Promise<SearchResult>;
+  query: EngineSearch['query'];
 }
 
 /** The conversations page with how the query was answered: by meaning once the filtered set has its vectors, else by words. */
@@ -156,16 +155,15 @@ export class AgentDataService {
     const { index } = this.deps.store;
     const text = query.query?.trim();
     if (!text || !this.deps.search) return index.listConversations(query);
-    const filters: ChunkFilters = { kind: 'turn', accountId: null, ...(query.folderId && { workspaceId: query.folderId }), ...(query.vendor && { vendor: query.vendor }) };
-    let result: SearchResult;
+    let result: AgentDataResult;
     try {
-      result = await this.deps.search.search(text, filters, 2 * SEARCH_CANDIDATES);
+      result = await this.deps.search.query(text, { kinds: ['turn'], ...(query.folderId && { workspaceIds: [query.folderId] }), limit: 2 * SEARCH_CANDIDATES });
     } catch (error) {
       this.deps.log('conversation search failed', { message: (error as Error).message || String(error) });
       return index.listConversations(query);
     }
     const ids: string[] = [];
-    for (const hit of result.hits) if (!ids.includes(hit.chunk.sourceId)) ids.push(hit.chunk.sourceId);
+    for (const hit of result.hits) if ((!query.vendor || hit.vendor === query.vendor) && !ids.includes(hit.sourceId)) ids.push(hit.sourceId);
     for (const item of index.listConversations({ ...query, offset: 0, limit: MAX_PAGE }).items) if (!ids.includes(item.id)) ids.push(item.id);
     const items = ids.map((id) => index.conversation(id)).filter((c): c is ImportedConversation => !!c);
     const offset = Math.max(0, query.offset ?? 0);

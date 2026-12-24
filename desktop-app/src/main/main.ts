@@ -45,7 +45,7 @@ import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
 import { LocalJobApi } from '../runner/localJobApi';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
-import { hybridSearcher } from '../runner/mcp-bridge/hybridSearcher';
+import { engineSearcher } from '../runner/mcp-bridge/recallSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
@@ -55,10 +55,11 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
-import { ChunkIndex } from '../search/chunks';
-import { ModelDownloader } from '../search/download/modelDownloader';
-import type { EmbedWorkerHandle, FromEmbedWorker, ToEmbedWorker } from '../search/embedWorkerProtocol';
-import { SearchService } from '../search/searchService';
+import { ModelDownloader } from '../models/modelDownloader';
+import { installedModels } from '../models/registry';
+import { engineRelay } from '../engine/relay';
+import { ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from '../engine/search';
+import { AgentDataFeed } from '../agent-data/searchFeed';
 import { SyncClient } from '../sync/syncClient';
 import { SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
@@ -313,33 +314,20 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
   };
 }
 
-/** The embed worker: a utility process running embedWorker.js, holding the loaded model for the search service (UA-469). */
-function spawnEmbedWorker(): EmbedWorkerHandle {
-  const child = utilityProcess.fork(path.join(__dirname, '..', 'search', 'embedWorker.js'), [], { serviceName: 'Unbiase Code search' });
-  return {
-    send: (message: ToEmbedWorker) => child.postMessage(message),
-    onMessage: (listener) => child.on('message', (message: unknown) => listener(message as FromEmbedWorker)),
-    onExit: (listener) => child.on('exit', (code) => listener(code)),
-    kill: () => void child.kill(),
-  };
+/** The embedding models on this Mac: the bundled ones, then the downloaded ones. */
+function modelsOnThisMac() {
+  return installedModels({ bundledDir: BUNDLED_MODELS, downloadedDir: path.join(app.getPath('userData'), 'models') });
 }
 
 /**
- * The local search (UA-472): the chunk index in the agent data folder's index.sqlite, the model
- * registry over the bundled and downloaded models, the embed worker and the background indexer.
- * The service's start and stop are the runner's to call.
+ * The local search (UA-620): the engine sidecar holds the index; this side feeds it the agent data
+ * folder and asks it. The engine is wired in later, once the sidecar exists.
  */
-function startSearch(log: RunnerLog, agentData: AgentDataStore, buildStore: BuildStore): { search: SearchService; index: ChunkIndex } {
-  const index = new ChunkIndex(agentData.paths.indexFile);
-  const search = new SearchService({
-    index,
-    agentData,
-    buildStore,
-    models: { bundledDir: BUNDLED_MODELS, downloadedDir: path.join(app.getPath('userData'), 'models') },
-    spawn: spawnEmbedWorker,
-    log: (event, fields) => log.write(event, fields),
-  });
-  return { search, index };
+function startSearch(log: RunnerLog, agentData: AgentDataStore): { search: EngineSearch; feed: AgentDataFeed; useEngine(engine: () => EngineCaller | null): void } {
+  let engine: () => EngineCaller | null = () => null;
+  const search = new EngineSearch({ engine: () => engine(), models: modelsOnThisMac, log: (event, fields) => log.write(event, fields ?? {}) });
+  const feed = new AgentDataFeed(agentData, search, (event, fields) => log.write(event, fields as LogFields));
+  return { search, feed, useEngine: (next) => { engine = next; } };
 }
 
 /**
@@ -348,9 +336,9 @@ function startSearch(log: RunnerLog, agentData: AgentDataStore, buildStore: Buil
  * with GENFLOWLY_AGENT_SOURCES_HOME), and the local search over the folder, which the Imported
  * conversations page's query goes through. An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void, buildStore: BuildStore): { service: AgentDataService; store: AgentDataStore; job: ImportJob; search: SearchService; searchIndex: ChunkIndex } {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore; job: ImportJob; search: EngineSearch; feed: AgentDataFeed; useEngine(engine: () => EngineCaller | null): void } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
-  const { search, index: searchIndex } = startSearch(log, store, buildStore);
+  const { search, feed, useEngine } = startSearch(log, store);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
   const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
   const write = (event: string, fields?: LogFields) => log.write(event, fields);
@@ -378,7 +366,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     search,
     log: write,
   });
-  return { service, store, job, search, searchIndex };
+  return { service, store, job, search, feed, useEngine };
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
@@ -486,7 +474,6 @@ interface Started {
   buildStore: BuildStore;
   catalog: AgentCatalog;
   orchestrator: LocalOrchestrator;
-  search: SearchService;
   /** The engine sidecar (P-UA-43); null in a build without one. */
   engine: EngineApp | null;
 }
@@ -553,16 +540,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     keys,
   });
   secretsChanged = () => sync.secretsChanged();
-  const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath), store);
+  const { service: agentData, store: agentDataStore, job: importJob, search, feed: searchFeed, useEngine: searchUsesEngine } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath));
   // The embedding models the feed offers, downloaded into the user data folder (UA-475); the one in use can't be removed.
   const downloader = new ModelDownloader({
     dir: path.join(app.getPath('userData'), 'models'),
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     log: (event, fields) => log.write(event, fields ?? {}),
-    removable: (id) => search.registry.active()?.id !== id,
+    removable: (id) => id !== ENGINE_EMBEDDING_MODEL,
   });
-  // The recall tools' searcher (UA-477): hybrid while the model is up, by words until then.
-  const recallSearcher = hybridSearcher(agentDataStore, searchIndex, search);
+  // The recall tools' searcher (UA-477, UA-620): the sidecar's hybrid search over the agent data folder.
+  const recallSearcher = engineSearcher(agentDataStore, search);
   // One source over both queues: the server's is polled only with a token and a connected runner; a local job never waits on it.
   const source: JobSource = new JobSource({
     server: api,
@@ -716,7 +703,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   let importing = importJob.active;
   importJob.onChange((status) => {
     if (!status.running) updates.workEnded();
-    if (importing && !status.running) void search.indexNow();
+    if (importing && !status.running) void searchFeed.run();
     importing = status.running;
   });
   // Jobs come whoever the app is, the server's while connected, unless a restart for an update is waiting for the running one.
@@ -748,10 +735,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     updates,
     identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
     sync,
-    search,
+    search: {
+      status: () => search.status(),
+      indexNow: async () => {
+        await searchFeed.run();
+        await search.indexNow();
+      },
+      pause: (reason: PauseReason) => search.pause(reason),
+      resume: (reason: PauseReason) => search.resume(reason),
+      setActiveModel: (id: string) => search.setActiveModel(id),
+    },
     models: {
-      installed: () => search.registry.installed(),
-      activeId: () => search.registry.active()?.id ?? null,
+      installed: () => modelsOnThisMac(),
+      activeId: () => ENGINE_EMBEDDING_MODEL,
       available: () => downloader.available(),
       status: () => downloader.status(),
       partialBytes: (id) => downloader.partialBytes(id),
@@ -800,8 +796,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (powerMonitor.isOnBatteryPower()) search.pause('battery');
   powerMonitor.on('on-battery', () => search.pause('battery'));
   powerMonitor.on('on-ac', () => search.resume('battery'));
-  search.start();
-  if (engine) void engine.supervisor.start();
+  if (engine) {
+    searchUsesEngine(() => (engine.supervisor.state.kind === 'ready' ? engine.supervisor : null));
+    search.start();
+    // Once the sidecar answers, it learns the pause reasons and the agent data folder; again after every restart.
+    engine.supervisor.onState((state) => {
+      if (state.kind !== 'ready') return;
+      void search.status();
+      void searchFeed.run();
+    });
+    void engine.supervisor.start();
+  }
   // A Mac back from sleep may be back online: an engine that couldn't be fetched is tried again.
   powerMonitor.on('resume', () => void engine?.supervisor.retry());
   takeJobs();
@@ -866,9 +871,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       runner.stop();
       sync.stop();
       identityService.stop();
-      await search.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
+      search.stop();
+      await searchFeed.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
       await engine?.stop().catch((error: Error) => log.write('engine stop failed', { message: error.message }));
-      searchIndex.close();
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       if (hadJob) sweepRunFolders(runnerId);
       app.quit();
@@ -937,7 +942,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, search, engine };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, engine };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -1056,11 +1061,11 @@ async function start(): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, search, engine } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, engine } = started;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
-  wireBuildHandlers(registry, store, { catalog, orchestrator, search, connectors });
+  wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, engine: engineRelay(() => (engine?.supervisor.state.kind === 'ready' ? engine.supervisor : null)) });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     // The same facade answers the main process's own calls as This Mac (localCall).
