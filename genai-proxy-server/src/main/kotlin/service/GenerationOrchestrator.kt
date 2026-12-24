@@ -1220,6 +1220,7 @@ class GenerationOrchestrator(
                         },
                         "vendor" to config.aiVendor.metricVendor(),
                         "model" to turnConfig.model,
+                        "path" to GenerationPath.KOTLIN.label,
                     )
                     runCatching { emit(framer.done(doneStatus, capturedError)) }
                     // Close AFTER persistence so a connected client's stream end

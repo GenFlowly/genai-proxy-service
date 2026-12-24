@@ -4,6 +4,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.toProviderString
 import com.genflowly.di.AppScope
 import com.genflowly.messages.KeyMessage
+import com.genflowly.observability.Metrics
 import com.genflowly.messages.conflict
 import com.genflowly.messages.requireInput
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
@@ -12,6 +13,7 @@ import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SealingKey
@@ -49,6 +51,12 @@ class CustomerCredentialsService(
     private val embeddingModelCatalogService: EmbeddingModelCatalogService,
     private val customerEntitlementService: CustomerEntitlementService,
     private val sealingKeys: SealingKeyProvider? = null,
+    /**
+     * REFUSE_PLAINTEXT_TOOL_CREDENTIALS: a tool key must arrive sealed on the
+     * device. Off until `credential_plaintext_received_total` has read zero
+     * for 24 h on prod (UA-593); older iOS builds still send plain maps.
+     */
+    private val refusePlaintextCredentials: Boolean = false,
 ) {
 
     // ─── AI vendor API keys ───────────────────────────────────────────────────
@@ -56,7 +64,7 @@ class CustomerCredentialsService(
     suspend fun storeApiKey(
         customerId: String, aiVendor: String, apiKey: String
     ): Boolean {
-        val encrypted = kmsProvider.encrypt(apiKey)
+        val encrypted = kmsProvider.encrypt(apiKey, KeyContext.customerKey(customerId, aiVendor))
         customerCredentialsRepository.saveCustomerApiKey(customerId, aiVendor, encrypted)
         return true
     }
@@ -112,7 +120,8 @@ class CustomerCredentialsService(
     private suspend fun stageAndValidate(
         customerId: String, storedVendor: String, provider: String, apiKey: String,
     ): KeyValidationResult {
-        customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, kmsProvider.encrypt(apiKey))
+        val encrypted = kmsProvider.encrypt(apiKey, KeyContext.customerKey(customerId, storedVendor))
+        customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, encrypted)
         val result = try {
             retrievalServerClient.validateStoredKey(provider, customerId = customerId, storedVendor = storedVendor, staged = true)
         } catch (e: Exception) {
@@ -420,8 +429,8 @@ class CustomerCredentialsService(
         endpoint: String,
         token: String
     ): Boolean {
-        val encryptedEndpoint = kmsProvider.encrypt(endpoint)
-        val encryptedToken = kmsProvider.encrypt(token)
+        val encryptedEndpoint = kmsProvider.encrypt(endpoint, KeyContext.UNBOUND)
+        val encryptedToken = kmsProvider.encrypt(token, KeyContext.UNBOUND)
         customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken)
         customerEntitlementService.refresh(customerId)
         return true
@@ -467,10 +476,14 @@ class CustomerCredentialsService(
     ): StoreToolCredentialsResponse {
         requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
+        if (!credentials.isNullOrEmpty()) {
+            Metrics.count("credential_plaintext_received_total", 1.0, "result" to if (refusePlaintextCredentials) "refused" else "accepted")
+            requireInput(!refusePlaintextCredentials, KeyMessage.KEY_PLAINTEXT_REFUSED)
+        }
         settings?.let { validateToolSettings(it) }
         val encrypted = when {
             sealed != null -> sealedValue(sealed)
-            !credentials.isNullOrEmpty() -> kmsProvider.encrypt(Json.encodeToString(credentials))
+            !credentials.isNullOrEmpty() -> kmsProvider.encrypt(Json.encodeToString(credentials), KeyContext.UNBOUND)
             else -> null
         }
         val settingsJson = settings?.let { Json.encodeToString(it) }

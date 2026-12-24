@@ -18,6 +18,7 @@ enum class KeyMessage(override val english: String) : ServerMessage {
     KEY_SEALED_INVALID("The key wasn't encrypted in a form we can store ({field}). Save it again."),
     KEY_SEALING_KEY_CHANGED("This key was encrypted with an older setup. Save it again."),
     KEY_SEALING_UNAVAILABLE("Keys can't be saved right now. Try again shortly."),
+    KEY_PLAINTEXT_REFUSED("This version of the app can't save keys any more. Update the app, then save the key again."),
     KEY_DEVELOPER_NAME_LENGTH_INVALID("Key name must be between 1 and 100 characters"),
     KEY_DEVELOPER_NOT_FOUND("API key not found"),
     KEY_REJECTED("The provider rejected this key. Check the key and your account with the provider, then try again."),

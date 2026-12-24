@@ -23,7 +23,8 @@ private val logger = LoggerFactory.getLogger("CancelGenerationActivity")
  */
 fun Route.registerCancelGenerationRoute(
     generationOrchestrator: GenerationOrchestrator,
-    customerProfileService: CustomerProfileService
+    customerProfileService: CustomerProfileService,
+    engineRelay: com.genflowly.service.EngineTurnRelay? = null,
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.CANCEL_GENERATION, {
@@ -49,7 +50,8 @@ fun Route.registerCancelGenerationRoute(
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "responseMessageId")
                 return@post
             }
-            val cancelled = generationOrchestrator.cancelGeneration(customerId, responseMessageId)
+            val cancelled = engineRelay?.cancel(customerId, responseMessageId) == true ||
+                generationOrchestrator.cancelGeneration(customerId, responseMessageId)
             logger.info("Cancel request for generation {} by {} -> {}", responseMessageId, customerId, cancelled)
             call.respond(HttpStatusCode.OK, mapOf("cancelled" to cancelled))
         }

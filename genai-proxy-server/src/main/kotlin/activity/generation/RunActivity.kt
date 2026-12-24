@@ -55,6 +55,7 @@ fun Route.registerRunRoutes(
     runsClient: RunsClient,
     customerProfileService: CustomerProfileService,
     conversationService: ConversationService,
+    engineRelay: com.genflowly.service.EngineTurnRelay? = null,
 ) {
     authenticate("auth0", "apiKey") {
         get(Routes.REATTACH_RUN, {
@@ -74,6 +75,18 @@ fun Route.registerRunRoutes(
             val fromSeq = call.request.queryParameters["fromSeq"]?.toLongOrNull() ?: 0L
             if (runId.isNullOrBlank()) {
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "runId")
+                return@get
+            }
+            // A run the engine path started: its owner is in its id and there is no conversation (UA-583).
+            if (engineRelay != null && com.genflowly.service.EngineRuns.isEngineRun(runId)) {
+                if (!com.genflowly.service.EngineRuns.belongsTo(runId, customerId)) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
+                    return@get
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
+                call.response.header(HttpHeaders.Connection, "keep-alive")
+                call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
+                call.relayFrames(engineRelay.reattach(runId, fromSeq))
                 return@get
             }
             val isTestRun = TestRuns.isTestRun(runId)
@@ -171,7 +184,12 @@ fun Route.registerRunRoutes(
                 return@post
             }
             val body = call.receiveText()
-            if (TestRuns.isTestRun(runId)) {
+            if (engineRelay != null && com.genflowly.service.EngineRuns.isEngineRun(runId)) {
+                if (!com.genflowly.service.EngineRuns.belongsTo(runId, customerId)) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
+                    return@post
+                }
+            } else if (TestRuns.isTestRun(runId)) {
                 if (!TestRuns.belongsTo(runId, customerId)) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
                     return@post

@@ -527,7 +527,7 @@ and commit the regenerated dashboard JSONs. The script discovers proxy routes fr
 
 ### Dimensions (labels)
 
-Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Kotlin util also allows `kind` (a platform key's kind) and `category` (a usage category); the Python util silently drops anything not in the first list.
+Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Kotlin util also allows `kind` (a platform key's kind), `category` (a usage category) and `path` (which code ran a turn: `kotlin` or `engine`); the Python util silently drops anything not in the first list.
 
 **Never add `customer_id` (or any per-customer / per-request value) as a metric dimension.** Per-customer label values explode Prometheus series cardinality and CloudWatch per-metric billing. Customer context belongs in *logs* (structured field + request id), not metrics — per-customer cost/usage questions are answered from DynamoDB, not from dashboards.
 
@@ -539,7 +539,9 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `llm_tokens_total` | vendor, model, direction (`input`\|`output`\|`cache_read`\|`cache_creation`) | retrieval-server LLM nodes |
 | `llm_cost_usd_total` | vendor, model | Kotlin proxy (`CostCalculationService`) |
 | `llm_cost_unpriced_total` | vendor, model | Kotlin proxy — turns with no catalog pricing (cost silently null); retrieval server (`encoding_library.utils.embedding_pricing`) — LLM calls on a key its pool picked that the catalog can't price |
-| `generation_total` | vendor, model, status (`ok`\|`cancelled`\|`interrupted` (durable-run stream lost, reply saved with that stop reason)\|failure kind: `transport_error`\|`rate_limit`\|`model_not_found`\|`provider_error`\|`exception`\|…) | Kotlin proxy (`GenerationOrchestrator`) — one per generation outcome; the ONLY alertable signal for mid-stream deaths, which never become HTTP 5xx |
+| `generation_total` | vendor, model, path (`kotlin`\|`engine`), status (`ok`\|`cancelled`\|`interrupted` (durable-run stream lost, reply saved with that stop reason)\|`relay_closed` (engine path: the client left before the end; the run goes on)\|failure kind: `transport_error`\|`rate_limit`\|`model_not_found`\|`provider_error`\|`exception`\|…) | Kotlin proxy (`GenerationOrchestrator`, `EngineTurnRelay`) — one per generation outcome; the ONLY alertable signal for mid-stream deaths, which never become HTTP 5xx. LLM Metrics dashboard → "Generations by path" |
+| `credential_plaintext_received_total` | result (`accepted`\|`refused`) | Kotlin proxy (`CustomerCredentialsService`) — a tool key that arrived as a plain map instead of sealed on the device; `REFUSE_PLAINTEXT_TOOL_CREDENTIALS=true` refuses them with 400 `KEY_PLAINTEXT_REFUSED`, once this reads zero on prod for 24 h (UA-593) |
+| `generation_path_fallback_total` | path | Kotlin proxy (`EngineTurnRelay`) — an engine-path turn whose run didn't start, run on the Kotlin path instead |
 | `vector_store_total` / `_duration_seconds` | status | store_embeddings lambda |
 | `vector_store_chunks_total` | data_type | store_embeddings lambda |
 | `vector_store_ddb_writeback_failure_total` | data_type | store_embeddings lambda |
@@ -550,6 +552,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `embedding_failure_total` | source, model | retrieval-server |
 | `zilliz_credential_fallback_total` | — | encoding-library (both runtimes) |
 | `agent_run_restarted_total` | source | retrieval-server `runs.py` — a durable run DBOS recovered after a crash/redeploy and reran from the top |
+| `agent_run_adopted_total` | — | retrieval-server `durable_runtime.py` — runs an earlier release left pending on this machine, taken over at start-up (only with `ENGINE_RELEASE` set) |
 | `agent_run_recovery_wait_duration_seconds` | — | retrieval-server `runs.py` — how long a recovered run waited for one of the `RUN_RECOVERY_CONCURRENCY` slots (DBOS hands back every in-flight run at once after a crash) |
 | `attachment_cache_total` | data_type (`image`\|`pdf`), status (`hit`\|`reused`\|`joined`\|`prepared`) | retrieval-server `graph/attachment_cache.py`, `graph/s3_images.py` — how each attachment request was served: `reused` = another vendor's passthrough image that fits, `joined` = waited on a concurrent preparation, `prepared` = fetched/converted |
 | `memory_released_bytes_total` / `memory_release_duration_seconds` | operation (`run_end`\|`periodic`) | retrieval-server `graph/allocator.py` — RSS returned to the OS by `gc.collect()` + `malloc_trim(0)`, and the event-loop pause it cost |
@@ -682,3 +685,14 @@ The retrieval server's `{"activity": …}` stream events (contract v2, see `retr
 - **Size:** `utils/ActivityLog.kt` keeps the stored log under 250 KB (the item shares DynamoDB's 400 KB limit with the message), shrinking in a fixed order and stopping at the first step that fits: developer excerpts, then result excerpts, then sources beyond 10 per call, then argument strings over 500 chars, then memory texts (counts stay).
 - **Privacy:** for any viewer who is not the turn's author, `utils/MemoryRedaction.kt` strips memory texts (counts stay), developer excerpts and subagent traces, on both the conversation read (`ConversationService`) and the live reattach relay (`RunActivity`). A live frame that doesn't parse is dropped, not relayed.
 - The retired `ks` / `k` / `kd` frames and `thinkingStepsJson` / `thinkingDurationMs` are no longer read or written. Dev history was converted once (`activityJson` added, old attributes kept); prod conversion waits for an explicit go-ahead.
+
+
+## The engine path switch (I-9 phase 1)
+
+The turn semantics move from the Kotlin `GenerationOrchestrator` into the Python engine behind a per-account switch (`service/EnginePathSwitch.kt`, UA-583). `generate-text-stream`, `generate-text`, `generations/cancel`, `runs/{id}/stream` and `runs/{id}/resume` ask it which path a turn takes:
+
+1. the account's own `enginePath` BOOL on its CustomerPreferences item (`EnginePathRepository`), true or false, wins; it is read at most every 30 s, so flipping it back restores the Kotlin path within that time without a deploy;
+2. else the account is on `ENGINE_PATH_ACCOUNTS` (comma-separated customer ids);
+3. else `ENGINE_PATH_ALL=true` sends everyone. Both env settings are unset by default: every account stays on the Kotlin path.
+
+On the engine path the proxy authenticates and applies the consent gate, then `EngineTurnRelay` takes the turn. Until the semantics land in the engine (UA-582, UA-584..587), the relay's target is retrieval's durable `/runs`: it starts a run with the turn as the client sent it and relays the run's events as the same NDJSON frames (`ChatKeyResolver.scrub`, `NdjsonFramer`, a closing `done`). It does none of the Kotlin semantics yet (no conversation, history, persona, memory, context budget, cost or saved reply), so only the test account belongs on it. A run that doesn't start falls back to the Kotlin path (`generation_path_fallback_total`). Its runs carry `eng_<customerId>_…` ids (`EngineRuns`), so reattach and resume check the owner from the id; `generations/cancel` tries the relay first.

@@ -22,8 +22,14 @@ import io.github.smiley4.ktoropenapi.post
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GenerateTextStreamRequest
 import org.slf4j.LoggerFactory
+import com.genflowly.service.EnginePathSwitch
+import com.genflowly.service.EngineTurn
+import com.genflowly.service.EngineTurnRelay
 import com.genflowly.service.ExchangeSideEffects
 import com.genflowly.service.GenerationOrchestrator
+import com.genflowly.service.GenerationPath
+import io.ktor.server.application.ApplicationCall
+import kotlinx.coroutines.flow.Flow
 
 private val logger = LoggerFactory.getLogger("GenerateTextStreamRoute")
 
@@ -35,7 +41,9 @@ fun Route.registerGenerateTextStreamRoutes(
     customerProfileService: CustomerProfileService,
     exchangeSideEffects: ExchangeSideEffects,
     /** Log request payloads (user content) — off in production, see Routing.kt. */
-    logContent: Boolean = false
+    logContent: Boolean = false,
+    enginePath: EnginePathSwitch = EnginePathSwitch.OFF,
+    engineRelay: EngineTurnRelay? = null,
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.GENERATE_TEXT_STREAM, {
@@ -106,6 +114,36 @@ fun Route.registerGenerateTextStreamRoutes(
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")
                 call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
+
+                // The engine path (UA-583); a turn the engine doesn't take runs on the Kotlin path.
+                val engineTurn = if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
+                    engineRelay.start(
+                        EngineTurn(
+                            customerId = customerId,
+                            client = request.client,
+                            aiConfig = request.aiConfig,
+                            prompt = request.prompt.prompt,
+                            conversationId = request.conversationId,
+                            agentic = request.agentic,
+                            attachments = request.prompt.attachments,
+                            tools = request.tools,
+                            toolChoice = request.toolChoice,
+                            toolResults = request.toolResults,
+                            responseSchema = request.responseSchema,
+                            agentId = request.agentId,
+                            generationId = request.generationId,
+                            runnerId = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]),
+                        )
+                    )
+                } else null
+                if (engineTurn != null) {
+                    call.response.header(ResponseHeaders.CONVERSATION_ID, engineTurn.conversationId)
+                    call.response.header(ResponseHeaders.MESSAGE_ID, engineTurn.messageId)
+                    call.response.header(ResponseHeaders.RESPONSE_MESSAGE_ID, engineTurn.responseMessageId)
+                    call.response.header(ResponseHeaders.AI_VENDOR, request.aiConfig.aiVendor.toString())
+                    call.relayFrames(engineTurn.frames)
+                    return@post
+                }
 
                 val streamResult = generationOrchestrator.processTextGenerateStreamRequest(
                     listOf(request.aiConfig),
@@ -200,4 +238,34 @@ fun Route.registerGenerateTextStreamRoutes(
             }
         }
     }
+}
+
+
+/**
+ * Writes [frames] as the stream body: the heartbeat space first, then every
+ * frame flushed as it comes. A client that goes away ends only the relay.
+ */
+internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
+    var clientDisconnected = false
+    try {
+        respondTextWriter(contentType = ContentType.Text.Plain) {
+            try {
+                write(" ")
+                flush()
+                frames.collect { frame ->
+                    write(frame)
+                    flush()
+                }
+            } catch (e: java.io.IOException) {
+                clientDisconnected = true
+                logger.warn("Stream closed by client: {}", e.message)
+            } catch (e: Exception) {
+                logger.error("Error during streaming response", e)
+            }
+        }
+    } catch (e: java.io.IOException) {
+        if (!clientDisconnected) logger.warn("Stream closed by client: {}", e.message)
+        clientDisconnected = true
+    }
+    if (clientDisconnected) respond(CLIENT_CLOSED_REQUEST, "")
 }

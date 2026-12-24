@@ -1,0 +1,53 @@
+{
+  "about": "A turn's cost (service/CostCalculationService.turnCost): each model's share at its own catalog rates (USD per million tokens), the rest at the turn's; null when any share is unpriced, never a guess. `catalog` maps \"<vendor>/<model>\" to rates; a model absent from it has no pricing. `usage` is the turn's TokenUsageBreakdown, `reasoning_tokens` its reasoning count, `by_model` the usage parts other models ran. Costs compare within 1e-9.",
+  "catalog": {
+    "openai/gpt-5.4-nano": {"input": 1.0, "output": 2.0},
+    "xai/grok-4.3": {"input": 10.0, "output": 20.0},
+    "openai/gpt-audio": {"input": 2.0, "output": 8.0, "cache_read": 0.5, "input_audio": 32.0, "output_audio": 64.0}
+  },
+  "cases": [
+    {"name": "the helper's tokens are priced at its model, the rest at the turn's",
+     "vendor": "openai", "model": "gpt-5.4-nano",
+     "usage": {"input_tokens": 3000000, "output_tokens": 1000000},
+     "by_model": [{"vendor": "xai", "model": "grok-4.3", "input_tokens": 1000000, "output_tokens": 500000}],
+     "expect": {"cost_usd": 23.0, "reasoning_cost_usd": null, "shares": [
+       {"vendor": "openai", "model": "gpt-5.4-nano", "input_tokens": 2000000, "output_tokens": 500000, "cost_usd": 3.0},
+       {"vendor": "xai", "model": "grok-4.3", "input_tokens": 1000000, "output_tokens": 500000, "cost_usd": 20.0}
+     ]}},
+    {"name": "without a breakdown the whole turn is at the turn's rates and nothing is split",
+     "vendor": "openai", "model": "gpt-5.4-nano",
+     "usage": {"input_tokens": 3000000, "output_tokens": 1000000},
+     "by_model": [],
+     "expect": {"cost_usd": 5.0, "reasoning_cost_usd": null, "shares": []}},
+    {"name": "a part on a model with no pricing leaves the turn unpriced",
+     "vendor": "openai", "model": "gpt-5.4-nano",
+     "usage": {"input_tokens": 3000000, "output_tokens": 1000000},
+     "by_model": [{"vendor": "xai", "model": "grok-unpriced", "input_tokens": 1000, "output_tokens": 10}],
+     "expect": {"cost_usd": null}},
+    {"name": "reasoning on a part with no pricing leaves the reasoning cost unpriced too",
+     "vendor": "openai", "model": "gpt-5.4-nano",
+     "usage": {"input_tokens": 3000000, "output_tokens": 1000000}, "reasoning_tokens": 500,
+     "by_model": [{"vendor": "xai", "model": "grok-unpriced", "input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 10}],
+     "expect": {"reasoning_cost_usd": null}},
+    {"name": "a chat turn's audio share of each side is priced at the audio rates",
+     "vendor": "openai", "model": "gpt-audio",
+     "usage": {"input_tokens": 3000000, "output_tokens": 2000000, "cache_read_tokens": 1000000, "audio_input_tokens": 1000000, "audio_output_tokens": 1000000},
+     "by_model": [],
+     "expect": {"cost_usd": 106.5}},
+    {"name": "without audio buckets the same turn is all at the text rates",
+     "vendor": "openai", "model": "gpt-audio",
+     "usage": {"input_tokens": 3000000, "output_tokens": 2000000, "cache_read_tokens": 1000000},
+     "by_model": [],
+     "expect": {"cost_usd": 20.5}},
+    {"name": "reasoning tokens are split the same way",
+     "vendor": "openai", "model": "gpt-5.4-nano",
+     "usage": {"input_tokens": 3000000, "output_tokens": 1000000}, "reasoning_tokens": 500000,
+     "by_model": [{"vendor": "xai", "model": "grok-4.3", "input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 100000}],
+     "expect": {"reasoning_cost_usd": 2.8}},
+    {"name": "a turn on a model the catalog doesn't price is unpriced",
+     "vendor": "xai", "model": "grok-unpriced",
+     "usage": {"input_tokens": 10, "output_tokens": 10},
+     "by_model": [],
+     "expect": {"cost_usd": null}}
+  ]
+}
