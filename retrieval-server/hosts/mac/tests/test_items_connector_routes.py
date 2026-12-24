@@ -58,6 +58,25 @@ class ConnectorRoutesTest(ItemRoutes):
         self.assertFalse(any(value in r[0] for r in rows))
         self.assertEqual(self.call("GET", "/tool-credentials/sealing-key").json(), {"local": True})
 
+    def test_the_web_search_key_is_a_vendor_key_handed_to_the_keys_routes(self):
+        from unittest import mock
+
+        status = {"toolType": "WEB_SEARCH", "authType": "API_KEY", "connected": True, "connectedAt": None, "settings": None}
+        kept = mock.AsyncMock(return_value={"toolCredentialStatus": status})
+        dropped = mock.AsyncMock(return_value=None)
+        with mock.patch("hosts.mac.keys.store_web_search", kept), mock.patch("hosts.mac.keys.delete_web_search", dropped), \
+                mock.patch("hosts.mac.keys.web_search_status", return_value=status):
+            body = {"toolType": "WEB_SEARCH", "authType": "API_KEY", "credentials": {"api_key": "tvly-x"}}
+            self.assertEqual(self.call("POST", "/tool-credentials", json=body).json(), {"toolCredentialStatus": status})
+            kept.assert_awaited_once_with("local", body)
+            self.assertEqual(self.call("POST", "/tool-credentials", json={"toolType": "linear_key"}).status_code, 200)
+            listed = self.call("GET", "/tool-credentials").json()["toolCredentialStatuses"]
+            self.assertEqual([s["toolType"] for s in listed], ["WEB_SEARCH", "linear_key"])
+            self.assertEqual(self.call("DELETE", "/tool-credentials/WEB_SEARCH").status_code, 204)
+            dropped.assert_awaited_once_with("local")
+        rows = self.database.conn().execute("SELECT body FROM items").fetchall()
+        self.assertFalse(any("tvly-x" in r[0] for r in rows))
+
     def test_discovery_and_preview_are_the_apps(self):
         for path in ("/connectors/mcp/discover", "/connectors/openapi/preview"):
             response = self.call("POST", path, json={"serverUrl": "https://x.example"})

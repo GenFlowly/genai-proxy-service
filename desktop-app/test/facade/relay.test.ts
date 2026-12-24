@@ -10,6 +10,7 @@ import { HandlerRegistry } from '../../src/facade/registry';
 import { EngineLink, ROUTE_UNKNOWN } from '../../src/facade/relay';
 import { json } from '../../src/facade/respond';
 import { buildRoutes } from '../../src/facade/routes';
+import { vaultHalf } from '../../src/facade/vaultHalf';
 import { HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
 
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
@@ -93,6 +94,25 @@ class FakeSidecar {
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.write(' ');
       res.on('close', () => { this.closedStreams += 1; });
+      return;
+    }
+    if (seen.url === '/api/v1/tool-credentials' && seen.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ toolCredentialStatus: { toolType: JSON.parse(seen.body.toString('utf8')).toolType, connected: true } }));
+      return;
+    }
+    if (seen.url.startsWith('/api/v1/tool-credentials/') && seen.method === 'DELETE') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (seen.url === '/api/v1/connectors' && seen.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ connectors: [
+        { id: 'linear', kind: 'mcp', label: 'Linear', credentialRef: 'linear_key', macs: [{ id: 'mac-other', name: 'Other' }] },
+        { id: 'pets', kind: 'openapi', label: 'Pets', credentialRef: 'pets_key', macs: [{ id: 'mac-1', name: 'Mine' }] },
+        { id: 'files', kind: 'local', label: 'Files', credentialRef: '', local: { secretNames: ['TOKEN'] }, macs: [] },
+      ] }));
       return;
     }
     if (seen.url === '/api/v1/attachments/blob/local/a.png') {
@@ -224,6 +244,57 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     await call('DELETE', '/v1/conversation/c-secret-1');
     expect(fellBack).toEqual(['GET /v1/conversations', 'DELETE /v1/conversation/:conversationId']);
     expect(JSON.stringify(logged.filter((l) => l.event === 'facade fallback'))).not.toContain('c-secret-1');
+  });
+
+  describe('a connector key through the relay (UA-613)', () => {
+    const vaulted = new Map<string, Record<string, string>>();
+    const secretsHeld = new Set<string>();
+    const vault = () => vaultHalf({
+      keys: { set: async (ref, credentials) => { vaulted.set(ref, credentials); }, delete: async (ref) => { vaulted.delete(ref); }, has: (ref) => vaulted.has(ref) },
+      localSecrets: { has: async (serverId, name) => secretsHeld.has(`${serverId}/${name}`) },
+      device: { id: 'mac-1', name: 'Mine' },
+    });
+    const send = (method: string, target: string, body?: unknown) => createFacade({ ...options(), vault: vault() })(new Request(`${ORIGIN}/api${target}`, {
+      method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
+    }));
+    beforeEach(() => { vaulted.clear(); secretsHeld.clear(); });
+
+    it('keeps the value in the vault and sends the sidecar the name and settings only', async () => {
+      const value = ['sk', 'live', 'Zx81'].join('-');
+      const answer = await send('POST', '/v1/tool-credentials', { toolType: 'pets_key', authType: 'api_key', credentials: { api_key: value }, settings: { region: 'eu' } });
+      expect(answer.status).toBe(200);
+      expect(vaulted.get('pets_key')).toEqual({ api_key: value });
+      expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'pets_key', authType: 'api_key', settings: { region: 'eu' } });
+      expect(sidecar.seen[0].body.toString('utf8')).not.toContain(value);
+    });
+
+    it('refuses a sealed body and settings for a key this Mac lacks, without asking the sidecar; WEB_SEARCH goes to it as it came', async () => {
+      expect([(await send('POST', '/v1/tool-credentials', { toolType: 'x', sealed: { c: 'x' } })).status]).toEqual([400]);
+      const missing = await send('POST', '/v1/tool-credentials', { toolType: 'x', settings: { a: 'b' } });
+      expect([missing.status, (await missing.json()).code]).toEqual([409, 'KEY_VENDOR_KEY_MISSING']);
+      expect(sidecar.seen).toEqual([]);
+      const search = { toolType: 'WEB_SEARCH', credentials: { api_key: 'tvly-1' } };
+      await send('POST', '/v1/tool-credentials', search);
+      expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual(search);
+      expect(vaulted.size).toBe(0);
+    });
+
+    it('a removal takes the vault\'s copy too', async () => {
+      vaulted.set('pets_key', { api_key: 'v' });
+      expect((await send('DELETE', '/v1/tool-credentials/pets_key')).status).toBe(204);
+      expect(vaulted.has('pets_key')).toBe(false);
+      expect(sidecar.seen.map((s) => `${s.method} ${s.url}`)).toEqual(['DELETE /api/v1/tool-credentials/pets_key']);
+    });
+
+    it('lays "Connected on this Mac" from the vault over the sidecar\'s list, and names this Mac to it', async () => {
+      vaulted.set('linear_key', { api_key: 'v' });
+      secretsHeld.add('files/TOKEN');
+      const { connectors } = await (await send('GET', '/v1/connectors')).json();
+      expect(connectors.map((c: { id: string; macs: { id: string }[] }) => [c.id, c.macs.map((m) => m.id)])).toEqual([
+        ['linear', ['mac-other', 'mac-1']], ['pets', []], ['files', ['mac-1']],
+      ]);
+      expect(JSON.parse(String(sidecar.seen[0].headers['x-device']))).toEqual({ id: 'mac-1', name: 'Mine' });
+    });
   });
 
   it('logs a fallback as an error', async () => {

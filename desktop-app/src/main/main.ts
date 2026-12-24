@@ -36,6 +36,7 @@ import { LocalOrchestrator } from '../facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../facade/registry';
 import { relayHandler } from '../facade/relay';
 import { buildRoutes } from '../facade/routes';
+import { vaultHalf } from '../facade/vaultHalf';
 import { knownIdsFrom, wireBuildHandlers } from '../facade/wiring';
 import { BuildStore } from '../store/buildStore';
 import { BuildStoreTooNewError } from '../store/migrations';
@@ -1180,7 +1181,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.
