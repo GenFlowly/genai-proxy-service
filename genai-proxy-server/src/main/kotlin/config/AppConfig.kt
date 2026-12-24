@@ -62,6 +62,10 @@ data class AppConfig(
      * sets B.
      */
     val contextBudgetTokenCap: Int? = null,
+    /** ENGINE_PATH_ACCOUNTS: customer ids whose turns take the engine path (EnginePathSwitch). */
+    val enginePathAccounts: Set<String> = emptySet(),
+    /** ENGINE_PATH_ALL: "true" sends every account's turns to the engine path unless the account opts out. */
+    val enginePathAll: Boolean = false,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -109,6 +113,8 @@ data class AppConfig(
             paygoEnabled = System.getenv("PAYGO_ENABLED")?.trim().equals("true", ignoreCase = true),
             vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
             contextBudgetTokenCap = System.getenv("CONTEXT_BUDGET_TOKEN_CAP")?.trim()?.toIntOrNull()?.takeIf { it > 0 },
+            enginePathAccounts = envList("ENGINE_PATH_ACCOUNTS"),
+            enginePathAll = System.getenv("ENGINE_PATH_ALL")?.trim().equals("true", ignoreCase = true),
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

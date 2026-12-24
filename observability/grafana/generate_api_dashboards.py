@@ -327,13 +327,30 @@ def build_llm_dashboard(env):
                    "legendFormat": "recalled={{recalled}}"}], PANEL_W, 35, unit="percentunit"),
     ]
 
+    # Turns by the code that ran them (UA-583): the Kotlin GenerationOrchestrator
+    # or the engine path, and what share of turns the engine takes.
+    gen_y = 36 + PANEL_H
+    generations_row = {"type": "row", "title": "Generations by path", "collapsed": False,
+                       "gridPos": {"x": 0, "y": gen_y, "w": 24, "h": 1}}
+    generations_panels = [
+        ts_panel("Generations by path and status",
+                 "Finished turns per interval, by the path that ran them (kotlin or engine) and how they ended.",
+                 [{"expr": f'sum by (path, status) (increase(generation_total{{{app}}}[$__rate_interval]))',
+                   "legendFormat": "{{path}} {{status}}"}], 0, gen_y + 1, points=True),
+        ts_panel("Engine path share",
+                 "Share of turns the engine path ran.",
+                 [{"expr": f'sum(increase(generation_total{{{app}, path="engine"}}[$__rate_interval]))'
+                           f' / sum(increase(generation_total{{{app}}}[$__rate_interval]))',
+                   "legendFormat": "engine"}], PANEL_W, gen_y + 1, unit="percentunit"),
+    ]
+
     # Row repeated per vendor; inside, every metric panel repeats per model so
     # each vendor-model combination gets its own chart — no overlapping series,
     # fully dynamic via the chained $vendor/$model variables.
     vendor_row = {"type": "row", "title": "Vendor: $vendor", "collapsed": True,
-                  "repeat": "vendor", "gridPos": {"x": 0, "y": 35 + PANEL_H, "w": 24, "h": 1},
+                  "repeat": "vendor", "gridPos": {"x": 0, "y": gen_y + 1 + PANEL_H, "w": 24, "h": 1},
                   "panels": []}
-    vy = 36 + PANEL_H
+    vy = gen_y + 2 + PANEL_H
     vendor_charts = [
         ("Calls — $model",
          "LLM calls per interval.",
@@ -411,7 +428,8 @@ def build_llm_dashboard(env):
                 "current": {"selected": True, "text": ["All"], "value": ["$__all"]},
             },
         ]},
-        "panels": [overview, *pies, cost_row, *cost_panels, cache_row, *cache_panels, vendor_row],
+        "panels": [overview, *pies, cost_row, *cost_panels, cache_row, *cache_panels,
+                   generations_row, *generations_panels, vendor_row],
     }
 
 

@@ -355,6 +355,18 @@ fun appModule(): Module = module {
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }
+    single { com.genflowly.repository.EnginePathRepository(get()) }
+    single {
+        val config = get<AppConfig>()
+        val accounts = get<com.genflowly.repository.EnginePathRepository>()
+        com.genflowly.service.EnginePathSwitch(accounts::accountSetting, config.enginePathAccounts, config.enginePathAll)
+    }
+    single {
+        val catalog = get<com.genflowly.service.ModelCatalogService>()
+        com.genflowly.service.EngineTurnRelay(get()) { config ->
+            catalog.resolveMaxTokens(config.aiVendor, config.model, config.maxTokens, streaming = true)
+        }
+    }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get()) }
     single { AIModelsService(get(), get()) }
