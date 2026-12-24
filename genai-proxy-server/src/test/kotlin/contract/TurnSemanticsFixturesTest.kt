@@ -220,6 +220,87 @@ class TurnSemanticsFixturesTest {
         }
     }
 
+    @Test
+    fun `ids`() {
+        val file = fixture("ids.json")
+        for (case in file.cases("user")) {
+            val id = com.genflowly.service.MessageIds.userMessageId(
+                case.str("conversation_id")!!, case.str("prompt")!!, case.str("previous"),
+                case["attachments"]!!.jsonArray.map { it.jsonPrimitive.content }, case["tool_calls"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            assertEquals(case.str("expect"), id, case.name())
+        }
+        for (case in file.cases("response")) {
+            assertEquals(case.str("expect"), com.genflowly.service.MessageIds.responseMessageId(case.str("user_message_id")!!, AIVendor.of(case.str("vendor")!!)), case.name())
+        }
+    }
+
+    @Test
+    fun `message rows`() = runTest {
+        val ddb = mockk<software.amazon.awssdk.services.dynamodb.DynamoDbClient>()
+        val put = io.mockk.slot<software.amazon.awssdk.services.dynamodb.model.PutItemRequest>()
+        io.mockk.every { ddb.putItem(capture(put)) } returns software.amazon.awssdk.services.dynamodb.model.PutItemResponse.builder().build()
+        val repository = com.genflowly.repository.ConversationRepository(ddb, mockk(relaxed = true), mockk(relaxed = true))
+        for (case in fixture("message_rows.json").cases()) {
+            val m = case["message"]!!.jsonObject
+            val message = Message(
+                messageId = m.str("messageId")!!, conversationId = m.str("conversationId")!!, customerId = m.str("customerId")!!,
+                client = m.str("client")!!, role = m.str("role")!!, text = m.str("text")!!, systemPrompt = m.str("systemPrompt")!!,
+                aiConfig = m["aiConfig"]!!.jsonArray.map { c ->
+                    val o = c.jsonObject
+                    AIConfig(AIVendor.of(o.str("aiVendor")!!), o.str("model")!!, o.int("maxTokens"), o.str("thinkingLevel"))
+                },
+                previousMessageId = m.str("previousMessageId"), instructionId = m.str("instructionId"), instructionVersion = m.str("instructionVersion"),
+                attachments = m["attachments"]?.jsonArray.orEmpty().map { a ->
+                    val o = a.jsonObject
+                    AttachmentRef(o.str("attachmentId")!!, o.str("s3Key")!!, o.str("mediaType")!!, o.str("filename"))
+                },
+                toolCallsJson = m.str("toolCallsJson"), toolResultsJson = m.str("toolResultsJson"), webSourcesJson = m.str("webSourcesJson"),
+                inputTokens = m.int("inputTokens"), outputTokens = m.int("outputTokens"), totalTokens = m.int("totalTokens"),
+                tokensReadFromCache = m.int("tokensReadFromCache"), tokensWrittenToCache = m.int("tokensWrittenToCache"),
+                reasoningTokens = m.int("reasoningTokens"),
+                extraTokens = m["extraTokens"]?.jsonObject?.mapValues { it.value.jsonPrimitive.long }.orEmpty(),
+                costUsd = m["costUsd"]?.jsonPrimitive?.doubleOrNull, reasoningCostUsd = m["reasoningCostUsd"]?.jsonPrimitive?.doubleOrNull,
+                usageByModel = m["usageByModel"]?.jsonArray.orEmpty().map { sh ->
+                    val o = sh.jsonObject
+                    com.genflowly.models.ModelShare(
+                        AIVendor.of(o.str("vendor")!!), o.str("model")!!, o.int("input_tokens") ?: 0, o.int("output_tokens") ?: 0,
+                        costUsd = o["cost_usd"]?.jsonPrimitive?.doubleOrNull,
+                    )
+                },
+                activityJson = m.str("activityJson"), stopReason = m.str("stopReason"), errorJson = m.str("errorJson"),
+            ).also { it.sequence = m.int("sequence") }
+            repository.createMessage(message)
+            val item = plain(put.captured.item()).jsonObject.filterKeys { it != "createdAt" && it != "updatedAt" }
+            assertEquals(normalized(case["item"]!!), normalized(JsonObject(item)), case.name())
+        }
+    }
+
+    /** A DynamoDB item as plain JSON: S as strings, N as numbers, BOOL, L, M. */
+    private fun plain(item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): JsonElement =
+        JsonObject(item.mapValues { plain(it.value) })
+
+    private fun plain(value: software.amazon.awssdk.services.dynamodb.model.AttributeValue): JsonElement = when {
+        value.s() != null -> kotlinx.serialization.json.JsonPrimitive(value.s())
+        value.n() != null -> kotlinx.serialization.json.JsonPrimitive(java.math.BigDecimal(value.n()))
+        value.bool() != null -> kotlinx.serialization.json.JsonPrimitive(value.bool())
+        value.hasL() -> kotlinx.serialization.json.JsonArray(value.l().map { plain(it) })
+        value.hasM() -> plain(value.m())
+        else -> JsonNull
+    }
+
+    /** Numbers by value, and usageByModelJson as the JSON it holds. */
+    private fun normalized(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(element.mapValues { (key, value) ->
+            if (key == "usageByModelJson") normalized(Json.parseToJsonElement(value.jsonPrimitive.content)) else normalized(value)
+        })
+        is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(element.map { normalized(it) })
+        is kotlinx.serialization.json.JsonPrimitive ->
+            if (!element.isString && element.contentOrNull?.toBigDecimalOrNull() != null) kotlinx.serialization.json.JsonPrimitive(element.content.toBigDecimal().stripTrailingZeros().toPlainString())
+            else element
+        else -> element
+    }
+
     private fun message(
         id: String, role: String, previous: String?, chars: Int = 400, snapshot: Boolean = false, forkedFrom: String? = null,
         toolCalls: String? = null, toolResults: String? = null, attachments: List<AttachmentRef> = emptyList(),
