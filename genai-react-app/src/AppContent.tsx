@@ -37,6 +37,7 @@ import { AppMenuOverlay } from './components/sections/L1Menu/AppMenuOverlay'
 import AppFooter from './components/AppFooter/AppFooter'
 import ServiceWorkerUpdateNotifier from './components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier'
 import CodingAgentModelGuard from './components/common/CodingAgentModelGuard/CodingAgentModelGuard'
+import { HostRefusalNotice } from './components/common/HostRefusalNotice/HostRefusalNotice'
 
 import { AIProvider } from './context/AIContext'
 import { ConversationProvider } from './context/ConversationContext'
@@ -127,6 +128,7 @@ export default function AppContent(): React.ReactElement | null {
             <ToastProvider>
                 <ServiceWorkerUpdateNotifier />
                 <MacAppUpdates />
+                <HostRefusalNotice />
                 <AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>

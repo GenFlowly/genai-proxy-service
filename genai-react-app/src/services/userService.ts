@@ -7,6 +7,7 @@ import { queryClient } from "../queryClient";
 import { PROFILE_QUERY_KEY } from "../hooks/queries/queryKeys";
 import { createCustomerCache } from "../utils/customerListCache";
 import { StorageSuffix } from "../utils/storageKeys";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 // SWR seed for the profile (username, name, email, picture, discoverability):
 // paints instantly on the next session while the fresh fetch is in flight.
@@ -50,7 +51,7 @@ export async function searchUserByUsername(token: string, username: string): Pro
         });
 
         if (!response.ok) {
-            throw new Error(`Search Users failed: ${response.status} ${response.statusText}`);
+            throw await serverMessageErrorFrom(response, 'Search Users failed');
         }
 
         return (await response.json()) as SearchUserResponse[];
@@ -71,7 +72,7 @@ export async function getUserProfile(token: string): Promise<CustomerProfileResp
         });
 
         if (!response.ok) {
-            throw new Error(`Get Profile failed: ${response.status} ${response.statusText}`);
+            throw await serverMessageErrorFrom(response, 'Get Profile failed');
         }
 
         return (await response.json()) as CustomerProfileResponse;
@@ -120,7 +121,7 @@ export async function updateDiscoverability(token: string, isDiscoverable: boole
         });
 
         if (!response.ok) {
-            throw new Error(`Update Discoverability failed: ${response.status} ${response.statusText}`);
+            throw await serverMessageErrorFrom(response, 'Update Discoverability failed');
         }
 
         patchProfileCache({ isDiscoverable });
@@ -142,7 +143,7 @@ export async function acceptAiDataConsent(token: string): Promise<string> {
     });
 
     if (!response.ok) {
-        throw new Error(`AI data consent failed: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'AI data consent failed');
     }
 
     const { aiDataConsentAt } = await response.json();
@@ -159,7 +160,7 @@ export async function completeOnboarding(token: string): Promise<boolean> {
     });
 
     if (!response.ok) {
-        throw new Error(`Complete Onboarding failed: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Complete Onboarding failed');
     }
 
     return true;

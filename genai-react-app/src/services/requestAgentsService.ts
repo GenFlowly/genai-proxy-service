@@ -3,7 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { CUSTOMER_AGENTS_QUERY_KEY, REQUEST_AGENTS_QUERY_KEY } from '../hooks/queries/queryKeys'
-import { serverMessageText } from '../utils/serverMessage'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 // Mapping writes also retag agents server-side (requestType / category), so
 // BOTH version-gated caches must refresh now rather than at the next /onboard
@@ -67,7 +67,7 @@ export async function getRequestAgents(token: string): Promise<GetCustomerReques
     })
 
     if (!response.ok) {
-        throw new Error(`Get request agents failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get request agents failed')
     }
 
     return (await response.json()) as GetCustomerRequestAgentsResponse
@@ -89,8 +89,7 @@ export async function putRequestAgentMapping(
     })
 
     if (!response.ok) {
-        const detail = await response.json().catch(() => null)
-        throw new Error(serverMessageText(detail, `Save mapping failed: ${response.status} ${response.statusText}`))
+        throw await serverMessageErrorFrom(response, 'Save mapping failed')
     }
 
     invalidateMappingQueries()
@@ -106,7 +105,7 @@ export async function deleteRequestAgentMapping(token: string, requestType: stri
     })
 
     if (!response.ok && response.status !== 404) {
-        throw new Error(`Remove mapping failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Remove mapping failed')
     }
 
     invalidateMappingQueries()

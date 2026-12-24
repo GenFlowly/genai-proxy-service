@@ -46,7 +46,7 @@ describe('developerApiKeysService', () => {
             mockFetchWithRetry.mockResolvedValue({ ok: false, statusText: 'Bad Request' })
 
             await expect(createDeveloperApiKey('token-1', { name: 'x' }))
-                .rejects.toThrow('Failed to create API key: Bad Request')
+                .rejects.toThrow(/^Failed to create API key: .*Bad Request$/)
         })
     })
 
@@ -71,7 +71,7 @@ describe('developerApiKeysService', () => {
             mockFetchWithRetry.mockResolvedValue({ ok: false, statusText: 'Forbidden' })
 
             await expect(listDeveloperApiKeys('token-2'))
-                .rejects.toThrow('Failed to load API keys: Forbidden')
+                .rejects.toThrow(/^Failed to load API keys: .*Forbidden$/)
         })
     })
 
@@ -91,7 +91,7 @@ describe('developerApiKeysService', () => {
             mockFetchWithRetry.mockResolvedValue({ ok: false, statusText: 'Not Found' })
 
             await expect(revokeDeveloperApiKey('token-3', 'key-9'))
-                .rejects.toThrow('Failed to revoke API key: Not Found')
+                .rejects.toThrow(/^Failed to revoke API key: .*Not Found$/)
         })
     })
 })

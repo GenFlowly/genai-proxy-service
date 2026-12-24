@@ -2,6 +2,7 @@ import { HttpMethod } from "../constants/http";
 import { endpoints } from "../config/endpoints";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { CreateConversationTitleRequest, CreateConversationTitleResponse } from "../models/createConversationTitle.models";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 export const createConversationTitle = async (
     token: string,
@@ -17,7 +18,7 @@ export const createConversationTitle = async (
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to create conversation title: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to create conversation title');
     }
 
     return response.json();

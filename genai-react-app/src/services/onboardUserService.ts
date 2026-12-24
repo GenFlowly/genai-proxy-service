@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { HttpMethod } from '../constants/http'
 import { OnboardCustomerResponse } from '../models/onboardUser.models'
 import { fetchWithRetry } from "../utils/apiUtils";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 const CLIENT_IDENTIFIER = 'REACT_APP'
 
@@ -26,7 +27,7 @@ export async function onboardCustomer(
     })
 
     if (!response.ok) {
-        throw new Error(`Backend sync failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Backend sync failed')
     }
 
     return response.json()

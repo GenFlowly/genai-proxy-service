@@ -1,7 +1,7 @@
 import { endpoints } from '../config/endpoints'
 import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
-import { ServerMessage, serverMessageText } from '../utils/serverMessage'
+import { ServerMessage, serverMessageText, serverMessageErrorFrom, serverMessageErrorWith } from '../utils/serverMessage'
 
 export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION' | 'PART'
 
@@ -48,7 +48,7 @@ export async function moderationErrorFrom(response: Response, action: string): P
     if (body?.code === 'CONTENT_BLOCKED' || body?.code === 'BLOCKED') {
         return new ModerationError(serverMessageText(body, action), body.code)
     }
-    return new Error(`${action}: ${response.status} ${response.statusText}`)
+    return serverMessageErrorWith(body, response, action)
 }
 
 function authHeaders(token: string): Record<string, string> {
@@ -62,7 +62,7 @@ export async function getSharedItemOwner(
 ): Promise<SharedItemOwner> {
     const query = new URLSearchParams({ entityType, entityId }).toString()
     const response = await fetchWithRetry(`${endpoints.sharedItemOwner}?${query}`, { headers: authHeaders(token) })
-    if (!response.ok) throw new Error(`Get shared item owner failed: ${response.status} ${response.statusText}`)
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Get shared item owner failed')
     return response.json()
 }
 
@@ -75,12 +75,12 @@ export async function reportContent(
         headers: authHeaders(token),
         body: JSON.stringify(report),
     })
-    if (!response.ok) throw new Error(`Report failed: ${response.status} ${response.statusText}`)
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Report failed')
 }
 
 export async function getBlockedUsers(token: string): Promise<BlockedUser[]> {
     const response = await fetchWithRetry(endpoints.blocks, { headers: authHeaders(token) })
-    if (!response.ok) throw new Error(`Get blocked users failed: ${response.status} ${response.statusText}`)
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Get blocked users failed')
     return response.json()
 }
 
@@ -90,7 +90,7 @@ export async function blockUser(token: string, customerId: string): Promise<void
         headers: authHeaders(token),
         body: JSON.stringify({ customerId }),
     })
-    if (!response.ok) throw new Error(`Block failed: ${response.status} ${response.statusText}`)
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Block failed')
 }
 
 export async function unblockUser(token: string, customerId: string): Promise<void> {
@@ -98,5 +98,5 @@ export async function unblockUser(token: string, customerId: string): Promise<vo
         method: HttpMethod.DELETE,
         headers: authHeaders(token),
     })
-    if (!response.ok) throw new Error(`Unblock failed: ${response.status} ${response.statusText}`)
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')
 }

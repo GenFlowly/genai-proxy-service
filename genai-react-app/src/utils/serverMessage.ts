@@ -121,19 +121,28 @@ export class ServerMessageError extends Error {
 
 /** The error for a failed response: its server message's text, else `fallback` with the status. */
 export async function serverMessageErrorFrom(response: Response, fallback: string): Promise<ServerMessageError> {
-    const body = await serverMessageOf(response)
+    return serverMessageErrorWith(await serverMessageOf(response), response, fallback)
+}
+
+/** [serverMessageErrorFrom] for a response whose body was already read: `body` is what it held. */
+export function serverMessageErrorWith(
+    body: ServerMessage | null | undefined,
+    response: Pick<Response, 'status' | 'statusText'>,
+    fallback: string,
+): ServerMessageError {
+    const message = body && typeof body === 'object' ? body : null
     return new ServerMessageError(
-        serverMessageText(body, `${fallback}: ${response.status} ${response.statusText}`),
+        serverMessageText(message, `${fallback}: ${response.status} ${response.statusText}`),
         response.status,
-        typeof body?.code === 'string' ? body.code : undefined,
-        body?.params ?? undefined,
+        typeof message?.code === 'string' ? message.code : undefined,
+        message?.params ?? undefined,
     )
 }
 
 /** The server message in a failed response's JSON body, if it has one. */
 export async function serverMessageOf(response: Response): Promise<ServerMessage | null> {
     try {
-        const body = await response.clone().json()
+        const body = await (typeof response.clone === 'function' ? response.clone() : response).json()
         return body && typeof body === 'object' ? (body as ServerMessage) : null
     } catch {
         // Not every failure carries a JSON body (gateways, older servers).

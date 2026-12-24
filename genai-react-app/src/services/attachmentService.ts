@@ -6,7 +6,7 @@ import {
     CreateAttachmentUploadResponse,
     GetAttachmentUrlResponse,
 } from '../models/attachment.models'
-import { serverMessageText } from '../utils/serverMessage'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /**
  * Media type declared for files the browser cannot type. Browsers report
@@ -49,8 +49,7 @@ export async function uploadAttachment(token: string, file: File): Promise<Attac
     })
 
     if (!presignResponse.ok) {
-        const body = await presignResponse.json().catch(() => null)
-        throw new Error(serverMessageText(body, `Attachment presign failed: ${presignResponse.status}`))
+        throw await serverMessageErrorFrom(presignResponse, 'Attachment presign failed')
     }
 
     const presign: CreateAttachmentUploadResponse = await presignResponse.json()
@@ -66,7 +65,7 @@ export async function uploadAttachment(token: string, file: File): Promise<Attac
     })
 
     if (!uploadResponse.ok) {
-        throw new Error(`Attachment upload to S3 failed: ${uploadResponse.status}`)
+        throw await serverMessageErrorFrom(uploadResponse, 'Attachment upload to S3 failed')
     }
 
     return {
@@ -90,7 +89,7 @@ export async function getAttachmentViewUrl(token: string, attachmentId: string):
     })
 
     if (!response.ok) {
-        throw new Error(`Get attachment URL failed: ${response.status}`)
+        throw await serverMessageErrorFrom(response, 'Get attachment URL failed')
     }
 
     const data: GetAttachmentUrlResponse = await response.json()

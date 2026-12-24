@@ -9,7 +9,7 @@ import { AIVendor } from '../constants/vendors';
 import { SearchUserResponse } from '../models/user.models';
 import { Space } from '../models/conversationHistory.models';
 import { parseServerDate } from '../utils/timeUtils';
-import { ServerMessage, serverMessageText, translatedActivity } from '../utils/serverMessage';
+import { ServerMessage, serverMessageText, translatedActivity, serverMessageErrorFrom } from '../utils/serverMessage';
 import i18n from '../i18n';
 
 export type ConversationRole = 'OWNER' | 'EDIT' | 'VIEW';
@@ -122,9 +122,7 @@ export async function getConversation(
     });
 
     if (!response.ok) {
-        const err = new Error(`Failed to fetch conversation: ${response.status} ${response.statusText}`) as Error & { status: number }
-        err.status = response.status
-        throw err
+        throw await serverMessageErrorFrom(response, 'Failed to fetch conversation')
     }
 
     const data: BackendGetConversationResponse = await response.json();
@@ -261,7 +259,7 @@ export async function unshareConversation(
     });
 
     if (!response.ok) {
-        throw new Error(`Unshare Conversation failed: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Unshare Conversation failed');
     }
 }
 
@@ -278,7 +276,7 @@ export async function getConversationSharedUsers(
     });
 
     if (!response.ok) {
-        throw new Error(`Get Conversation Shared Users failed: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Get Conversation Shared Users failed');
     }
 
     return (await response.json()) as SearchUserResponse[];

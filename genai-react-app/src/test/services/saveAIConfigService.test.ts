@@ -57,7 +57,7 @@ describe('saveAIConfigService', () => {
 
         // Act & Assert
         await expect(saveAIConfigPreferences(mockToken, mockRequest))
-            .rejects.toThrow('Failed to save AI config preferences: Bad Request');
+            .rejects.toThrow(/^Failed to save AI config preferences: .*Bad Request$/);
     });
 
     test('saveAIConfigPreferences surfaces the server error body', async () => {

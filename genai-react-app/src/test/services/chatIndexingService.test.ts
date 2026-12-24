@@ -55,7 +55,7 @@ describe('chatIndexingService', () => {
         mockFetchResponse(400, { error: 'nope' });
         const removeQueries = jest.spyOn(queryClient, 'removeQueries');
 
-        await expect(deleteIndexedChats('tok-1')).rejects.toThrow('Failed to delete indexed chats: 400');
+        await expect(deleteIndexedChats('tok-1')).rejects.toThrow('nope');
         expect(removeQueries).not.toHaveBeenCalled();
     });
 });

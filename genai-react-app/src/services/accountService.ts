@@ -3,21 +3,10 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY, TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
-import { serverMessageText } from '../utils/serverMessage'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /** The text the backend requires to confirm an account deletion. */
 export const DELETE_ACCOUNT_CONFIRMATION = 'DELETE'
-
-async function errorMessage(response: Response, fallback: string): Promise<string> {
-    try {
-        const body = await response.json()
-        const text = serverMessageText(body)
-        if (text) return text
-    } catch {
-        // No JSON body; use the fallback
-    }
-    return `${fallback}: ${response.status} ${response.statusText}`
-}
 
 /**
  * Starts deleting the account. The backend cuts the login off before it
@@ -33,7 +22,7 @@ export async function deleteAccount(token: string): Promise<void> {
         body: JSON.stringify({ confirmation: DELETE_ACCOUNT_CONFIRMATION }),
     })
     if (!response.ok) {
-        throw new Error(await errorMessage(response, 'Failed to delete the account'))
+        throw await serverMessageErrorFrom(response, 'Failed to delete the account')
     }
 }
 
@@ -48,7 +37,7 @@ export async function deleteAllCredentials(token: string): Promise<number> {
         headers: { Authorization: `Bearer ${token}` },
     })
     if (!response.ok) {
-        throw new Error(await errorMessage(response, 'Failed to delete keys'))
+        throw await serverMessageErrorFrom(response, 'Failed to delete keys')
     }
     const body = await response.json()
     queryClient.removeQueries({ queryKey: [EMBEDDING_MODELS_QUERY_KEY] })

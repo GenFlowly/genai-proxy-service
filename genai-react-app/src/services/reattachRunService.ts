@@ -2,6 +2,7 @@ import { HttpMethod } from "../constants/http";
 import { endpoints } from "../config/endpoints";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { readNdjsonStream, StreamCallbacks } from "./generateTextStreamService";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 /**
  * Reattach to an in-flight durable run's event stream (reload recovery). Relays
@@ -25,9 +26,7 @@ export async function reattachRun(
     });
     if (!response.ok) {
         if (response.status === 404) return false;
-        const err: any = new Error(`Reattach failed: ${response.status} ${response.statusText}`);
-        err.status = response.status;
-        throw err;
+        throw await serverMessageErrorFrom(response, 'Reattach failed');
     }
     await readNdjsonStream(response, callbacks);
     return true;
