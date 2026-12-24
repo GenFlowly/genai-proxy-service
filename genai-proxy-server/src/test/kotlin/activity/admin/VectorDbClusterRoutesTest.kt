@@ -46,7 +46,7 @@ class VectorDbClusterRoutesTest {
     private val json = Json { ignoreUnknownKeys = true }
     private val table = FakeSystemKeyTable()
     private val kms = mockk<KMSProvider> {
-        coEvery { encrypt(any()) } answers { "cipher:" + firstArg<String>() }
+        coEvery { encrypt(any(), any()) } answers { "cipher:" + firstArg<String>() }
     }
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val pool = PlatformKeyPool(table.repository, AppScope(), versions)

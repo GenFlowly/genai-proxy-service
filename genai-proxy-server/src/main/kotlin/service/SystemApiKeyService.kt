@@ -29,6 +29,7 @@ import com.genflowly.models.toView
 import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.ClusterCheck
 import com.genflowly.providers.VectorDbEndpoints
@@ -244,13 +245,14 @@ class SystemApiKeyService(
         val now = clock.instant().toString()
         // Stored STANDBY first (nothing serves it), checked with the vendor
         // by id, then activated (UA-507): the proxy encrypts, never decrypts.
+        val keyId = newKeyId()
         val staged = SystemApiKey(
-            keyId = newKeyId(),
+            keyId = keyId,
             kind = kind,
             aiVendor = vendor,
             label = label ?: nextLabel(kind, vendor, "$vendor-${tier.name.lowercase()}"),
             keyLast4 = apiKey.takeLast(4),
-            encryptedKey = kmsProvider.encrypt(apiKey),
+            encryptedKey = kmsProvider.encrypt(apiKey, KeyContext.platformKey(keyId)),
             tier = tier,
             status = SystemKeyStatus.STANDBY,
             lockedModel = lock,
@@ -380,13 +382,14 @@ class SystemApiKeyService(
         val now = clock.instant()
         // Stored STANDBY first, checked with the vendor by id, then activated
         // and the old key retired in one transaction (UA-507).
+        val keyId = newKeyId()
         val staged = SystemApiKey(
-            keyId = newKeyId(),
+            keyId = keyId,
             kind = old.kind,
             aiVendor = old.aiVendor,
             label = nextLabel(old.kind, old.aiVendor, old.label.replace(NUMBERED_LABEL, "")),
             keyLast4 = apiKey.takeLast(4),
-            encryptedKey = kmsProvider.encrypt(apiKey),
+            encryptedKey = kmsProvider.encrypt(apiKey, KeyContext.platformKey(keyId)),
             tier = old.tier,
             status = SystemKeyStatus.STANDBY,
             lockedModel = old.lockedModel,
@@ -547,20 +550,21 @@ class SystemApiKeyService(
             ?: invalidInput(AdminMessage.ADMIN_VECTOR_DB_ENDPOINT_INVALID)
 
         val now = clock.instant().toString()
+        val keyId = newKeyId()
         val staged = SystemApiKey(
-            keyId = newKeyId(),
+            keyId = keyId,
             kind = SystemKeyKind.VECTOR_DB,
             aiVendor = vendor,
             label = label ?: nextLabel(SystemKeyKind.VECTOR_DB, vendor, "$vendor-${tier.name.lowercase()}"),
             keyLast4 = token.takeLast(4),
-            encryptedKey = kmsProvider.encrypt(token),
+            encryptedKey = kmsProvider.encrypt(token, KeyContext.platformKey(keyId)),
             tier = tier,
             status = SystemKeyStatus.STANDBY,
             createdAt = now,
             createdBy = adminId,
             updatedAt = now,
             updatedBy = adminId,
-            encryptedEndpoint = kmsProvider.encrypt(endpoint),
+            encryptedEndpoint = kmsProvider.encrypt(endpoint, KeyContext.platformKey(keyId)),
             endpointHint = endpointHint(endpoint),
         )
         check(repository.putIfAbsent(staged)) { "SystemApiKeys already holds ${staged.keyId}" }
@@ -632,7 +636,7 @@ class SystemApiKeyService(
      */
     private suspend fun rotateClusterToken(old: SystemApiKey, token: String, adminId: String): RotateSystemApiKeyResponse {
         if (vectorDbEndpoints == null) invalidInput(AdminMessage.UNSUPPORTED_KIND, "kind" to SystemKeyKind.VECTOR_DB.name)
-        val encrypted = kmsProvider.encrypt(token)
+        val encrypted = kmsProvider.encrypt(token, KeyContext.platformKey(old.keyId))
         repository.transition(
             old.keyId, old.aiVendor,
             SystemKeyTransition(from = setOf(old.status), to = old.status, set = mapOf(STAGED_ENCRYPTED_KEY to encrypted)),

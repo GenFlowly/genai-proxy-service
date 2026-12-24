@@ -20,6 +20,7 @@ import com.genflowly.models.api.ProviderCatalogResponse
 import com.genflowly.models.api.ProviderInfo
 import com.genflowly.models.api.ProviderModelInfo
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
@@ -57,7 +58,7 @@ class SystemApiKeyServiceTest {
     )
 
     init {
-        coEvery { kms.encrypt(any()) } answers { "cipher:" + firstArg<String>() }
+        coEvery { kms.encrypt(any(), any()) } answers { "cipher:" + firstArg<String>() }
         // The retrieval server reads the row by id (UA-507); the fake decides from the stored ciphertext.
         coEvery { retrieval.validateStoredKey(any(), any(), any(), any(), any()) } answers {
             val key = table.rows.getValue(arg<String?>(4)!!).encryptedKey.removePrefix("cipher:")
@@ -102,6 +103,8 @@ class SystemApiKeyServiceTest {
 
         val row = table.rows.getValue(view.keyId)
         assertEquals("cipher:sk-good-0001", row.encryptedKey)
+        // Bound to its own row (UA-510): a copy under another row never decrypts.
+        coVerify { kms.encrypt("sk-good-0001", KeyContext.platformKey(view.keyId)) }
         assertEquals("0001", view.keyLast4)
         assertEquals("openai", view.aiVendor)
         assertEquals(SystemKeyStatus.ACTIVE, view.status)
@@ -124,7 +127,7 @@ class SystemApiKeyServiceTest {
         assertNoSliceOf(REFUSED_KEY, e.detail)
         // Stored encrypted as STANDBY for the check by id, then deleted (UA-507): nothing remains.
         assertTrue(table.rows.isEmpty())
-        coVerify(exactly = 1) { kms.encrypt(REFUSED_KEY) }
+        coVerify(exactly = 1) { kms.encrypt(REFUSED_KEY, any()) }
         coVerify(exactly = 0) { versions.bumpSystem(any()) }
     }
 
@@ -275,6 +278,7 @@ class SystemApiKeyServiceTest {
         val rotated = service.rotate(old.keyId, RotateSystemApiKeyRequest("sk-good-rotated"), "CU-2")
 
         assertEquals(SystemKeyStatus.ACTIVE, rotated.key.status)
+        coVerify { kms.encrypt("sk-good-rotated", KeyContext.platformKey(rotated.key.keyId)) }
         assertEquals(SystemKeyTier.PAID, rotated.key.tier)
         assertEquals("gpt-5-mini", rotated.key.lockedModel)
         assertEquals("openai-paid-02", rotated.key.label)
