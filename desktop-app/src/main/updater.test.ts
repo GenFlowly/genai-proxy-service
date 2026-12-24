@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import {
-  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, MAX_NOTES, parseFeed, parseVersion, releaseFor, runsOn,
+  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, macOSAllows, MAX_NOTES, parseFeed, parseVersion, releaseFor, runsOn,
   UNIVERSAL, UPDATE_ACTIONS, Updater, UpdateState,
 } from './updater';
 
@@ -51,7 +51,7 @@ class FakeSquirrel extends EventEmitter implements AutoUpdaterLike {
   }
 }
 
-function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; arch?: string; jobRunning?: boolean; importRunning?: boolean; pieces?: [number, number | null][] } = {}) {
+function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; arch?: string; macOS?: string; engine?: { download(version: string, progress: (received: number, total: number | null) => void): Promise<void> }; jobRunning?: boolean; importRunning?: boolean; pieces?: [number, number | null][] } = {}) {
   let reply = options.reply ?? { status: 200, body: feed('0.2.0') };
   let release: (() => void) | null = null;
   let hold = false;
@@ -80,7 +80,7 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
     jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }),
     importRunning: () => importRunning, cancelImport: jest.fn(async () => { importRunning = false; }),
   };
-  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', arch: options.arch, autoUpdater: squirrel, host, files, log, fetch: fetchImpl });
+  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', arch: options.arch, macOS: options.macOS, engine: options.engine, autoUpdater: squirrel, host, files, log, fetch: fetchImpl });
   const states: UpdateState[] = [];
   updater.onState((state) => states.push(state));
   return {
@@ -118,9 +118,9 @@ describe('versions', () => {
 
 describe('the feed', () => {
   it("reads the current release, its notes, its link and the minimum version from Squirrel's JSON format", () => {
-    const fixes = { version: '0.2.1', notes: 'Fixes.', arch: 'universal', url: ZIP_URL };
+    const fixes = { version: '0.2.1', notes: 'Fixes.', arch: 'universal', url: ZIP_URL, minimumMacOS: null, engine: null };
     expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({ currentRelease: fixes, releases: [fixes], minimumVersion: '0.2.0' });
-    const faster = { version: '0.2.1', notes: 'Faster runs.', arch: 'universal', url: ZIP_URL };
+    const faster = { version: '0.2.1', notes: 'Faster runs.', arch: 'universal', url: ZIP_URL, minimumMacOS: null, engine: null };
     expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: faster, releases: [faster], minimumVersion: null });
   });
 
@@ -128,8 +128,8 @@ describe('the feed', () => {
     const listed = feedOf(['0.4.1', 'arm64'], ['0.2.11', 'universal']);
     const parsed = parseFeed({ ...listed, releases: [...listed.releases, { version: 'soon', updateTo: { url: ZIP_URL } }, null, 'x'] });
     expect(parsed!.releases).toEqual([
-      { version: '0.4.1', notes: 'Notes of 0.4.1.', arch: 'arm64', url: zipUrl('0.4.1') },
-      { version: '0.2.11', notes: 'Notes of 0.2.11.', arch: 'universal', url: zipUrl('0.2.11') },
+      { version: '0.4.1', notes: 'Notes of 0.4.1.', arch: 'arm64', url: zipUrl('0.4.1'), minimumMacOS: null, engine: null },
+      { version: '0.2.11', notes: 'Notes of 0.2.11.', arch: 'universal', url: zipUrl('0.2.11'), minimumMacOS: null, engine: null },
     ]);
     expect(parsed!.currentRelease).toEqual(parsed!.releases[0]);
   });
@@ -874,6 +874,91 @@ describe('Updater', () => {
     });
   });
 
+  describe('a release for a later macOS (UA-603)', () => {
+    const later = (version: string, minimumMacOS: string, extra: { minimumVersion?: string } = {}) => {
+      const body = feed(version, { ...extra, arch: 'arm64' });
+      (body.releases[0] as Record<string, unknown>).minimumMacOS = minimumMacOS;
+      return { status: 200, body };
+    };
+
+    it('compares macOS versions part by part, and lets a release with no floor or a Mac of unknown version through', () => {
+      expect(macOSAllows('14.0', '14.0')).toBe(true);
+      expect(macOSAllows('14.0', '15.1.2')).toBe(true);
+      expect(macOSAllows('14.0', '13.6.9')).toBe(false);
+      expect(macOSAllows('14.4', '14.3.1')).toBe(false);
+      expect(macOSAllows(null, '13.0')).toBe(true);
+      expect(macOSAllows('14.0', null)).toBe(true);
+    });
+
+    it('is declined before anything is downloaded, the state naming the macOS it needs', async () => {
+      const t = setup({ arch: 'arm64', macOS: '13.6.1', reply: later('0.2.0', '14.0') });
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+      expect(t.updater.state).toEqual({ kind: 'unsupported', currentVersion: '0.1.0', version: '0.2.0', arch: 'arm64', minimumMacOS: '14.0' });
+      for (const action of ['update', 'update-and-restart', 'retry', 'restart'] as const) await t.updater.action(action);
+      expect(t.files.download).not.toHaveBeenCalled();
+      expect(t.squirrel.touched).toBe(0);
+    });
+
+    it('takes the newest release this macOS runs, when the feed lists one', async () => {
+      const listed = feedOf(['0.5.0', 'arm64'], ['0.4.2', 'arm64']);
+      (listed.releases[0] as Record<string, unknown>).minimumMacOS = '15.0';
+      (listed.releases[1] as Record<string, unknown>).minimumMacOS = '14.0';
+      const t = setup({ arch: 'arm64', macOS: '14.5', reply: { status: 200, body: listed } });
+      await t.updater.action('check');
+      expect(t.updater.state).toMatchObject({ kind: 'available', version: '0.4.2' });
+    });
+
+    it('is offered on a Mac at or above the floor', async () => {
+      const t = setup({ arch: 'arm64', macOS: '14.0', reply: later('0.2.0', '14.0') });
+      await t.updater.action('check');
+      expect(t.updater.state.kind).toBe('available');
+    });
+
+    it('says so when the server also requires the release', async () => {
+      const t = setup({ arch: 'arm64', macOS: '13.7', reply: later('0.2.0', '14.0', { minimumVersion: '0.2.0' }) });
+      await t.updater.action('check');
+      expect(t.updater.state).toMatchObject({ kind: 'update-required', unsupported: true, minimumMacOS: '14.0' });
+    });
+  });
+
+  describe('a release paired with an engine (UA-601)', () => {
+    const paired = (version: string, engine: string) => {
+      const body = feed(version, { arch: 'arm64' });
+      (body.releases[0] as Record<string, unknown>).engine = engine;
+      return { status: 200, body };
+    };
+
+    it('downloads its engine first, with progress, then the release', async () => {
+      const order: string[] = [];
+      const engine = { download: jest.fn(async (_version: string, progress: (received: number, total: number | null) => void) => { order.push('engine'); progress(50, 100); progress(100, 100); }) };
+      const t = setup({ arch: 'arm64', reply: paired('0.2.0', '1.1.0'), engine });
+      t.files.download.mockImplementation(async (_url, version) => { order.push('app'); return ZIP_FILE.replace('0.2.0', version); });
+      await t.updater.action('check');
+      await t.updater.action('update');
+      expect(engine.download).toHaveBeenCalledWith('1.1.0', expect.any(Function));
+      expect(order).toEqual(['engine', 'app']);
+      expect(t.progress()).toEqual(expect.arrayContaining([{ received: 50, total: 100, verifying: false }]));
+      expect(t.squirrel.checkForUpdates).toHaveBeenCalled();
+    });
+
+    it("fails the update without handing anything to Squirrel when the engine can't be downloaded", async () => {
+      const engine = { download: jest.fn(async () => { throw new Error('no engine'); }) };
+      const t = setup({ arch: 'arm64', reply: paired('0.2.0', '1.1.0'), engine });
+      await t.updater.action('check');
+      await t.updater.action('update');
+      expect(t.updater.state.kind).toBe('failed');
+      expect(t.files.download).not.toHaveBeenCalled();
+      expect(t.squirrel.touched).toBe(0);
+    });
+
+    it('reads the engine from the entry or its updateTo', () => {
+      expect(parseFeed(paired('0.2.0', '1.1.0').body)!.currentRelease.engine).toBe('1.1.0');
+      expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', updateTo: { engine: '2.0.0', minimumMacOS: '14.0' } }] })!.currentRelease).toMatchObject({ engine: '2.0.0', minimumMacOS: '14.0' });
+      expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', engine: 'soon', minimumMacOS: 'fourteen', updateTo: {} }] })!.currentRelease).toMatchObject({ engine: null, minimumMacOS: null });
+    });
+  });
+
   describe('a release for another kind of Mac (Apple silicon only, read on an Intel Mac)', () => {
     const INTEL = 'x64';
     const arm64 = (version: string, extra: { minimumVersion?: string } = {}) => ({ status: 200, body: feed(version, { ...extra, arch: 'arm64' }) });
@@ -883,7 +968,7 @@ describe('Updater', () => {
       t.updater.start();
       await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
       expect(t.updater.state).toEqual({ kind: 'unsupported', currentVersion: '0.1.0', version: '0.2.0', arch: 'arm64' });
-      expect(t.log).toHaveBeenCalledWith('update feed', { currentRelease: '0.2.0', arch: 'arm64', minimumVersion: null });
+      expect(t.log).toHaveBeenCalledWith('update feed', { currentRelease: '0.2.0', arch: 'arm64', minimumMacOS: null, minimumVersion: null });
       expect(t.log).toHaveBeenCalledWith('update', { state: 'unsupported', version: '0.2.0', arch: 'arm64' });
       for (const action of ['update', 'update-and-restart', 'retry', 'restart', 'install-on-quit', 'later'] as const) await t.updater.action(action);
       expect(t.files.download).not.toHaveBeenCalled();

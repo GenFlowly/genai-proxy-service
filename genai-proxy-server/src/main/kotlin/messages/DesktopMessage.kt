@@ -20,5 +20,6 @@ enum class DesktopMessage(
     DESKTOP_UNAVAILABLE("Coding jobs aren't available right now. Please try again."),
     DESKTOP_RELEASES_UNAVAILABLE("No Mac app release is available right now."),
     DESKTOP_MODEL_UNAVAILABLE("The embedding model '{model}' ({version}) isn't available for download."),
+    DESKTOP_ENGINE_UNAVAILABLE("The engine {version} isn't available for download."),
     DESKTOP_UPDATE_REQUIRED("Unbiase Code {minimumVersion} or later is needed to run coding agents on this Mac. Update the app to continue."),
 }

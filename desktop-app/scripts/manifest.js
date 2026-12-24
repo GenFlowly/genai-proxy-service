@@ -24,14 +24,24 @@
  * The proxy's feed passes each entry on with `packageUrl`, a link to its package. Publishing a
  * model again replaces its entry.
  *
+ * `engines` (optional) lists the engine packages (UA-601), one entry per engine version, as
+ * scripts/engine/build.js --entry writes them plus the package's key and date:
+ *   { "version": "1.0.0", "python": "3.11.18", "minimumMacOS": "14.0", "files": 22645, "unpackedBytes": 1,
+ *     "bytes": 1, "sha256": "…", "manifestSha256": "…", "package": "engines/1.0.0/engine.zip", "pubDate": "…" }
+ * A release names the engine version it is paired with (`engine`, from resources/engine/engine.json) and
+ * the oldest macOS it runs on (`minimumMacOS`, scripts/package.js MINIMUM_MACOS): the updater
+ * downloads that engine before it installs the release, and a Mac below the floor declines it.
+ *
  *   node scripts/manifest.js next [--in releases.json] --floor <package.json's version>
  *   node scripts/manifest.js last-commit [--in releases.json]
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
  *     --version 0.2.1 --build 57 [--commit <sha>] [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
  *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>] [--arch arm64|universal]
+ *     [--engine <engine version>] [--minimum-macos 14.0]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
  *   git log --format=%B%x00 <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
  *   node scripts/manifest.js add-model [--in releases.json] [--out new.json | --dry-run] --entry model.json --package <key> [--pub-date <ISO>]
+ *   node scripts/manifest.js add-engine [--in releases.json] [--out new.json | --dry-run] --entry engine.json --package <key> [--pub-date <ISO>]
  *
  * --in may name a file that doesn't exist: the first release. `next` prints the version to release:
  * one patch above the stage's newest release, or --floor when the stage has none or is below it, so
@@ -46,7 +56,8 @@
  * --arch is arm64 unless given; an arm64 release's notes end with ARCH_NOTE, added once.
  * `add-model` puts a model package's entry (--entry, from fetch.mjs) into `models` under the
  * package's key, replacing the model's earlier entry; the releases are left as they are, and the
- * stage must have one already.
+ * stage must have one already. `add-engine` does the same for an engine package, by version; an
+ * entry for a version already listed replaces it. A release given --engine needs that version listed.
  */
 const fs = require('fs');
 
@@ -61,6 +72,9 @@ const ARCH_NOTE = 'Requires a Mac with Apple silicon.';
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const POOLINGS = ['cls', 'mean', 'last'];
+/** A macOS version as Info.plist's LSMinimumSystemVersion writes it: 14.0, 14.4, 15.1.2. */
+const MACOS = /^\d{2}(\.\d+){0,2}$/;
+const { MINIMUM_MACOS } = require('./package');
 
 function isVersion(value) {
   return typeof value === 'string' && VERSION.test(value);
@@ -91,7 +105,13 @@ function checkManifest(manifest) {
     if (!release || typeof release !== 'object') throw new Error(`releases.json's release ${index + 1} is not an object.`);
     parseVersion(release.version, `version of releases.json's release ${index + 1}`);
     if (release.arch !== undefined) parseArch(release.arch, `arch of releases.json's release ${index + 1}`);
+    if (release.minimumMacOS !== undefined) parseMacOS(release.minimumMacOS, `minimumMacOS of releases.json's release ${index + 1}`);
+    if (release.engine !== undefined) parseVersion(release.engine, `engine of releases.json's release ${index + 1}`);
   });
+  if (manifest.engines !== undefined) {
+    if (!Array.isArray(manifest.engines)) throw new Error('releases.json\'s "engines" is not a list.');
+    manifest.engines.forEach((engine, index) => checkEngine(engine, `releases.json's engine ${index + 1}`));
+  }
   if (manifest.models !== undefined) {
     if (!Array.isArray(manifest.models)) throw new Error('releases.json\'s "models" is not a list.');
     manifest.models.forEach((model, index) => checkModel(model, `releases.json's model ${index + 1}`));
@@ -144,6 +164,42 @@ function addModel(manifest, entry, { packageKey, pubDate } = {}) {
   return next;
 }
 
+/** A macOS version as the manifest writes it; throws when it isn't one. */
+function parseMacOS(value, what = 'minimumMacOS') {
+  if (typeof value !== 'string' || !MACOS.test(value)) throw new Error(`The ${what} "${value}" isn't a macOS version like 14.0.`);
+  return value;
+}
+
+/** Checks one `engines` entry: what the Mac app needs to download and check the package. */
+function checkEngine(engine, what) {
+  if (!engine || typeof engine !== 'object' || Array.isArray(engine)) throw new Error(`${what} is not an object.`);
+  parseVersion(engine.version, `version of ${what}`);
+  if (!isCount(engine.bytes) || engine.bytes === 0) throw new Error(`${what} (${engine.version}) has no package size (bytes).`);
+  if (!SHA256.test(String(engine.sha256))) throw new Error(`${what} (${engine.version}) has no package sha256.`);
+  if (!SHA256.test(String(engine.manifestSha256))) throw new Error(`${what} (${engine.version}) has no manifestSha256.`);
+  if (engine.minimumMacOS !== undefined) parseMacOS(engine.minimumMacOS, `minimumMacOS of ${what}`);
+  if (engine.signed === false) throw new Error(`${what} (${engine.version}) is not signed: build it with --identity.`);
+  if (typeof engine.package !== 'string' || !engine.package.trim()) throw new Error(`${what} (${engine.version}) has no package key.`);
+  if (typeof engine.pubDate !== 'string' || Number.isNaN(Date.parse(engine.pubDate))) throw new Error(`${what} (${engine.version}) has no date.`);
+}
+
+/**
+ * The manifest with an engine package listed, replacing an earlier entry of the same version, the
+ * engines newest first. The stage must have released the app already, as for a model.
+ */
+function addEngine(manifest, entry, { packageKey, pubDate } = {}) {
+  if (manifest === null || manifest === undefined) throw new Error('No releases.json yet: release the app to this stage first, so the feed has a current release.');
+  checkManifest(manifest);
+  const engine = {
+    ...(entry && typeof entry === 'object' ? entry : {}),
+    package: typeof packageKey === 'string' ? packageKey.trim() : '',
+    pubDate,
+  };
+  checkEngine(engine, 'The engine entry');
+  const rest = (manifest.engines || []).filter((listed) => listed.version !== engine.version);
+  return { ...manifest, engines: [...rest, engine].sort((a, b) => compareVersions(b.version, a.version)) };
+}
+
 /** `arch` as the manifest writes it; throws when it isn't one of ARCHES. */
 function parseArch(value, what = 'arch') {
   if (!ARCHES.includes(value)) throw new Error(`The ${what} "${value}" isn't one of ${ARCHES.join(', ')}.`);
@@ -172,9 +228,14 @@ function required(value, what) {
  */
 function addRelease(manifest, release, { minimumVersion } = {}) {
   if (manifest !== null && manifest !== undefined) checkManifest(manifest);
-  const { version, build, pubDate, commit, notes, zip, dmg, arch = DEFAULT_ARCH } = release || {};
+  const { version, build, pubDate, commit, notes, zip, dmg, arch = DEFAULT_ARCH, engine, minimumMacOS = MINIMUM_MACOS } = release || {};
   parseVersion(version);
   parseArch(arch);
+  parseMacOS(minimumMacOS);
+  if (engine !== undefined && engine !== null && engine !== '') {
+    parseVersion(engine, 'engine version');
+    if (!(manifest?.engines || []).some((listed) => listed.version === engine)) throw new Error(`The engine ${engine} the release is paired with isn't in releases.json's engines: publish it first (add-engine).`);
+  }
   const releases = manifest ? manifest.releases : [];
   if (releases.some((listed) => compareVersions(listed.version, version) === 0)) {
     throw new Error(`${version} is already released.`);
@@ -195,6 +256,8 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
     pubDate,
     ...(sha ? { commit: sha } : {}),
     arch,
+    minimumMacOS,
+    ...(engine ? { engine } : {}),
     ...(text ? { notes: text } : {}),
     zip: required(zip, 'the ZIP\'s key'),
     dmg: required(dmg, 'the DMG\'s key'),
@@ -355,8 +418,9 @@ function parseArgs(argv) {
 }
 
 const KNOWN = {
-  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'arch', 'dryRun'],
+  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'arch', 'engine', 'minimum-macos', 'dryRun'],
   'add-model': ['in', 'out', 'entry', 'package', 'pub-date', 'dryRun'],
+  'add-engine': ['in', 'out', 'entry', 'package', 'pub-date', 'dryRun'],
   released: ['in', 'version'],
   next: ['in', 'floor'],
   'last-commit': ['in'],
@@ -367,7 +431,8 @@ const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.js
   + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
   + '       node scripts/manifest.js last-commit [--in releases.json]\n'
   + '       git log --format=%B%x00 … | node scripts/manifest.js commit-notes\n'
-  + '       node scripts/manifest.js add-model [--in old.json] (--out new.json | --dry-run) --entry model.json --package <key>';
+  + '       node scripts/manifest.js add-model [--in old.json] (--out new.json | --dry-run) --entry model.json --package <key>\n'
+  + '       node scripts/manifest.js add-engine [--in old.json] (--out new.json | --dry-run) --entry engine.json --package <key>';
 
 /**
  * The CLI; `add` returns the new manifest, `released` whether the version is listed, `next` the
@@ -417,6 +482,20 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
     return next;
   }
 
+  if (command === 'add-engine') {
+    if (!options.entry) throw new Error('Give --entry engine.json, as scripts/engine/build.js wrote it.');
+    const next = addEngine(current, readJson(options.entry), { packageKey: options.package, pubDate: options['pub-date'] || releaseDate(now) });
+    const engine = next.engines.find((listed) => listed.package === (options.package || '').trim());
+    const line = `engine ${engine.version} (${engine.bytes} bytes at ${engine.package})`;
+    if (options.dryRun) {
+      log(`${line} can be published.`);
+    } else {
+      fs.writeFileSync(options.out, `${JSON.stringify(next, null, 2)}\n`);
+      log(`${options.out}: ${line}.`);
+    }
+    return next;
+  }
+
   const notesFile = options['notes-file'] ? readJson(options['notes-file']) : null;
   const unreached = notesFile ? unreachedNotes(notesFile, options.version) : [];
   if (unreached.length) {
@@ -435,6 +514,8 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
     notes,
     zip: options.zip,
     dmg: options.dmg,
+    ...(given(options.engine) && { engine: options.engine.trim() }),
+    ...(given(options['minimum-macos']) && { minimumMacOS: options['minimum-macos'].trim() }),
   }, { minimumVersion: given(options.minimum) ? options.minimum : fromFile.minimumVersion });
 
   const minimum = next.minimumVersion ? `, minimum ${next.minimumVersion}` : '';
@@ -448,7 +529,7 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   return next;
 }
 
-module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, addModel, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, unreachedNotes, releaseDate, cli };
+module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, addModel, addEngine, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, unreachedNotes, releaseDate, cli };
 
 if (require.main === module) {
   try {

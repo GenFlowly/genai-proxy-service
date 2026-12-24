@@ -211,14 +211,17 @@ export type UpdateState =
     | { kind: 'idle'; currentVersion: string }
     | { kind: 'up-to-date'; currentVersion: string }
     | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
-    /** The release is for another kind of Mac (`arch`: an Apple silicon release on an Intel Mac); this Mac stays on its version. From Mac app 0.2.5. */
-    | { kind: 'unsupported'; currentVersion: string; version: string; arch: string }
+    /**
+     * The release is for another kind of Mac (`arch`: an Apple silicon release on an Intel Mac), or,
+     * with `minimumMacOS` (from Mac app 0.4), for a later macOS; this Mac stays on its version. From Mac app 0.2.5.
+     */
+    | { kind: 'unsupported'; currentVersion: string; version: string; arch: string; minimumMacOS?: string }
     | { kind: 'downloading'; currentVersion: string; version: string; progress?: DownloadProgress }
     /** `afterImport` comes from Mac app versions after 0.2.0; earlier ones wait for coding jobs only. */
     | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport?: boolean; onQuit: boolean }
     | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
     /** `unsupported` (from Mac app 0.2.5): the release to update to is for another kind of Mac, so there is nothing to download. */
-    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean; unsupported?: true }
+    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean; unsupported?: true; minimumMacOS?: string }
 
 /** What the person chose on an update toast. */
 export type UpdateAction = 'update' | 'update-and-restart' | 'later' | 'restart' | 'install-on-quit' | 'retry' | 'check'

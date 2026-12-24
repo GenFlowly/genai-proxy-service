@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.Routes
 import com.genflowly.di.AppScope
+import com.genflowly.models.DesktopEnginePackage
 import com.genflowly.models.DesktopModelPackage
 import com.genflowly.models.DesktopReleaseManifest
 import com.genflowly.providers.S3Provider
@@ -37,6 +38,9 @@ private val MODEL_LINK_VALIDITY: Duration = ZIP_LINK_VALIDITY
 /** The query that asks the download route for a model package rather than the DMG. */
 const val MODEL_QUERY = "model"
 const val MODEL_VERSION_QUERY = "version"
+
+/** The query that asks the download route for an engine package, by its version. */
+const val ENGINE_QUERY = "engine"
 
 /**
  * The Mac app's releases: releases.json ([DesktopReleaseManifest]) from the releases bucket, kept in
@@ -94,6 +98,13 @@ class DesktopReleaseService(
         class Link(val url: String) : ModelDownload
     }
 
+    /** What asking for an engine package's download gives: the same three answers as a model's. */
+    sealed interface EngineDownload {
+        object NoReleases : EngineDownload
+        object NotListed : EngineDownload
+        class Link(val url: String) : EngineDownload
+    }
+
     /**
      * Electron's JSON update feed (Squirrel.Mac's static format): `currentRelease`, and under
      * `releases` the manifest's [DesktopReleaseManifest.offered] releases, the current one first,
@@ -101,7 +112,8 @@ class DesktopReleaseService(
      * download, each as the manifest lists it with `packageUrl`, the download route's path (relative
      * to the feed) for its package; null when there is no release. Our `arch` rides along on each
      * release's entry and in its `updateTo`, keys Squirrel ignores, so the app picks the newest
-     * release this Mac can run before it downloads anything. Squirrel, and apps from before
+     * release this Mac can run before it downloads anything; `minimumMacOS` and `engine` ride along the
+     * same way, and `engines` lists the engine packages like `models`. Squirrel, and apps from before
      * 2026-12-23, read only the entry of `currentRelease`.
      */
     suspend fun feed(): JsonObject? {
@@ -116,6 +128,8 @@ class DesktopReleaseService(
                     addJsonObject {
                         put("version", release.version.toString())
                         put("arch", release.arch)
+                        release.minimumMacOS?.let { put("minimumMacOS", it) }
+                        release.engine?.let { put("engine", it) }
                         putJsonObject("updateTo") {
                             put("version", release.version.toString())
                             put("name", "$APP_NAME ${release.version}")
@@ -123,6 +137,8 @@ class DesktopReleaseService(
                             release.pubDate?.let { put("pub_date", it) }
                             put("url", url)
                             put("arch", release.arch)
+                            release.minimumMacOS?.let { put("minimumMacOS", it) }
+                            release.engine?.let { put("engine", it) }
                         }
                     }
                 }
@@ -132,12 +148,21 @@ class DesktopReleaseService(
                     add(JsonObject(model.entry - "package" + ("packageUrl" to JsonPrimitive(packagePath(model)))))
                 }
             }
+            putJsonArray("engines") {
+                manifest.engines.forEach { engine ->
+                    add(JsonObject(engine.entry - "package" + ("packageUrl" to JsonPrimitive(packagePath(engine)))))
+                }
+            }
         }
     }
 
     /** The download route's path for [model]'s package, relative to the feed. */
     private fun packagePath(model: DesktopModelPackage): String =
         "${Routes.DESKTOP_RELEASE_DOWNLOAD}?$MODEL_QUERY=${model.id.encodeURLParameter()}&$MODEL_VERSION_QUERY=${model.version.encodeURLParameter()}"
+
+    /** The download route's path for [engine]'s package, relative to the feed. */
+    private fun packagePath(engine: DesktopEnginePackage): String =
+        "${Routes.DESKTOP_RELEASE_DOWNLOAD}?$ENGINE_QUERY=${engine.version.encodeURLParameter()}"
 
     /** A link to the current release's DMG; null when there is no release. */
     suspend fun downloadUrl(): String? {
@@ -152,6 +177,14 @@ class DesktopReleaseService(
         val manifest = manifest(FEED_WAIT) ?: return ModelDownload.NoReleases
         val model = manifest.models.firstOrNull { it.id == id && it.version == version } ?: return ModelDownload.NotListed
         return ModelDownload.Link(store.presignGet(model.packageKey, MODEL_LINK_VALIDITY))
+    }
+
+    /** A link to the engine package of [version]; see [EngineDownload]. */
+    suspend fun engineDownload(version: String): EngineDownload {
+        val store = store ?: return EngineDownload.NoReleases
+        val manifest = manifest(FEED_WAIT) ?: return EngineDownload.NoReleases
+        val engine = manifest.engines.firstOrNull { it.version == version } ?: return EngineDownload.NotListed
+        return EngineDownload.Link(store.presignGet(engine.packageKey, MODEL_LINK_VALIDITY))
     }
 
     /** The load under way: one starts when none is and the last began [refreshInterval] ago or more. */
