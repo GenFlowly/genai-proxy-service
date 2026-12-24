@@ -45,6 +45,9 @@ def prepare(launch, version: str):
     from hosts.mac import search
 
     ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
+    from hosts.mac.sync import vectors as cloud_vectors
+
+    cloud_vectors.register(sync.client())
     from hosts.mac import memory
 
     memory.install(store)

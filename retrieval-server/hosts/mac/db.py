@@ -102,6 +102,16 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         halted        INTEGER NOT NULL DEFAULT 0
     );
     """),
+    # The account's embedding model (UA-637): a collection names its model_revision as the cloud's
+    # collections do, and the items whose cloud vectors the sidecar still has to delete wait here.
+    (3, """
+    ALTER TABLE vector_collections RENAME COLUMN revision TO model_revision;
+    CREATE TABLE vector_deletes (
+        account_id TEXT NOT NULL,
+        item_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, item_id)
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]

@@ -1,6 +1,12 @@
 """Vectors in the SQLite file: one table per embedding model, fp16 blobs,
 searched by brute-force cosine over an in-memory float32 matrix per account
 (2.5 ms per query at 100k x 384 measured on this Mac).
+
+A collection's row in `vector_collections` carries the model's
+`model_revision` and the chunker's parameters, the names a Zilliz collection's
+description carries in the cloud (graph.embedder.index_params). Each vector
+row remembers whether the sidecar has pushed it to the account's own vector
+DB (`pushed`, hosts/mac/sync/vectors.py); a rewritten row is unpushed again.
 """
 import hashlib
 import json
@@ -10,9 +16,19 @@ from typing import Optional
 
 import numpy as np
 
+_ROW_COLUMNS = "id, item_id, chunk, data_type, text, metadata, created_at, vector"
+
 
 def table_for(model: str) -> str:
     return "vec_" + hashlib.sha256(model.encode()).hexdigest()[:16]
+
+
+def _row(account_id: str, raw, with_vector: bool = False) -> dict:
+    row = {"id": raw[0], "account_id": account_id, "item_id": raw[1], "chunk": raw[2], "data_type": raw[3],
+           "text": raw[4], "metadata": json.loads(raw[5] or "{}"), "created_at": raw[6]}
+    if with_vector:
+        row["vector"] = np.frombuffer(raw[7], dtype=np.float16).astype(np.float32).tolist()
+    return row
 
 
 class SqliteVectors:
@@ -22,8 +38,23 @@ class SqliteVectors:
         self._loaded: dict[tuple[str, str], dict] = {}
         self._generation: dict[tuple[str, str], int] = {}
         self._epoch = 0
+        self._ensure_pushed_column()
 
-    def ensure_collection(self, model: str, dim: int, revision: Optional[str] = None,
+    def _ensure_pushed_column(self) -> None:
+        """Tables made before the push mark existed get the column; nothing in them was pushed."""
+        conn = self.db.conn()
+        tables = [r[0] for r in conn.execute("SELECT table_name FROM vector_collections").fetchall()]
+        missing = [t for t in tables if "pushed" not in {c[1] for c in conn.execute(f"PRAGMA table_info({t})").fetchall()}]
+        if not missing:
+            return
+
+        def add(conn):
+            for table in missing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN pushed INTEGER NOT NULL DEFAULT 0")
+
+        self.db.write(add)
+
+    def ensure_collection(self, model: str, dim: int, model_revision: Optional[str] = None,
                           chunk_params: Optional[dict] = None) -> str:
         """The model's table. An index is one model at one revision with one set
         of chunk parameters: anything else is refused, never mixed in."""
@@ -31,18 +62,18 @@ class SqliteVectors:
         params = json.dumps(chunk_params or {}, sort_keys=True)
 
         def create(conn):
-            row = conn.execute("SELECT dim, revision, chunk_params FROM vector_collections WHERE model = ?",
+            row = conn.execute("SELECT dim, model_revision, chunk_params FROM vector_collections WHERE model = ?",
                                (model,)).fetchone()
             if row is not None:
                 if int(row[0]) != dim:
                     raise ValueError(f"{model} holds {row[0]}-dimension vectors, not {dim}")
-                if row[1] != revision:
-                    raise ValueError(f"{model} is indexed at revision {row[1]}, not {revision}")
+                if row[1] != model_revision:
+                    raise ValueError(f"{model} is indexed at revision {row[1]}, not {model_revision}")
                 if json.dumps(json.loads(row[2] or "{}"), sort_keys=True) != params:
                     raise ValueError(f"{model} is indexed with other chunk parameters")
                 return
-            conn.execute("INSERT INTO vector_collections (model, table_name, dim, revision, chunk_params)"
-                         " VALUES (?, ?, ?, ?, ?)", (model, table, dim, revision, params))
+            conn.execute("INSERT INTO vector_collections (model, table_name, dim, model_revision, chunk_params)"
+                         " VALUES (?, ?, ?, ?, ?)", (model, table, dim, model_revision, params))
             conn.execute(f"""CREATE TABLE {table} (
                 id         TEXT NOT NULL,
                 account_id TEXT NOT NULL,
@@ -53,6 +84,7 @@ class SqliteVectors:
                 metadata   TEXT,
                 created_at INTEGER NOT NULL,
                 vector     BLOB NOT NULL,
+                pushed     INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (account_id, id)
             )""")
             conn.execute(f"CREATE INDEX {table}_by_account ON {table} (account_id, item_id)")
@@ -61,11 +93,14 @@ class SqliteVectors:
         return table
 
     def collection(self, model: str) -> Optional[dict]:
-        row = self.db.conn().execute("SELECT table_name, dim, revision, chunk_params FROM vector_collections"
+        row = self.db.conn().execute("SELECT table_name, dim, model_revision, chunk_params FROM vector_collections"
                                      " WHERE model = ?", (model,)).fetchone()
         if row is None:
             return None
-        return {"table": row[0], "dim": row[1], "revision": row[2], "chunk_params": json.loads(row[3] or "{}")}
+        return {"table": row[0], "dim": row[1], "model_revision": row[2], "chunk_params": json.loads(row[3] or "{}")}
+
+    def models(self) -> list[str]:
+        return [r[0] for r in self.db.conn().execute("SELECT model FROM vector_collections ORDER BY model").fetchall()]
 
     def _forget(self, model: str, account_id: Optional[str] = None) -> None:
         with self._lock:
@@ -85,11 +120,11 @@ class SqliteVectors:
                 self._generation[key] = self._generation.get(key, 0) + 1
             self._epoch = self._epoch + 1
 
-    def upsert(self, model, rows, *, revision: Optional[str] = None, chunk_params: Optional[dict] = None):
+    def upsert(self, model, rows, *, model_revision: Optional[str] = None, chunk_params: Optional[dict] = None):
         if not rows:
             return 0
         dim = len(rows[0]["vector"])
-        table = self.ensure_collection(model, dim, revision, chunk_params)
+        table = self.ensure_collection(model, dim, model_revision, chunk_params)
         now = int(time.time() * 1000)
 
         def write(conn):
@@ -99,10 +134,10 @@ class SqliteVectors:
                     raise ValueError("every vector of a batch has the collection's dimension")
                 conn.execute(
                     f"INSERT INTO {table} (id, account_id, item_id, chunk, data_type, text, metadata, created_at,"
-                    f" vector) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (account_id, id) DO UPDATE SET"
+                    f" vector, pushed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT (account_id, id) DO UPDATE SET"
                     f" item_id = excluded.item_id, chunk = excluded.chunk,"
                     f" data_type = excluded.data_type, text = excluded.text, metadata = excluded.metadata,"
-                    f" vector = excluded.vector",
+                    f" vector = excluded.vector, pushed = 0",
                     (row["id"], row["account_id"], row["item_id"], int(row["chunk"]), row.get("data_type"),
                      row.get("text"), json.dumps(row.get("metadata") or {}), int(row.get("created_at") or now),
                      vector.astype(np.float16).tobytes()))
@@ -111,6 +146,42 @@ class SqliteVectors:
         for account in {r["account_id"] for r in rows}:
             self._forget(model, account)
         return len(rows)
+
+    # --- the push to the account's vector DB (hosts/mac/sync/vectors.py) -------------
+    def unpushed(self, model: str, *, account_id: str, limit: int, data_types: Optional[list[str]] = None) -> list[dict]:
+        """An account's rows not yet pushed (of `data_types` when given), oldest chunk first, vectors included."""
+        info = self.collection(model)
+        if info is None:
+            return []
+        where, params = "account_id = ? AND pushed = 0", [account_id]
+        if data_types is not None:
+            where += f" AND data_type IN ({','.join('?' * len(data_types))})"
+            params += list(data_types)
+        rows = self.db.conn().execute(
+            f"SELECT {_ROW_COLUMNS} FROM {info['table']} WHERE {where} ORDER BY created_at, id LIMIT ?",
+            (*params, limit)).fetchall()
+        return [_row(account_id, r, with_vector=True) for r in rows]
+
+    def unpushed_count(self, model: str, *, account_id: str) -> int:
+        info = self.collection(model)
+        if info is None:
+            return 0
+        return self.db.conn().execute(f"SELECT COUNT(*) FROM {info['table']} WHERE account_id = ? AND pushed = 0",
+                                      (account_id,)).fetchone()[0]
+
+    def mark_pushed(self, model: str, *, account_id: str, ids: list[str]) -> int:
+        info = self.collection(model)
+        if info is None or not ids:
+            return 0
+
+        def mark(conn):
+            marked = 0
+            for chunk_id in ids:
+                marked += conn.execute(f"UPDATE {info['table']} SET pushed = 1 WHERE account_id = ? AND id = ?",
+                                       (account_id, chunk_id)).rowcount
+            return marked
+
+        return self.db.write(mark)
 
     def _matrix(self, model: str, account_id: str) -> Optional[dict]:
         key = (model, account_id)
@@ -123,17 +194,12 @@ class SqliteVectors:
         if info is None:
             return None
         rows = self.db.conn().execute(
-            f"SELECT id, item_id, chunk, data_type, text, metadata, created_at, vector FROM {info['table']}"
-            f" WHERE account_id = ? ORDER BY id", (account_id,)).fetchall()
+            f"SELECT {_ROW_COLUMNS} FROM {info['table']} WHERE account_id = ? ORDER BY id", (account_id,)).fetchall()
         dim = info["dim"]
         matrix = np.zeros((len(rows), dim), dtype=np.float32)
         for i, row in enumerate(rows):
             matrix[i] = np.frombuffer(row[7], dtype=np.float16).astype(np.float32)
-        loaded = {
-            "matrix": matrix,
-            "rows": [{"id": r[0], "account_id": account_id, "item_id": r[1], "chunk": r[2], "data_type": r[3],
-                      "text": r[4], "metadata": json.loads(r[5] or "{}"), "created_at": r[6]} for r in rows],
-        }
+        loaded = {"matrix": matrix, "rows": [_row(account_id, r) for r in rows]}
         with self._lock:
             if (self._generation.get(key, 0), self._epoch) == generation:
                 self._loaded[key] = loaded

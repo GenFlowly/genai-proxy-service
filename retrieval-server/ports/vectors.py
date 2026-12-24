@@ -11,10 +11,11 @@ from typing import Optional, Protocol
 
 
 class VectorPort(Protocol):
-    def upsert(self, model: str, rows: list[dict], *, revision: Optional[str] = None,
+    def upsert(self, model: str, rows: list[dict], *, model_revision: Optional[str] = None,
                chunk_params: Optional[dict] = None) -> int:
-        """Rows of one model at one revision and chunk parameters; an index of
-        other ones is refused (a change is a re-embed, never a mix)."""
+        """Rows of one model at one model_revision and chunk parameters
+        (graph.embedder.index_params); an index of other ones is refused (a
+        change is a re-embed, never a mix)."""
 
     def search(self, model: str, vector: list[float], *, account_id: str, top_k: int = 10,
                data_types: Optional[list[str]] = None, item_ids: Optional[list[str]] = None,

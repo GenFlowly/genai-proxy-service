@@ -9,12 +9,14 @@ from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_e
 from encoding_library.utils.model_registry import parse_collection_description, resolve_model
 from encoding_library.utils.paygo import PaygoRefusal
 from encoding_library.utils.vector_db import (
+    TenantIsolationError,
     VectorDBNotConfigured,
     collection_data_type,
     customer_filter,
     escape_filter_value,
     get_milvus_client,
 )
+from graph.fusion import fuse_items, like_filter, query_words
 from graph.nodes.retrieval import customer_embedding_model
 from routes.paygo_refusals import refusal_response
 
@@ -105,14 +107,75 @@ def _not_configured_detail(e: Exception) -> dict:
     return {"error_type": error_type, "message": str(e)}
 
 
+def _item_of(data_type: str, collection_name: str, hit_id, entity: dict, score: float) -> dict | None:
+    group_field = _GROUP_FIELD_BY_TYPE.get(data_type)
+    group_value = (entity.get(group_field) if group_field else None) or hit_id
+    if not group_value:
+        return None
+    return {
+        "type": data_type,
+        "key": str(group_value),
+        "score": score,
+        "snippet": _snippet(entity),
+        "title": _title(entity),
+        "created_at": entity.get("created_at") or entity.get("date") or "",
+        "client": entity.get("client", ""),
+        "matched_chunks": 1,
+        "source_collection": collection_name,
+    }
+
+
+def _group(by_item: dict, item: dict) -> None:
+    """One entry per (type, key): the best chunk's fields, every chunk counted."""
+    key = (item["type"], item["key"])
+    existing = by_item.get(key)
+    if existing is None:
+        by_item[key] = item
+        return
+    existing["matched_chunks"] += 1
+    if item["score"] > existing["score"]:
+        existing.update(score=item["score"], snippet=item["snippet"], title=item["title"], created_at=item["created_at"])
+
+
+def _keyword_hits(client, collection_name: str, data_type: str, row_filter: str, words: list[str], by_item: dict) -> None:
+    """The chunks holding every query word, through Milvus's `like` over the
+    chunk text (the same chunks the vectors are over): the keyword leg. A
+    platform cluster refuses a filter that isn't the customer's own
+    (allow-listed instructions and parts), which leaves that type to vectors."""
+    if not words:
+        return
+    try:
+        rows = client.query(
+            collection_name=collection_name,
+            filter=f"({row_filter}) and ({like_filter('note_value', words)})",
+            output_fields=_OUTPUT_FIELDS,
+            limit=_CHUNK_SEARCH_LIMIT,
+        )
+    except TenantIsolationError:
+        return
+    except Exception as e:
+        logger.warning("Keyword search over '%s' failed: %s", collection_name, e)
+        return
+    for row in rows:
+        item = _item_of(data_type, collection_name, row.get("id"), row, 0.0)
+        if item is not None:
+            _group(by_item, item)
+
+
 @router.post("/search")
 @track("vector_retrieval", source="search")
 async def search(req: SearchRequest):
     """
-    Unified semantic search over all of a customer's vector collections —
-    conversations, notes, memories, emails and any future data type. Chunk
-    hits are grouped per source item (conversation, note, ...); each item
-    returns once with its best-matching snippet and score. Callers own
+    Hybrid search over all of a customer's vector collections — conversations,
+    notes, memories, emails and any future data type (I-9 rule 31). Two legs
+    over the same chunks: the nearest by vector, and those holding every query
+    word (Milvus `like` over the chunk text), fused by reciprocal rank; an item
+    found both ways answers once, with its vector score and `match: semantic`,
+    a keyword-only one with `match: keyword` and no score. Chunk hits are
+    grouped per source item (conversation, note, ...); each item returns once
+    with its best-matching snippet. Without an embedding key the vector leg is
+    skipped and the answer is keyword-only over whatever chunks the account's
+    vector DB holds (a web-only account without a key holds none). Callers own
     enrichment and visibility filtering (archived conversations, soft-deleted
     notes) — the index knows only chunk text and keys.
     """
@@ -157,11 +220,23 @@ async def search(req: SearchRequest):
             logger.info("No matching collections for customer %s", req.customer_id)
             return {"results": []}
 
-        # Best chunk hit per (type, group key) across all collections
-        by_item: dict[tuple[str, str], dict] = {}
+        # Best chunk hit per (type, group key) across all collections, one map per leg
+        by_vector: dict[tuple[str, str], dict] = {}
+        by_keyword: dict[tuple[str, str], dict] = {}
+        words = query_words(req.query)
+        keyless = False
         for (model_type, model_name), collections in grouped.items():
-            encoder = customer_embedding_model(req.customer_id, model_type, model_name)
-            query_embeddings = create_embeddings([req.query], encoder, customer_id=req.customer_id)
+            for collection_name, data_type, row_filter in collections:
+                _keyword_hits(client, collection_name, data_type, row_filter, words, by_keyword)
+            try:
+                encoder = customer_embedding_model(req.customer_id, model_type, model_name)
+                query_embeddings = create_embeddings([req.query], encoder, customer_id=req.customer_id)
+            except EmbeddingKeyMissing as e:
+                if isinstance(e, PaygoRefusal):
+                    raise
+                # No key for this model's vendor: this leg answers by words alone.
+                keyless = True
+                continue
             if not query_embeddings:
                 count("embedding_failure_total", source="search", model=model_name)
                 logger.error("Query embedding failed for model %s/%s", model_type, model_name)
@@ -178,54 +253,34 @@ async def search(req: SearchRequest):
                     limit=_CHUNK_SEARCH_LIMIT,
                     output_fields=_OUTPUT_FIELDS,
                 )
-                group_field = _GROUP_FIELD_BY_TYPE.get(data_type)
                 for hits in search_res:
                     for hit in hits:
                         distance = hit.get("distance", 0.0)
                         if distance < req.similarity_threshold:
                             continue
-                        entity = hit.get("entity", {})
-                        group_value = (entity.get(group_field) if group_field else None) or hit.get("id")
-                        if not group_value:
-                            continue
-                        item_key = (data_type, str(group_value))
-                        existing = by_item.get(item_key)
-                        if existing is None:
-                            by_item[item_key] = {
-                                "type": data_type,
-                                "key": str(group_value),
-                                "score": distance,
-                                "snippet": _snippet(entity),
-                                "title": _title(entity),
-                                "created_at": entity.get("created_at") or entity.get("date") or "",
-                                "client": entity.get("client", ""),
-                                "matched_chunks": 1,
-                                "source_collection": collection_name,
-                            }
-                        else:
-                            existing["matched_chunks"] += 1
-                            if distance > existing["score"]:
-                                existing.update(
-                                    score=distance,
-                                    snippet=_snippet(entity),
-                                    title=_title(entity),
-                                    created_at=entity.get("created_at") or entity.get("date") or "",
-                                )
+                        item = _item_of(data_type, collection_name, hit.get("id"), hit.get("entity", {}), distance)
+                        if item is not None:
+                            _group(by_vector, item)
 
-        results = sorted(by_item.values(), key=lambda r: r["score"], reverse=True)[:req.top_n]
+        vector_items = sorted(by_vector.values(), key=lambda r: r["score"], reverse=True)
+        keyword_items = sorted(by_keyword.values(), key=lambda r: r["created_at"], reverse=True)
+        results = fuse_items(vector_items, keyword_items, key=lambda r: (r["type"], r["key"]), top_n=req.top_n)
+        for result in results:
+            if result["match"] == "keyword":
+                result["score"] = None
         logger.info(
-            "Unified search — %d grouped item(s), returning %d",
-            len(by_item), len(results),
+            "Unified search — %d vector and %d keyword item(s), returning %d%s",
+            len(by_vector), len(by_keyword), len(results), " (no embedding key: by words)" if keyless else "",
         )
         return {"results": results}
     except PaygoRefusal as e:
         # A PAYGO FREE customer at a cap (429) or no platform key (503): coded
         # as the proxy codes them, so it relays them to the app as they are.
         return refusal_response(e, req.customer_id, "Search")
-    except (EmbeddingKeyMissing, VectorDBNotConfigured) as e:
-        # Customer state, not an infrastructure failure: no stored key for the
-        # embedding provider, or no vector DB configured. 409 so the caller
-        # can tell the user why instead of showing mysteriously empty results.
+    except VectorDBNotConfigured as e:
+        # Customer state, not an infrastructure failure: no vector DB
+        # configured. 409 so the caller can tell the user why instead of
+        # showing mysteriously empty results.
         logger.warning("Unified search unavailable for customer=%s: %s", req.customer_id, e)
         raise HTTPException(status_code=409, detail=_not_configured_detail(e))
     except Exception as e:

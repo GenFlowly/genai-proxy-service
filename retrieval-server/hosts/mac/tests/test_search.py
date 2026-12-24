@@ -180,6 +180,83 @@ class IndexTest(_Index):
         self.assertEqual(self.database.conn().execute("SELECT COUNT(*) FROM search_fts").fetchone()[0], 0)
 
 
+class AccountModelTest(_Index):
+    """The model follows the account (I-9 rule 30): a partition embeds on its
+    account's vendor model once set, the rest stay on granite, a switch is a
+    background re-embed, and search embeds the query once per model."""
+
+    def vendor(self, model_id="voyage/voyage-4-large"):
+        embedder = FakeEmbedder()
+        embedder.model_id = model_id
+        return embedder
+
+    def rows(self, model, account):
+        info = self.vectors.collection(model)
+        if info is None:
+            return 0
+        return self.database.conn().execute(f"SELECT COUNT(*) FROM {info['table']} WHERE account_id = ?", (account,)).fetchone()[0]
+
+    def test_a_partition_embeds_on_its_accounts_model_and_the_others_stay_on_granite(self):
+        self.message("cust-1", "C1", "M1", "quarterly budget review")
+        self.message("local", "C2", "M2", "this Mac's budget note")
+        self.index.put("agent-data", search.Doc("note:a.md", "note", "imported budget history", note=True))
+        vendor = self.vendor()
+        self.assertTrue(self.index.set_account_embedder("cust-1", vendor))
+        self.settle()
+        self.assertEqual(self.rows(vendor.model_id, "cust-1"), 1)
+        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 0)
+        self.assertEqual(self.rows(self.embedder.model_id, "local"), 1)
+        self.assertEqual(self.rows(self.embedder.model_id, "agent-data"), 1)
+        self.assertEqual(self.rows(vendor.model_id, "agent-data"), 0)
+        self.assertEqual(self.vectors.collection(vendor.model_id)["chunk_params"]["chunker"], "paragraph-pack/v1")
+        hits, mode = self.index.hybrid("budget", ["cust-1", "local", "agent-data"])
+        self.assertEqual(mode, "semantic")
+        self.assertEqual({h.doc_id for h in hits}, {"message:M1", "message:M2", "note:a.md"})
+        self.assertEqual(vendor.calls, 1, "one gateway call for the batch")
+        self.assertEqual(self.indexer.status()["accountModels"], {"cust-1": vendor.model_id})
+        self.assertEqual(self.indexer.status()["chunks"]["indexed"], 3)
+
+    def test_a_model_switch_drops_the_old_rows_and_re_embeds_the_partition_in_the_background(self):
+        self.message("cust-1", "C1", "M1", "quarterly budget review")
+        self.settle()
+        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 1)
+        vendor = self.vendor()
+        self.index.set_account_embedder("cust-1", vendor)
+        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 0)
+        self.assertEqual(self.index.pending_count(), 1)
+        self.assertEqual(self.index.hybrid("budget", ["cust-1"])[1], "keyword")
+        self.settle()
+        self.assertEqual(self.rows(vendor.model_id, "cust-1"), 1)
+        self.assertFalse(self.index.set_account_embedder("cust-1", vendor), "the same model changes nothing")
+        self.assertTrue(self.index.set_account_embedder("cust-1", None))
+        self.assertEqual(self.rows(vendor.model_id, "cust-1"), 0)
+        self.settle()
+        self.assertEqual(self.rows(self.embedder.model_id, "cust-1"), 1)
+
+    def test_a_vendor_model_that_fails_leaves_its_chunks_pending_and_granite_goes_on(self):
+        class Failing(FakeEmbedder):
+            model_id = "voyage/voyage-4-large"
+
+            def embed(self, texts):
+                raise RuntimeError("no network")
+
+        self.message("cust-1", "C1", "M1", "quarterly budget review")
+        self.message("local", "C2", "M2", "this Mac's note")
+        self.index.set_account_embedder("cust-1", Failing())
+        self.settle()
+        self.assertEqual(self.index.pending_count("cust-1"), 1)
+        self.assertEqual(self.rows(self.embedder.model_id, "local"), 1)
+
+    def test_removed_documents_reach_the_listeners(self):
+        gone = []
+        self.index.removed_listeners.append(lambda account, ids: gone.append((account, ids)))
+        self.message("cust-1", "C1", "M1", "to be deleted")
+        self.settle()
+        self.store.delete_item("cust-1", "Message", {"messageId": "M1"})
+        self.settle()
+        self.assertEqual(gone, [("cust-1", ["message:M1"])])
+
+
 class RoutesTest(_Index):
     def test_unified_search_groups_by_conversation_and_keeps_its_space(self):
         self.conversation("local", "C1", "chat", "Trip")
