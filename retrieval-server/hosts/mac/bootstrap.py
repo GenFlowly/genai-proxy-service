@@ -53,8 +53,14 @@ def prepare(launch, version: str):
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
 
     async def shutdown():
+        from turn_semantics import turn as turns
+
         from hosts.mac import awake
 
+        finalizers = list(turns._finalizers.values())
+        for task in finalizers:
+            task.cancel()
+        await asyncio.gather(*finalizers, return_exceptions=True)
         await durable_runtime.shutdown()
         await awake.drain()
         await host.aclose()
