@@ -544,6 +544,29 @@ class TestRunsTest(AgentsCase):
         agents.delete_test_run(self.storage, "CU1", "GRP-1", "2026-12-01T00:00:00Z#run_a")
         self.assertEqual(agents.delete_all_test_runs(self.storage, "CU1", "GRP-1"), {"deleted": 1})
 
+    def test_a_try_it_run_runs_the_draft_when_there_is_one_and_records_which_version_it_ran(self):
+        from items import agents, versions
+
+        agent = self.create(PLAIN_STEPS, PLAIN_EDGES)
+        graph_id = agent["graphId"]
+        self.assertEqual(agents.test_run_version(self.storage, "CU1", graph_id), (1, False))
+        self.assertIsNone(agents.draft_to_run(self.storage, "CU1", graph_id))
+        snapshot = {**agents.snapshot_of(self.row(graph_id)), "name": "Draft", "maxIterations": 3}
+        snapshot["nodes"] = [{**n, "config": '{"input_template":"DRAFT {original_query}","output_key":"generated_response"}'}
+                             for n in snapshot["nodes"]]
+        versions.save_draft(self.storage, "CU1", "agents", graph_id, {"baseVersion": 1, "rev": None, "snapshot": snapshot})
+        self.assertEqual(agents.test_run_version(self.storage, "CU1", graph_id), (1, True))
+        run = agents.draft_to_run(self.storage, "CU1", graph_id)
+        self.assertEqual((run["graph"]["graphId"], run["graph"]["customerId"], run["graph"]["name"],
+                          run["graph"]["maxIterations"], run["graph"]["nodeIds"]),
+                         (graph_id, "CU1", "Draft", 3, [snapshot["nodes"][0]["nodeId"]]))
+        self.assertEqual(run["nodes"][0]["config"], snapshot["nodes"][0]["config"])
+        self.assertEqual(agents.test_run_version(self.storage, "CU2", graph_id), (1, False))
+        self.assertIsNone(agents.draft_to_run(self.storage, "CU2", graph_id))
+        self.storage.put_item("CU1", "EntityVersions", {"versionKey": versions.draft_key("agents", graph_id),
+                                                        "baseVersion": 1, "snapshot": '{"name": "broken"}'})
+        self.assertIsNone(agents.draft_to_run(self.storage, "CU1", graph_id))
+
     def test_a_try_it_body_names_the_agent_and_drops_the_conversation(self):
         from items import agents
 

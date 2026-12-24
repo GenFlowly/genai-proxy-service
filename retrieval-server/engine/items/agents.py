@@ -9,6 +9,7 @@ Every write to an agent commits a version (items.versions); the versioning
 routes edit agents through `AgentsAdapter`.
 """
 import json
+import logging
 import re
 import threading
 import uuid
@@ -16,6 +17,8 @@ from typing import Optional
 
 from items import common
 from items.common import Refused
+
+logger = logging.getLogger(__name__)
 
 TABLE = "CustomerGraphs"
 USAGE_TABLE = "CustomerAgentUsage"
@@ -918,6 +921,42 @@ def delete_all_test_runs(storage, account_id: str, graph_id) -> dict:
     for r in rows:
         storage.delete_item(account_id, TEST_RUNS_TABLE, {"runKey": r["runKey"]})
     return {"deleted": len(rows)}
+
+
+def test_run_version(storage, account_id: str, graph_id: str) -> tuple[int, bool]:
+    """The agent version a Try it run of the agent runs, and whether it is the person's draft
+    (GenerationOrchestrator.testRunVersionOf): the draft's base version, else the published one."""
+    from items import versions
+
+    draft = versions.get_draft(storage, account_id, VERSIONED_TYPE, graph_id)
+    if draft is not None:
+        return int(draft.get("baseVersion") or 1), True
+    return _version(find(storage, account_id, graph_id)), False
+
+
+def draft_to_run(storage, account_id: str, graph_id: str) -> Optional[dict]:
+    """The person's draft of the agent as a run reads an agent, {"graph": <CustomerGraphs record>,
+    "nodes": [...]} (GenerationOrchestrator.draftToRun), so Try it runs what they are editing;
+    None, and the published agent runs, when there is no draft or it can't be read."""
+    from items import versions
+
+    draft = versions.get_draft(storage, account_id, VERSIONED_TYPE, graph_id)
+    if draft is None:
+        return None
+    try:
+        graph = decode_editor_graph(common.json_or_none(draft.get("snapshot")))
+    except Refused:
+        logger.warning("The draft of agent %s can't be read; Try it runs the published agent", graph_id)
+        return None
+    nodes = [{"nodeId": n["nodeId"], "nodeType": n["nodeType"], "name": n["name"], "config": n["config"] or "{}",
+              "customerId": account_id} for n in graph["nodes"]]
+    record = {"graphId": graph_id, "customerId": account_id, "name": graph["name"], "entryPoint": graph["entryPoint"],
+              "edges": graph["edges"], "maxIterations": int(graph["maxIterations"] or DEFAULT_MAX_ITERATIONS),
+              "nodeIds": [n["nodeId"] for n in nodes]}
+    for key in ("inputName", "category"):
+        if graph.get(key) is not None:
+            record[key] = graph[key]
+    return {"graph": record, "nodes": nodes}
 
 
 def test_run_body(storage, account_id: str, graph_id: str, body) -> dict:

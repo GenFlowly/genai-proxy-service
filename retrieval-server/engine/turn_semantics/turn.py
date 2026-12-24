@@ -49,6 +49,10 @@ _finalizers: dict[str, asyncio.Task] = {}
 # every turn_finished(turn, outcome) hears a reply that was written.
 memory_gate: Optional[Callable[[str, dict], bool]] = None
 turn_finished: list[Callable[["Turn", dict], None]] = []
+# test_run_snapshot(account_id, graph_id) is the agent a Try it run runs in place of the
+# published one, {"graph", "nodes"}: the person's draft (the Mac's items.agents.draft_to_run);
+# None, or unset, runs the published agent.
+test_run_snapshot: Optional[Callable[[str, str], Optional[dict]]] = None
 
 
 class TurnRefused(Exception):
@@ -406,12 +410,15 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     images, files = _images_and_files(attachments)
     memory_on = bool(memory_gate is not None and not test_run
                      and await asyncio.to_thread(memory_gate, account, body))
+    snapshot = (await asyncio.to_thread(test_run_snapshot, account, body["agentId"])
+                if test_run and test_run_snapshot is not None and body.get("agentId") else None)
     run_input = {
         "customer_id": account, "client": client, "data_type": "text", "request_source": "conversation",
         "raw_data": {"query_data": text, "images": images, "files": files},
         "llm_provider": provider_of(vendor), "llm_model": model, "llm_max_tokens": max_tokens,
         "conversation_history": _history(window),
         "agentic": body.get("agentic", True), "graph_id": body.get("agentId") or None,
+        "graph_snapshot": snapshot,
         "thinking_level": ai_config.get("thinkingLevel") or None, "memory_enabled": memory_on,
         **({"memory_context": {"project_id": project_id, "conversation_id": conversation_id,
                                "response_message_id": response_message_id, "turn_started_at": now_iso()}}

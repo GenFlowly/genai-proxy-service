@@ -166,6 +166,8 @@ async def start_test_run(graph_id: str, request: Request):
         return JSONResponse(refused.body(), status_code=refused.status)
     except TurnRefused as refused:
         return JSONResponse(refused.body(), status_code=refused.status)
+    prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
+    turns.keep_test_run(turn, graph_id, str(prompt.get("prompt") or ""))
     return StreamingResponse(turns.relay_run(turn.run_id, 0, request), media_type="text/plain; charset=utf-8",
                              headers=turn.headers())
 

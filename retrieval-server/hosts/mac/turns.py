@@ -7,6 +7,8 @@ code the cloud's /turns route runs: request checks, conversation resolution,
 the proxy's message ids and rows, the thread within the model's budget, the
 frames and the X-* headers.
 """
+import asyncio
+import datetime
 import json
 import logging
 import uuid
@@ -152,6 +154,53 @@ async def resume_finalizers() -> int:
         task.add_done_callback(lambda _t, rid=turn.run_id: turns._finalizers.pop(rid, None))
         _awake_after(turn.run_id)
     return len(pending)
+
+
+MAX_SAVED_QUESTION_CHARS = 4000
+_keepers: dict[str, asyncio.Task] = {}
+
+
+def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
+    """A Try it run is kept with its agent once it ends (GenerationOrchestrator's
+    testRunStore.save): the record the editor's run list shows, with the version it
+    ran and whether that was the draft, and the detail with the response and the log."""
+    from items import agents
+    from turn_semantics import turn as turns
+
+    storage = _storage()
+    started_at = turns.now_iso()
+    version, draft = agents.test_run_version(storage, turn.account_id, graph_id)
+
+    async def keep():
+        collected, status = await turns.follow(turn.run_id)
+        item = turns.reply_item(turn, collected, status, turns.cost.bundled_rates)
+        activity = [json.loads(a) for a in collected.activity]
+        end = next((a for a in reversed(activity) if a.get("type") == "turn.end"), None)
+        started = datetime.datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        duration = end.get("duration_ms") if end and isinstance(end.get("duration_ms"), int) else int(
+            (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() * 1000)
+        run = {
+            "id": f"{started_at}#{turn.run_id}", "graphId": graph_id,
+            "question": question[:MAX_SAVED_QUESTION_CHARS], "version": version, "draft": draft,
+            "vendor": turn.ai_vendor, "model": turn.model, "startedAt": started_at, "durationMs": duration,
+            "status": "stopped" if status == "cancelled" else "failed" if status == "error" else "done",
+            "inputTokens": item.get("inputTokens"), "outputTokens": item.get("outputTokens"),
+            "costUsd": item.get("costUsd"),
+        }
+        detail = {"run": run, "response": collected.text, "activity": activity,
+                  "error": (collected.error or {}).get("message"), "stopReason": item.get("stopReason")}
+        await asyncio.to_thread(agents.save_test_run, storage, turn.account_id, detail)
+
+    async def kept():
+        try:
+            await keep()
+        except Exception:
+            logger.warning("Try it run %s of agent %s was not kept", turn.run_id, graph_id, exc_info=True)
+
+    task = asyncio.create_task(kept(), name=f"keep-test-run-{turn.run_id}")
+    _keepers[turn.run_id] = task
+    task.add_done_callback(lambda _t, rid=turn.run_id: _keepers.pop(rid, None))
+    return task
 
 
 def relay_run(run_id: str, from_seq: int, request: Optional[Request]):

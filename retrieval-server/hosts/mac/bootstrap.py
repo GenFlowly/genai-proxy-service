@@ -49,6 +49,9 @@ def prepare(launch, version: str):
     from turn_semantics import turn as engine_turn
 
     engine_turn.memory_gate = memory.turn_memory
+    from items import agents as agent_items
+
+    engine_turn.test_run_snapshot = lambda account, graph_id: agent_items.draft_to_run(store, account, graph_id)
     engine_turn.turn_finished.append(lambda turn, outcome: memory.learner().after_turn(
         turn.account_id, turn.conversation_id, turn.response_message_id, turn.ai_config, turn.project_id))
 
@@ -73,7 +76,9 @@ def prepare(launch, version: str):
 
         from hosts.mac import awake
 
-        finalizers = list(turns._finalizers.values())
+        from hosts.mac import turns as mac_turns
+
+        finalizers = list(turns._finalizers.values()) + list(mac_turns._keepers.values())
         for task in finalizers:
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)
