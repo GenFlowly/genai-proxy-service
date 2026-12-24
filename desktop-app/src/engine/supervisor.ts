@@ -46,6 +46,8 @@ export class EngineUnavailableError extends Error {
 export interface PreparedEngine {
   root: string;
   packaged: boolean;
+  /** The interpreter, when it isn't the package's own bin/python3.11: a source tree's venv (unpackaged apps only). */
+  python?: string;
 }
 
 /** How a process is started: what the sandbox wraps (sandbox.ts). */
@@ -131,6 +133,11 @@ function psField(field: 'rss' | 'command', pid: number): Promise<string | null> 
       resolve(error || !text ? null : text);
     });
   });
+}
+
+/** The interpreter the sidecar runs on: the package's own, or a source tree's venv. */
+function interpreter(engine: PreparedEngine): string {
+  return engine.python ?? path.join(engine.root, PYTHON);
 }
 
 function alive(pid: number): boolean {
@@ -374,18 +381,20 @@ export class EngineSupervisor {
    * while that pid still runs our interpreter with the host module, never a process that reused it.
    */
   private async killOrphan(): Promise<void> {
-    let recorded: { pid?: unknown; python?: unknown };
+    let recorded: { pid?: unknown; python?: unknown; command?: unknown };
     try {
-      recorded = JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as { pid?: unknown; python?: unknown };
+      recorded = JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as { pid?: unknown; python?: unknown; command?: unknown };
     } catch {
       return;
     }
     const pid = typeof recorded.pid === 'number' ? recorded.pid : null;
     const python = typeof recorded.python === 'string' ? recorded.python : null;
+    const seen = typeof recorded.command === 'string' ? recorded.command : null;
     fs.rmSync(this.pidFile(), { force: true });
     if (!pid || !python || pid === process.pid) return;
     const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(pid);
-    if (!command || !command.includes(python) || !command.includes(HOST_MODULE)) return;
+    // A venv's interpreter can re-exec into another binary (a framework build's Python.app), so the command seen once it ran counts too.
+    if (!command || !command.includes(HOST_MODULE) || (!command.includes(python) && command !== seen)) return;
     this.options.log('engine orphan killed', { pid });
     try {
       this.killImpl(pid, 'SIGKILL');
@@ -410,7 +419,7 @@ export class EngineSupervisor {
       // and CPython reads none of it once a cache prefix is set; a development tree gets the prefix.
       ...(!engine.packaged && { PYTHONPYCACHEPREFIX: path.join(this.options.dataDir, 'pycache') }),
     };
-    const spec: SpawnSpec = { command: path.join(engine.root, PYTHON), args: ['-m', HOST_MODULE], cwd: engine.root, env };
+    const spec: SpawnSpec = { command: interpreter(engine), args: ['-m', HOST_MODULE], cwd: engine.root, env };
     return this.options.sandbox ? this.options.sandbox(spec, sockets, engine) : spec;
   }
 
@@ -457,7 +466,7 @@ export class EngineSupervisor {
       this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
       if (child.pid === undefined) end(null, null);
     });
-    if (child.pid) fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python: path.join(engine.root, PYTHON) }), { mode: 0o600 });
+    if (child.pid) fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python: interpreter(engine) }), { mode: 0o600 });
     const launch: LaunchMessage = {
       token,
       apiSocket: sockets.api,
@@ -540,7 +549,16 @@ export class EngineSupervisor {
     }
   }
 
+  /** The pid file gains the command the sidecar runs as, read once it answers: what an orphan check compares. */
+  private async recordCommand(child: ChildProcess, python: string): Promise<void> {
+    if (!child.pid) return;
+    const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(child.pid);
+    if (!command || this.child !== child) return;
+    fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python, command }), { mode: 0o600 });
+  }
+
   private ready(generation: number, health: EngineHealth): void {
+    if (this.child && this.engine) void this.recordCommand(this.child, interpreter(this.engine)).catch(() => undefined);
     if (this.startTimer !== null) this.timers.clearTimeout(this.startTimer);
     this.startTimer = null;
     this.lastHealth = health;

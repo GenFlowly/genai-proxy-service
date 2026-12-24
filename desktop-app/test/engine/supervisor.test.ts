@@ -254,6 +254,21 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     await waitFor(() => engine.state.kind === 'ready');
   });
 
+  it("kills an orphan whose venv interpreter re-exec'd into another binary, by the command the pid file recorded once it ran", async () => {
+    fs.mkdirSync(path.join(userData, 'engine'), { recursive: true });
+    const python = path.join(engineDir, 'bin', 'python3.11');
+    const orphan = spawn(python, ['-m', 'hosts.mac'], { cwd: engineDir, stdio: ['pipe', 'ignore', 'ignore'] });
+    await waitFor(() => orphan.pid);
+    const framework = '/opt/homebrew/Frameworks/Python.framework/Resources/Python.app/Contents/MacOS/Python -m hosts.mac';
+    fs.writeFileSync(path.join(userData, 'engine', 'sidecar.pid'), JSON.stringify({ pid: orphan.pid, python: '/repo/.venv-mac/bin/python', command: framework }));
+    const exited = new Promise<void>((resolve) => orphan.once('exit', () => resolve()));
+    const engine = make({ commandOf: async (pid) => (pid === orphan.pid ? framework : null) });
+    await engine.start();
+    await exited;
+    expect(lines.join('\n')).toContain('engine orphan killed');
+    await waitFor(() => engine.state.kind === 'ready');
+  });
+
   it('leaves alone a process that reused the pid but is not our sidecar', async () => {
     fs.mkdirSync(path.join(userData, 'engine'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'engine', 'sidecar.pid'), JSON.stringify({ pid: process.pid + 100000, python: '/x/bin/python3.11' }));

@@ -42,6 +42,20 @@ export const FAKE_CODEX_ENV: Record<string, string> = {
   }),
 };
 
+/** This checkout's engine source, for the specs that run the real sidecar (realEngineEnv). */
+export const ENGINE_SOURCE = path.join(APP_DIR, '..', 'retrieval-server');
+
+/**
+ * The env that runs the real sidecar from this checkout's retrieval-server (the app's source mode,
+ * src/engine/app.ts sourceEngine): its interpreter is GENFLOWLY_ENGINE_PYTHON, else the tree's
+ * .venv-mac. Null when there is no interpreter: the spec skips then.
+ */
+export function realEngineEnv(): Record<string, string> | null {
+  const python = process.env.GENFLOWLY_ENGINE_PYTHON || path.join(ENGINE_SOURCE, '.venv-mac', 'bin', 'python');
+  if (!fs.existsSync(python)) return null;
+  return { GENFLOWLY_ENGINE_SOURCE: ENGINE_SOURCE, GENFLOWLY_ENGINE_PYTHON: python };
+}
+
 export interface LaunchedApp {
   app: ElectronApplication;
   window: Page;
@@ -75,6 +89,8 @@ export async function launchApp(
     ...options.env,
   };
   delete env.ELECTRON_RUN_AS_NODE;
+  // The real sidecar runs only for the specs that ask for it (realEngineEnv), never from the shell's env.
+  for (const name of ['GENFLOWLY_ENGINE_SOURCE', 'GENFLOWLY_ENGINE_PYTHON']) if (!options.env?.[name]) delete env[name];
   if (options.startUrl) env.GENFLOWLY_TEST_START_URL = options.startUrl;
   // Playwright emulates a light prefers-color-scheme on every page unless told not to: a test of the
   // app's own appearance asks for the system's, so the page sees nativeTheme as a person does (UA-521).
