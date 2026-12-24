@@ -844,7 +844,7 @@ describe('ConnectorsSettings', () => {
 
             const github = within(await screen.findByTestId('connector-row-lms_github'))
             expect(github.getByText('github-mcp-server stdio')).toBeInTheDocument()
-            expect(github.getByTestId('connector-mac-lms_github-run_other')).toHaveTextContent('Connected on mac-mini')
+            expect(github.getByTestId('connector-mac-lms_github-run_other')).toHaveTextContent('mac-mini')
             expect(github.getByTestId('connector-tools-lms_github')).toHaveTextContent('0 tools')
             expect(github.queryByTestId('connector-cloud-lms_github')).not.toBeInTheDocument()
             expect(screen.getByTestId('connector-tools-lms_playwright')).toHaveTextContent('2 tools')
@@ -1039,8 +1039,8 @@ describe('ConnectorsSettings', () => {
             await renderLocal()
 
             const github = within(screen.getByTestId('connector-row-lms_github'))
-            expect(await github.findByTestId('connector-mac-lms_github-run_this')).toHaveTextContent('Connected on mbp-pro')
-            expect(github.getByTestId('connector-mac-lms_github-run_other')).toHaveTextContent('Connected on mac-mini')
+            expect(await github.findByTestId('connector-mac-lms_github-run_this')).toHaveTextContent('mbp-pro')
+            expect(github.getByTestId('connector-mac-lms_github-run_other')).toHaveTextContent('mac-mini')
             for (const button of ['test-local', 'edit-connector', 'change-key', 'remove-connector']) {
                 expect(github.getByTestId(`${button}-lms_github`)).toBeInTheDocument()
             }
@@ -1061,7 +1061,7 @@ describe('ConnectorsSettings', () => {
 
             const needsKey = await screen.findByTestId('connector-needs-key-lms_github')
             expect(needsKey).toHaveTextContent('Add the key to use GitHub on this Mac')
-            expect(needsKey).toHaveTextContent('The key was added on mac-mini and stays there, to keep it safe.')
+            expect(needsKey).not.toHaveTextContent('stays there')
             expect(screen.queryByTestId('connector-mac-lms_github-run_this')).not.toBeInTheDocument()
             for (const button of ['test-local', 'edit-connector', 'change-key', 'remove-connector']) {
                 expect(screen.queryByTestId(`${button}-lms_github`)).not.toBeInTheDocument()
@@ -1187,7 +1187,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [{ ...NOTION_CONNECTOR, cloud: false, macs: [{ id: 'run_other', name: 'mac-mini' }] }] })
             render(<ConnectorsSettings />)
 
-            expect(await screen.findByTestId('connector-mac-notion-run_other')).toHaveTextContent('Connected on mac-mini')
+            expect(await screen.findByTestId('connector-mac-notion-run_other')).toHaveTextContent('mac-mini')
             expect(screen.getByTestId('connector-needs-key-notion')).toHaveTextContent('Add the key to use Notion')
             expect(screen.queryByTestId('remove-connector-notion')).not.toBeInTheDocument()
             expect(screen.queryByTestId('change-key-notion')).not.toBeInTheDocument()
@@ -1198,7 +1198,7 @@ describe('ConnectorsSettings', () => {
             mockList.mockResolvedValue({ connectors: [{ ...NOTION_CONNECTOR, cloud: false, macs: [THIS_MAC] }] })
             render(<ConnectorsSettings />)
 
-            expect(await screen.findByTestId('connector-mac-notion-run_this')).toHaveTextContent('Connected on mbp-pro')
+            expect(await screen.findByTestId('connector-mac-notion-run_this')).toHaveTextContent('mbp-pro')
             expect(screen.queryByTestId('connector-cloud-notion')).not.toBeInTheDocument()
             expect(screen.getByTestId('change-key-notion')).toBeInTheDocument()
             expect(screen.getByTestId('remove-connector-notion')).toBeInTheDocument()
