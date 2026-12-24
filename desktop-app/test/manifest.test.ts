@@ -9,6 +9,8 @@ interface Release {
   pubDate: string;
   commit?: string;
   arch?: string;
+  minimumMacOS?: string;
+  engine?: string;
   notes?: string;
   zip: string;
   dmg: string;
@@ -30,6 +32,7 @@ const manifest = require('../scripts/manifest.js') as {
   isVersion(value: unknown): boolean;
   addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string }): Manifest;
   addModel(current: unknown, entry: unknown, options?: { packageKey?: string; pubDate?: string }): Manifest;
+  addEngine(current: unknown, entry: unknown, options?: { packageKey?: string; pubDate?: string }): Manifest;
   isReleased(current: unknown, version: string): boolean;
   nextVersion(current: unknown, floor: string): string;
   lastCommit(current: unknown): string;
@@ -49,6 +52,7 @@ const release = (version: string, extra: Partial<Release> = {}): Release => ({
   build: '57',
   pubDate: '2026-12-22T10:00:00Z',
   arch: 'arm64',
+  minimumMacOS: '14.0',
   notes: 'Updates now arrive inside the app.',
   zip: `${version}/Unbiase Code-${version}.zip`,
   dmg: `${version}/Unbiase Code-${version}.dmg`,
@@ -733,5 +737,58 @@ describe('the command line', () => {
     const again = spawnSync(process.execPath, [script, 'add', '--in', file, '--dry-run', ...fields('0.2.0')], { encoding: 'utf8' });
     expect(again.status).toBe(1);
     expect(again.stderr).toContain('0.2.0 is already released.');
+  });
+});
+
+describe('engines and the release they pair with (UA-601, UA-603)', () => {
+  const SHA = 'a'.repeat(64);
+  const engineEntry = (version: string, extra: Record<string, unknown> = {}) => ({
+    version, python: '3.11.18', minimumMacOS: '14.0', files: 22645, unpackedBytes: 518000000, bytes: 175000000, sha256: SHA, manifestSha256: 'b'.repeat(64), signed: true, ...extra,
+  });
+  const base = () => manifest.addRelease(null, release('0.4.0'));
+
+  it('records the floor on every release, 14.0 unless given', () => {
+    expect(manifest.addRelease(null, { ...release('0.4.0'), minimumMacOS: undefined }).releases[0].minimumMacOS).toBe('14.0');
+    expect(manifest.addRelease(null, release('0.4.0', { minimumMacOS: '15.1' })).releases[0].minimumMacOS).toBe('15.1');
+    expect(() => manifest.addRelease(null, release('0.4.0', { minimumMacOS: 'fourteen' }))).toThrow(/isn't a macOS version/);
+  });
+
+  it('lists an engine package by version, newest first, a version published again replacing its entry', () => {
+    let next = manifest.addEngine(base(), engineEntry('1.0.0'), { packageKey: 'engines/1.0.0/engine.zip', pubDate: '2026-12-24T10:00:00Z' });
+    next = manifest.addEngine(next, engineEntry('1.1.0'), { packageKey: 'engines/1.1.0/engine.zip', pubDate: '2026-12-24T11:00:00Z' });
+    next = manifest.addEngine(next, engineEntry('1.0.0', { bytes: 9 }), { packageKey: 'engines/1.0.0/engine.zip', pubDate: '2026-12-24T12:00:00Z' });
+    expect((next.engines as { version: string; bytes: number }[]).map((e) => [e.version, e.bytes])).toEqual([['1.1.0', 175000000], ['1.0.0', 9]]);
+    expect(next.releases).toEqual(base().releases);
+  });
+
+  it('refuses an engine entry that the app could not check, an unsigned one, and one before any release', () => {
+    expect(() => manifest.addEngine(base(), engineEntry('1.0.0', { manifestSha256: 'x' }), { packageKey: 'k', pubDate: '2026-12-24T10:00:00Z' })).toThrow(/manifestSha256/);
+    expect(() => manifest.addEngine(base(), engineEntry('1.0.0', { signed: false }), { packageKey: 'k', pubDate: '2026-12-24T10:00:00Z' })).toThrow(/not signed/);
+    expect(() => manifest.addEngine(null, engineEntry('1.0.0'), { packageKey: 'k', pubDate: '2026-12-24T10:00:00Z' })).toThrow(/release the app to this stage first/);
+  });
+
+  it('pairs a release with a listed engine, and refuses one the feed has no package for', () => {
+    const withEngine = manifest.addEngine(base(), engineEntry('1.0.0'), { packageKey: 'engines/1.0.0/engine.zip', pubDate: '2026-12-24T10:00:00Z' });
+    const paired = manifest.addRelease(withEngine, release('0.4.1', { engine: '1.0.0' }));
+    expect(paired.releases[0]).toMatchObject({ version: '0.4.1', engine: '1.0.0', minimumMacOS: '14.0' });
+    expect(() => manifest.addRelease(withEngine, release('0.4.1', { engine: '2.0.0' }))).toThrow(/isn't in releases.json's engines/);
+  });
+
+  it('takes --engine and --minimum-macos on add, and add-engine from the command line', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manifest-engine-'));
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    try {
+      const file = path.join(dir, 'releases.json');
+      const entry = path.join(dir, 'engine.json');
+      fs.writeFileSync(entry, JSON.stringify(engineEntry('1.0.0')));
+      manifest.cli(['add', '--in', file, '--out', file, '--version', '0.4.0', '--build', '1', '--zip', 'z', '--dmg', 'd', '--pub-date', '2026-12-24T10:00:00Z'], { log });
+      manifest.cli(['add-engine', '--in', file, '--out', file, '--entry', entry, '--package', 'engines/1.0.0/engine.zip', '--pub-date', '2026-12-24T10:00:00Z'], { log });
+      const next = manifest.cli(['add', '--in', file, '--dry-run', '--version', '0.4.1', '--build', '2', '--zip', 'z', '--dmg', 'd', '--engine', '1.0.0', '--minimum-macos', '14.4', '--pub-date', '2026-12-24T10:00:00Z'], { log }) as Manifest;
+      expect(next.releases[0]).toMatchObject({ engine: '1.0.0', minimumMacOS: '14.4' });
+      expect(lines[1]).toBe(`${file}: engine 1.0.0 (175000000 bytes at engines/1.0.0/engine.zip).`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

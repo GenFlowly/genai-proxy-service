@@ -1,0 +1,155 @@
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { newToken } from '../../src/engine/auth';
+import { VendorGateway } from '../../src/engine/gateway';
+import { EngineHost } from '../../src/engine/hostServer';
+import { jobFrom, localCodingPort, localMcpPort } from '../../src/engine/ports';
+import { engineRequest, openRequest } from '../../src/engine/unixHttp';
+import { LocalJobApi } from '../../src/runner/localJobApi';
+import { MemorySecrets } from '../../src/runner/secrets';
+import { LOCAL_PARTITION } from '../../src/store/buildStore';
+import { tempStore } from '../facade/handlers/fakeRequest';
+
+const JOB = { runId: 'run_1', nodeId: 'code', prompt: 'Fix the test.', settings: { agent: 'codex', workspace: 'site' } };
+
+describe('the coding and MCP ports on the host socket', () => {
+  let dir: string;
+  let socket: string;
+  let host: EngineHost;
+  let temp: ReturnType<typeof tempStore>;
+  let jobs: LocalJobApi;
+  const token = newToken();
+  const stopped: string[] = [];
+  const active: boolean[] = [];
+  const calls: { env: Record<string, string>; tool: string; args: unknown }[] = [];
+  let partition: string | null = LOCAL_PARTITION;
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-host-'));
+    socket = path.join(dir, 'host.sock');
+    temp = tempStore();
+    jobs = new LocalJobApi(temp.store);
+    const secrets = new MemorySecrets();
+    const server = temp.store.createLocalServer(LOCAL_PARTITION, { id: 'files', name: 'Files', command: '/bin/echo', args: [], secretNames: ['FILES_TOKEN'] });
+    temp.store.setLocalServerTools(LOCAL_PARTITION, server.id, [{ name: 'read', description: 'Reads a file' }]);
+    await secrets.set('files', 'FILES_TOKEN', 'files-secret-123456');
+    host = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: localCodingPort({ jobs, store: temp.store, stopJob: (jobId) => stopped.push(jobId), newId: () => 'job_from_port_1' }),
+      mcp: localMcpPort({
+        store: temp.store,
+        secrets,
+        env: async () => ({ PATH: '/usr/bin:/bin' }),
+        call: async (_server, env, tool, args) => {
+          calls.push({ env, tool, args });
+          return { text: 'contents', isError: false };
+        },
+      }),
+      runActive: (value) => active.push(value),
+      log: () => undefined,
+    });
+    await host.start(socket, token);
+  });
+
+  afterEach(async () => {
+    await host.stop();
+    temp.cleanup?.();
+    fs.rmSync(dir, { recursive: true, force: true });
+    partition = LOCAL_PARTITION;
+  });
+
+  const call = async (method: string, urlPath: string, body?: unknown) => {
+    const reply = await engineRequest(socket, token, { method, path: urlPath, partition, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
+    return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  it('checks a job the sidecar asks for', () => {
+    expect(jobFrom(JOB, () => 'job_x_12345')).toMatchObject({ jobId: 'job_x_12345', status: 'queued', prompt: 'Fix the test.' });
+    expect(jobFrom({ ...JOB, settings: { agent: 'rm', workspace: 'site' } })).toBeNull();
+    expect(jobFrom({ ...JOB, prompt: ' ' })).toBeNull();
+    expect(jobFrom(null)).toBeNull();
+  });
+
+  it('starts a job through the local queue, which the job loop takes, and answers its record', async () => {
+    const started = await call('POST', '/coding/jobs', JOB);
+    expect(started).toEqual({ status: 200, body: { jobId: 'job_from_port_1' } });
+    const next = await jobs.nextJob('runner', 0);
+    expect((next.body as { jobId: string }).jobId).toBe('job_from_port_1');
+    const record = await call('GET', '/coding/jobs/job_from_port_1');
+    expect(record.status).toBe(200);
+    expect(record.body.record).toMatchObject({ id: 'job_from_port_1', status: 'running', prompt: 'Fix the test.' });
+    expect(record.body.diff).toBe('');
+    expect((await call('POST', '/coding/jobs', { nope: true })).body.code).toBe('INVALID_INPUT');
+    expect((await call('GET', '/coding/jobs/unknown')).status).toBe(404);
+  });
+
+  it("streams a job's events as SSE with id: seq, from ?from=, then its end", async () => {
+    await call('POST', '/coding/jobs', JOB);
+    await jobs.nextJob('runner', 0);
+    await jobs.sendEvents('runner', 'job_from_port_1', [{ seq: 1, type: 'message', text: 'one' }, { seq: 2, type: 'message', text: 'two' }] as object[]);
+    const text = await new Promise<string>((resolve, reject) => {
+      const req = openRequest(socket, token, { method: 'GET', path: '/coding/jobs/job_from_port_1/events?from=2', partition: LOCAL_PARTITION }, (res) => {
+        expect(res.headers['content-type']).toBe('text/event-stream');
+        let out = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          out += chunk;
+          if (out.includes('"two"') && !out.includes('"three"')) {
+            void jobs.sendEvents('runner', 'job_from_port_1', [{ seq: 3, type: 'message', text: 'three' }] as object[])
+              .then(() => jobs.finish('runner', 'job_from_port_1', { finalAnswer: 'done', exitStatus: 0 }));
+          }
+        });
+        res.on('end', () => resolve(out));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(text).not.toContain('"one"');
+    expect(text).toContain('id: 2\ndata: {"seq":2,"type":"message","text":"two"}\n\n');
+    expect(text).toContain('id: 3\n');
+    expect(text).toMatch(/event: end\ndata: \{"status":"finished"\}\n\n$/);
+  });
+
+  it('stops a job through the queue and the loop, and refuses an answer with no open question', async () => {
+    await call('POST', '/coding/jobs', JOB);
+    expect((await call('POST', '/coding/jobs/job_from_port_1/answer', { reply: 'yes' })).status).toBe(409);
+    expect((await call('POST', '/coding/jobs/job_from_port_1/stop')).body).toEqual({ stopped: true });
+    expect(stopped).toEqual(['job_from_port_1']);
+  });
+
+  it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
+    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }] }] });
+    const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
+    expect(reply.body).toEqual({ text: 'contents', isError: false });
+    expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
+    expect((await call('POST', '/mcp/servers/none/call', { tool: 'read' })).status).toBe(404);
+    expect((await call('POST', '/mcp/servers/files/call', { tool: 1 })).status).toBe(400);
+  });
+
+  it('takes the run-active toggle', async () => {
+    expect((await call('POST', '/host/run-active', { active: true })).body).toEqual({ active: true });
+    await call('POST', '/host/run-active', { active: false });
+    expect(active).toEqual([true, false]);
+  });
+
+  it('refuses the ports on a call that names no partition, and answers another partition from its own rows', async () => {
+    partition = null;
+    expect((await call('GET', '/mcp/servers')).body.code).toBe('PARTITION_REQUIRED');
+    expect((await call('POST', '/coding/jobs', JOB)).body.code).toBe('PARTITION_REQUIRED');
+    partition = 'cus_other';
+    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [] });
+  });
+
+  it('never answers an unsigned call', async () => {
+    const status = await new Promise<number>((resolve) => {
+      const req = http.request({ socketPath: socket, path: '/mcp/servers' }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.end();
+    });
+    expect(status).toBe(401);
+  });
+});

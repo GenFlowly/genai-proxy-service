@@ -1,10 +1,13 @@
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { LogFields } from '../../runner/log';
 import { readInstalled } from '../embedding/registry';
 import type { InstalledModel, ModelManifest, Pooling } from '../embedding/types';
+import { FeedFetch, fetchResumable, FetchResponse, packageAddressAllowed, PackageFetchError, sha256Of } from './packageFetch';
 import { extractEntry, listZip, safeEntryPath, ZipError } from './zip';
+
+export { packageAddressAllowed };
+export type { FeedFetch, FetchResponse };
 
 /** A file of a model package, as the feed and the package's manifest list it. */
 export interface PackageFile {
@@ -63,16 +66,6 @@ export type ModelDownloadState =
   | { id: string; phase: 'failed'; code: ModelDownloadCode }
   | { id: string; phase: 'removed' };
 
-export type FeedFetch = (url: string, init: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'manual' }) => Promise<FetchResponse>;
-
-/** The parts of a fetch response the downloader reads. */
-export interface FetchResponse {
-  status: number;
-  headers: { get(name: string): string | null };
-  body: AsyncIterable<Uint8Array> | null;
-  text(): Promise<string>;
-}
-
 export interface ModelDownloaderOptions {
   /** Where the packages are unpacked: one folder per model id, the registry's downloadedDir. */
   dir: string;
@@ -95,23 +88,6 @@ const MANIFEST_FILE = 'manifest.json';
 const PARTIAL_SUFFIX = '.partial';
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-/** How many redirects a package download follows, each to an address it may go to (packageAddressAllowed). */
-const MAX_REDIRECTS = 5;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-
-/**
- * Where a package may come from (UA-465): https anywhere (the releases bucket's presigned link),
- * or the feed's own origin, which is the API's. Nothing is fetched from an address that is neither,
- * whether the feed names it or a redirect leads there.
- */
-export function packageAddressAllowed(url: URL, feedUrl: string): boolean {
-  if (url.protocol === 'https:') return true;
-  try {
-    return url.origin === new URL(feedUrl).origin;
-  } catch {
-    return false;
-  }
-}
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
@@ -176,12 +152,6 @@ export function manifestOf(model: ModelPackage): ModelManifest {
     documentPrefix: model.documentPrefix, queryPrefix: model.queryPrefix, pooling: model.pooling,
     variants: model.variants, files: model.files,
   };
-}
-
-async function sha256Of(file: string): Promise<string> {
-  const hash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
 }
 
 function defaultFreeBytes(dir: string): number {
@@ -328,7 +298,7 @@ export class ModelDownloader {
     }
     this.options.log('model download started', { model: id, version: model.version, bytes: model.bytes, resumedFrom: have });
     try {
-      await this.fetchZip(model, zip, have, signal);
+      await this.fetchZip(model, zip, signal);
     } catch (error) {
       if (signal.aborted) {
         this.options.log('model download cancelled', { model: id, received: this.partialBytes(id) });
@@ -363,69 +333,16 @@ export class ModelDownloader {
     return installed;
   }
 
-  /**
-   * Fetches the package, following its redirects itself: at most MAX_REDIRECTS, each to an
-   * address the package may come from (https, or the feed's origin), with the same headers.
-   */
-  private async fetchPackage(url: string, init: { signal: AbortSignal; headers?: Record<string, string> }): Promise<FetchResponse> {
-    let current = url;
-    for (let hop = 0; ; hop++) {
-      const response = await this.fetchImpl(current, { ...init, redirect: 'manual' });
-      if (!REDIRECT_STATUSES.has(response.status)) return response;
-      const location = response.headers.get('location');
-      if (!location) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected nowhere.');
-      let next: URL;
-      try {
-        next = new URL(location, current);
-      } catch {
-        throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected to an address that is not one.');
-      }
-      if (!packageAddressAllowed(next, this.options.feedUrl)) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected off https.');
-      if (hop >= MAX_REDIRECTS) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download redirected too many times.');
-      current = next.toString();
-    }
-  }
-
-  /** Downloads the zip, from where a cut-off download stopped when the server honours the range. */
-  private async fetchZip(model: ModelPackage, zip: string, have: number, signal: AbortSignal): Promise<void> {
-    let received = have;
-    if (have >= model.bytes) {
-      if (have === model.bytes) return;
-      fs.rmSync(zip, { force: true });
-      received = 0;
-    }
-    this.emit({ id: model.id, phase: 'downloading', received, total: model.bytes });
-    const response = await this.fetchPackage(model.packageUrl, { signal, ...(received > 0 && { headers: { Range: `bytes=${received}-` } }) });
-    let append = received > 0;
-    if (response.status === 200) {
-      append = false;
-      received = 0;
-    } else if (response.status === 206) {
-      const range = /^bytes (\d+)-/.exec(response.headers.get('content-range') ?? '');
-      if (!range || Number(range[1]) !== received) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The server answered a different range.');
-    } else {
-      throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', `The package download answered ${response.status}.`);
-    }
-    if (!response.body) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', 'The package download had no body.');
-    const out = fs.createWriteStream(zip, { flags: append ? 'a' : 'w', mode: 0o600 });
+  /** Downloads the zip, from where a cut-off download stopped when the server honours the range (packageFetch.ts). */
+  private async fetchZip(model: ModelPackage, zip: string, signal: AbortSignal): Promise<void> {
     try {
-      for await (const chunk of response.body) {
-        if (signal.aborted) throw new Error('cancelled');
-        received += chunk.byteLength;
-        if (received > model.bytes) throw new ModelDownloadError('MODEL_PACKAGE_CORRUPT', `the package is larger than the ${model.bytes} bytes the feed says`);
-        if (!out.write(chunk)) await new Promise<void>((resolve) => out.once('drain', resolve));
-        this.emit({ id: model.id, phase: 'downloading', received, total: model.bytes });
-      }
-    } finally {
-      await new Promise<void>((resolve) => out.end(() => resolve()));
-    }
-    if (signal.aborted) throw new Error('cancelled');
-    if (received !== model.bytes) throw new ModelDownloadError('MODEL_DOWNLOAD_FAILED', `The download ended at ${received} of ${model.bytes} bytes.`);
-    const size = fs.statSync(zip).size;
-    if (size !== model.bytes) throw new ModelDownloadError('MODEL_PACKAGE_CORRUPT', `the package is ${size} bytes, not the ${model.bytes} the feed says`);
-    if (model.sha256) {
-      const sum = await sha256Of(zip);
-      if (sum !== model.sha256) throw new ModelDownloadError('MODEL_PACKAGE_CORRUPT', 'the package\'s sha256 is not the one the feed says');
+      await fetchResumable({
+        url: model.packageUrl, feedUrl: this.options.feedUrl, bytes: model.bytes, sha256: model.sha256, zip, signal, fetch: this.fetchImpl,
+        onProgress: (received) => this.emit({ id: model.id, phase: 'downloading', received, total: model.bytes }),
+      });
+    } catch (error) {
+      if (error instanceof PackageFetchError) throw new ModelDownloadError(error.kind === 'corrupt' ? 'MODEL_PACKAGE_CORRUPT' : 'MODEL_DOWNLOAD_FAILED', error.message);
+      throw error;
     }
   }
 

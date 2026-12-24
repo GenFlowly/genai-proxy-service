@@ -89,7 +89,8 @@ function sharpPackages(arch) {
 function addonsInstall(arch) {
   return `npm install --no-save --ignore-scripts --force --os=darwin --cpu=${arch} ${sharpPackages(arch).join(' ')}`;
 }
-const MINIMUM_MACOS = '13.0';
+/** The floor (I-9 rule 17): the engine's wheels need macOS 14 (onnxruntime 1.24 and later, numpy). */
+const MINIMUM_MACOS = '14.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 const { targetIcon } = require('./targetIcon');
 
@@ -264,7 +265,7 @@ function checkNativeBinaries(arch, { nodeModules = path.join(ROOT, 'node_modules
     );
   } else if (arch === 'arm64') {
     lines.push(
-      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${addonsInstall('arm64')}\` (the release workflows do).`,
+      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${addonsInstall('arm64')}\`.`,
       'onnxruntime-node\'s darwin/arm64 addon comes with its package on any Mac: when it is missing, run `npm ci` in desktop-app/ again.',
     );
   } else {

@@ -211,14 +211,17 @@ export type UpdateState =
     | { kind: 'idle'; currentVersion: string }
     | { kind: 'up-to-date'; currentVersion: string }
     | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
-    /** The release is for another kind of Mac (`arch`: an Apple silicon release on an Intel Mac); this Mac stays on its version. From Mac app 0.2.5. */
-    | { kind: 'unsupported'; currentVersion: string; version: string; arch: string }
+    /**
+     * The release is for another kind of Mac (`arch`: an Apple silicon release on an Intel Mac), or,
+     * with `minimumMacOS` (from Mac app 0.4), for a later macOS; this Mac stays on its version. From Mac app 0.2.5.
+     */
+    | { kind: 'unsupported'; currentVersion: string; version: string; arch: string; minimumMacOS?: string }
     | { kind: 'downloading'; currentVersion: string; version: string; progress?: DownloadProgress }
     /** `afterImport` comes from Mac app versions after 0.2.0; earlier ones wait for coding jobs only. */
     | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport?: boolean; onQuit: boolean }
     | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
     /** `unsupported` (from Mac app 0.2.5): the release to update to is for another kind of Mac, so there is nothing to download. */
-    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean; unsupported?: true }
+    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean; unsupported?: true; minimumMacOS?: string }
 
 /** What the person chose on an update toast. */
 export type UpdateAction = 'update' | 'update-and-restart' | 'later' | 'restart' | 'install-on-quit' | 'retry' | 'check'
@@ -642,4 +645,31 @@ export function macUpdates(): MacUpdates | null {
     if (!bridge?.updateState || !bridge.onUpdate || !bridge.updateAction) return null
     const { updateState, onUpdate, updateAction } = bridge
     return { updateState, onUpdate, updateAction }
+}
+
+/**
+ * Where the Mac app's engine stands (desktop-app/src/engine/supervisor.ts EngineState): `off` in a
+ * build without one; `installing` while its package downloads; `starting`, `ready`, `degraded`
+ * (restarting); `failed` once it can't run, with a code for the log.
+ */
+export type MacEngineState =
+    | { kind: 'off' }
+    | { kind: 'installing'; received: number; total: number | null }
+    | { kind: 'starting' }
+    | { kind: 'ready'; version: string }
+    | { kind: 'degraded'; restarts: number }
+    | { kind: 'failed'; code: string }
+
+export interface MacEngineBridge {
+    engineState(): Promise<MacEngineState>
+    onEngine(handler: (state: MacEngineState) => void): () => void
+    /** Writes a diagnostics file with the logs, keys taken out, and shows it in Finder; true when written. */
+    exportDiagnostics(): Promise<boolean>
+}
+
+/** The engine's bridge, or null on the website and in a Mac app without an engine. */
+export function engineBridge(): MacEngineBridge | null {
+    const bridge = macBridge() as (MacBridge & Partial<MacEngineBridge>) | null
+    const has = bridge && ['engineState', 'onEngine', 'exportDiagnostics'].every(name => typeof bridge[name as keyof MacEngineBridge] === 'function')
+    return has ? (bridge as MacBridge & MacEngineBridge) : null
 }

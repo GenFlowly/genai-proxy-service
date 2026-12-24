@@ -46,7 +46,7 @@ describe('the preload', () => {
   it('gives our site the bridge, each call going to its own channel with its arguments', async () => {
     const bridge = onPage('https://genflowly.com')!;
     expect(bridge.version).toBe(3);
-    expect(Object.keys(bridge).filter((key) => !['version', 'onUpdate', 'onIdentityChange', 'onSyncStatus', 'onAttachOffer', 'onSearchStatus', 'onModelDownload'].includes(key)).sort()).toEqual(Object.keys(PRELOAD_CHANNELS).sort());
+    expect(Object.keys(bridge).filter((key) => !['version', 'onUpdate', 'onIdentityChange', 'onSyncStatus', 'onAttachOffer', 'onSearchStatus', 'onModelDownload', 'onEngine'].includes(key)).sort()).toEqual(Object.keys(PRELOAD_CHANNELS).sort());
     for (const call of Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]) {
       await bridge[call]('lms_1', 'GITHUB_TOKEN');
       expect(invoke).toHaveBeenLastCalledWith(PRELOAD_CHANNELS[call], 'lms_1', 'GITHUB_TOKEN');

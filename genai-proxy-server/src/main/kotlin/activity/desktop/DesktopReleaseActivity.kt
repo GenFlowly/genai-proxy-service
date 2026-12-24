@@ -4,7 +4,9 @@ import com.genflowly.Routes
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.service.DesktopReleaseService
+import com.genflowly.service.DesktopReleaseService.EngineDownload
 import com.genflowly.service.DesktopReleaseService.ModelDownload
+import com.genflowly.service.ENGINE_QUERY
 import com.genflowly.service.MODEL_QUERY
 import com.genflowly.service.MODEL_VERSION_QUERY
 import io.github.smiley4.ktoropenapi.get
@@ -33,7 +35,10 @@ fun Route.registerDesktopReleaseRoutes(releases: DesktopReleaseService) {
             "which Macs the release runs on: arm64 (Apple silicon only) or universal; and models[], the embedding model packages the app may download (id, version, name, " +
             "dims, maxTokens, pooling, license, documentPrefix, queryPrefix, variants, files[].path/size/sha256, " +
             "bytes, sha256, pubDate) each with packageUrl, the download route's path for its package, relative " +
-            "to this feed. 404 DESKTOP_RELEASES_UNAVAILABLE when no release is published."
+            "to this feed; releases[].minimumMacOS (the oldest macOS it runs on) and releases[].engine (the engine " +
+            "version it is paired with), also in updateTo; and engines[] (version, bytes, sha256, manifestSha256, " +
+            "minimumMacOS, files, unpackedBytes, python, pubDate) each with packageUrl. 404 DESKTOP_RELEASES_UNAVAILABLE " +
+            "when no release is published."
     }) {
         call.response.header(HttpHeaders.CacheControl, "no-store")
         val feed = releases.feed()
@@ -47,7 +52,9 @@ fun Route.registerDesktopReleaseRoutes(releases: DesktopReleaseService) {
         description = "No sign-in. Redirects (302) to the current release's DMG by a link that works for 15 " +
             "minutes. With model and version, redirects (302) instead to that model package's zip (as the " +
             "feed's models[] lists it) by a link that works for an hour; 404 DESKTOP_MODEL_UNAVAILABLE when " +
-            "the feed doesn't list the model at that version. 404 DESKTOP_RELEASES_UNAVAILABLE when no " +
+            "the feed doesn't list the model at that version. With engine, redirects (302) to that engine package's " +
+            "zip (as the feed's engines[] lists it) by a link that works for an hour; 404 DESKTOP_ENGINE_UNAVAILABLE " +
+            "when the feed doesn't list it. 404 DESKTOP_RELEASES_UNAVAILABLE when no " +
             "release is published."
         request {
             queryParameter<String>(MODEL_QUERY) {
@@ -58,9 +65,20 @@ fun Route.registerDesktopReleaseRoutes(releases: DesktopReleaseService) {
                 description = "The version of that model package, as the feed lists it"
                 required = false
             }
+            queryParameter<String>(ENGINE_QUERY) {
+                description = "The version of the engine package to download instead of the DMG, as the feed's engines[] lists it"
+                required = false
+            }
         }
     }) {
         call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.request.queryParameters[ENGINE_QUERY]?.let { engine ->
+            return@get when (val download = releases.engineDownload(engine)) {
+                EngineDownload.NoReleases -> call.respondMessage(HttpStatusCode.NotFound, DesktopMessage.DESKTOP_RELEASES_UNAVAILABLE)
+                EngineDownload.NotListed -> call.respondMessage(HttpStatusCode.NotFound, DesktopMessage.DESKTOP_ENGINE_UNAVAILABLE, "version" to engine)
+                is EngineDownload.Link -> call.respondRedirect(download.url, permanent = false)
+            }
+        }
         val model = call.request.queryParameters[MODEL_QUERY]
         val version = call.request.queryParameters[MODEL_VERSION_QUERY]
         if (model != null || version != null) {

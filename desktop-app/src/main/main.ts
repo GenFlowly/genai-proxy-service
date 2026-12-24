@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import fs from 'fs';
 import type { SQLInputValue } from 'node:sqlite';
 import os from 'os';
@@ -23,6 +23,10 @@ import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
+import { EngineApp, engineApp } from '../engine/app';
+import { IDENTITY_HEADER } from '../engine/auth';
+import { identityHeader } from '../engine/contract';
+import { baseEnv } from '../runner/mcp-bridge/localServer';
 import { serverCall, serverGet } from '../facade/forward';
 import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
@@ -61,7 +65,7 @@ import { AppearanceSetting } from './appearance';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
+import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendEngineState, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
@@ -483,6 +487,8 @@ interface Started {
   catalog: AgentCatalog;
   orchestrator: LocalOrchestrator;
   search: SearchService;
+  /** The engine sidecar (P-UA-43); null in a build without one. */
+  engine: EngineApp | null;
 }
 
 /**
@@ -493,7 +499,9 @@ interface Started {
  * (UA-452). Null when the Build store can't be opened; the app is quitting then.
  */
 function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Started | null {
-  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
+  // The engine's token and the vendor keys its gateway has read are scrubbed from every line too.
+  let engineSecrets = (): string[] => [];
+  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token(), ...engineSecrets()]);
   // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
   const vault = openVault(log);
   const identityService = startIdentity(config, log, runnerId, vault);
@@ -623,6 +631,31 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       log: (event, fields) => log.write(event, fields),
     }),
   });
+  // The engine sidecar (P-UA-43), when this build is paired with one: started at launch, supervised, its vendor calls through the gateway here.
+  const engine = engineApp({
+    isPackaged: app.isPackaged,
+    env: process.env,
+    home: os.homedir(),
+    userData: app.getPath('userData'),
+    logsDir: log.folder,
+    appDir: path.join(__dirname, '..', '..'),
+    bundledModels: BUNDLED_MODELS,
+    feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
+    appVersion: app.getVersion(),
+    macOS: process.getSystemVersion(),
+    arch: process.arch,
+    vault,
+    store,
+    localJobs,
+    stopJob: (jobId) => jobs.stopJobs([jobId]),
+    mcpSecrets: secrets,
+    connectors: heldConnectors,
+    serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
+    powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
+    log: (event, fields) => log.write(event, fields),
+    otherSecrets: () => [identityService.token()],
+  });
+  engineSecrets = () => engine?.secrets() ?? [];
   const runner: Runner = new Runner({
     api,
     runnerId,
@@ -661,6 +694,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     currentVersion: app.getVersion(),
     // A universal 0.2.x opened under Rosetta on Apple silicon reports x64; the Mac still takes the arm64 release.
     arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
+    macOS: process.getSystemVersion(),
+    // A release paired with an engine has it downloaded and checked first, so the new version finds it in place (UA-601).
+    ...(engine && { engine: { download: async (version: string, progress: (received: number, total: number | null) => void) => { await engine.packages.download(version, null, progress); } } }),
     autoUpdater: backend,
     files: updateFiles,
     host: {
@@ -724,8 +760,20 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
     codingModels: () => adapters.models(),
     device,
+    ...(engine && {
+      engine: {
+        state: () => engine.supervisor.state,
+        exportDiagnostics: async () => {
+          const file = await engine.exportDiagnostics();
+          log.write('diagnostics written', {});
+          if (!presence.hidden) shell.showItemInFolder(file);
+          return true;
+        },
+      },
+    }),
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));
   search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
   downloader.onChange((state) => sendModelDownload(mainWindow?.webContents ?? null, state, config.appOrigins));
   const trayActions: TrayActions = {
@@ -751,6 +799,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   powerMonitor.on('on-battery', () => search.pause('battery'));
   powerMonitor.on('on-ac', () => search.resume('battery'));
   search.start();
+  if (engine) void engine.supervisor.start();
   takeJobs();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
@@ -814,6 +863,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       sync.stop();
       identityService.stop();
       await search.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
+      await engine?.stop().catch((error: Error) => log.write('engine stop failed', { message: error.message }));
       searchIndex.close();
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       if (hadJob) sweepRunFolders(runnerId);
@@ -840,6 +890,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       search: () => search.status(),
       // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
+      // The engine sidecar (GENFLOWLY_TEST_ENGINE_DIR): its state and pid, and a signed call to its api as the app makes one.
+      engine: () => (engine ? { state: engine.supervisor.state, pid: engine.supervisor.pid, runActive: engine.supervisor.runIsActive } : null),
+      engineCall: async (method: string, apiPath: string, body?: unknown) => {
+        if (!engine) throw new Error('This build runs no engine.');
+        const who = identityHeader(identityService.state);
+        const reply = await engine.supervisor.request({
+          method, path: apiPath, partition: who?.partition ?? null, headers: { 'content-type': 'application/json', ...(who && { [IDENTITY_HEADER]: JSON.stringify(who) }) },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        });
+        return { status: reply.status, body: reply.body.toString('utf8') };
+      },
       tray: () => ({
         toolTip: trayToolTip(app.getName(), runner.state, updates.state, syncMenu()),
         items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
@@ -872,7 +933,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, search };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, search, engine };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -991,7 +1052,7 @@ async function start(): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, search } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, search, engine } = started;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
@@ -1010,6 +1071,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
+      ...(engine && { engine: () => engine.gate() }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

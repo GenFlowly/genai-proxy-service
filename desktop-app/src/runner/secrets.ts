@@ -24,10 +24,12 @@ export function keychainOnly(encryptor: Encryptor, mockKeychain: boolean): Encry
 /**
  * Who a secret belongs to (UA-463): `mcp` for local MCP servers' secrets, keyed "<server id>/<NAME>";
  * `app` for the app's own, keyed by name (appSecrets.ts); `connector` for remote connectors' keys,
- * keyed by credentialRef, each the JSON credential map (P-UA-41).
+ * keyed by credentialRef, each the JSON credential map (P-UA-41); `llm`, `embedding`, `vectordb` and
+ * `search` for the vendor keys the engine's gateway injects (I-9 rule 2), keyed "<partition>/<vendor>".
  */
-export type SecretNamespace = 'mcp' | 'app' | 'connector';
-export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector'];
+export type SecretNamespace = 'mcp' | 'app' | 'connector' | VendorKeyNamespace;
+export type VendorKeyNamespace = 'llm' | 'embedding' | 'vectordb' | 'search';
+export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector', 'llm', 'embedding', 'vectordb', 'search'];
 
 /** The one file every secret the app keeps lives in, in its profile. */
 export const SECRETS_FILE = 'secrets.json';
@@ -248,6 +250,27 @@ export function connectorKeys(vault: Secrets): ConnectorKeys {
     refs: () => vault.names('connector'),
     set: (credentialRef, credentials) => vault.set('connector', credentialRef, JSON.stringify(credentials)),
     delete: (credentialRef) => vault.delete('connector', credentialRef),
+  };
+}
+
+/**
+ * The vendor keys (I-9 rule 2): one per partition and vendor in each namespace. Only the engine's
+ * gateway reads a value, to put it on a vendor call; the page and the sidecar never get one.
+ */
+export interface VendorKeys {
+  get(namespace: VendorKeyNamespace, partition: string, vendor: string): Promise<string | null>;
+  has(namespace: VendorKeyNamespace, partition: string, vendor: string): boolean;
+  set(namespace: VendorKeyNamespace, partition: string, vendor: string, key: string): Promise<void>;
+  delete(namespace: VendorKeyNamespace, partition: string, vendor: string): Promise<void>;
+}
+
+export function vendorKeys(vault: Secrets): VendorKeys {
+  const name = (partition: string, vendor: string) => `${partition}/${vendor}`;
+  return {
+    get: (namespace, partition, vendor) => vault.get(namespace, name(partition, vendor)),
+    has: (namespace, partition, vendor) => vault.names(namespace).includes(name(partition, vendor)),
+    set: (namespace, partition, vendor, key) => vault.set(namespace, name(partition, vendor), key),
+    delete: (namespace, partition, vendor) => vault.delete(namespace, name(partition, vendor)),
   };
 }
 

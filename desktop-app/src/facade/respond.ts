@@ -31,6 +31,8 @@ const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = 
   LOGIN_REQUIRED: (params) => `Sign in to use ${params.feature ?? 'this'}.`,
   OFFLINE: () => "Unbiase AI can't be reached right now.",
   NOT_IMPLEMENTED_LOCALLY: () => "This isn't available on this Mac yet.",
+  ENGINE_STARTING: () => 'Starting the engine…',
+  ENGINE_FAILED: () => "The engine couldn't start.",
 };
 
 /** A server message in the proxy's envelope: `code` and `params` for the apps, `error` for anyone else. */

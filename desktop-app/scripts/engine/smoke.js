@@ -1,0 +1,83 @@
+/*
+ * Starts a built engine tree the way the app does and waits for its health (UA-600, UA-609):
+ * the tree checked against its entry's manifest sha256, the supervisor's launch (token on stdin,
+ * a fresh socket folder), the sidecar's Seatbelt profile, health with the paired version, then quit.
+ * Needs `npm run build` first (it runs dist/engine).
+ *
+ *   node scripts/engine/smoke.js --engine <tree> --entry <engine.json> [--no-sandbox] [--timeout-ms 180000]
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const DIST = path.join(__dirname, '..', '..', 'dist', 'engine');
+
+function parseArgs(argv) {
+  const options = { sandbox: true, timeoutMs: 180_000 };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--no-sandbox') options.sandbox = false;
+    else if (arg === '--engine') options.engine = argv[++i];
+    else if (arg === '--entry') options.entry = argv[++i];
+    else if (arg === '--timeout-ms') options.timeoutMs = Number(argv[++i]);
+    else throw new Error(`Unexpected argument "${arg}".`);
+  }
+  if (!options.engine || !options.entry) throw new Error('Give --engine <tree> and --entry <engine.json>.');
+  return options;
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  const { checkTree } = require(path.join(DIST, 'package.js'));
+  const { EngineSupervisor } = require(path.join(DIST, 'supervisor.js'));
+  const { sandboxed } = require(path.join(DIST, 'sandbox.js'));
+  const entry = JSON.parse(fs.readFileSync(options.entry, 'utf8'));
+  const root = fs.realpathSync(options.engine);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-smoke-'));
+  const dataDir = path.join(work, 'data');
+  const modelsDir = path.join(work, 'models');
+  const pin = { version: entry.version, manifestSha256: entry.manifestSha256 };
+  const started = Date.now();
+  const problem = await checkTree(root, pin);
+  if (problem) throw new Error(`The tree doesn't match its entry: ${JSON.stringify(problem)}`);
+  console.log(`checked ${entry.files} files in ${Date.now() - started} ms`);
+  const supervisor = new EngineSupervisor({
+    version: entry.version,
+    userData: work,
+    dataDir,
+    modelsDir,
+    prepare: async () => ({ root, packaged: true }),
+    host: { start: async () => undefined, stop: async () => undefined },
+    ...(options.sandbox && {
+      sandbox: (spec, sockets) => sandboxed(spec, { home: os.homedir(), engineRoot: root, dataDir, modelsDirs: [modelsDir], socketDir: sockets.dir }),
+    }),
+    powerSave: { start: () => 0, stop: () => undefined },
+    log: (event, fields) => console.log(event, JSON.stringify(fields ?? {})),
+    output: (stream, line) => console.log(`[${stream}] ${line}`),
+    startTimeoutMs: options.timeoutMs,
+    maxRestarts: 0,
+  });
+  const outcome = new Promise((resolve) => {
+    supervisor.onState((state) => {
+      if (state.kind === 'ready' || state.kind === 'failed' || state.kind === 'degraded') resolve(state);
+    });
+  });
+  await supervisor.start();
+  const state = await outcome;
+  let ok = state.kind === 'ready';
+  if (ok) {
+    const reply = await supervisor.request({ method: 'GET', path: '/engine/health' });
+    console.log(`health ${reply.status} ${reply.body.toString()} after ${((Date.now() - started) / 1000).toFixed(1)} s`);
+    ok = reply.status === 200;
+  } else {
+    console.error(`The engine didn't start: ${JSON.stringify(state)}`);
+  }
+  await supervisor.stop();
+  fs.rmSync(work, { recursive: true, force: true });
+  if (!ok) process.exit(1);
+}
+
+main().catch((error) => {
+  console.error(`${process.env.GITHUB_ACTIONS ? '::error::' : ''}${error.message || error}`);
+  process.exit(1);
+});

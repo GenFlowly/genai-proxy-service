@@ -21,6 +21,28 @@ export interface FacadeOptions {
   accountGone?: () => void;
   /** One line per call: method, path, class, status, duration. Never a header, never a body. */
   log: (event: string, fields: LogFields) => void;
+  /**
+   * The engine sidecar's readiness (UA-605): while it isn't ready, turn and search routes answer
+   * 503 ENGINE_STARTING with Retry-After, or ENGINE_FAILED once it can't run. Null when the sidecar
+   * is ready or this build runs none.
+   */
+  engine?: () => EngineGate | null;
+}
+
+/** Why a turn or a search waits: the sidecar is starting (ask again after retryAfterMs) or failed. */
+export interface EngineGate {
+  code: 'ENGINE_STARTING' | 'ENGINE_FAILED';
+  retryAfterMs: number | null;
+}
+
+/** The routes that need the engine: turns, their reattach and resume, and search. */
+export const ENGINE_HANDLERS: ReadonlySet<string> = new Set(['generate.stream', 'generate.text', 'runs.reattach', 'runs.resume', 'search.unified']);
+
+/** The 503 a turn or a search gets while the engine isn't ready. */
+export function engineNotReady(gate: EngineGate): Response {
+  const response = message(503, gate.code, gate.retryAfterMs !== null ? { retryAfterMs: String(gate.retryAfterMs) } : {});
+  if (gate.retryAfterMs !== null) response.headers.set('retry-after', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
+  return response;
 }
 
 /** Routes whose 404 or 410 means the account itself is gone from the server. */
@@ -94,6 +116,8 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
     let routeClass: RouteClass = matched?.route.class ?? 'forward';
     if (matched && routeClass === 'local') {
       const { route, params } = matched;
+      const gate = route.handlerName && ENGINE_HANDLERS.has(route.handlerName) ? options.engine?.() ?? null : null;
+      if (gate) return { response: engineNotReady(gate), routeClass };
       const handler = route.handler ?? (route.handlerName ? options.registry.get(route.handlerName) : undefined);
       if (!handler) return { response: notImplementedLocally(route.handlerName ?? route.pattern), routeClass };
       const response = await handler(request, params);

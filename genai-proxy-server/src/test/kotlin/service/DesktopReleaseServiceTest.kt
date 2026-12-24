@@ -51,12 +51,24 @@ class DesktopReleaseServiceTest {
     @AfterTest
     fun tearDown() = scope.shutdown()
 
-    private fun manifest(current: String = "0.2.1", minimum: String? = "0.2.0", arch: String? = "arm64", models: String? = null): String =
+    private fun manifest(
+        current: String = "0.2.1",
+        minimum: String? = "0.2.0",
+        arch: String? = "arm64",
+        models: String? = null,
+        engines: String? = null,
+        paired: String = "",
+    ): String =
         """{"currentRelease":"$current",${minimum?.let { "\"minimumVersion\":\"$it\"," }.orEmpty()}"releases":[
-            {"version":"$current","build":"57","pubDate":"2026-12-22T10:00:00Z",${arch?.let { "\"arch\":\"$it\"," }.orEmpty()}"notes":"Updates now arrive inside the app.",
+            {"version":"$current","build":"57","pubDate":"2026-12-22T10:00:00Z",${arch?.let { "\"arch\":\"$it\"," }.orEmpty()}$paired"notes":"Updates now arrive inside the app.",
              "zip":"$current/Unbiase Code-$current.zip","dmg":"$current/Unbiase Code-$current.dmg"},
             {"version":"0.1.0","build":"40","pubDate":"2026-12-01T10:00:00Z","notes":"First.","zip":"0.1.0/a.zip","dmg":"0.1.0/a.dmg"}]
-            ${models?.let { ",\"models\":$it" }.orEmpty()}}"""
+            ${models?.let { ",\"models\":$it" }.orEmpty()}${engines?.let { ",\"engines\":$it" }.orEmpty()}}"""
+
+    private fun engine(version: String = "1.0.0"): String = """{
+        "version":"$version","python":"3.11.18","minimumMacOS":"14.0","files":22645,"unpackedBytes":518000000,
+        "bytes":175000000,"sha256":"$sha","manifestSha256":"$sha","signed":true,
+        "package":"engines/$version/engine.zip","pubDate":"2026-12-24T12:00:00Z"}"""
 
     private val sha = "b".repeat(64)
 
@@ -94,7 +106,7 @@ class DesktopReleaseServiceTest {
                 "url":"https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600","arch":"arm64"}},
                 {"version":"0.1.0","arch":"universal","updateTo":{
                 "version":"0.1.0","name":"Unbiase Code 0.1.0","notes":"First.","pub_date":"2026-12-01T10:00:00Z",
-                "url":"https://releases.s3.example/0.1.0/a.zip?X-Amz-Expires=3600","arch":"universal"}}],"models":[]}""",
+                "url":"https://releases.s3.example/0.1.0/a.zip?X-Amz-Expires=3600","arch":"universal"}}],"models":[],"engines":[]}""",
         )
         assertEquals(expected, feed)
         coVerify(exactly = 1) { store.presignGet("0.2.1/Unbiase Code-0.2.1.zip", Duration.ofHours(1)) }
@@ -152,10 +164,36 @@ class DesktopReleaseServiceTest {
     }
 
     @Test
+    fun `a release's minimumMacOS and paired engine ride on its entry and in updateTo, and the engines are listed with their download path`() = runBlocking {
+        bucket = { manifest(engines = "[${engine()}]", paired = "\"minimumMacOS\":\"14.0\",\"engine\":\"1.0.0\",") }
+        val feed = service.feed()!!
+        val entry = feed["releases"]!!.jsonArray[0].jsonObject
+        assertEquals("14.0", entry["minimumMacOS"]!!.jsonPrimitive.content)
+        assertEquals("1.0.0", entry["engine"]!!.jsonPrimitive.content)
+        assertEquals("14.0", entry["updateTo"]!!.jsonObject["minimumMacOS"]!!.jsonPrimitive.content)
+        assertEquals("1.0.0", entry["updateTo"]!!.jsonObject["engine"]!!.jsonPrimitive.content)
+        val listed = feed["engines"]!!.jsonArray.single().jsonObject
+        assertEquals("/api/v1/desktop/releases/download?engine=1.0.0", listed["packageUrl"]!!.jsonPrimitive.content)
+        assertEquals(sha, listed["manifestSha256"]!!.jsonPrimitive.content)
+        assertEquals(null, listed["package"])
+        coVerify(exactly = 0) { store.presignGet(match { it.startsWith("engines/") }, any()) }
+    }
+
+    @Test
+    fun `an engine package download is an hour's link to its zip, and a version not listed is not`() = runBlocking {
+        bucket = { manifest(engines = "[${engine()},{\"version\":\"2.0.0\",\"package\":\"engines/2.0.0/engine.zip\"}]") }
+        val link = service.engineDownload("1.0.0")
+        assertEquals("https://releases.s3.example/engines/1.0.0/engine.zip?X-Amz-Expires=3600", (link as DesktopReleaseService.EngineDownload.Link).url)
+        assertEquals(DesktopReleaseService.EngineDownload.NotListed, service.engineDownload("2.0.0"))
+        assertEquals(DesktopReleaseService.EngineDownload.NotListed, service.engineDownload("9.9.9"))
+        assertEquals(DesktopReleaseService.EngineDownload.NoReleases, DesktopReleaseService(null, scope).engineDownload("1.0.0"))
+    }
+
+    @Test
     fun `the feed leaves out minimumVersion when the manifest has none`() = runBlocking {
         bucket = { manifest(minimum = null) }
         val feed = service.feed()!!
-        assertEquals(setOf("currentRelease", "releases", "models"), feed.keys)
+        assertEquals(setOf("currentRelease", "releases", "models", "engines"), feed.keys)
         assertEquals(0, feed["models"]!!.jsonArray.size)
         assertEquals(2, feed["releases"]!!.jsonArray.size)
         feed["releases"]!!.jsonArray.forEach {

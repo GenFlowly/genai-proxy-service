@@ -6,6 +6,7 @@ import { useTapOutsideEndsEditing } from './hooks/useTapOutsideEndsEditing'
 import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { useMacAppUpdates } from './hooks/useMacAppUpdates'
+import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
@@ -67,6 +68,7 @@ function HomeRoute(): React.ReactElement {
 /** The Mac app's update toasts, for everyone in it, signed in or not. */
 function MacAppUpdates(): null {
     useMacAppUpdates()
+    useMacEngine()
     return null
 }
 

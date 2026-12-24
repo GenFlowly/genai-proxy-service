@@ -35,6 +35,13 @@ function toastKey(state: UpdateState): string {
     return JSON.stringify(rest)
 }
 
+/** Why this Mac can't take the release: a later macOS it needs (named), else another kind of Mac. */
+function unsupportedText(state: { currentVersion: string; minimumMacOS?: string }, t: TFunction): string {
+    return state.minimumMacOS
+        ? t('macApp.update.unsupportedMacOS', { version: state.currentVersion, minimumMacOS: state.minimumMacOS })
+        : t('macApp.update.unsupported', { version: state.currentVersion })
+}
+
 /** The toast for an update state, or null when that state shows none. */
 function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateAction) => void): UpdateToast | null {
     const button = (label: string, action: UpdateAction, primary = false): ToastAction => ({
@@ -57,7 +64,7 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
             ])
         }
         case 'unsupported':
-            return sticky(t('macApp.update.unsupported', { version: state.currentVersion }))
+            return sticky(unsupportedText(state, t))
         case 'downloading':
             return downloadingToast(state.version, state.progress, t)
         case 'ready':
@@ -78,7 +85,7 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
         case 'up-to-date':
             return { message: t('macApp.update.upToDate'), options: {} }
         case 'update-required': {
-            if (state.unsupported) return sticky(t('macApp.update.unsupported', { version: state.currentVersion }))
+            if (state.unsupported) return sticky(unsupportedText(state, t))
             const version = state.version ?? state.minimumVersion
             if (state.downloading) return downloadingToast(version, state.progress, t)
             if (state.failed) {

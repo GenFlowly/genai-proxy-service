@@ -69,6 +69,8 @@ describe('useMacAppUpdates', () => {
             ['update required, a newer one failed', { ...required, version: '0.3.1', failed: true }, "Couldn't download Unbiase Code 0.3.1.", ['Close', 'Try again']],
             ['unsupported: an Apple silicon release on an Intel Mac', unsupported, UNSUPPORTED_TEXT, ['Close']],
             ['update required by an Apple silicon release, on an Intel Mac', { ...required, version: '0.3.1', unsupported: true }, UNSUPPORTED_TEXT, ['Close']],
+            ['unsupported: a release for a later macOS', { ...unsupported, minimumMacOS: '14.0' }, 'This update needs macOS 14.0 or later. This Mac stays on 0.1.0.', ['Close']],
+            ['update required by a release for a later macOS', { ...required, unsupported: true, minimumMacOS: '14.0' }, 'This update needs macOS 14.0 or later. This Mac stays on 0.1.0.', ['Close']],
         ])('%s', async (_, state, message, buttons) => {
             installUpdater(state)
             await renderHook()

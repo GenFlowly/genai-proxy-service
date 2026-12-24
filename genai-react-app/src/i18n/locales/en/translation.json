@@ -3533,6 +3533,7 @@
         "DESKTOP_UNAVAILABLE": "Coding jobs aren't available right now. Please try again.",
         "DESKTOP_RELEASES_UNAVAILABLE": "No Mac app release is available right now.",
         "DESKTOP_MODEL_UNAVAILABLE": "The embedding model '{{model}}' ({{version}}) isn't available for download.",
+        "DESKTOP_ENGINE_UNAVAILABLE": "The engine {{version}} isn't available for download.",
         "DESKTOP_UPDATE_REQUIRED": "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.",
 
         "SYNC_BAD_ID": "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).",
@@ -3928,7 +3929,9 @@
         "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
         "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
         "OFFLINE": "You're offline, and {{feature}} needs the server.",
-        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet."
+        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet.",
+        "ENGINE_STARTING": "Starting the engine…",
+        "ENGINE_FAILED": "The engine couldn't start."
     },
     "serverMessageParams": {
         "feature": {
@@ -4195,7 +4198,7 @@
             "title": "Put a coding agent to work inside every workflow.",
             "line": "Plan, approve, edit and test, then open the pull request, all from your Mac.",
             "download": "Download Unbiase Code",
-            "fine": "Unbiase Code.dmg · macOS 13 or later · Apple silicon and Intel · notarized by Apple",
+            "fine": "Unbiase Code.dmg · macOS 14 or later · Apple silicon · notarized by Apple",
             "description": "The Mac app running an agent: four steps, the coding agent step in progress, and its lane of file reads, edits and commands.",
             "windowTitle": "Unbiase Code — Release notes agent",
             "windowMeta": "runner · this Mac",
@@ -4260,7 +4263,17 @@
             "upToDate": "Unbiase Code is up to date.",
             "required": "Unbiase Code {{version}} or later is needed to run coding agents.",
             "updateAndRestart": "Update and Restart",
-            "unsupported": "This update needs a Mac with Apple silicon. This Mac stays on {{version}}."
+            "unsupported": "This update needs a Mac with Apple silicon. This Mac stays on {{version}}.",
+            "unsupportedMacOS": "This update needs macOS {{minimumMacOS}} or later. This Mac stays on {{version}}."
+        },
+        "engine": {
+            "installing": "Getting Unbiase Code ready…",
+            "installingPercent": "Getting Unbiase Code ready… {{percent}}%",
+            "starting": "Starting the engine…",
+            "failed": "The engine couldn't start.",
+            "tooNew": "This Mac's data is from a newer Unbiase Code. Update the app to open it.",
+            "exportDiagnostics": "Export diagnostics",
+            "diagnosticsSaved": "Diagnostics saved. Finder shows the file."
         }
     }
 }

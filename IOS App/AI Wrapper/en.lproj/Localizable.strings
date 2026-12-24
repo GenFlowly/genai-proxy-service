@@ -2727,6 +2727,7 @@
 "serverMessages.DESKTOP_UNAVAILABLE" = "Coding jobs aren't available right now. Please try again.";
 "serverMessages.DESKTOP_RELEASES_UNAVAILABLE" = "No Mac app release is available right now.";
 "serverMessages.DESKTOP_MODEL_UNAVAILABLE" = "The embedding model '{{model}}' ({{version}}) isn't available for download.";
+"serverMessages.DESKTOP_ENGINE_UNAVAILABLE" = "The engine {{version}} isn't available for download.";
 "serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
@@ -3123,6 +3124,8 @@
 "serverMessages.LOGIN_REQUIRED" = "Sign in to use {{feature}}.";
 "serverMessages.OFFLINE" = "You're offline, and {{feature}} needs the server.";
 "serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac without the server yet.";
+"serverMessages.ENGINE_STARTING" = "Starting the engine…";
+"serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";
 "agentsPage.detailsSheet.viewSteps" = "View steps";
