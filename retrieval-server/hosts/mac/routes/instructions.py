@@ -1,6 +1,7 @@
 """Instruction routes (InstructionService, InstructionUsageService) and the
 templates. Search and sharing are the cloud's: those paths are left to the app."""
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 from hosts.mac.routes import common
 
@@ -38,6 +39,14 @@ async def usage(instruction_id: str, request: Request):
 
     ident = common.identity(request)
     return await common.answer(instructions.usage, common.storage(), ident.partition, instruction_id)
+
+
+@router.api_route("/instruction/share", methods=["POST", "DELETE"])
+@router.api_route("/instruction/shared", methods=["GET"])
+async def left_to_the_app():
+    from hosts.mac.routes import ROUTE_UNKNOWN
+
+    return JSONResponse({"code": ROUTE_UNKNOWN}, status_code=404)
 
 
 @router.delete("/instruction/{instruction_id}")

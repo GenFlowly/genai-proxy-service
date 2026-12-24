@@ -152,7 +152,9 @@ class InstructionRoutesTest(ItemRoutes):
     def test_what_the_cloud_answers_is_left_to_the_app_and_refusals_are_codes(self):
         for method, path in (("GET", "/parts/search?q=x"), ("GET", "/parts/shared?partId=p"), ("POST", "/parts/share"),
                              ("DELETE", "/parts/share?partId=p&targetCustomerId=t"), ("GET", "/parts?scope=library"),
-                             ("GET", "/versioning/memories/MEM-1/draft"), ("GET", "/instructions/search?q=x")):
+                             ("GET", "/versioning/memories/MEM-1/draft"), ("GET", "/instructions/search?q=x"),
+                             ("POST", "/instruction/share"), ("DELETE", "/instruction/share?instructionId=i"),
+                             ("GET", "/instruction/shared?instructionId=i")):
             answer = self.call(method, path)
             self.assertEqual((404, {"code": "ENGINE_ROUTE_UNKNOWN"}), (answer.status_code, answer.json()), path)
         unknown = self.call("GET", "/versioning/bogus/x/draft")
