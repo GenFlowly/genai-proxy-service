@@ -28,6 +28,8 @@ _HOST: dict[str, str] = {
     "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
     # A turn or an agent step needs a vendor this Mac has no key for; Settings has the keys.
     "MAC_VENDOR_KEY_MISSING": "This needs a {vendor} key on this Mac. Add it in Settings.",
+    # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
+    "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",

@@ -155,6 +155,17 @@ class ChatToolsMacTest(unittest.TestCase):
         self.assertEqual(self.script.searches[0]["partition"], "local")
         self.assertTrue(any(f["t"] == "ws" for f in frames), [f["t"] for f in frames])
 
+    def test_a_vendor_the_gateway_cannot_reach_ends_the_turn_with_vendor_unreachable(self):
+        self.script.unreachable.add("OFFLINE")
+        body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "REACT_APP",
+                "prompt": {"prompt": "OFFLINE question"}}
+        response, frames = stream_turn(self.sidecar, body, timeout=120)
+        done = frames[-1]
+        self.assertEqual((done["t"], done["status"], done.get("c")), ("done", "error", "VENDOR_UNREACHABLE"), frames)
+        err = next(f for f in frames if f["t"] == "err")
+        self.assertEqual(err["c"], "VENDOR_UNREACHABLE")
+        self.assertNotIn("d", err)
+
     def test_a_regenerate_answers_the_same_message_again(self):
         self.script.answers["Name a colour"] = "Blue."
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "REACT_APP",

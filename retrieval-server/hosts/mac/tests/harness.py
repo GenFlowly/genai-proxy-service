@@ -55,6 +55,8 @@ class Script:
         self.good_key_prefix = "sk-good"
         self.key_checks: list[dict] = []
         self.searches: list[dict] = []
+        # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
+        self.unreachable: set[str] = set()
 
     def key_names(self, partition: str) -> list[dict]:
         names = set(self.default_keys) | {(ns, v) for (p, ns, v) in self.vault if p == partition and not v.endswith("#staged")}
@@ -98,6 +100,8 @@ def build_fake_host(token: bytes, script: Script):
                 script.fail_first[failing] -= 1
         if failing:
             return JSONResponse({"error": {"message": "overloaded", "type": "overloaded_error"}}, status_code=529)
+        if any(prompt.startswith(k) for k in script.unreachable):
+            return JSONResponse({"error": "VENDOR_UNREACHABLE", "code": "VENDOR_UNREACHABLE"}, status_code=502)
         hold = next((s for k, s in script.hold.items() if prompt.startswith(k)), 0.0)
         tool_calls = next((c for k, c in script.tool_calls.items() if prompt.startswith(k)
                            and not any(m.get("role") == "tool" for m in body.get("messages") or [])), None)
