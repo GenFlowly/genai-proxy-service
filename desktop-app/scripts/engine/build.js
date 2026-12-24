@@ -1,0 +1,612 @@
+/*
+ * Builds the engine package (UA-600, I-9 rule 16): the Python engine as the Mac app runs it, a
+ * signed CPython 3.11 tree for Apple silicon with the engine's code and its packages, zipped.
+ *
+ *   node scripts/engine/build.js --version <engine version> [--out out/engine] [--source ../retrieval-server]
+ *     [--identity "Developer ID Application: …" | --unsigned] [--cache <dir>] [--import hosts.mac,…]
+ *     [--zip <file>] [--entry <file>]
+ *
+ * 1. python-build-standalone's CPython 3.11 aarch64-apple-darwin `install_only` tarball, the pinned
+ *    release (PYTHON), checked against its sha256.
+ * 2. retrieval-server/requirements.lock.txt without the cloud-only packages (CLOUD_ONLY, and what only
+ *    they needed), plus scripts/engine/requirements.mac.txt, installed with --no-deps
+ *    --only-binary=:all: --platform macosx_14_0_arm64 into the tree's own site-packages.
+ * 3. The engine's code (retrieval-server without its tests, evals and deploy files) at the package's
+ *    root, where `bin/python3.11 -m hosts.mac` finds it (cwd = the root).
+ * 4. Pruned: caches, tests, pip, Tcl/Tk, headers, the static libpython, every bin/ entry but the
+ *    interpreter, .dist-info cruft. No symlink may remain: the zip carries files only.
+ * 5. Bytecode for every module the Mac host imports (--import), unchecked-hash .pyc beside each
+ *    source, so nothing is compiled at launch and nothing is ever written into the tree: the app runs
+ *    it with PYTHONDONTWRITEBYTECODE, and the hash check at launch covers the .pyc files too.
+ * 6. THIRD_PARTY_LICENSES.txt from every installed distribution's metadata and licence files, and
+ *    CPython's.
+ * 7. Every Mach-O file thinned to arm64 and signed deepest first with the hardened runtime, a secure
+ *    timestamp, no entitlements and its own --identifier; each verified with codesign --strict.
+ * 8. engine-manifest.json: every file's path, size, sha256 and whether it is executable. The app pins
+ *    the manifest's sha256 (resources/engine/engine.json) and checks every file against it before
+ *    each launch.
+ * 9. The zip (deflated, no zip64, as src/search/download/zip.ts reads it) and the feed entry
+ *    (scripts/manifest.js add-engine).
+ */
+/* global Buffer, URL, fetch */
+const { execFileSync, spawn, spawnSync } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+
+const ROOT = path.join(__dirname, '..', '..');
+const REPO = path.join(ROOT, '..');
+
+/** python-build-standalone's release, pinned with its sha256 (the release's SHA256SUMS). */
+const PYTHON = {
+  version: '3.11.18',
+  release: '20261215',
+  url: 'https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only.tar.gz',
+  sha256: 'd9fcb9ccd4e3bc66bc775bdf595789bc5bd1a12716d2742a0f071e7f8502446f',
+};
+
+/** The wheels' platform: the app's floor (scripts/package.js MINIMUM_MACOS), Apple silicon. */
+const PLATFORM = 'macosx_14_0_arm64';
+const MINIMUM_MACOS = '14.0';
+
+/**
+ * Packages only the cloud host imports, lazily (I-9 rule 10): S3 and KMS, the customer's Zilliz,
+ * the Postgres checkpointer and pool, the metrics middleware. What only they need goes with them.
+ */
+const CLOUD_ONLY = ['boto3', 'pymilvus', 'langgraph-checkpoint-postgres', 'psycopg-pool', 'prometheus-fastapi-instrumentator'];
+
+/** The module the Mac host runs as, and so the imports the bytecode is made for. */
+const HOST_MODULE = 'hosts.mac';
+
+/** What of retrieval-server stays out of the package. */
+const SOURCE_EXCLUDED = [/^tests?$/, /^evals$/, /^Dockerfile$/, /^fly(\..+)?\.toml$/, /\.md$/, /^requirements.*\.txt$/, /^__pycache__$/, /^\.pytest_cache$/, /^\.venv$/, /^\./];
+
+/** Paths under the tree removed outright: never imported by the engine. */
+const PRUNED = [
+  'include', 'share', 'lib/pkgconfig', 'lib/libpython3.11.dylib', 'lib/libpython3.dylib',
+  'lib/python3.11/config-3.11-darwin', 'lib/python3.11/idlelib', 'lib/python3.11/tkinter', 'lib/python3.11/turtledemo',
+  'lib/python3.11/ensurepip', 'lib/python3.11/lib2to3', 'lib/python3.11/turtle.py', 'lib/python3.11/pydoc_data',
+  'lib/python3.11/site-packages/pip', 'lib/python3.11/site-packages/setuptools', 'lib/python3.11/site-packages/_distutils_hack',
+  'lib/python3.11/site-packages/distutils-precedence.pth',
+];
+/** Names pruned wherever they are: test suites, caches, the Tcl/Tk runtime, tkinter's binding. */
+const PRUNED_NAMES = [/^__pycache__$/, /^tests?$/, /^tcl\d/, /^tk\d/, /^itcl\d/, /^thread\d/, /^libtcl/, /^libtk/, /^_tkinter\./, /^pip-.*\.dist-info$/, /^setuptools-.*\.dist-info$/];
+/** .dist-info files the runtime never reads; METADATA and the licences stay. */
+const DIST_INFO_CRUFT = new Set(['RECORD', 'INSTALLER', 'REQUESTED', 'direct_url.json']);
+
+/** The file the package lists itself in, at its root; the app reads the same name (src/engine/package.ts). */
+const ENGINE_MANIFEST = 'engine-manifest.json';
+const LICENSES_FILE = 'THIRD_PARTY_LICENSES.txt';
+const MANIFEST_FORMAT = 1;
+/** Every Mach-O file's --identifier starts so, then its path in the package. */
+const IDENTIFIER_PREFIX = 'com.unbiase.engine';
+
+function log(line) {
+  console.log(line);
+}
+
+function run(command, args, options = {}) {
+  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, ...options });
+}
+
+function sha256File(file) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  const buffer = Buffer.alloc(1 << 20);
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+/** A normalized distribution name, as PEP 503 compares them. */
+function normalize(name) {
+  return name.toLowerCase().replace(/[-_.]+/g, '-');
+}
+
+/**
+ * A pip-compile lock's pins with what each is there for: `name==version` lines, each followed by
+ * `# via` lines naming the packages that need it (`-r requirements.txt` for a direct one).
+ */
+function parseLock(text) {
+  const entries = [];
+  let current = null;
+  let inVia = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd();
+    const pin = /^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==([^\s;]+)/.exec(line);
+    if (pin) {
+      current = { name: normalize(pin[1]), version: pin[3], via: [] };
+      entries.push(current);
+      inVia = false;
+      continue;
+    }
+    if (!current) continue;
+    const via = /^\s+#\s+via\s*(.*)$/.exec(line);
+    if (via) {
+      inVia = true;
+      if (via[1]) current.via.push(via[1].trim());
+      continue;
+    }
+    const more = /^\s+#\s+(\S.*)$/.exec(line);
+    if (inVia && more) current.via.push(more[1].trim());
+  }
+  for (const entry of entries) entry.via = entry.via.map((v) => (v.startsWith('-r ') || v.startsWith('-c ') ? v : normalize(v)));
+  return entries;
+}
+
+/**
+ * The lock without `drop` and every package only they needed, repeatedly: a package goes when each
+ * thing it is there for has gone, and it isn't a direct requirement.
+ */
+function filterLock(entries, drop) {
+  const dropped = new Set(drop.map(normalize));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const entry of entries) {
+      if (dropped.has(entry.name)) continue;
+      if (entry.via.length && entry.via.every((v) => !v.startsWith('-') && dropped.has(v))) {
+        dropped.add(entry.name);
+        changed = true;
+      }
+    }
+  }
+  return { kept: entries.filter((e) => !dropped.has(e.name)), dropped: [...dropped].sort() };
+}
+
+/** `name==version` lines of a plain requirements file; comments and blanks skipped. */
+function parsePins(text) {
+  return text.split('\n').map((l) => l.replace(/#.*$/, '').trim()).filter(Boolean).map((line) => {
+    const pin = /^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)$/.exec(line);
+    if (!pin) throw new Error(`Not a pin: "${line}" (requirements.mac.txt takes name==version lines only).`);
+    return { name: normalize(pin[1]), version: pin[2] };
+  });
+}
+
+/** The pins to install: the kept lock and the Mac's own; a package both name must have one version. */
+function installPins(kept, extras) {
+  const pins = new Map(kept.map((e) => [e.name, e.version]));
+  for (const extra of extras) {
+    const have = pins.get(extra.name);
+    if (have && have !== extra.version) throw new Error(`${extra.name} is ${have} in the cloud lock and ${extra.version} in requirements.mac.txt: they must agree.`);
+    pins.set(extra.name, extra.version);
+  }
+  return [...pins.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, version]) => `${name}==${version}`);
+}
+
+/** Every file and symlink under a folder, as paths relative to it with forward slashes. */
+function walk(root) {
+  const files = [];
+  const links = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (entry.isSymbolicLink()) links.push(rel);
+      else if (entry.isDirectory()) visit(full);
+      else if (entry.isFile()) files.push(rel);
+    }
+  };
+  visit(root);
+  return { files: files.sort(), links: links.sort() };
+}
+
+const MACHO_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe]);
+const FAT_MAGICS = new Set([0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca]);
+
+/**
+ * Whether a file's first bytes are a Mach-O header: thin (32 or 64 bit, either byte order) or fat.
+ * A fat header is told from a Java class file (the same magic) by its architecture count.
+ */
+function isMachO(head) {
+  if (head.length < 8) return false;
+  const magic = head.readUInt32BE(0);
+  if (MACHO_MAGICS.has(magic)) return true;
+  if (!FAT_MAGICS.has(magic)) return false;
+  const count = magic === 0xcafebabe || magic === 0xcafebabf ? head.readUInt32BE(4) : head.readUInt32LE(4);
+  return count > 0 && count < 20;
+}
+
+function readHead(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(8);
+    const read = fs.readSync(fd, head, 0, 8, 0);
+    return head.subarray(0, read);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The Mach-O files among `files`, deepest path first, the interpreter last: the order they are signed in. */
+function signOrder(files) {
+  const depth = (file) => file.split('/').length;
+  return [...files].sort((a, b) => {
+    if (a === 'bin/python3.11') return 1;
+    if (b === 'bin/python3.11') return -1;
+    return depth(b) - depth(a) || a.localeCompare(b);
+  });
+}
+
+/** A Mach-O file's signing identifier: the prefix, then its path with every other character made a dot. */
+function identifierFor(rel) {
+  return `${IDENTIFIER_PREFIX}.${rel.replace(/[^A-Za-z0-9]+/g, '.').replace(/^\.|\.$/g, '')}`;
+}
+
+function removeIfThere(target) {
+  fs.rmSync(target, { recursive: true, force: true });
+}
+
+/** Removes what the engine never uses (PRUNED, PRUNED_NAMES, DIST_INFO_CRUFT, bin/ but the interpreter); what it removed. */
+function prune(root) {
+  let removed = 0;
+  for (const rel of PRUNED) {
+    const target = path.join(root, rel);
+    if (fs.existsSync(target) || isLink(target)) {
+      removeIfThere(target);
+      removed += 1;
+    }
+  }
+  const bin = path.join(root, 'bin');
+  for (const name of fs.readdirSync(bin)) {
+    if (name === 'python3.11') continue;
+    removeIfThere(path.join(bin, name));
+    removed += 1;
+  }
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (PRUNED_NAMES.some((pattern) => pattern.test(entry.name)) && path.relative(root, full) !== 'bin/python3.11') {
+        removeIfThere(full);
+        removed += 1;
+      } else if (entry.isDirectory()) {
+        if (entry.name.endsWith('.dist-info')) {
+          for (const name of fs.readdirSync(full)) {
+            if (DIST_INFO_CRUFT.has(name)) {
+              fs.rmSync(path.join(full, name), { force: true });
+              removed += 1;
+            }
+          }
+        }
+        visit(full);
+      }
+    }
+  };
+  visit(root);
+  return removed;
+}
+
+function isLink(target) {
+  try {
+    return fs.lstatSync(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** The engine's code from retrieval-server, copied to the package's root; the names copied. */
+function copySource(source, root) {
+  const copied = [];
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    if (SOURCE_EXCLUDED.some((pattern) => pattern.test(entry.name))) continue;
+    if (!entry.isDirectory() && !entry.name.endsWith('.py') && !entry.name.endsWith('.json')) continue;
+    const target = path.join(root, entry.name);
+    if (fs.existsSync(target)) throw new Error(`retrieval-server's ${entry.name} would replace the Python tree's own ${entry.name}.`);
+    fs.cpSync(path.join(source, entry.name), target, {
+      recursive: true,
+      filter: (src) => !SOURCE_EXCLUDED.some((pattern) => pattern.test(path.basename(src))) || src === path.join(source, entry.name),
+    });
+    copied.push(entry.name);
+  }
+  return copied.sort();
+}
+
+/** The Python run in the tree to make the bytecode: imports the modules, then compiles every source they loaded from the tree. */
+const PRECOMPILE = `
+import importlib, importlib.util, os, py_compile, sys
+root = os.path.realpath(sys.argv[1])
+for name in sys.argv[2].split(','):
+    importlib.import_module(name)
+done = 0
+for module in list(sys.modules.values()):
+    source = getattr(module, '__file__', None)
+    if not source or not source.endswith('.py'):
+        continue
+    source = os.path.realpath(source)
+    if not source.startswith(root + os.sep):
+        continue
+    py_compile.compile(source, cfile=importlib.util.cache_from_source(source), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    done += 1
+print(done)
+`;
+
+/** A clean environment for the tree's own Python: nothing of the builder's, no user site, no bytecode written while importing. */
+function treeEnv(root) {
+  return { HOME: os.homedir(), PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1', LITELLM_LOCAL_MODEL_COST_MAP: 'True', TMPDIR: os.tmpdir(), PYTHONPATH: root };
+}
+
+/** Makes unchecked-hash .pyc files for what the modules import; how many. */
+function precompile(root, modules) {
+  const out = run(path.join(root, 'bin', 'python3.11'), ['-c', PRECOMPILE, root, modules.join(',')], { cwd: root, env: treeEnv(root) });
+  return Number(out.trim().split('\n').pop());
+}
+
+/** One distribution's METADATA headers that matter for its licence. */
+function metadataOf(text) {
+  const head = text.split(/\r?\n\r?\n/)[0];
+  const fields = { name: null, version: null, license: null, expression: null, classifiers: [] };
+  for (const line of head.split(/\r?\n/)) {
+    const match = /^([A-Za-z-]+):\s?(.*)$/.exec(line);
+    if (!match) continue;
+    const [, key, value] = match;
+    if (key === 'Name') fields.name = value.trim();
+    else if (key === 'Version') fields.version = value.trim();
+    else if (key === 'License') fields.license = value.trim();
+    else if (key === 'License-Expression') fields.expression = value.trim();
+    else if (key === 'Classifier' && value.startsWith('License ::')) fields.classifiers.push(value.replace(/^License ::\s*(OSI Approved ::\s*)?/, '').trim());
+  }
+  return fields;
+}
+
+/** The licence files a .dist-info holds: licenses/ (PEP 639) and LICENSE*, COPYING*, NOTICE* beside METADATA. */
+function licenceFiles(distInfo) {
+  const found = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (dir !== distInfo || /^(LICEN[CS]E|COPYING|NOTICE|AUTHORS)/i.test(entry.name)) found.push(full);
+    }
+  };
+  visit(distInfo);
+  return found.sort();
+}
+
+/** THIRD_PARTY_LICENSES.txt: CPython's licence, then each distribution's name, version, licence and licence files. */
+function licences(root) {
+  const sitePackages = path.join(root, 'lib', 'python3.11', 'site-packages');
+  const parts = [`Third-party software in the Unbiase Code engine package.\n\nCPython ${PYTHON.version} (python-build-standalone ${PYTHON.release})`];
+  const cpython = path.join(root, 'lib', 'python3.11', 'LICENSE.txt');
+  if (fs.existsSync(cpython)) parts.push(fs.readFileSync(cpython, 'utf8'));
+  const dists = fs.readdirSync(sitePackages).filter((name) => name.endsWith('.dist-info')).sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+  for (const dist of dists) {
+    const dir = path.join(sitePackages, dist);
+    const metadata = path.join(dir, 'METADATA');
+    if (!fs.existsSync(metadata)) continue;
+    const fields = metadataOf(fs.readFileSync(metadata, 'utf8'));
+    const named = fields.expression || (fields.license && fields.license.length < 200 ? fields.license : null) || fields.classifiers.join(', ') || 'see the licence text below';
+    parts.push(`${'='.repeat(78)}\n${fields.name} ${fields.version}\nLicence: ${named}`);
+    for (const file of licenceFiles(dir)) parts.push(`--- ${path.relative(dir, file)} ---\n${fs.readFileSync(file, 'utf8').trim()}`);
+  }
+  return `${parts.join('\n\n')}\n`;
+}
+
+/** The fat Mach-O files cut down to their arm64 slice; how many were. */
+function thin(root, machO) {
+  let thinned = 0;
+  for (const rel of machO) {
+    const file = path.join(root, rel);
+    const archs = run('lipo', ['-archs', file]).trim().split(/\s+/);
+    if (archs.length < 2) continue;
+    if (!archs.includes('arm64')) throw new Error(`${rel} has no arm64 slice (${archs.join(' ')}).`);
+    run('lipo', [file, '-thin', 'arm64', '-output', `${file}.thin`]);
+    fs.renameSync(`${file}.thin`, file);
+    thinned += 1;
+  }
+  return thinned;
+}
+
+/** Signs each Mach-O file with the hardened runtime, a timestamp and its identifier, a depth at a time, in parallel within one. */
+async function sign(root, machO, identity, parallel = 8) {
+  const ordered = signOrder(machO);
+  const one = (rel) => new Promise((resolve, reject) => {
+    const args = ['--force', '--options', 'runtime', '--timestamp', '--identifier', identifierFor(rel), '--sign', identity, path.join(root, rel)];
+    const child = spawn('codesign', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`codesign ${rel}: ${stderr.trim()}`))));
+  });
+  const byDepth = [];
+  for (const rel of ordered) {
+    const depth = rel === 'bin/python3.11' ? -1 : rel.split('/').length;
+    if (!byDepth.length || byDepth[byDepth.length - 1].depth !== depth) byDepth.push({ depth, files: [] });
+    byDepth[byDepth.length - 1].files.push(rel);
+  }
+  for (const { files } of byDepth) {
+    for (let i = 0; i < files.length; i += parallel) await Promise.all(files.slice(i, i + parallel).map(one));
+  }
+}
+
+/** codesign --verify --strict on each file, and the hardened runtime and identifier on each. */
+function verifySignatures(root, machO) {
+  for (const rel of machO) {
+    const file = path.join(root, rel);
+    run('codesign', ['--verify', '--strict', file]);
+    const { stderr } = spawnSync('codesign', ['-d', '--verbose=2', file], { encoding: 'utf8' });
+    if (!/flags=.*runtime/.test(stderr)) throw new Error(`${rel}: no hardened runtime`);
+    if (!stderr.includes(`Identifier=${identifierFor(rel)}`)) throw new Error(`${rel}: not signed as ${identifierFor(rel)}`);
+  }
+}
+
+/** engine-manifest.json's content for the tree: every file but the manifest itself, with its size, sha256 and executable bit. */
+function manifestFor(root, version) {
+  const { files, links } = walk(root);
+  if (links.length) throw new Error(`The package may hold no symlinks; found ${links.slice(0, 5).join(', ')}${links.length > 5 ? '…' : ''}.`);
+  return {
+    format: MANIFEST_FORMAT,
+    version,
+    python: PYTHON.version,
+    minimumMacOS: MINIMUM_MACOS,
+    files: files.filter((rel) => rel !== ENGINE_MANIFEST).map((rel) => {
+      const full = path.join(root, rel);
+      const stat = fs.statSync(full);
+      return { path: rel, size: stat.size, sha256: sha256File(full), ...((stat.mode & 0o111) && { executable: true }) };
+    }),
+  };
+}
+
+function writeManifest(root, version) {
+  const manifest = manifestFor(root, version);
+  const text = `${JSON.stringify(manifest)}\n`;
+  fs.writeFileSync(path.join(root, ENGINE_MANIFEST), text);
+  return { manifest, sha256: crypto.createHash('sha256').update(text).digest('hex') };
+}
+
+function zipHeader(signature, fields) {
+  const out = Buffer.alloc(4 + fields.reduce((sum, [size]) => sum + size, 0));
+  out.writeUInt32LE(signature, 0);
+  let at = 4;
+  for (const [size, value] of fields) {
+    if (size === 2) out.writeUInt16LE(value, at);
+    else out.writeUInt32LE(value >>> 0, at);
+    at += size;
+  }
+  return out;
+}
+
+/**
+ * A zip of the tree's files, each deflated (stored when that is no smaller), the manifest first:
+ * local headers, the data, the central directory and its end record, no zip64 (src/search/download/zip.ts).
+ */
+function writeZip(root, files, zipPath) {
+  const ordered = [ENGINE_MANIFEST, ...files.filter((rel) => rel !== ENGINE_MANIFEST)];
+  if (ordered.length >= 0xffff) throw new Error(`${ordered.length} files: too many for a plain zip.`);
+  const out = fs.openSync(zipPath, 'w');
+  const central = [];
+  let offset = 0;
+  const put = (buffer) => {
+    fs.writeSync(out, buffer);
+    offset += buffer.length;
+  };
+  try {
+    for (const rel of ordered) {
+      const data = fs.readFileSync(path.join(root, rel));
+      const deflated = zlib.deflateRawSync(data, { level: 9 });
+      const [method, body] = deflated.length < data.length ? [8, deflated] : [0, data];
+      const crc = zlib.crc32(data) >>> 0;
+      const name = Buffer.from(rel, 'utf8');
+      if (offset >= 0xffffffff || body.length >= 0xffffffff) throw new Error('The package is too large for a plain zip.');
+      const start = offset;
+      put(zipHeader(0x04034b50, [[2, 20], [2, 0x0800], [2, method], [2, 0], [2, 0x21], [4, crc], [4, body.length], [4, data.length], [2, name.length], [2, 0]]));
+      put(name);
+      put(body);
+      central.push(zipHeader(0x02014b50, [[2, 0x0314], [2, 20], [2, 0x0800], [2, method], [2, 0], [2, 0x21], [4, crc], [4, body.length], [4, data.length], [2, name.length], [2, 0], [2, 0], [2, 0], [2, 0], [4, 0], [4, start]]), name);
+    }
+    const directoryStart = offset;
+    for (const part of central) put(part);
+    if (offset >= 0xffffffff) throw new Error('The package is too large for a plain zip.');
+    put(zipHeader(0x06054b50, [[2, 0], [2, 0], [2, ordered.length], [2, ordered.length], [4, offset - directoryStart], [4, directoryStart], [2, 0]]));
+  } finally {
+    fs.closeSync(out);
+  }
+  return offset;
+}
+
+/** The interpreter tarball, from the cache when it is there and matches, else downloaded and checked. */
+async function fetchPython(cache) {
+  fs.mkdirSync(cache, { recursive: true });
+  const file = path.join(cache, decodeURIComponent(path.basename(new URL(PYTHON.url).pathname)));
+  if (fs.existsSync(file) && sha256File(file) === PYTHON.sha256) return file;
+  log(`Downloading CPython ${PYTHON.version} (${PYTHON.release})…`);
+  const response = await fetch(PYTHON.url);
+  if (!response.ok) throw new Error(`The interpreter download answered ${response.status}.`);
+  fs.writeFileSync(file, Buffer.from(await response.arrayBuffer()));
+  const sum = sha256File(file);
+  if (sum !== PYTHON.sha256) {
+    fs.rmSync(file, { force: true });
+    throw new Error(`The interpreter's sha256 is ${sum}, not the pinned ${PYTHON.sha256}.`);
+  }
+  return file;
+}
+
+function parseArgs(argv) {
+  const options = { out: path.join(ROOT, 'out', 'engine'), source: path.join(REPO, 'retrieval-server'), cache: path.join(os.homedir(), 'Library', 'Caches', 'unbiase-engine-build'), import: HOST_MODULE, unsigned: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--unsigned') {
+      options.unsigned = true;
+      continue;
+    }
+    if (!arg.startsWith('--') || i + 1 >= argv.length) throw new Error(`Unexpected argument "${arg}".`);
+    options[arg.slice(2)] = argv[++i];
+  }
+  if (!options.version || !/^\d+\.\d+\.\d+$/.test(options.version)) throw new Error('Give --version major.minor.patch, the engine version the app pins.');
+  return options;
+}
+
+async function build(options) {
+  const started = Date.now();
+  const tree = path.join(options.out, 'engine');
+  removeIfThere(options.out);
+  fs.mkdirSync(options.out, { recursive: true });
+
+  const tarball = await fetchPython(options.cache);
+  run('tar', ['-xzf', tarball, '-C', options.out]);
+  fs.renameSync(path.join(options.out, 'python'), tree);
+  log(`CPython ${PYTHON.version} in ${tree}`);
+
+  const lock = parseLock(fs.readFileSync(path.join(options.source, 'requirements.lock.txt'), 'utf8'));
+  const { kept, dropped } = filterLock(lock, CLOUD_ONLY);
+  const pins = installPins(kept, parsePins(fs.readFileSync(path.join(__dirname, 'requirements.mac.txt'), 'utf8')));
+  const requirements = path.join(options.out, 'requirements.txt');
+  fs.writeFileSync(requirements, `${pins.join('\n')}\n`);
+  log(`${pins.length} packages (${lock.length} in the cloud lock; left out: ${dropped.join(', ')})`);
+  const sitePackages = path.join(tree, 'lib', 'python3.11', 'site-packages');
+  run(path.join(tree, 'bin', 'python3.11'), ['-m', 'pip', 'install', '--no-deps', '--only-binary=:all:', '--platform', PLATFORM,
+    '--implementation', 'cp', '--python-version', '3.11', '--abi', 'cp311', '--target', sitePackages, '--upgrade',
+    '--disable-pip-version-check', '--no-compile', '--cache-dir', path.join(options.cache, 'pip'), '-r', requirements],
+  { env: { ...treeEnv(tree), PIP_NO_INPUT: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  fs.rmSync(path.join(sitePackages, 'bin'), { recursive: true, force: true });
+
+  const copied = copySource(options.source, tree);
+  log(`Engine code: ${copied.join(', ')}`);
+  const removed = prune(tree);
+  log(`Pruned ${removed} paths`);
+
+  const modules = options.import.split(',').map((m) => m.trim()).filter(Boolean);
+  const compiled = precompile(tree, modules);
+  log(`Bytecode for ${compiled} modules (${modules.join(', ')})`);
+  fs.writeFileSync(path.join(tree, LICENSES_FILE), licences(tree));
+
+  const machO = walk(tree).files.filter((rel) => isMachO(readHead(path.join(tree, rel))));
+  log(`${machO.length} Mach-O files; ${thin(tree, machO)} thinned to arm64`);
+  if (!options.unsigned) {
+    if (!options.identity) throw new Error('Give --identity "Developer ID Application: … (FQ229A9NBM)", or --unsigned.');
+    const signStart = Date.now();
+    await sign(tree, machO, options.identity);
+    verifySignatures(tree, machO);
+    log(`Signed and verified ${machO.length} in ${Math.round((Date.now() - signStart) / 1000)} s`);
+  }
+
+  const { manifest, sha256: manifestSha256 } = writeManifest(tree, options.version);
+  const bytes = manifest.files.reduce((sum, file) => sum + file.size, 0);
+  const zip = options.zip || path.join(options.out, `engine-${options.version}.zip`);
+  const zipBytes = writeZip(tree, manifest.files.map((f) => f.path), zip);
+  const entry = { version: options.version, python: PYTHON.version, minimumMacOS: MINIMUM_MACOS, files: manifest.files.length, unpackedBytes: bytes, bytes: zipBytes, sha256: sha256File(zip), manifestSha256, signed: !options.unsigned };
+  fs.writeFileSync(options.entry || path.join(options.out, 'engine.json'), `${JSON.stringify(entry, null, 2)}\n`);
+  log(`${manifest.files.length} files, ${(bytes / 1048576).toFixed(0)} MiB unpacked, ${(zipBytes / 1048576).toFixed(0)} MiB zipped in ${Math.round((Date.now() - started) / 1000)} s`);
+  log(`manifest sha256 ${manifestSha256}\n${zip}`);
+  return { tree, zip, entry, machO };
+}
+
+module.exports = {
+  PYTHON, PLATFORM, CLOUD_ONLY, HOST_MODULE, ENGINE_MANIFEST, LICENSES_FILE, MANIFEST_FORMAT, IDENTIFIER_PREFIX, MINIMUM_MACOS,
+  parseLock, filterLock, parsePins, installPins, isMachO, signOrder, identifierFor, metadataOf, licences, prune, copySource,
+  manifestFor, writeManifest, writeZip, walk, sha256File, parseArgs, build,
+};
+
+if (require.main === module) {
+  build(parseArgs(process.argv.slice(2))).catch((error) => {
+    console.error(`${process.env.GITHUB_ACTIONS ? '::error::' : ''}${error.message || error}`);
+    process.exit(1);
+  });
+}

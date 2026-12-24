@@ -1,0 +1,14 @@
+# The Mac engine's packages beyond retrieval-server/requirements.lock.txt, which scripts/engine/build.js
+# installs without the cloud-only ones (CLOUD_ONLY there). Resolved for aarch64-apple-darwin, CPython
+# 3.11, macOS 14, against the cloud lock as constraints, so every package both share has the same version:
+#   MACOSX_DEPLOYMENT_TARGET=14.0 uv pip compile in.txt -c retrieval-server/requirements.lock.txt \
+#     --python-platform aarch64-apple-darwin --python-version 3.11 --only-binary :all:
+# with in.txt: onnxruntime==1.32.0, langgraph-checkpoint-sqlite, aiosqlite. Only what the cloud lock
+# lacks is listed, plus protobuf, which the lock has for pymilvus alone and onnxruntime needs.
+aiosqlite==0.22.1
+flatbuffers==26.12.11
+langgraph-checkpoint-sqlite==3.2.0
+meteorjson==3.13.0
+onnxruntime==1.32.0
+protobuf==7.36.2
+sqlite-vec==0.1.9
