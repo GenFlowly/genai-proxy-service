@@ -116,6 +116,15 @@ describe('what goes in the app', () => {
     expect(ignored(file)).toBe(false);
   });
 
+  it.each(['/node_modules/@sentry/bundler-plugins/dist/webpack.js', '/node_modules/oxc-parser/index.js',
+    '/node_modules/@oxc-parser/binding-darwin-arm64/parser.darwin-arm64.node'])("leaves out the Sentry bundler plugins' native parser: %s", (file) => {
+    expect(ignored(file)).toBe(true);
+  });
+
+  it.each(['/node_modules/@sentry/electron/index.js', '/node_modules/@sentry/node/build/cjs/index.js'])('keeps the Sentry SDK itself: %s', (file) => {
+    expect(ignored(file)).toBe(false);
+  });
+
   it('leaves out the models: they are a resource the engine reads', () => {
     expect(ignored('/resources/models/granite-embedding-small-english-r2/manifest.json')).toBe(true);
   });

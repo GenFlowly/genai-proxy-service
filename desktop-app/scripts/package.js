@@ -126,6 +126,9 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       /^\/resources\/models($|\/)/,
       /^\/(out|coverage|test-results|playwright-report|\.dev-app)($|\/)/,
       /^\/(tsconfig.*|jest\.config\.js|playwright\.config\.ts|eslint\.config\.mjs|README\.md|release-notes\.json|\.gitignore)$/,
+      // The Sentry Node SDK's bundler plugins (its webpack, vite and esbuild entry points, which nothing here imports)
+      // pull in oxc-parser's native binding; the release refuses native code beside the asar.
+      /^\/node_modules\/(@sentry\/bundler-plugins|oxc-parser|@oxc-parser)($|\/)/,
     ],
     // A folder's own name is kept under Resources, so the web build is staged as `web` first; the models' folder is already named.
     ...((webBuild || models) && { extraResource: [...(webBuild ? [webBuild] : []), ...(models ? [models] : [])] }),
