@@ -7,7 +7,8 @@ insert-once, and a tombstone beating an edit on either side.
 This module's own kinds: conversations (with their pins), messages, projects and
 every kind's tombstones; items.py adds the id-mapped kinds (parts, instructions,
 agents), jobs.py the coding jobs, settings.py the connectors, Mac-run servers,
-preferences and this Mac's macKeys. build_batch puts them in the server's apply
+preferences and this Mac's macKeys, memory_ops.py the memory operations after
+them. build_batch puts them in the server's apply
 order; accept takes the server's answer back for all of them. Every conversation,
 pin, project and tombstone carries its `space` (build or chat); a message's is
 its conversation's.
@@ -19,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from hosts.mac.sync import items, jobs, settings
+from hosts.mac.sync import items, jobs, memory_ops, settings
 from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.state import TOMBSTONE_WIRE, WIRE_TOMBSTONE, applying, key_of
 
@@ -220,6 +221,7 @@ def build_batch(storage, state: sync_state.SyncState, account: str, requeued: se
     before = len(batch.pushed)
     batch.mac_keys = settings.add_settings(storage, state, account, requeued, fits, batch.body, batch.pushed, named, mac_keys)
     batch.connectors = any(table == settings.CONNECTORS for table, _ in batch.pushed[before:])
+    memory_ops.add_ops(storage, state, account, fits, batch.body, batch.pushed, max_rows)
     if stale:
         state.unmark(account, stale)
     return batch if batch.pushed or batch.mac_keys else None
@@ -248,7 +250,7 @@ def bad_ids(batch: Batch, params: dict) -> list[tuple[str, str]]:
         table, item_id = key[0], _id_of(key)
         if item_id == named:
             return True
-        if table in sync_state.SETTINGS_TABLES or table in sync_state.JOB_TABLES:
+        if table in sync_state.SETTINGS_TABLES or table in sync_state.JOB_TABLES or table == memory_ops.TABLE:
             return False
         return not (UUID_V4.match(item_id) or SERVER_ITEM_ID.match(item_id) or item_id.startswith("bundled:"))
 
@@ -259,9 +261,10 @@ def accept(storage, state: sync_state.SyncState, account: str, batch: Batch, rep
     """A 200: a row refused for a parent the server lacks stays pending and goes after the pull; a
     chat's preference waits with its chat; a refused tombstone of a part or instruction restores the
     item; a job's events gap re-marks them; a refused settings row is kept here as refused; every
-    other refusal is logged by code and lets its mark go. Then, in one transaction, the id maps
-    rewrite the local rows, the server's connector names and clamped times are taken, and the
-    marks of what the server took are cleared."""
+    other refusal (a memory operation's too) is logged by code and lets its mark go. Then, in one
+    transaction, the id maps rewrite the local rows, the server's connector names and clamped times
+    are taken, the memory operations the server saw are marked pushed, and the marks of what the
+    server took are cleared."""
     pushed = list(batch.pushed)
     restore: list[tuple[str, str]] = []
     gaps: list[tuple[str, int]] = []
@@ -323,6 +326,7 @@ def accept(storage, state: sync_state.SyncState, account: str, batch: Batch, rep
             for job_id, expected in gaps:
                 jobs.events_gap(storage, state, account, job_id, expected)
             settings.clear_refused(storage, account, pushed)
+            memory_ops.mark_pushed(storage, account, [pk for table, pk in pushed if table == memory_ops.TABLE])
             state.unmark(account, pushed)
             state.set(account, last_push_at=now)
 

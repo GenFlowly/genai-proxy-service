@@ -146,6 +146,11 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         PRIMARY KEY (account_id, item_id)
     );
     """),
+    # Memories cross as operations (hosts/mac/sync/memory_ops.py, UA-632): a Mac pushes none before
+    # it has pulled the account's memory history once.
+    (6, """
+    ALTER TABLE sync_state ADD COLUMN memory_history_pulled INTEGER NOT NULL DEFAULT 0;
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]

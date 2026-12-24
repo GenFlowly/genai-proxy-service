@@ -18,6 +18,8 @@ from hosts.mac.config import env_float, env_int
 SYNC_PATH = "/api/v1/sync/build"
 PROBE_PATH = "/health"
 SPACES = "build,chat"
+# The kinds beyond the rows a pull asks for: the memory operations (UA-632). Usage only goes up.
+KINDS = "memoryOps"
 MAX_ROWS_PER_TABLE = env_int("ENGINE_SYNC_MAX_ROWS_PER_TABLE", 500)
 MAX_PUSH_BYTES = env_int("ENGINE_SYNC_MAX_PUSH_BYTES", 5 * 1024 * 1024)
 MIN_PUSH_BYTES = env_int("ENGINE_SYNC_MIN_PUSH_BYTES", 64 * 1024)
@@ -95,7 +97,7 @@ class Wire:
 
     async def pull(self, since: Optional[str], limit: int = MAX_PULL_LIMIT, settings_hash: Optional[str] = None) -> Reply:
         # Both spaces: without `spaces` the server answers Build alone, as it does for older Macs.
-        params = {"limit": str(min(limit, MAX_PULL_LIMIT)), "spaces": SPACES}
+        params = {"limit": str(min(limit, MAX_PULL_LIMIT)), "spaces": SPACES, "kinds": KINDS}
         if since:
             params["since"] = since
         if settings_hash:

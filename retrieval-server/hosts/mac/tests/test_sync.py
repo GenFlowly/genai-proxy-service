@@ -244,7 +244,7 @@ class PushAndPull(SyncTest):
         self.assertEqual((status["account"], status["phase"], status["online"], status["pendingCount"], status["lastError"]),
                          (P, "idle", True, 0, None))
         self.assertEqual(status["lastSyncAt"], iso(NOW))
-        self.assertEqual(h.state.get(P)["cursor"], "6")
+        self.assertEqual(h.state.get(P)["cursor"], "6m", "the cursor carries the memory-history flag")
 
     async def test_asks_for_both_spaces_and_a_chat_conversation_round_trips_as_chat(self):
         h = self.h
@@ -619,7 +619,7 @@ class FirstSignedInLaunch(SyncTest):
         self.assertEqual([p["limit"] for p in h.server.pulls], [200, 200, 200])
         self.assertIsNone(h.server.pulls[0]["since"])
         self.assertEqual(len(h.storage.query(P, "Conversation")), 450)
-        self.assertEqual(h.state.get(P)["cursor"], "450")
+        self.assertEqual(h.state.get(P)["cursor"], "450m")
         self.assertEqual(h.state.pending_count(P), 0)
 
     async def test_leaves_the_cursor_empty_when_the_first_pull_fails(self):
