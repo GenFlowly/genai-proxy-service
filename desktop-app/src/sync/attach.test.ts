@@ -177,7 +177,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
   });
 
   describe('with the engine sidecar running (UA-630)', () => {
-    const ENGINE_COUNTS: EngineCounts = { conversations: 5, agents: 2, instructions: 1, parts: 3, connectors: 1 };
+    const ENGINE_COUNTS: EngineCounts = { conversations: 5, agents: 2, jobs: 0, instructions: 1, parts: 3, connectors: 1 };
 
     function fakeEngine(options: { refuse?: string; countsFail?: boolean } = {}) {
       const calls: string[] = [];
@@ -186,6 +186,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
         attach: jest.fn(async (from, to) => {
           calls.push(`attach ${from} ${to} store=${h.store.counts(LOCAL_PARTITION).conversations}`);
           if (options.refuse) await refusal();
+          return { rows: 0 };
         }),
         remove: jest.fn(async (partition) => {
           calls.push(`remove ${partition} store=${h.store.counts(partition).conversations} signedIn=${h.identity.state().mode === 'signedIn'}`);
