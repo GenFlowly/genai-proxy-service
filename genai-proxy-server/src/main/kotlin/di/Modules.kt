@@ -197,7 +197,9 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
-    single { com.genflowly.repository.MemoryRepository(get(), get(), get()) }
+    single { com.genflowly.repository.MemoryOpLog(get(), get(), get()) }
+    single { com.genflowly.repository.MemoryRepository(get(), get(), get(), ops = get()) }
+    single { com.genflowly.repository.UsageSyncRepository(get()) }
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
@@ -260,7 +262,7 @@ fun appModule(): Module = module {
             listOf(
                 com.genflowly.service.AgentVersionAdapter(get(), get()),
                 com.genflowly.service.InstructionVersionAdapter(get()),
-                com.genflowly.service.MemoryVersionAdapter(get(), get()),
+                com.genflowly.service.MemoryVersionAdapter(get(), get(), ops = get()),
                 com.genflowly.service.PartVersionAdapter(get(), cascade = { get<com.genflowly.service.PartRenderCascade>() }),
             ),
         )
@@ -304,8 +306,10 @@ fun appModule(): Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get(),
             parts = get(), instructions = get(), versioning = get(), syncChanges = get(),
             connectors = get(), localServers = get(), codingPreferences = get(), cacheVersions = get(),
+            memorySync = get(), usageSync = get(),
         )
     }
+    single { com.genflowly.service.MemorySyncService(get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }

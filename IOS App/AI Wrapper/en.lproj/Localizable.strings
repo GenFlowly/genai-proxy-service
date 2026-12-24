@@ -2744,6 +2744,7 @@
 "serverMessages.SYNC_UNKNOWN_PART" = "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.";
 "serverMessages.SYNC_FORBIDDEN" = "'{{id}}' in {{table}} isn't yours to change or delete.";
 "serverMessages.SYNC_TOOL_NAME_TAKEN" = "Connector '{{id}}' has a tool named '{{name}}', and another tool of yours already has that name.";
+"serverMessages.SYNC_KIND_INVALID" = "Unknown sync kind {{kind}}. Use memoryOps or usage.";
 
 "serverMessages.INTERNAL_ERROR" = "Internal server error";
 "serverMessages.INVALID_REQUEST" = "Invalid request";

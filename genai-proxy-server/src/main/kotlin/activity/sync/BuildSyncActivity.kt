@@ -8,15 +8,18 @@ import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.Space
+import com.genflowly.models.SyncKind
 import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
 import com.genflowly.utils.PageCursor
 import com.genflowly.utils.bearerToken
+import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondText
@@ -62,9 +65,15 @@ fun Route.registerBuildSyncRoutes(
                 "and coding preferences ({scope, id, level, mcpServers, updatedAt}; tombstone id {scope}#{id}) go last, " +
                 "last-writer-wins by updatedAt with their own routes' checks; an mcp connector named like another server or tool " +
                 "is renamed, and an openapi one is named by its spec url, in connectorIds. macKeys [{deviceId, deviceName, " +
-                "localMcpServers[]}] replaces the servers that Mac holds every key of. Answers { cursor, agentIds, partIds, " +
-                "instructionIds, connectorIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}] }; the same " +
-                "body twice changes nothing more."
+                "localMcpServers[]}] replaces the servers that Mac holds every key of. memoryOps [{id: MEMOP#<ms>#<uuid>, op: " +
+                "CREATE | SET_TEXT | SET_PLACEMENTS | DELETE, target: MEM#<uuid>, version, type, createdAt, text?, placements?, kind?, " +
+                "category?, previousText?, from?, to?, sourceType?, conversationId?, messageId?, noteKey?, reason?, runId?}] apply " +
+                "in createdAt order, each once by id; a later change wins and a beaten text is kept in the memory's history; an edit " +
+                "of a memory the server doesn't have is SYNC_BAD_ROW on target. usage [{seq, usageDate, counters{name: number}}] " +
+                "adds each row to the account's usage rollup once, by the Mac's number (seq) and its runner id in the User-Agent " +
+                "(refused as SYNC_BAD_ROW on deviceId without one). Answers { cursor, agentIds, partIds, " +
+                "instructionIds, connectorIds, rejected[{table, id, code, params}], clamped[{table, id, updatedAt}], usageSeq? (the " +
+                "last usage row of this Mac the cloud has) }; the same body twice changes nothing more."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()
@@ -73,7 +82,7 @@ fun Route.registerBuildSyncRoutes(
                 ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
             if (BuildSyncService.TABLES.any { ((body[it] as? JsonArray)?.size ?: 0) > MAX_SYNC_ROWS_PER_TABLE }) return@post call.respondTooLarge()
             val result = try {
-                sync.push(customerId, body, call.bearerToken())
+                sync.push(customerId, body, call.bearerToken(), desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]))
             } catch (e: InvalidInputException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
@@ -88,7 +97,9 @@ fun Route.registerBuildSyncRoutes(
                 "{ cursor, hasMore, conversations[], messages[], projects[], pins[], tombstones[{table, id, space, deletedAt}], each with " +
                 "space: build | chat, agents[{id, clientId, updatedAt, spec}], parts[] and instructions[] ({id, clientId, name, version, " +
                 "role, creatorName, updatedAt, snapshot}) }. ?spaces=build,chat asks for the Chat space too (absent or build: the " +
-                "Build space alone, as before; another value is 400 SPACE_INVALID). Chat changes are read by time; a row changed within the last " +
+                "Build space alone, as before; another value is 400 SPACE_INVALID). ?kinds=memoryOps,usage asks for the memory operation " +
+                "log too (absent: neither; another value is 400 SYNC_KIND_INVALID): memoryOps[] in the shape a push sends them, one CREATE " +
+                "per live memory the first time, then the operations since the cursor; usage pushes only. Chat changes are read by time; a row changed within the last " +
                 "${BuildSyncService.CHAT_WATERMARK_LAG.seconds} s may come again on the next pull, last-writer-wins by updatedAt. Code " +
                 "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
                 "place. settings { hash, connectors[], localMcpServers[], codingPreferences[] } is the whole of those three, " +
@@ -99,6 +110,7 @@ fun Route.registerBuildSyncRoutes(
                 queryParameter<Int>("limit") { description = "Conversations per page"; required = false }
                 queryParameter<String>("settingsHash") { description = "The settings snapshot's hash the Mac has"; required = false }
                 queryParameter<String>("spaces") { description = "The spaces to answer, comma-separated: build (the default) and chat"; required = false }
+                queryParameter<String>("kinds") { description = "What to answer beyond the rows, comma-separated: memoryOps, usage (none by default)"; required = false }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -108,6 +120,7 @@ fun Route.registerBuildSyncRoutes(
                 sync.pull(
                     customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]),
                     settingsHash = call.request.queryParameters["settingsHash"], spaces = spaces,
+                    kinds = SyncKind.parse(call.request.queryParameters["kinds"]),
                 )
             } catch (e: InvalidInputException) {
                 return@get call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)

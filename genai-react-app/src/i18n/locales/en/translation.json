@@ -3554,6 +3554,7 @@
         "SYNC_UNKNOWN_PART": "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.",
         "SYNC_FORBIDDEN": "'{{id}}' in {{table}} isn't yours to change or delete.",
         "SYNC_TOOL_NAME_TAKEN": "Connector '{{id}}' has a tool named '{{name}}', and another tool of yours already has that name.",
+        "SYNC_KIND_INVALID": "Unknown sync kind {{kind}}. Use memoryOps or usage.",
 
         "INTERNAL_ERROR": "Internal server error",
         "INVALID_REQUEST": "Invalid request",
