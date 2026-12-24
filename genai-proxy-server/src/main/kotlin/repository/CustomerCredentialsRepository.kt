@@ -421,29 +421,34 @@ class CustomerCredentialsRepository(
         customerId: String,
         vendor: String,
         encryptedEndpoint: String,
-        encryptedToken: String
+        /** Null for a connection sealed on the device: the whole document sits in the endpoint attribute. */
+        encryptedToken: String?,
     ) = withContext(Dispatchers.IO) {
         try {
             val now = java.time.Instant.now().toString()
+            val values = mutableMapOf(
+                ":vendor" to AttributeValue.builder().s(vendor).build(),
+                ":endpoint" to AttributeValue.builder().s(encryptedEndpoint).build(),
+                ":valid" to AttributeValue.builder().bool(true).build(),
+                ":now" to AttributeValue.builder().s(now).build(),
+            )
+            val set = "SET #vendor = :vendor, #endpoint = :endpoint, #valid = :valid, updatedAt = :now, createdAt = if_not_exists(createdAt, :now)"
+            val update = if (encryptedToken == null) {
+                "$set REMOVE #token"
+            } else {
+                values[":token"] = AttributeValue.builder().s(encryptedToken).build()
+                "$set, #token = :token"
+            }
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder()
                     .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
                     .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
-                    .updateExpression(
-                        "SET #vendor = :vendor, #endpoint = :endpoint, #token = :token, #valid = :valid, " +
-                            "updatedAt = :now, createdAt = if_not_exists(createdAt, :now)"
-                    )
+                    .updateExpression(update)
                     .expressionAttributeNames(mapOf(
                         "#vendor" to VENDOR_KEY, "#endpoint" to VECTOR_DB_ENDPOINT, "#token" to VECTOR_DB_TOKEN,
                         "#valid" to VECTOR_DB_CONFIG_VALID,
                     ))
-                    .expressionAttributeValues(mapOf(
-                        ":vendor" to AttributeValue.builder().s(vendor).build(),
-                        ":endpoint" to AttributeValue.builder().s(encryptedEndpoint).build(),
-                        ":token" to AttributeValue.builder().s(encryptedToken).build(),
-                        ":valid" to AttributeValue.builder().bool(true).build(),
-                        ":now" to AttributeValue.builder().s(now).build(),
-                    ))
+                    .expressionAttributeValues(values)
                     .build()
             )
             logger.info("Saved Vector DB Config for $customerId to DynamoDB")
