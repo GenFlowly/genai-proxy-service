@@ -21,13 +21,13 @@ import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Message
 import org.slf4j.LoggerFactory
 import com.genflowly.service.EnginePathSwitch
-import com.genflowly.service.EngineTurn
+import com.genflowly.providers.EngineIdentity
 import com.genflowly.service.EngineTurnRelay
 import com.genflowly.service.ExchangeSideEffects
 import com.genflowly.service.GenerationOrchestrator
 import com.genflowly.service.GenerationPath
-import com.genflowly.messages.TurnMessage
-import com.genflowly.models.retrieval.StreamChunk
+import io.ktor.http.ContentType
+import io.ktor.server.response.respondText
 import com.genflowly.service.CustomerProfileService
 
 private val logger = LoggerFactory.getLogger("GenerateTextRoute")
@@ -114,34 +114,13 @@ fun Route.registerGenerateTextRoutes(
                     logger.info("GenerateText request payload: {}", request)
                 }
 
-                // The engine path (UA-583). When the engine doesn't take the first
-                // vendor's turn, the whole request runs on the Kotlin path; once it
-                // took one, a later vendor it refuses answers with the error.
+                // The engine path (UA-583); a request the engine doesn't take runs on the Kotlin path.
                 if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
-                    fun turnOn(config: com.genflowly.models.AIConfig) = EngineTurn(
-                        customerId = customerId,
-                        client = client,
-                        aiConfig = config,
-                        prompt = request.prompt.prompt,
-                        conversationId = request.conversationId,
-                        agentic = request.agentic,
-                        attachments = request.prompt.attachments,
-                        tools = request.tools,
-                        toolChoice = request.toolChoice,
-                        toolResults = request.toolResults,
-                        responseSchema = request.responseSchema,
-                        agentId = request.agentId,
+                    val answered = engineRelay.complete(
+                        EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
                     )
-                    val first = engineRelay.complete(turnOn(request.aiConfig.first()))
-                    if (first != null) {
-                        val rest = request.aiConfig.drop(1).map { config ->
-                            config to (engineRelay.complete(turnOn(config)) ?: EngineTurnRelay.Answer(
-                                conversationId = request.conversationId.orEmpty(), messageId = "", text = "", usage = null,
-                                toolCallsJson = null, error = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "engine_unavailable"),
-                            ))
-                        }
-                        val answers = listOf(request.aiConfig.first() to first) + rest
-                        call.respond(BatchGenerateTextResponse(results = answers.map { (config, answer) -> engineResponse(config, answer) }))
+                    if (answered != null) {
+                        call.respondText(answered, ContentType.Application.Json)
                         return@post
                     }
                 }
@@ -219,18 +198,3 @@ private fun createResponse(message: Message): GenerateTextResponse {
         generatedAttachments = message.attachments
     )
 }
-
-private fun engineResponse(config: com.genflowly.models.AIConfig, answer: EngineTurnRelay.Answer): GenerateTextResponse =
-    GenerateTextResponse(
-        text = answer.error?.takeIf { answer.text.isEmpty() }?.message ?: answer.text,
-        aiVendor = config.aiVendor.name,
-        conversationId = answer.conversationId,
-        messageId = answer.messageId,
-        inputTokens = answer.usage?.inputTokens,
-        outputTokens = answer.usage?.outputTokens,
-        totalTokens = answer.usage?.totalTokens,
-        tokensReadFromCache = answer.usage?.tokensReadFromCache,
-        toolCalls = answer.toolCallsJson?.let {
-            runCatching { toolCallsJsonParser.parseToJsonElement(it) }.getOrNull()
-        },
-    )

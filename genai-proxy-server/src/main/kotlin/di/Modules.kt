@@ -361,12 +361,8 @@ fun appModule(): Module = module {
         val accounts = get<com.genflowly.repository.EnginePathRepository>()
         com.genflowly.service.EnginePathSwitch(accounts::accountSetting, config.enginePathAccounts, config.enginePathAll)
     }
-    single {
-        val catalog = get<com.genflowly.service.ModelCatalogService>()
-        com.genflowly.service.EngineTurnRelay(get()) { config ->
-            catalog.resolveMaxTokens(config.aiVendor, config.model, config.maxTokens, streaming = true)
-        }
-    }
+    single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>()) }
+    single { com.genflowly.service.EngineTurnRelay(get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get()) }
     single { AIModelsService(get(), get()) }

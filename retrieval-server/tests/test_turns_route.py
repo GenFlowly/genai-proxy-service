@@ -53,6 +53,7 @@ class TurnsRouteTest(unittest.TestCase):
         self.assertEqual(response.text, ' {"t":"done","status":"ok"}\n')
         self.assertEqual((response.headers["x-conversation-id"], response.headers["x-response-message-id"]), ("conv", "r"))
         self.assertTrue(start.call_args.kwargs["run_id"].startswith("eng_cust-1_"))
+        self.assertEqual(response.headers["x-engine-run-id"], "eng_cust-1_x")
 
     def test_a_run_streams_only_for_its_owner(self):
         response = client().get("/turns/runs/eng_cust-2_abc/stream", headers={"X-Customer-Id": "cust-1"})

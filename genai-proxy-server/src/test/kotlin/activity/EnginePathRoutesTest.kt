@@ -8,6 +8,8 @@ import com.genflowly.activity.generation.registerRunRoutes
 import com.genflowly.di.AppScope
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.retrieval.StreamChunk
+import com.genflowly.providers.EngineStream
+import com.genflowly.providers.EngineTurnsClient
 import com.genflowly.providers.RunsClient
 import com.genflowly.service.EnginePathSwitch
 import com.genflowly.service.EngineRuns
@@ -52,7 +54,8 @@ class EnginePathRoutesTest {
     private val customer = "CU-1"
     private val orchestrator = mockk<GenerationOrchestrator>()
     private val runs = mockk<RunsClient>()
-    private val relay = EngineTurnRelay(runs) { 1000 }
+    private val engine = mockk<EngineTurnsClient>()
+    private val relay = EngineTurnRelay(engine, runs)
     private val sideEffects = ExchangeSideEffects(mockk(relaxed = true), mockk(relaxed = true), AppScope())
     private var engineRunStarts = true
 
@@ -63,18 +66,16 @@ class EnginePathRoutesTest {
     """.trimIndent()
 
     init {
-        coEvery {
-            runs.startRun(
-                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
-                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
-                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
-                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
-                graphId = any(), thinkingLevel = any(), runId = any(), memoryContext = any(),
-                entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
-                runnerId = any(), codingPreference = any(), platformKeyId = any(), contextWindow = any(),
-            )
-        } answers { if (engineRunStarts) arg<String?>(19) else null }
-        every { runs.streamRun(any(), any()) } returns flowOf(StreamChunk.Content("from the engine"))
+        coEvery { engine.streamTurn(any(), any()) } answers {
+            if (engineRunStarts) EngineStream(
+                mapOf("X-Conversation-Id" to "CONV-E", "X-Message-Id" to "MSG-E", "X-Response-Message-Id" to "RESP-E", "X-Engine-Run-Id" to "eng_CU-1_x"),
+                flowOf("{\"t\":\"c\",\"v\":\"from the engine\"}\n", "{\"t\":\"done\",\"status\":\"ok\"}\n"),
+            ) else null
+        }
+        coEvery { engine.reattach(any(), any(), any()) } answers {
+            EngineStream(emptyMap(), flowOf("{\"t\":\"c\",\"v\":\"from the engine\"}\n"))
+        }
+        coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{\"text\":\"from the engine\"}]}"
         coEvery { runs.resumeRun(any(), any()) } returns true
         coEvery {
             orchestrator.processTextGenerateStreamRequest(
@@ -126,7 +127,8 @@ class EnginePathRoutesTest {
         val body = response.bodyAsText()
         assertContains(body, "{\"t\":\"c\",\"v\":\"from the engine\"}")
         assertContains(body, "{\"t\":\"done\",\"status\":\"ok\"}")
-        assertTrue(response.headers["X-Response-Message-Id"]!!.isNotBlank())
+        assertEquals("RESP-E", response.headers["X-Response-Message-Id"])
+        assertEquals(null, response.headers["X-Engine-Run-Id"])
         kotlinPathRan(0)
     }
 
@@ -143,7 +145,7 @@ class EnginePathRoutesTest {
         app(EnginePathSwitch.OFF)
         assertEquals(" from kotlin", turn().bodyAsText())
         kotlinPathRan(1)
-        coVerify(exactly = 0) { runs.streamRun(any(), any()) }
+        coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
     }
 
     @Test

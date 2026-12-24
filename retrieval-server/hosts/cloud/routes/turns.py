@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/turns")
 
 ENGINE_RUN_PREFIX = "eng_"
+# The run's id for the proxy, which cancels by it and never passes it on.
+RUN_ID_HEADER = "X-Engine-Run-Id"
 _CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
 _store = None
 
@@ -90,7 +92,8 @@ async def generate_text_stream(request: Request):
     except turns.TurnRefused as e:
         return JSONResponse(e.body(), status_code=e.status)
     return StreamingResponse(turns.stream(started.run_id, 0, request.is_disconnected),
-                             media_type="text/plain; charset=utf-8", headers=started.headers())
+                             media_type="text/plain; charset=utf-8",
+                             headers={**started.headers(), RUN_ID_HEADER: started.run_id})
 
 
 @router.post("/generate-text")

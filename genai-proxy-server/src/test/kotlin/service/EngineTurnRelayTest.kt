@@ -2,18 +2,16 @@ package service
 
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
-import com.genflowly.models.retrieval.NdjsonFramer
-import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.observability.Metrics
+import com.genflowly.providers.EngineIdentity
+import com.genflowly.providers.EngineStream
+import com.genflowly.providers.EngineTurnsClient
 import com.genflowly.providers.RunsClient
-import com.genflowly.service.EngineRuns
-import com.genflowly.service.EngineTurn
 import com.genflowly.service.EngineTurnRelay
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -27,124 +25,74 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * UA-583: the engine path's stand-in relays retrieval's /runs as the same
- * frames the Kotlin path sends, under run ids that name their owner, and
- * hands the turn back to the Kotlin path when the run doesn't start.
+ * UA-583/584: the engine path relays the engine's turn route, the frames as
+ * they come and the ids from its headers; a turn the engine doesn't take is
+ * handed back to the Kotlin path.
  */
 class EngineTurnRelayTest {
 
+    private val turns = mockk<EngineTurnsClient>()
     private val runs = mockk<RunsClient>()
-    private val relay = EngineTurnRelay(runs) { 1234 }
-    private val turn = EngineTurn(
-        customerId = "CU-1", client = "REACT_APP", aiConfig = AIConfig(AIVendor.OPENAI, "gpt-5.4-nano"),
-        prompt = "hi", conversationId = "CONV-1", generationId = "GEN-1",
-    )
-    private var startedRunId: String? = null
-
-    private val events = listOf(
-        StreamChunk.RunStarted("run", 0, null),
-        StreamChunk.Position(1),
-        StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
-        StreamChunk.Position(2),
-        StreamChunk.Content("Hello"),
-        StreamChunk.Usage(inputTokens = 3, outputTokens = 1, totalTokens = 4, tokensReadFromCache = 0),
-        StreamChunk.StopReason("stop"),
+    private val relay = EngineTurnRelay(turns, runs)
+    private val identity = EngineIdentity("CU-1", "REACT_APP")
+    private val config = AIConfig(AIVendor.OPENAI, "gpt-5.4-nano")
+    private val frames = listOf("{\"t\":\"run\",\"v\":\"eng_CU-1_x\",\"s\":0}\n", "{\"t\":\"c\",\"v\":\"Hello\",\"s\":1}\n",
+        "{\"t\":\"done\",\"status\":\"ok\",\"s\":2}\n")
+    private val headers = mapOf(
+        "X-Conversation-Id" to "CONV-1", "x-message-id" to "MSG-1", "X-Response-Message-Id" to "RESP-1",
+        "X-Engine-Run-Id" to "eng_CU-1_x",
     )
 
-    private fun startsRun(id: String? = "accepted") {
-        coEvery {
-            runs.startRun(
-                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
-                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
-                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
-                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
-                graphId = any(), thinkingLevel = any(), runId = any(), memoryContext = any(),
-                entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
-                runnerId = any(), codingPreference = any(), platformKeyId = any(), contextWindow = any(),
-            )
-        } answers { id?.let { arg<String?>(19).also { startedRunId = it } } }
-        every { runs.streamRun(any(), any()) } returns flowOf(*events.toTypedArray())
+    private fun answers(body: List<String> = frames) {
+        coEvery { turns.streamTurn(identity, any()) } returns EngineStream(headers, flowOf(*body.toTypedArray()))
     }
 
     @Test
-    fun `the frames are the Kotlin path's frames, closed by done`() = runTest {
-        startsRun()
-        val started = assertNotNull(relay.start(turn))
-
-        val framer = NdjsonFramer()
-        val expected = events.mapNotNull(framer::frame) + framer.done("ok")
-        assertEquals(expected, started.frames.toList())
+    fun `the frames pass through and the ids come from the engine's headers`() = runTest {
+        answers()
+        val started = assertNotNull(relay.start(identity, "{}", config, "GEN-1"))
+        assertEquals(frames, started.frames.toList())
+        assertEquals(Triple("CONV-1", "MSG-1", "RESP-1"), Triple(started.conversationId, started.messageId, started.responseMessageId))
+        assertEquals("eng_CU-1_x", started.runId)
     }
 
     @Test
-    fun `its run id names the owner and the ids it answers are stable for the run`() = runTest {
-        startsRun()
-        val started = assertNotNull(relay.start(turn))
-
-        assertEquals(startedRunId, started.runId)
-        assertTrue(EngineRuns.isEngineRun(started.runId))
-        assertTrue(EngineRuns.belongsTo(started.runId, "CU-1"))
-        assertFalse(EngineRuns.belongsTo(started.runId, "CU-2"))
-        assertEquals("CONV-1", started.conversationId)
-        coVerify {
-            runs.startRun(
-                customerId = "CU-1", client = "REACT_APP", query = "hi", llmProvider = "openai", llmModel = "gpt-5.4-nano",
-                llmMaxTokens = 1234, conversationHistory = any(), systemPrompt = any(), agentic = true,
-                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
-                toolResults = any(), responseSchema = any(), memoryEnabled = false, requestSource = any(),
-                graphId = any(), thinkingLevel = any(), runId = started.runId, memoryContext = any(),
-                entitlements = any(), turnId = any(), testRun = false, graphSnapshot = any(),
-                runnerId = any(), codingPreference = any(), platformKeyId = null, contextWindow = any(),
-            )
-        }
-    }
-
-    @Test
-    fun `a run that doesn't start hands the turn back`() = runTest {
-        startsRun(id = null)
-        assertNull(relay.start(turn))
+    fun `a turn the engine doesn't take hands back to the Kotlin path`() = runTest {
+        coEvery { turns.streamTurn(identity, any()) } returns null
+        assertNull(relay.start(identity, "{}", config, null))
     }
 
     @Test
     fun `only the owner can stop it, by response id or generation id`() = runTest {
-        startsRun()
+        answers()
         coEvery { runs.cancelRun(any()) } returns true
-        val started = assertNotNull(relay.start(turn))
-
-        assertFalse(relay.cancel("CU-2", started.responseMessageId))
+        relay.start(identity, "{}", config, "GEN-1")
+        assertFalse(relay.cancel("CU-2", "RESP-1"))
         assertFalse(relay.cancel("CU-1", "unknown"))
         assertTrue(relay.cancel("CU-1", "GEN-1"))
-        coVerify(exactly = 1) { runs.cancelRun(started.runId) }
+        coVerify(exactly = 1) { runs.cancelRun("eng_CU-1_x") }
     }
 
     @Test
-    fun `generation_total counts the turn under path engine`() = runTest {
+    fun `generation_total counts the done status under path engine`() = runTest {
         val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
         Metrics.init(registry, service = "test-svc")
-        startsRun()
-        assertNotNull(relay.start(turn)).frames.toList()
-
+        answers(frames.dropLast(1) + listOf("{\"t\":\"done\",\"status\":\"cancel", "led\",\"s\":2}\n"))
+        assertNotNull(relay.start(identity, "{}", config, null)).frames.toList()
         val line = registry.scrape().lines().first { it.startsWith("generation_total{") }
         assertContains(line, "path=\"engine\"")
-        assertContains(line, "status=\"ok\"")
+        assertContains(line, "status=\"cancelled\"")
     }
 
     @Test
-    fun `a stopped run's done says cancelled`() = runTest {
-        startsRun()
-        coEvery { runs.cancelRun(any()) } returns true
-        val started = assertNotNull(relay.start(turn))
-        relay.cancel("CU-1", started.responseMessageId)
-
-        assertContains(started.frames.toList().last(), "\"status\":\"cancelled\"")
+    fun `a stream without its done counts as an error`() {
+        assertEquals("ok", EngineTurnRelay.doneStatus("{\"t\":\"c\",\"v\":\"a\"}\n{\"t\":\"done\",\"status\":\"ok\"}\n"))
+        assertNull(EngineTurnRelay.doneStatus("{\"t\":\"c\",\"v\":\"a\"}\n"))
     }
 
     @Test
-    fun `the non-streaming answer is the text, the usage and the tool calls`() = runTest {
-        startsRun()
-        val answer = assertNotNull(relay.complete(turn))
-        assertEquals("Hello", answer.text)
-        assertEquals(4, answer.usage?.totalTokens)
-        assertNull(answer.error)
+    fun `the non-streaming answer is the engine's body`() = runTest {
+        coEvery { turns.completeTurn(identity, "{}") } returns "{\"results\":[]}"
+        assertEquals("{\"results\":[]}", relay.complete(identity, "{}"))
     }
 }

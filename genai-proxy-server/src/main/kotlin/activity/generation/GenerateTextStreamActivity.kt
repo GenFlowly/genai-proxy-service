@@ -23,7 +23,7 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GenerateTextStreamRequest
 import org.slf4j.LoggerFactory
 import com.genflowly.service.EnginePathSwitch
-import com.genflowly.service.EngineTurn
+import com.genflowly.providers.EngineIdentity
 import com.genflowly.service.EngineTurnRelay
 import com.genflowly.service.ExchangeSideEffects
 import com.genflowly.service.GenerationOrchestrator
@@ -32,6 +32,9 @@ import io.ktor.server.application.ApplicationCall
 import kotlinx.coroutines.flow.Flow
 
 private val logger = LoggerFactory.getLogger("GenerateTextStreamRoute")
+
+/** The web app's body as the engine's turn route reads it. */
+internal val engineJson = kotlinx.serialization.json.Json { explicitNulls = false }
 
 /** nginx's status for a client that went away before the response finished. */
 private val CLIENT_CLOSED_REQUEST = HttpStatusCode(499, "Client Closed Request")
@@ -118,22 +121,9 @@ fun Route.registerGenerateTextStreamRoutes(
                 // The engine path (UA-583); a turn the engine doesn't take runs on the Kotlin path.
                 val engineTurn = if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
                     engineRelay.start(
-                        EngineTurn(
-                            customerId = customerId,
-                            client = request.client,
-                            aiConfig = request.aiConfig,
-                            prompt = request.prompt.prompt,
-                            conversationId = request.conversationId,
-                            agentic = request.agentic,
-                            attachments = request.prompt.attachments,
-                            tools = request.tools,
-                            toolChoice = request.toolChoice,
-                            toolResults = request.toolResults,
-                            responseSchema = request.responseSchema,
-                            agentId = request.agentId,
-                            generationId = request.generationId,
-                            runnerId = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]),
-                        )
+                        EngineIdentity(customerId, request.client, desktopRunnerId(call.request.headers[HttpHeaders.UserAgent])),
+                        engineJson.encodeToString(GenerateTextStreamRequest.serializer(), request),
+                        request.aiConfig, request.generationId,
                     )
                 } else null
                 if (engineTurn != null) {
@@ -141,6 +131,8 @@ fun Route.registerGenerateTextStreamRoutes(
                     call.response.header(ResponseHeaders.MESSAGE_ID, engineTurn.messageId)
                     call.response.header(ResponseHeaders.RESPONSE_MESSAGE_ID, engineTurn.responseMessageId)
                     call.response.header(ResponseHeaders.AI_VENDOR, request.aiConfig.aiVendor.toString())
+                    engineTurn.instructionId?.takeIf { it.isNotBlank() }?.let { call.response.header(ResponseHeaders.INSTRUCTION_ID, it) }
+                    engineTurn.instructionVersion?.takeIf { it.isNotBlank() }?.let { call.response.header(ResponseHeaders.INSTRUCTION_VERSION, it) }
                     call.relayFrames(engineTurn.frames)
                     return@post
                 }

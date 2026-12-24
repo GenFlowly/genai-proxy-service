@@ -86,7 +86,12 @@ fun Route.registerRunRoutes(
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")
                 call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
-                call.relayFrames(engineRelay.reattach(runId, fromSeq))
+                val frames = engineRelay.reattach(com.genflowly.providers.EngineIdentity(customerId), runId, fromSeq)
+                if (frames == null) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
+                    return@get
+                }
+                call.relayFrames(frames)
                 return@get
             }
             val isTestRun = TestRuns.isTestRun(runId)
