@@ -11,7 +11,8 @@ const template = Template.fromStack(stack).toJSON();
 const tables = Object.values<any>(template.Resources).filter((r) => r.Type === 'AWS::DynamoDB::Table');
 const table = (name: string) => tables.find((t) => t.Properties.TableName === name);
 const granted = new Set(
-  stack.dynamoDbTableList.map((t) => (t.node.defaultChild as cdk.aws_dynamodb.CfnTable).tableName)
+  // A created table's literal name sits on its CfnTable; the by-name grant slot has no CfnTable and names itself.
+  stack.dynamoDbTableList.map((t) => (t.node.defaultChild as cdk.aws_dynamodb.CfnTable | undefined)?.tableName ?? t.tableName)
 );
 
 test('the device registry is keyed by account and Mac, with no index, and the proxy may use it (UA-633)', () => {

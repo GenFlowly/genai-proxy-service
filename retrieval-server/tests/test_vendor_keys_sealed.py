@@ -122,12 +122,9 @@ class ValidateSealedKeyRouteTest(unittest.TestCase):
         async def check(api_key):
             self.checked.append(api_key)
 
-        for patcher in (
-            patch.dict(validate_key_module._CHECKERS, {"voyage": check}),
-            patch.object(validate_key_module, "count"),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch.dict(validate_key_module._CHECKERS, {"voyage": check})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         app = FastAPI()
         app.include_router(validate_key_module.router)
         self.client = TestClient(app)
