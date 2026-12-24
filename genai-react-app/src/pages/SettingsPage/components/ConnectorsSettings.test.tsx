@@ -78,6 +78,11 @@ jest.mock('@genflowly/component-library', () => ({
         </div>
     ),
     Modal: ({ isOpen, title, children }: any) => (isOpen ? <div role="dialog" aria-label={title}>{children}</div> : null),
+    ToggleRow: ({ label, checked, onChange, disabled, 'data-testid': testId }: any) => (
+        <button role="switch" aria-checked={checked} onClick={() => onChange(!checked)} disabled={disabled} data-testid={testId}>
+            {label}
+        </button>
+    ),
 }))
 
 const mockUseAuth = useAuth as jest.Mock
@@ -946,6 +951,39 @@ describe('ConnectorsSettings', () => {
             expect(mockAddLocal).not.toHaveBeenCalled()
             expect(mockShowToast).toHaveBeenCalledWith('Saved.')
             removeMacBridge()
+        })
+
+        test('one switch on the card says whether an agent asks before it uses the server, and saves the choice', async () => {
+            installMacBridge({ localSecrets: jest.fn().mockResolvedValue({ lms_github: [{ name: 'GITHUB_TOKEN', set: true }] }) })
+            const asking = { ...GITHUB_CONNECTOR, local: { ...GITHUB_CONNECTOR.local, askBeforeAgentUse: true } }
+            mockList.mockResolvedValue({ connectors: [asking] })
+            mockChangeLocal.mockResolvedValue({ ...asking.local, askBeforeAgentUse: false })
+            render(<ConnectorsSettings />)
+
+            const toggle = await screen.findByTestId('ask-before-lms_github')
+            expect(toggle).toHaveAttribute('aria-checked', 'true')
+            expect(screen.getByText('Ask before an agent uses its tools')).toBeInTheDocument()
+            mockList.mockResolvedValue({ connectors: [{ ...asking, local: { ...asking.local, askBeforeAgentUse: false } }] })
+            await userEvent.click(toggle)
+
+            await waitFor(() => expect(mockChangeLocal).toHaveBeenCalledWith('test-token', 'lms_github', {
+                name: 'GitHub',
+                command: 'github-mcp-server',
+                args: ['stdio'],
+                secretNames: ['GITHUB_TOKEN'],
+                askBeforeAgentUse: false,
+            }))
+            await waitFor(() => expect(screen.getByTestId('ask-before-lms_github')).toHaveAttribute('aria-checked', 'false'))
+            removeMacBridge()
+        })
+
+        test('the switch is the Mac app\'s: the website shows none', async () => {
+            const asking = { ...GITHUB_CONNECTOR, local: { ...GITHUB_CONNECTOR.local, askBeforeAgentUse: true } }
+            mockList.mockResolvedValue({ connectors: [asking] })
+            render(<ConnectorsSettings />)
+
+            await screen.findByTestId('connector-row-lms_github')
+            expect(screen.queryByTestId('ask-before-lms_github')).not.toBeInTheDocument()
         })
 
         test("the server's refusal shows in the form, in its own words", async () => {

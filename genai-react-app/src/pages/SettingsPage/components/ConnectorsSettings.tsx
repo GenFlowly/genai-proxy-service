@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
-import { CredentialCard, InputTextWithHint, Modal, PillButton, SettingsRow, StatusPill } from '@genflowly/component-library'
+import { CredentialCard, InputTextWithHint, Modal, PillButton, SettingsRow, StatusPill, ToggleRow } from '@genflowly/component-library'
 import { ICONS } from '../../../constants/icons'
 import {
     ToolRequestTemplate,
@@ -497,6 +497,28 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
+    const handleAskBefore = async (connector: Connector, askBeforeAgentUse: boolean) => {
+        const server = connector.local
+        if (!server || !requireAuth()) return
+        try {
+            setBusyConnectorId(connector.id)
+            const token = await getAccessTokenSilently()
+            await changeLocalMcpServer(token, server.id, {
+                name: server.name,
+                command: server.command,
+                args: server.args,
+                secretNames: server.secretNames,
+                askBeforeAgentUse,
+            })
+            await loadConnectors()
+        } catch (error: any) {
+            console.error(error)
+            showToast(error.message || t('settingsPage.connectorsSettings.localSaveErrorToast'))
+        } finally {
+            setBusyConnectorId(null)
+        }
+    }
+
     /** Removes it from the cloud and from every Mac. */
     const handleRemove = async (connector: Connector) => {
         if (!window.confirm(t('settingsPage.connectorsSettings.removeConfirm', { name: connector.label }))) return
@@ -718,6 +740,15 @@ export function ConnectorsSettings(): React.ReactElement {
                     label={<span className={styles.connectorRef}>{connector.ref}</span>}
                     action={actions}
                 />
+                {onThisMac && connector.local && typeof connector.local.askBeforeAgentUse === 'boolean' && (
+                    <ToggleRow
+                        label={t('settingsPage.connectorsSettings.askBeforeAgentUse')}
+                        checked={connector.local.askBeforeAgentUse}
+                        onChange={checked => void handleAskBefore(connector, checked)}
+                        disabled={busy}
+                        data-testid={`ask-before-${id}`}
+                    />
+                )}
                 {needsKey && (
                     <SettingsRow
                         label={local && otherMac
