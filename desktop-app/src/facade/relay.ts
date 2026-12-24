@@ -63,19 +63,32 @@ function webResponse(res: http.IncomingMessage, req: http.ClientRequest, body: B
     return new Response(null, { status, headers });
   }
   if (body) return new Response(new Uint8Array(body), { status, headers });
+  // A page that stops reading (a reload, a navigation) cancels the stream; what the socket still says after is dropped, never
+  // handed to a closed controller, whose throw would be an uncaught error in the main process.
+  let open = true;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       res.on('data', (chunk: Buffer) => {
+        if (!open) return;
         controller.enqueue(new Uint8Array(chunk));
         if ((controller.desiredSize ?? 1) <= 0) res.pause();
       });
-      res.on('end', () => controller.close());
-      res.on('error', (error) => controller.error(error));
+      res.on('end', () => {
+        if (!open) return;
+        open = false;
+        controller.close();
+      });
+      res.on('error', (error) => {
+        if (!open) return;
+        open = false;
+        controller.error(error);
+      });
     },
     pull() {
       res.resume();
     },
     cancel() {
+      open = false;
       req.destroy();
     },
   });

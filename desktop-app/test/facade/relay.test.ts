@@ -352,6 +352,25 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(sidecar.closedStreams).toBeGreaterThanOrEqual(1);
   });
 
+  it('a stream the page cancels while the sidecar still ends it throws nothing in the main process', async () => {
+    const uncaught: unknown[] = [];
+    const hear = (error: unknown) => uncaught.push(error);
+    process.on('uncaughtException', hear);
+    try {
+      for (let i = 0; i < 5; i++) {
+        const response = await call('POST', '/v1/test/stream', { body: '{}' });
+        const reader = response.body!.getReader();
+        await reader.read();
+        await new Promise((resolve) => setTimeout(resolve, 70));
+        await reader.cancel();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    } finally {
+      process.off('uncaughtException', hear);
+    }
+    expect(uncaught).toEqual([]);
+  });
+
   it('passes a binary body through byte for byte', async () => {
     const bytes = Buffer.from(Array.from({ length: 70_000 }, (_, i) => i % 256));
     const response = await call('PUT', '/v1/attachments/blob/local/a.png', { body: bytes, headers: { 'content-type': 'image/png' } });
