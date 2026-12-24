@@ -1,12 +1,15 @@
 
 import { isPaygoRefusal } from '../stores/paygoStore'
 import { isHostRefusal, recordHostRefusal } from '../stores/hostRefusalStore'
+import { noteNetworkFailure } from '../stores/connectivityStore'
 import { ServerMessage, serverMessageOf } from './serverMessage'
 
 export interface FetchRetryOptions extends RequestInit {
     retries?: number;
     backoff?: number; // Initial backoff in ms
     retryOn?: number[]; // status codes to retry on
+    /** False when the caller shows a host's refusal where it happened (a reply card): no notice then. */
+    notice?: boolean;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -44,6 +47,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         retries = DEFAULT_RETRIES,
         backoff = DEFAULT_BACKOFF,
         retryOn = DEFAULT_RETRY_ON,
+        notice = true,
         ...fetchOptions
     } = options;
 
@@ -67,7 +71,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                     await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
                     continue;
                 }
-                recordHostRefusal(message);
+                if (notice) recordHostRefusal(message);
                 return response;
             }
 
@@ -94,7 +98,8 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             ) {
                 throw error
             }
-            // Network errors (fetch throws) are also candidates for retry
+            // Network errors (fetch throws) are also candidates for retry; the connection is checked
+            if (attempt === 0) noteNetworkFailure();
             if (attempt < retries) {
                 const delay = backoff * Math.pow(2, attempt);
                 console.warn(`Request failed with network error. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`, error);

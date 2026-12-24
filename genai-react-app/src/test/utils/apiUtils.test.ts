@@ -185,6 +185,15 @@ describe('fetchWithRetry and a host refusal (I-9 rule 39)', () => {
         expect(getHostRefusal()).toMatchObject({ code, params });
     });
 
+    it('leaves the notice out when the caller shows the refusal itself', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue(refusal(401, { code: 'LOGIN_REQUIRED', params: { feature: 'steps' } }));
+
+        const response = await fetchWithRetry('https://api.example.com/data', { notice: false });
+
+        expect(response.status).toBe(401);
+        expect(getHostRefusal()).toBeNull();
+    });
+
     it('waits once for a starting engine, as long as its Retry-After asks, then asks again', async () => {
         (global.fetch as jest.Mock)
             .mockResolvedValueOnce(refusal(503, { code: 'ENGINE_STARTING' }, { 'Retry-After': '0' }))

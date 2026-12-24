@@ -102,7 +102,7 @@ export const MESSAGES = {
   VERSION_DRAFT_CHANGED: { code: 'VERSION_DRAFT_CHANGED', english: 'Your draft was saved somewhere else since you opened it. Reload to see it.' },
   VERSION_MESSAGE_TOO_LONG: { code: 'VERSION_MESSAGE_TOO_LONG', english: 'A commit message can be at most {max} characters.' },
   LOGIN_REQUIRED: { code: 'LOGIN_REQUIRED', english: 'Sign in to use {feature}.' },
-  OFFLINE: { code: 'OFFLINE', english: "You're offline, and {feature} needs the server." },
+  OFFLINE: { code: 'OFFLINE', english: "Unbiase AI can't be reached right now, and {feature} needs it." },
   NOT_IMPLEMENTED_LOCALLY: { code: 'NOT_IMPLEMENTED_LOCALLY', english: "This isn't available on this Mac yet." },
 } as const satisfies Record<string, ServerMessage>;
 

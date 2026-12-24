@@ -65,6 +65,7 @@ export const PRELOAD_CHANNELS = {
   engineState: 'unbiase:engine-state',
   exportDiagnostics: 'unbiase:export-diagnostics',
   retryEngine: 'unbiase:retry-engine',
+  connectivity: 'unbiase:connectivity',
 } as const;
 export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';
@@ -74,6 +75,7 @@ export const PRELOAD_ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 export const PRELOAD_SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
 export const PRELOAD_MODEL_DOWNLOAD_EVENT = 'unbiase:model-download';
 export const PRELOAD_ENGINE_EVENT = 'unbiase:engine-change';
+export const PRELOAD_CONNECTIVITY_EVENT = 'unbiase:connectivity-change';
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 /** Our site's origins, as the main process passed them; other pages get no bridge. */
@@ -107,6 +109,7 @@ export function exposeBridge(): void {
     onSearchStatus: subscription('onSearchStatus', PRELOAD_SEARCH_STATUS_EVENT),
     onModelDownload: subscription('onModelDownload', PRELOAD_MODEL_DOWNLOAD_EVENT),
     onEngine: subscription('onEngine', PRELOAD_ENGINE_EVENT),
+    onConnectivity: subscription('onConnectivity', PRELOAD_CONNECTIVITY_EVENT),
   });
 }
 

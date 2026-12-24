@@ -93,6 +93,12 @@ export const FACADE_CODES = {
   ENGINE_STARTING: 'ENGINE_STARTING',
   /** A turn or a search once the engine sidecar can't run; the page offers Export diagnostics. */
   ENGINE_FAILED: 'ENGINE_FAILED',
+  /** This Mac reaches no internet (the connectivity probe, I-9 rule 38): replies wait; search, memory and notes work. */
+  NO_INTERNET: 'NO_INTERNET',
+  /** The vendor gateway couldn't reach the model provider with the internet up; shown on the reply card, never as a toast. */
+  VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
+  /** A key set on this Mac lost to a newer one set elsewhere (I-9 rule 4). Params: `replacedAt`, a UTC instant. */
+  KEY_REPLACED_ELSEWHERE: 'KEY_REPLACED_ELSEWHERE',
 } as const;
 
 export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];

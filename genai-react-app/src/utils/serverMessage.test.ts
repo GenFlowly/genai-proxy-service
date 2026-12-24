@@ -58,7 +58,7 @@ describe('serverMessageText', () => {
 
     it("names a refusal's feature in the app's words, and keeps a feature it has no name for", () => {
         expect(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'llm-steps' } })).toBe('Sign in to use agents with LLM steps.')
-        expect(serverMessageText({ code: 'OFFLINE', params: { feature: 'connectors' } })).toBe("You're offline, and connectors needs the server.")
+        expect(serverMessageText({ code: 'OFFLINE', params: { feature: 'connectors' } })).toBe("Unbiase AI can't be reached right now, and connectors needs it.")
         expect(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'time-travel' } })).toBe('Sign in to use time-travel.')
         expect(featureName('memories')).toBe('memories')
         expect(featureName('nothing-known')).toBe('nothing-known')

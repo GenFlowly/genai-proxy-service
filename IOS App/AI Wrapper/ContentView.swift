@@ -112,6 +112,7 @@ struct ContentView: View {
             }
         ))
         .onPreferenceChange(DialogShownKey.self) { isDialogShown = $0 }
+        .noInternetState()
         .overlay(alignment: .topTrailing) { ToastOverlay() }
         // A keyboard left up would cover the menu's rows.
         .onChange(of: router.isMobileMenuOpen) { _, open in

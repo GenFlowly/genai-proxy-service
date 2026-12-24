@@ -241,6 +241,8 @@ export async function generateTextStream(
             },
             body: JSON.stringify(request),
             signal,
+            // The reply card shows a refusal of the turn; no notice beside it.
+            notice: false,
         });
 
         if (await isSessionFailure(response)) {

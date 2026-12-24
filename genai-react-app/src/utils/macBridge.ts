@@ -683,3 +683,26 @@ export function engineBridge(): MacEngineBridge | null {
     const has = bridge && ['engineState', 'onEngine', 'exportDiagnostics'].every(name => typeof bridge[name as keyof MacEngineBridge] === 'function')
     return has ? (bridge as MacBridge & MacEngineBridge) : null
 }
+
+/**
+ * Whether this Mac reaches the internet and our cloud, as the Mac app's probe finds it
+ * (desktop-app/src/main/connectivity.ts): `internet` false is no internet at all; `cloud` false
+ * with the internet up is our cloud alone out of reach, which only pauses sync.
+ */
+export interface MacConnectivity {
+    internet: boolean
+    cloud: boolean
+}
+
+export interface MacConnectivityBridge {
+    connectivity(): Promise<MacConnectivity>
+    onConnectivity(handler: (state: MacConnectivity) => void): () => void
+}
+
+/** The Mac app's connectivity probe, or null on the website and in a Mac app without one. */
+export function connectivityBridge(): MacConnectivityBridge | null {
+    const bridge = macBridge() as (MacBridge & Partial<MacConnectivityBridge>) | null
+    const has = bridge && typeof bridge.connectivity === 'function' && typeof bridge.onConnectivity === 'function'
+    return has ? (bridge as MacBridge & MacConnectivityBridge) : null
+}
+

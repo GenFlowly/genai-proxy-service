@@ -40,7 +40,7 @@ export function keyStatusText(status: { code?: string | null; params?: Record<st
 }
 
 /** Params that carry a UTC instant (ISO-8601), shown in the person's local time. */
-const INSTANT_PARAMS = ['resetsAt']
+const INSTANT_PARAMS = ['resetsAt', 'replacedAt']
 
 /** Params that name a feature by its code (`llm-steps`), shown by the app's name for it. */
 const FEATURE_PARAMS = ['feature']
