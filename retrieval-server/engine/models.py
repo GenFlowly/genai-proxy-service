@@ -97,9 +97,9 @@ class ExecuteAgentGraphRequest(BaseModel):
     # placeholders BEFORE execution (the LangGraph state schema is fixed, so
     # variables cannot ride through state).
     variables: dict[str, str] = {}
-    # The older contract carried the key here; the key is now resolved here
-    # by customer_id / platform_key_id (graph.credentials.credentials_for),
-    # and a key sent anyway is the last resort until the proxy stops (UA-509).
+    # Never a key: keys are resolved by customer_id / platform_key_id
+    # (graph.credentials.credentials_for), and the routes refuse a body that
+    # carries one with BODY_KEY_NOT_ACCEPTED (UA-509).
     llm_credentials: dict = {}
     # The proxy's SystemApiKeys row the turn runs on, when it is a platform key.
     platform_key_id: Optional[str] = None
@@ -116,13 +116,9 @@ class ExecuteAgentGraphRequest(BaseModel):
     # learned user memories (request consent AND account setting).
     memory_enabled: bool = False
     # Run as a DBOS durable workflow when the durable runtime is up: LLM calls
-    # become exactly-once steps with transient retry, and credentials are
-    # resolved server-side from DynamoDB (llm_credentials is stripped before
-    # the workflow input is checkpointed). The caller must only ask for this
-    # when the credentials it would have sent ARE the customer's stored keys —
-    # the proxy sends durable=false for its admin-panel system-key fallback.
-    # With the runtime down/unconfigured, execution degrades to the plain
-    # in-process path (fail-safe, same convention as /runs).
+    # become exactly-once steps with transient retry; keys are resolved by id
+    # on both paths. With the runtime down/unconfigured, execution degrades to
+    # the plain in-process path (fail-safe, same convention as /runs).
     durable: bool = False
 
 
@@ -177,9 +173,9 @@ class RetrieveRequest(BaseModel):
     # for user chat; internal utility generations override it.
     request_source: str = "conversation"
     raw_data: RawData
-    # The older contract carried the key here; the key is now resolved here
-    # by customer_id / platform_key_id (graph.credentials.credentials_for),
-    # and a key sent anyway is the last resort until the proxy stops (UA-509).
+    # Never a key: keys are resolved by customer_id / platform_key_id
+    # (graph.credentials.credentials_for), and the routes refuse a body that
+    # carries one with BODY_KEY_NOT_ACCEPTED (UA-509).
     llm_credentials: dict = {}
     llm_provider: str = "openai"
     llm_model: Optional[str] = None
@@ -239,8 +235,8 @@ class RetrieveRequest(BaseModel):
     # durable runs only, so the Coding agent step can pause.
     runner_id: Optional[str] = None
     coding_preference: Optional[dict] = None
-    # The proxy's SystemApiKeys row llm_credentials came from, when a customer
-    # without a key of their own runs on a platform key: an id, never a secret.
+    # The proxy's SystemApiKeys row the turn runs on, when a customer without
+    # a key of their own runs on a platform key: an id, never a secret.
     # Steps that resolve credentials themselves (a helper's child run on the
     # same vendor) use this key (graph.credentials.platform_key_credentials).
     platform_key_id: Optional[str] = None

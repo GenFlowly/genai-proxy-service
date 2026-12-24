@@ -114,7 +114,7 @@ class CredentialsSeamTest(unittest.TestCase):
         with patch.object(credentials, "_shared_clients", side_effect=AssertionError("no DynamoDB")):
             self.assertEqual(credentials.credentials_for({"customer_id": "A", "llm_provider": "anthropic"}),
                              {"gateway": "anthropic"})
-            self.assertEqual(credentials.resolve_api_key("openai", "A", None, source="test"), "gateway")
+            self.assertEqual(credentials.resolve_api_key("openai", "A", None), "gateway")
         with patch.object(tool_credentials, "make_resolver", side_effect=AssertionError("no DynamoDB")):
             self.assertEqual(tool_credentials.resolve_tool_credentials("A", ["GITHUB"]), {"GITHUB": {}})
             self.assertEqual(tool_credentials.resolve_tool_credentials_and_settings("A", ["GITHUB"]),

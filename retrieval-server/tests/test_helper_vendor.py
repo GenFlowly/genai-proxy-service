@@ -217,14 +217,11 @@ class NoNestingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class CredentialsForTest(unittest.TestCase):
-    def test_every_vendor_resolves_by_id_and_a_request_key_covers_only_its_own(self):
-        stored = {"xai": {"xai_api_key": "k"}, "openai": {}}
-        with patch.object(credentials_module, "resolve_credentials", side_effect=lambda c, p: stored[p]) as resolve, \
-                patch.object(credentials_module, "count"):
-            same = credentials_module.credentials_for(
-                {"customer_id": "c", "llm_provider": "openai", "llm_credentials": {"openai_api_key": "sk"}})
-            other = credentials_module.credentials_for(
-                {"customer_id": "c", "llm_provider": "xai", "llm_credentials": {"openai_api_key": "sk"}})
+    def test_every_vendor_resolves_its_own_key_by_id(self):
+        stored = {"xai": {"xai_api_key": "k"}, "openai": {"openai_api_key": "sk"}}
+        with patch.object(credentials_module, "resolve_credentials", side_effect=lambda c, p: stored[p]) as resolve:
+            same = credentials_module.credentials_for({"customer_id": "c", "llm_provider": "openai"})
+            other = credentials_module.credentials_for({"customer_id": "c", "llm_provider": "xai"})
         self.assertEqual(same, {"openai_api_key": "sk"})
         self.assertEqual(other, {"xai_api_key": "k"})
         self.assertEqual([c.args for c in resolve.call_args_list], [("c", "openai"), ("c", "xai")])

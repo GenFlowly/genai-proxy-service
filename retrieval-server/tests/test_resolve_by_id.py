@@ -1,12 +1,12 @@
 """Every route resolves the vendor key by id (UA-506): the platform key by
-platform_key_id, else the customer's own key by customer_id, and a key the
-request body carried only as the last resort, counted, until the proxy stops
-sending one (UA-509). No AWS is reached: the resolvers are patched."""
+platform_key_id, else the customer's own key by customer_id. A request never
+brings a key: one that does is refused and counted (UA-509). No AWS is
+reached: the resolvers are patched."""
 import unittest
 from unittest.mock import MagicMock, patch
 
 import graph.credentials as credentials
-from graph.credentials import resolve_api_key
+from graph.credentials import body_key_refused, resolve_api_key
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes.call_control import AttachCallRequest
 from routes.model_metadata import VendorKey
@@ -15,58 +15,41 @@ from routes.realtime_secret import RealtimeClientSecretRequest
 
 
 class ResolveApiKeyTest(unittest.TestCase):
-    def setUp(self):
-        self.counted = patch.object(credentials, "count").start()
-        self.addCleanup(patch.stopall)
-
-    def counts(self):
-        return [(c.args[0], c.kwargs.get("source")) for c in self.counted.call_args_list]
-
     def test_the_platform_key_comes_first(self):
         with patch.object(credentials, "platform_key_credentials", return_value={"openai_api_key": "sk-platform"}) as pk, \
                 patch.object(credentials.CredentialResolver, "api_key") as own:
-            key = resolve_api_key("openai", "cust-1", "K1", "sk-body", source="model_metadata")
+            key = resolve_api_key("openai", "cust-1", "K1")
         self.assertEqual(key, "sk-platform")
         pk.assert_called_once_with("K1", "openai", kind="LLM")
         own.assert_not_called()
-        self.assertEqual(self.counts(), [("body_key_received_total", "model_metadata")])
 
     def test_then_the_customers_own_key(self):
         with patch.object(credentials, "_shared_clients", return_value=(MagicMock(), MagicMock())), \
                 patch.object(credentials.CredentialResolver, "api_key", return_value="sk-own") as own:
-            key = resolve_api_key("anthropic", "cust-1", None, None, source="voice_secret")
+            key = resolve_api_key("anthropic", "cust-1", None)
         self.assertEqual(key, "sk-own")
         own.assert_called_once_with("cust-1", "anthropic")
-        self.assertEqual(self.counts(), [])
-
-    def test_then_the_body_key_counted_as_used(self):
-        with patch.object(credentials, "_shared_clients", return_value=(MagicMock(), MagicMock())), \
-                patch.object(credentials.CredentialResolver, "api_key", return_value=None):
-            key = resolve_api_key("openai", "cust-1", None, "sk-body", source="voice_call")
-        self.assertEqual(key, "sk-body")
-        self.assertEqual(self.counts(), [("body_key_received_total", "voice_call"), ("body_key_used_total", "voice_call")])
 
     def test_nothing_resolves_to_none(self):
         with patch.object(credentials, "_shared_clients", return_value=(MagicMock(), MagicMock())), \
                 patch.object(credentials.CredentialResolver, "api_key", return_value=None):
-            self.assertIsNone(resolve_api_key("openai", "cust-1", None, "", source="voice_secret"))
-        self.assertIsNone(resolve_api_key("openai", None, None, None, source="voice_secret"))
+            self.assertIsNone(resolve_api_key("openai", "cust-1", None))
+        self.assertIsNone(resolve_api_key("openai", None, None))
 
     def test_an_embedding_key_comes_from_the_encoding_library(self):
         from encoding_library.utils import vendor_keys
         with patch.object(credentials, "platform_key_credentials", return_value={}) as pk, \
                 patch.object(vendor_keys, "_get_decrypted_key", return_value="pa-own") as own:
-            key = resolve_api_key("voyage", "cust-1", "K9", None, source="embedding_probe", kind="EMBEDDING")
+            key = resolve_api_key("voyage", "cust-1", "K9", kind="EMBEDDING")
         self.assertEqual(key, "pa-own")
         pk.assert_called_once_with("K9", "voyage", kind="EMBEDDING")
         own.assert_called_once_with("cust-1", "VOYAGE")
 
-    def test_a_store_failure_falls_back_to_the_body_key_but_raises_without_one(self):
+    def test_a_store_failure_raises(self):
         with patch.object(credentials, "_shared_clients", return_value=(MagicMock(), MagicMock())), \
                 patch.object(credentials.CredentialResolver, "api_key", side_effect=RuntimeError("ddb down")):
-            self.assertEqual(resolve_api_key("openai", "cust-1", None, "sk-body", source="voice_secret"), "sk-body")
             with self.assertRaises(RuntimeError):
-                resolve_api_key("openai", "cust-1", None, None, source="voice_secret")
+                resolve_api_key("openai", "cust-1", None)
 
 
 class PlatformKeyKindTest(unittest.TestCase):
@@ -81,8 +64,28 @@ class PlatformKeyKindTest(unittest.TestCase):
             )
 
 
+class BodyKeyRefusedTest(unittest.TestCase):
+    def setUp(self):
+        self.counted = patch.object(credentials, "count").start()
+        self.addCleanup(patch.stopall)
+
+    def test_a_key_or_a_credentials_map_is_refused_and_counted(self):
+        self.assertTrue(body_key_refused("sk-body", source="voice_call", vendor="openai"))
+        self.assertTrue(body_key_refused({"openai_api_key": "sk-body"}, source="retrieve", vendor="openai"))
+        self.assertEqual(
+            [(c.args[0], c.kwargs) for c in self.counted.call_args_list],
+            [("body_key_refused_total", {"source": "voice_call", "vendor": "openai"}),
+             ("body_key_refused_total", {"source": "retrieve", "vendor": "openai"})],
+        )
+
+    def test_no_key_is_no_refusal(self):
+        for sent in ("", None, {}):
+            self.assertFalse(body_key_refused(sent, source="retrieve", vendor="openai"))
+        self.counted.assert_not_called()
+
+
 class RequestContractTest(unittest.TestCase):
-    """The body key is optional everywhere now; the ids are what the proxy sends."""
+    """The ids are what the proxy sends; no request needs a key."""
 
     def test_retrieve_and_agent_graph_requests_need_no_key(self):
         req = RetrieveRequest(customer_id="c", client="t", data_type="text", raw_data={"query_data": "hi"})

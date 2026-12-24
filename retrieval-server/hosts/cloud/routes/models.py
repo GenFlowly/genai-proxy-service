@@ -15,6 +15,8 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from routes.body_keys import refuse_body_key
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -30,7 +32,8 @@ def _is_known_provider(provider: str) -> bool:
 
 class VendorCredentials(BaseModel):
     provider: str  # "openai" | "anthropic" | "gemini" | "voyage"
-    # Unused with the LiteLLM catalog (kept for wire compatibility with callers)
+    # Never a key: the catalog needs none, and a body that carries one is
+    # refused (UA-509).
     api_key: str = ""
     # "all" — every model LiteLLM lists for the provider (no filtering).
     # "voice" — only realtime voice models (served via /v1/realtime-style APIs).
@@ -96,4 +99,6 @@ def _list_for_vendor(vendor: VendorCredentials) -> VendorModels:
 
 @router.post("/models")
 async def list_models(req: ListModelsRequest) -> ListModelsResponse:
+    for vendor in req.vendors:
+        refuse_body_key(vendor.api_key, source="models", vendor=vendor.provider)
     return ListModelsResponse(vendor_models=[_list_for_vendor(v) for v in req.vendors])

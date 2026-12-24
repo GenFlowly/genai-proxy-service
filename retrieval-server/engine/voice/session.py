@@ -4,7 +4,7 @@ Client protocol (JSON text frames):
 
   client -> server
     {"type": "session.init", "provider": "openai"|"gemini", "customer_id": str,
-     "llm_credentials": {...}, "client": str?, "model": str?, "voice": str?,
+     "platform_key_id": str?, "client": str?, "model": str?, "voice": str?,
      "system_prompt": str?, "agentic": bool?, "graph_provider": str?,
      "graph_model": str?,
      "conversation_history": [{"role": "user"|"assistant", "content": str}]?}
@@ -36,7 +36,7 @@ import time
 from fastapi import WebSocket, WebSocketDisconnect
 
 from encoding_library.observability import count, observe
-from graph.credentials import resolve_api_key
+from graph.credentials import BODY_KEY_NOT_ACCEPTED, body_key_refused, resolve_api_key
 from voice.graph_tool import make_graph_tool_executor
 
 logger = logging.getLogger(__name__)
@@ -75,10 +75,10 @@ async def handle_voice_session(websocket: WebSocket) -> None:
         async with send_lock:
             await websocket.send_text(json.dumps(event))
 
-    async def fail(message: str) -> None:
+    async def fail(message: str, code: str | None = None) -> None:
         logger.warning("Voice session rejected: %s", message)
         try:
-            await emit({"type": "error", "message": message})
+            await emit({"type": "error", "message": message, **({"code": code} if code else {})})
             await websocket.close()
         except Exception:
             pass
@@ -101,13 +101,9 @@ async def handle_voice_session(websocket: WebSocket) -> None:
 
     if not init.get("customer_id"):
         return await fail("Missing customer_id")
-    # The key is resolved here by customer_id / platform_key_id; a key in
-    # llm_credentials is the older contract, the last resort until the proxy
-    # stops sending it (UA-509).
-    api_key = resolve_api_key(
-        provider, init.get("customer_id"), init.get("platform_key_id"),
-        (init.get("llm_credentials") or {}).get(key_name), source="voice_session",
-    )
+    if body_key_refused(init.get("llm_credentials"), source="voice_session", vendor=provider):
+        return await fail("A voice session never carries a key", code=BODY_KEY_NOT_ACCEPTED)
+    api_key = resolve_api_key(provider, init.get("customer_id"), init.get("platform_key_id"))
     if not api_key:
         return await fail(f"No {provider} key for this customer")
 

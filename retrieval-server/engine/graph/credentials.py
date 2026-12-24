@@ -18,14 +18,11 @@ is embedded in the ciphertext blob, so no key id is passed.
 The returned dict uses the `{provider}_api_key` shape that
 graph.llm_factory.get_llm reads (e.g. {"anthropic_api_key": "..."}).
 
-NOTE: this module is not wired into the graph yet. The cutover — resolving
-creds here instead of from state["llm_credentials"], and dropping that field
-from RetrievalState — happens alongside the durable /runs work (P1c), when the
-retrieval-server's IAM grant (dynamodb:GetItem on CustomerVendorApiKeys +
-kms:Decrypt) can be confirmed and the path smoke-tested end to end.
+A request never carries a key: the routes refuse a body that brings one
+(BODY_KEY_NOT_ACCEPTED, UA-509), and nothing here reads one.
 
-PAYGO: resolve_credentials, the last resort after request credentials and the
-platform key the proxy named (platform_key_credentials), runs a customer
+PAYGO: resolve_credentials, the last resort after the platform key the proxy
+named (platform_key_credentials), runs a customer
 whose profile says PAYGO (or an admin-panel account) and who stored no key
 for the provider on an LLM platform key of their tier from this process's
 pool (encoding_library.utils.platform_keys: in memory, no DynamoDB or KMS per
@@ -242,38 +239,31 @@ def resolve_credentials(customer_id: str, provider: str) -> dict:
     )
 
 
+BODY_KEY_NOT_ACCEPTED = "BODY_KEY_NOT_ACCEPTED"
+
+
+def body_key_refused(sent, *, source: str, vendor: str) -> bool:
+    """True, and counted, when a request carried a vendor key of its own. Every
+    key is resolved here by id, so such a request is refused, never run on the
+    key it brought (UA-509)."""
+    if not sent:
+        return False
+    count("body_key_refused_total", source=source, vendor=vendor)
+    return True
+
+
 def credentials_for(state) -> dict:
     """
     Credentials for the current graph run, resolved here by id on every path:
     the platform key the turn runs on (state["platform_key_id"]), else the
-    customer's own key from DynamoDB by customer_id. A key the request body
-    carried (state["llm_credentials"], the older /retrieve contract) is only
-    the last resort while the proxy still sends one, and is counted so the
-    rollout can see when it no longer does (UA-506, UA-509).
+    customer's own key from DynamoDB by customer_id (UA-506).
     """
     provider = state["llm_provider"]
     if (port := ports.installed("credentials")) is not None:
         return port.llm(state["customer_id"], provider, state.get("platform_key_id"))
-    body = state.get("llm_credentials") or {}
-    body_key = body.get(f"{provider}_api_key")
-    if body_key:
-        count("body_key_received_total", source="graph", vendor=provider)
-    try:
-        resolved = platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
-            state["customer_id"], provider
-        )
-    except Exception:
-        if not body_key:
-            raise
-        logger.exception("Resolving the %s key for customer=%s failed; the request's own key runs this turn",
-                         provider, state.get("customer_id"))
-        resolved = {}
-    if resolved:
-        return resolved
-    if body_key:
-        count("body_key_used_total", source="graph", vendor=provider)
-        return body
-    return resolved
+    return platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
+        state["customer_id"], provider
+    )
 
 
 STAGED_SUFFIX = "#PENDING"
@@ -308,43 +298,27 @@ def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
 
 
 def resolve_api_key(
-    provider: str, customer_id: Optional[str], platform_key_id: Optional[str],
-    body_api_key: Optional[str] = None, *, source: str, kind: str = "LLM",
+    provider: str, customer_id: Optional[str], platform_key_id: Optional[str], *, kind: str = "LLM",
 ) -> Optional[str]:
     """The plaintext key a one-off vendor call (model metadata, embedding
     probe, voice) runs on: the platform key by id, else the customer's own
     key for `provider` (`kind` LLM from CustomerVendorApiKeys, EMBEDDING via
-    the encoding library), else the key the request body carried, which is
-    counted under `source` while the proxy still sends one. None when there
-    is none."""
+    the encoding library). None when there is none."""
     if (port := ports.installed("credentials")) is not None:
         return port.api_key(customer_id, provider)
-    if body_api_key:
-        count("body_key_received_total", source=source, vendor=provider)
     if platform_key_id:
         from_platform = platform_key_credentials(platform_key_id, provider, kind=kind)
         key = next(iter(from_platform.values()), None)
         if key:
             return key
-    if customer_id:
-        try:
-            if kind == "EMBEDDING":
-                from encoding_library.utils import vendor_keys
-                vendor = vendor_keys._PROVIDER_TO_VENDOR.get(provider)
-                own = vendor_keys._get_decrypted_key(customer_id, vendor) if vendor else None
-            else:
-                ddb, kms = _shared_clients()
-                own = CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key(customer_id, provider)
-        except Exception:
-            if not body_api_key:
-                raise
-            logger.exception("Resolving the %s %s key for customer=%s failed", provider, kind, customer_id)
-            own = None
-        if own:
-            return own
-    if body_api_key:
-        count("body_key_used_total", source=source, vendor=provider)
-    return body_api_key or None
+    if not customer_id:
+        return None
+    if kind == "EMBEDDING":
+        from encoding_library.utils import vendor_keys
+        vendor = vendor_keys._PROVIDER_TO_VENDOR.get(provider)
+        return (vendor_keys._get_decrypted_key(customer_id, vendor) if vendor else None) or None
+    ddb, kms = _shared_clients()
+    return CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key(customer_id, provider) or None
 
 
 _platform_key_rows: dict[str, tuple[float, Optional[dict]]] = {}

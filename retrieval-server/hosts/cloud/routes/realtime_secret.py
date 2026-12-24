@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from graph.credentials import resolve_api_key
+from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +25,7 @@ _CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
 
 class RealtimeClientSecretRequest(BaseModel):
     # The OpenAI key is resolved here: the platform key by id, else the
-    # customer's own key. `api_key` is the older contract, the last resort
-    # until the proxy stops sending it (UA-509).
+    # customer's own key. A body that carries `api_key` is refused (UA-509).
     customer_id: str | None = None
     platform_key_id: str | None = None
     api_key: str = ""
@@ -67,7 +67,8 @@ async def create_realtime_client_secret(
 ) -> RealtimeClientSecretResponse:
     import httpx
 
-    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id, req.api_key, source="voice_secret")
+    refuse_body_key(req.api_key, source="voice_secret", vendor="openai")
+    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)
     if not api_key:
         return RealtimeClientSecretResponse(model=req.model, error="no OpenAI key for this customer")
     attempts = [True, False] if req.input_transcription_model else [True]

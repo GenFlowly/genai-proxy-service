@@ -29,6 +29,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 
 import graph.nodes.llm_node as llm_node_module
@@ -60,7 +61,6 @@ def _request(**overrides) -> ExecuteAgentGraphRequest:
         "customer_id": "cust-1",
         "request_source": "memory_extraction",
         "variables": {"content": "User: hello"},
-        "llm_credentials": {"openai_api_key": "sk-secret"},
         "llm_provider": "openai",
         "llm_model": "gpt-5",
         "llm_max_tokens": 4000,
@@ -125,13 +125,13 @@ class PrepareAgentNodeConfigsTests(unittest.TestCase):
         self.assertEqual(config["input_template"], "User: hi")
         self.assertEqual(response_prompt, "You extract memories from conversation.")
 
-    def test_state_strips_nothing_but_marks_no_request_thinking(self):
+    def test_state_marks_no_request_thinking_and_holds_no_key(self):
         nodes = [_generation_node(config={"system_prompt": "p"})]
         node_configs, response_prompt = _prepare_agent_node_configs(nodes, {})
         state = _build_agent_graph_state(_request(), node_configs, response_prompt)
         self.assertEqual(state["request_system_prompt"], "p")
         self.assertIsNone(state["request_thinking_level"])
-        self.assertEqual(state["llm_credentials"], {"openai_api_key": "sk-secret"})
+        self.assertNotIn("llm_credentials", state)
         self.assertEqual(state["request_source"], "memory_extraction")
 
 
@@ -145,7 +145,15 @@ _GRAPH_DATA = ({"graphId": "GRP1"}, [_generation_node(config={"system_prompt": "
 
 
 class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
-    async def test_durable_dispatches_to_the_workflow_with_credentials_stripped(self):
+    async def test_a_body_that_carries_a_key_is_refused_before_the_graph_is_read(self):
+        with patch.object(retrieve_module, "get_graph_and_nodes_by_id") as lookup:
+            with self.assertRaises(HTTPException) as refused:
+                await execute_agent_graph(_request(llm_credentials={"openai_api_key": "sk-secret"}))
+        self.assertEqual((refused.exception.status_code, refused.exception.detail),
+                         (400, {"code": "BODY_KEY_NOT_ACCEPTED"}))
+        lookup.assert_not_called()
+
+    async def test_durable_dispatches_to_the_workflow_with_no_key_in_its_input(self):
         workflow = AsyncMock(return_value={"generated_response": "done", "error": None, "usage": {}})
         with (
             patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
@@ -157,7 +165,7 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(response.body)["generated_response"], "done")
         run_id, run_input = workflow.await_args.args
         self.assertTrue(run_id.startswith("ra-"))
-        self.assertEqual(run_input["llm_credentials"], {})
+        self.assertNotIn("llm_credentials", run_input)
         self.assertEqual(run_input["graph_id"], "GRP1")
 
     async def test_durable_degrades_to_plain_when_runtime_not_ready(self):
@@ -187,9 +195,8 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
             await execute_agent_graph(_request(durable=False))
 
         workflow.assert_not_awaited()
-        # The plain path still sends the request credentials through state
         state = graph.ainvoke.await_args.args[0]
-        self.assertEqual(state["llm_credentials"], {"openai_api_key": "sk-secret"})
+        self.assertNotIn("llm_credentials", state)
 
 
 class RequestAgentRunTests(unittest.IsolatedAsyncioTestCase):
@@ -208,7 +215,7 @@ class RequestAgentRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary, {"generated_response": "learned", "error": None, "usage": {"total_tokens": 9}})
         state, = graph.ainvoke.await_args.args
         # Even a credential smuggled into the input never reaches checkpointed state
-        self.assertEqual(state["llm_credentials"], {})
+        self.assertNotIn("llm_credentials", state)
         cfg = graph.ainvoke.await_args.kwargs["config"]
         self.assertEqual(cfg["configurable"]["thread_id"], "ra-test-1")
         # The durable (checkpointer-bound) graph variant is what was built

@@ -222,9 +222,7 @@ async def run_subagent(
         "top_n": parent_state.get("top_n", 5),
         "search_params": parent_state.get("search_params") or {},
         "similarity_threshold": parent_state.get("similarity_threshold", 0.6),
-        # Request-supplied credentials are the parent vendor's; a helper on
-        # another vendor resolves its own key (graph.credentials.credentials_for).
-        "llm_credentials": (parent_state.get("llm_credentials") or {}) if provider == parent_provider else {},
+        # A helper on another vendor resolves its own key (graph.credentials.credentials_for).
         "platform_key_id": parent_state.get("platform_key_id") if provider == parent_provider else None,
         "llm_provider": provider,
         "llm_model": model,
@@ -362,13 +360,10 @@ async def _run_as_child_workflow(child_state: dict, recursion_limit: int, name, 
     (routes/runs.py cancel_children=True)."""
     from dbos import DBOS
 
-    # The workflow input is persisted to Postgres: never a credential (§5.5).
-    # The child's LLM steps resolve credentials themselves, like the parent's.
-    child_input = {**child_state, "llm_credentials": {}}
     try:
         async with child_slot.start():
             handle = await DBOS.start_workflow_async(
-                _subagent_workflow, child_input, recursion_limit, name
+                _subagent_workflow, child_state, recursion_limit, name
             )
         async with child_slot.result():
             return await handle.get_result()

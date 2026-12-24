@@ -161,27 +161,18 @@ class CredentialResolverTest(unittest.TestCase):
 
 class CredentialsForTest(unittest.TestCase):
     """credentials_for(state): the accessor the graph nodes call. The key is
-    resolved by id on every path (UA-506); a key the request body carried is
-    the last resort, counted, until the proxy stops sending one (UA-509)."""
+    resolved by id on every path (UA-506), and a key in the state is never
+    read (UA-509)."""
 
-    def test_the_stored_key_wins_over_the_one_the_request_carried(self):
-        state = {
-            "llm_credentials": {"anthropic_api_key": "sk-from-request"},
-            "customer_id": "cust-1",
-            "llm_provider": "anthropic",
-        }
-        with patch.object(credentials, "resolve_credentials", return_value={"anthropic_api_key": "sk-stored"}) as m, \
-                patch.object(credentials, "count") as counted:
+    def test_the_stored_key_by_customer_id(self):
+        state = {"customer_id": "cust-1", "llm_provider": "anthropic"}
+        with patch.object(credentials, "resolve_credentials", return_value={"anthropic_api_key": "sk-stored"}) as m:
             out = credentials_for(state)
         self.assertEqual(out, {"anthropic_api_key": "sk-stored"})
         m.assert_called_once_with("cust-1", "anthropic")
-        self.assertEqual([c.args[0] for c in counted.call_args_list], ["body_key_received_total"])
 
-    def test_the_platform_key_by_id_wins_over_both(self):
-        state = {
-            "llm_credentials": {"openai_api_key": "sk-from-request"},
-            "customer_id": "cust-1", "platform_key_id": "K1", "llm_provider": "openai",
-        }
+    def test_the_platform_key_by_id_comes_first(self):
+        state = {"customer_id": "cust-1", "platform_key_id": "K1", "llm_provider": "openai"}
         with patch.object(credentials, "platform_key_credentials", return_value={"openai_api_key": "sk-platform"}) as pk, \
                 patch.object(credentials, "resolve_credentials") as m:
             out = credentials_for(state)
@@ -189,41 +180,13 @@ class CredentialsForTest(unittest.TestCase):
         pk.assert_called_once_with("K1", "openai")
         m.assert_not_called()
 
-    def test_the_requests_key_is_the_last_resort_and_is_counted(self):
-        state = {
-            "llm_credentials": {"anthropic_api_key": "sk-from-request"},
-            "customer_id": "cust-1",
-            "llm_provider": "anthropic",
-        }
-        with patch.object(credentials, "resolve_credentials", return_value={}), \
-                patch.object(credentials, "count") as counted:
-            out = credentials_for(state)
-        self.assertEqual(out, {"anthropic_api_key": "sk-from-request"})
-        self.assertEqual([c.args[0] for c in counted.call_args_list], ["body_key_received_total", "body_key_used_total"])
-
-    def test_a_store_failure_falls_back_to_the_requests_key_but_raises_without_one(self):
-        with_key = {"llm_credentials": {"openai_api_key": "sk-r"}, "customer_id": "cust-1", "llm_provider": "openai"}
-        without = {"customer_id": "cust-1", "llm_provider": "openai"}
-        with patch.object(credentials, "resolve_credentials", side_effect=RuntimeError("ddb down")), \
-                patch.object(credentials, "count"):
-            self.assertEqual(credentials_for(with_key), {"openai_api_key": "sk-r"})
+    def test_a_key_left_in_the_state_is_never_used(self):
+        state = {"llm_credentials": {"openai_api_key": "sk-in-state"}, "customer_id": "cust-1", "llm_provider": "openai"}
+        with patch.object(credentials, "resolve_credentials", return_value={}):
+            self.assertEqual(credentials_for(state), {})
+        with patch.object(credentials, "resolve_credentials", side_effect=RuntimeError("ddb down")):
             with self.assertRaises(RuntimeError):
-                credentials_for(without)
-
-    def test_resolves_from_ddb_when_state_has_no_creds(self):
-        # durable /runs path: no creds in state -> resolve by customer_id
-        state = {"customer_id": "cust-1", "llm_provider": "anthropic"}  # no llm_credentials
-        with patch.object(credentials, "resolve_credentials", return_value={"anthropic_api_key": "sk-resolved"}) as m:
-            out = credentials_for(state)
-        self.assertEqual(out, {"anthropic_api_key": "sk-resolved"})
-        m.assert_called_once_with("cust-1", "anthropic")
-
-    def test_empty_creds_in_state_falls_through_to_resolver(self):
-        state = {"llm_credentials": {}, "customer_id": "cust-1", "llm_provider": "openai"}
-        with patch.object(credentials, "resolve_credentials", return_value={"openai_api_key": "sk"}) as m:
-            out = credentials_for(state)
-        self.assertEqual(out, {"openai_api_key": "sk"})
-        m.assert_called_once_with("cust-1", "openai")
+                credentials_for(state)
 
 
 if __name__ == "__main__":

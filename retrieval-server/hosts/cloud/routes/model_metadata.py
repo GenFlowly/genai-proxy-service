@@ -28,6 +28,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from graph.credentials import resolve_api_key
+from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,7 @@ _price_map_fetched_at: float = 0.0
 class VendorKey(BaseModel):
     provider: str  # "openai" | "anthropic" | "gemini"
     # The key is resolved here: the platform key by id, else the customer's
-    # own key. `api_key` is the older contract, the last resort until the
-    # proxy stops sending it (UA-509).
+    # own key. A body that carries `api_key` is refused (UA-509).
     platform_key_id: Optional[str] = None
     customer_id: Optional[str] = None
     api_key: str = ""
@@ -310,8 +310,7 @@ async def _fetch_for_vendor(
         return VendorModelMetadata(
             provider=vendor.provider, models=[], error=f"unsupported provider: {vendor.provider}"
         )
-    api_key = resolve_api_key(vendor.provider, vendor.customer_id, vendor.platform_key_id, vendor.api_key,
-                              source="model_metadata")
+    api_key = resolve_api_key(vendor.provider, vendor.customer_id, vendor.platform_key_id)
     if not api_key:
         return VendorModelMetadata(provider=vendor.provider, models=[], error="no key for this vendor")
     try:
@@ -336,6 +335,8 @@ async def _fetch_for_vendor(
 
 @router.post("/models/metadata")
 async def model_metadata(req: ModelMetadataRequest) -> ModelMetadataResponse:
+    for vendor in req.vendors:
+        refuse_body_key(vendor.api_key, source="model_metadata", vendor=vendor.provider)
     async with httpx.AsyncClient(timeout=_VENDOR_TIMEOUT_S) as client:
         price_map = await _get_price_map(client)
         results = await asyncio.gather(

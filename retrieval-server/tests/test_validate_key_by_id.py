@@ -1,6 +1,6 @@
 """/validate-key checks a key it reads itself (UA-507): the platform row by id
-whatever its status, or the customer's stored or staged item, and only as a
-last resort the key the body carried. The vendor's words come back redacted.
+whatever its status, or the customer's stored or staged item; a body that
+carries a key of its own is refused (UA-509). The vendor's words come back redacted.
 No AWS or vendor is reached."""
 import unittest
 from unittest.mock import MagicMock, patch
@@ -72,7 +72,7 @@ class ValidateKeyRouteTest(unittest.TestCase):
 
         for patcher in (
             patch.dict(validate_key_module._CHECKERS, {"openai": check, "voyage": check}),
-            patch.object(validate_key_module, "count"),
+            patch.object(credentials, "count"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -96,15 +96,16 @@ class ValidateKeyRouteTest(unittest.TestCase):
         self.assertNotIn(KEY, body["error"])
         self.assertIn("Incorrect API key provided: [redacted]", body["error"])
 
-    def test_the_body_key_is_the_last_resort_and_is_counted(self):
-        with patch.object(validate_key_module, "stored_customer_key", return_value=None):
+    def test_a_body_that_carries_a_key_is_refused_before_anything_is_read(self):
+        with patch.object(validate_key_module, "stored_customer_key", return_value="pa-stored") as read:
             response = self.client.post("/validate-key", json={
-                "provider": "openai", "customer_id": "CU1", "stored_vendor": "OPENAI", "api_key": "sk-body",
+                "provider": "openai", "customer_id": "CU1", "stored_vendor": "OPENAI", "api_key": KEY,
             })
-        self.assertTrue(response.json()["valid"])
-        self.assertEqual(self.checked, ["sk-body"])
-        counted = [c.args[0] for c in validate_key_module.count.call_args_list]
-        self.assertEqual(counted, ["body_key_received_total", "body_key_used_total"])
+        self.assertEqual((response.status_code, response.json()), (400, {"detail": {"code": "BODY_KEY_NOT_ACCEPTED"}}))
+        read.assert_not_called()
+        self.assertEqual(self.checked, [])
+        counted = [c.args[0] for c in credentials.count.call_args_list]
+        self.assertEqual(counted, ["body_key_refused_total"])
 
     def test_nothing_to_check_is_a_refusal_not_a_vendor_call(self):
         with patch.object(validate_key_module, "stored_customer_key", return_value=None):

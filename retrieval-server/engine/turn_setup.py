@@ -104,7 +104,6 @@ def _build_state(
         top_n=req.raw_data.top_n,
         search_params=req.raw_data.search_params,
         similarity_threshold=req.raw_data.similarity_threshold,
-        llm_credentials=req.llm_credentials,
         platform_key_id=req.platform_key_id,
         llm_provider=req.llm_provider,
         llm_model=req.llm_model,
@@ -349,8 +348,7 @@ def _build_agent_graph_state(
 ) -> RetrievalState:
     """Initial state for a request-agent execution — shared by the plain route
     and the durable workflow (runs._request_agent_run), so the two paths can
-    never drift. The durable caller passes req with llm_credentials stripped;
-    nodes then resolve keys from DynamoDB (graph.credentials)."""
+    never drift. Nodes resolve keys themselves by id (graph.credentials)."""
     return RetrievalState(
         customer_id=req.customer_id,
         client=req.client,
@@ -374,7 +372,6 @@ def _build_agent_graph_state(
         top_n=req.top_n,
         search_params={"metric_type": "COSINE", "params": {"nprobe": 10}},
         similarity_threshold=0.6,
-        llm_credentials=req.llm_credentials,
         platform_key_id=req.platform_key_id,
         llm_provider=req.llm_provider,
         llm_model=req.llm_model,
