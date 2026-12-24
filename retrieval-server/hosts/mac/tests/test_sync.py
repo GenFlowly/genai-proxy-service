@@ -25,6 +25,7 @@ NOW = 1_800_000_000.0
 P = "cust-1"
 USER = {"id": P, "name": "Ana"}
 THEIRS = "33333333-3333-4333-8333-333333333333"
+RUNNER = "99999999-9999-4999-8999-999999999999"
 
 
 def new_id() -> str:
@@ -88,6 +89,9 @@ class FakeSession:
         self.token = "token-1"
         self.asks: list[str] = []
         self.rejected: list[str] = []
+        # The MCP secrets Electron's vault holds, by server id (FakeSession.held_servers).
+        self.secrets: dict[str, set] = {}
+        self.asked_servers: list[dict] = []
 
     async def session(self, partition: str) -> Session:
         self.asks.append(partition)
@@ -98,20 +102,28 @@ class FakeSession:
     async def token_rejected(self, partition: str) -> None:
         self.rejected.append(partition)
 
+    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
+        self.asked_servers = servers
+        return [s["id"] for s in servers if all(name in self.secrets.get(s["id"], ()) for name in s["secretNames"])]
+
 
 class FakeSink:
     def __init__(self):
         self.statuses: list[dict] = []
+        self.keys: list[dict] = []
 
     async def post(self, status: dict) -> None:
         self.statuses.append(status)
+
+    async def post_keys(self, body: dict) -> None:
+        self.keys.append(body)
 
     def phases(self) -> list[str]:
         return [s["phase"] for s in self.statuses]
 
 
 class Harness:
-    def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS):
+    def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = ""):
         import ports
         from hosts.mac import db, use_mac_bindings
         from hosts.mac.storage import SqliteStorage
@@ -137,10 +149,11 @@ class Harness:
                                  clock=self.clock, scheduler=self.timers, periodic_ms=periodic_ms)
         self.storage.add_listener(self.client.changed)
         self.app_version = app_version
+        self.device_name = device_name
 
     def sign_in(self, mode: str = "signedIn", partition: str = P) -> None:
-        self.client.account(mode=mode, partition=partition, user=USER, app_version=self.app_version, runner_id="r-1",
-                            api_origin=self.server.url)
+        self.client.account(mode=mode, partition=partition, user=USER, app_version=self.app_version, runner_id=RUNNER,
+                            device_name=self.device_name, api_origin=self.server.url)
 
     async def settle(self, timeout: float = 15.0) -> None:
         """Waits for the run in flight and every status post."""
@@ -232,6 +245,31 @@ class PushAndPull(SyncTest):
                          (P, "idle", True, 0, None))
         self.assertEqual(status["lastSyncAt"], iso(NOW))
         self.assertEqual(h.state.get(P)["cursor"], "6")
+
+    async def test_asks_for_both_spaces_and_a_chat_conversation_round_trips_as_chat(self):
+        h = self.h
+        h.server.put_conversation({"id": THEIRS, "title": "A build chat", "createdAt": "2026-12-01T00:00:00.000Z",
+                                   "updatedAt": "2026-12-01T00:00:00.000Z"})
+        theirs_chat = "55555555-5555-4555-8555-555555555555"
+        h.server.put_conversation({"id": theirs_chat, "title": "From the Chat page", "space": "chat", "createdAt": "2026-12-01T00:00:00.000Z",
+                                   "updatedAt": "2026-12-01T00:00:00.000Z"})
+        mine_chat = h.conversation("My chat")
+        mine_build = h.conversation("My build", space="build")
+        h.storage.put_item(P, "CustomerProjects", {"projectId": new_id(), "name": "Chat project", "createdAt": h.stamp(), "updatedAt": h.stamp()})
+        h.sign_in()
+        await h.synced()
+
+        self.assertEqual([p["spaces"] for p in h.server.pulls], ["build,chat"])
+        push = h.server.pushes[0]
+        self.assertEqual({c["id"]: c["space"] for c in push["conversations"]}, {mine_chat: "chat", mine_build: "build"})
+        self.assertEqual({p["id"]: p["space"] for p in push["pins"]}, {mine_chat: "chat", mine_build: "build"})
+        self.assertEqual([p["space"] for p in push["projects"]], ["chat"])
+        self.assertEqual((h.server.conversations[mine_chat]["space"], h.server.conversations[mine_build]["space"]), ("chat", "build"))
+        self.assertNotIn("space", h.row(theirs_chat), "a pulled Chat row lands in Chat (no space written)")
+        self.assertEqual(h.row(THEIRS)["space"], "build")
+        h.delete(mine_chat)
+        await h.client.sync_now()
+        self.assertEqual(h.server.pushes[-1]["tombstones"], [{"table": "conversations", "id": mine_chat, "deletedAt": h.server.conversations[mine_chat]["deletedAt"], "space": "chat"}])
 
     async def test_marks_rows_written_while_signed_in_and_pushes_them_after_the_debounce(self):
         h = self.h
@@ -677,7 +715,8 @@ class Routes(unittest.TestCase):
                 "apiOrigin": "https://api.example"}
         self.assertEqual(self.client.post("/engine/sync/account", json=body).json()["phase"], "idle")
         self.assertEqual(self.calls[-1], ("account", {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"},
-                                                      "app_version": "1.2.3", "runner_id": "r-1", "api_origin": "https://api.example"}))
+                                                      "app_version": "1.2.3", "runner_id": "r-1", "device_name": "",
+                                                      "api_origin": "https://api.example"}))
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "none"}).status_code, 200)
         self.assertEqual(self.calls[-1][1]["partition"], None)
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!",

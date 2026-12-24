@@ -62,7 +62,8 @@ def new_node_id() -> str:
 
 
 def new_graph_id() -> str:
-    return "GRP" + uuid.uuid4().hex[:12].upper()
+    # A bare UUIDv4: the Mac's id until sync maps it (design rule 33); the proxy's own ids are GRP + hex.
+    return str(uuid.uuid4())
 
 
 def seeded_id(prefix: str, kind: str, map_key: str) -> str:

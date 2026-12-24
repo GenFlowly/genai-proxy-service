@@ -17,6 +17,7 @@ from hosts.mac.config import env_float, env_int
 
 SYNC_PATH = "/api/v1/sync/build"
 PROBE_PATH = "/health"
+SPACES = "build,chat"
 MAX_ROWS_PER_TABLE = env_int("ENGINE_SYNC_MAX_ROWS_PER_TABLE", 500)
 MAX_PUSH_BYTES = env_int("ENGINE_SYNC_MAX_PUSH_BYTES", 5 * 1024 * 1024)
 MIN_PUSH_BYTES = env_int("ENGINE_SYNC_MIN_PUSH_BYTES", 64 * 1024)
@@ -42,6 +43,9 @@ class SessionProvider(Protocol):
 
     async def token_rejected(self, partition: str) -> None:
         """Our API refused the token: Electron drops it and signs in again."""
+
+    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
+        """Of `servers` ([{id, secretNames}]), the ids this Mac's vault holds every secret of."""
 
 
 class Unreachable(Exception):
@@ -90,7 +94,8 @@ class Wire:
         return await self._call("POST", SYNC_PATH, json.dumps(body, separators=(",", ":"), default=str))
 
     async def pull(self, since: Optional[str], limit: int = MAX_PULL_LIMIT, settings_hash: Optional[str] = None) -> Reply:
-        params = {"limit": str(min(limit, MAX_PULL_LIMIT))}
+        # Both spaces: without `spaces` the server answers Build alone, as it does for older Macs.
+        params = {"limit": str(min(limit, MAX_PULL_LIMIT)), "spaces": SPACES}
         if since:
             params["since"] = since
         if settings_hash:

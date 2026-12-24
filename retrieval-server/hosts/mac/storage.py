@@ -270,6 +270,10 @@ class SqliteStorage:
                     out["sync_marks"] = SyncState.mark_moved(conn, from_account, to_account)
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
                                        " WHERE account_id = ?", (to_account, to_account, from_account))
+                    # What This Mac made is the account's own now: the author fields that named the old partition follow.
+                    for field in ("creator", "ownerId", "authorId", "setBy"):
+                        conn.execute(f"UPDATE items SET body = json_set(body, '$.{field}', ?) WHERE account_id = ?"
+                                     f" AND json_extract(body, '$.{field}') = ?", (to_account, to_account, from_account))
                 elif table in ("sync_marks", "sync_state"):
                     # This Mac's partition is never synced: whatever it holds here is dropped, the account's kept.
                     cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))

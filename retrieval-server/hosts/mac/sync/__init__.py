@@ -42,6 +42,12 @@ async def pull_before_turn(partition: str, conversation_id: str) -> None:
         logger.warning("The pull before the turn failed; the turn goes on", exc_info=True)
 
 
+def changed(account_id: str, table: str, pk: str) -> None:
+    """A row written outside the storage port (a coding job's tables): the client marks it."""
+    if _client is not None:
+        _client.changed(account_id, table, pk)
+
+
 def after_attach(account_id: str) -> None:
     """Rows attached to the account are pending: they go up now rather than at the next trigger."""
     if _client is not None:

@@ -24,7 +24,7 @@ class PartitionCountsTest(unittest.TestCase):
         from hosts.mac import partitions
 
         self.assertEqual(partitions.counts(self.store, "local"),
-                         {"conversations": 0, "agents": 0, "instructions": 0, "parts": 0, "connectors": 0})
+                         {"conversations": 0, "agents": 0, "instructions": 0, "parts": 0, "connectors": 0, "jobs": 0})
 
     def test_live_rows_count_once_each_by_the_listing_rules(self):
         from hosts.mac import partitions
@@ -48,5 +48,5 @@ class PartitionCountsTest(unittest.TestCase):
         put("cust-1", "Conversation", {"conversationId": "c9"})
 
         self.assertEqual(partitions.counts(self.store, "local"),
-                         {"conversations": 2, "agents": 1, "instructions": 2, "parts": 1, "connectors": 3})
+                         {"conversations": 2, "agents": 1, "instructions": 2, "parts": 1, "connectors": 3, "jobs": 0})
         self.assertEqual(partitions.counts(self.store, "cust-1")["conversations"], 1)

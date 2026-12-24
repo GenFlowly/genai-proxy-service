@@ -102,6 +102,6 @@ class PartitionTest(_Durable):
             counted = c.get("/engine/partitions/cust-1/counts")
             self.assertEqual(counted.status_code, 200, counted.text)
             self.assertEqual(counted.json(), {"conversations": 0, "agents": len(_graphs()), "instructions": 0,
-                                              "parts": 0, "connectors": 0})
+                                              "parts": 0, "connectors": 0, "jobs": 0})
             self.assertEqual(c.get("/engine/partitions/cust-2/counts").json()["agents"], 0)
             self.assertEqual(c.get("/engine/partitions/bad%20id/counts").status_code, 400)

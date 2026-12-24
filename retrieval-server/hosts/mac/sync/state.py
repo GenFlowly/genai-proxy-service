@@ -14,11 +14,19 @@ from typing import Iterable, Optional
 
 from ports.storage import TABLE_KEYS
 
-# The storage tables a push carries, this builder's kinds; a later builder adds a
-# table here and its rows in rows.py. ItemTombstones carries the deletes of the others.
-PUSHED_TABLES = ("Conversation", "Message", "CustomerProjects", "ItemTombstones")
-# A local tombstone's table to the wire's name for it (and back).
-TOMBSTONE_WIRE = {"Conversation": "conversations", "CustomerProjects": "projects"}
+TOMBSTONES_TABLE = "ItemTombstones"
+# The storage tables a push carries. ItemTombstones carries the deletes of the others.
+PUSHED_TABLES = ("Conversation", "Message", "CustomerProjects", "ItemTombstones", "Parts", "Instructions", "CustomerGraphs",
+                 "CustomerTools", "CustomerLocalMcpServers", "CodingPreferences")
+# Tables keyed "{itemId}#{version:010d}": their marks name the item, not the version row.
+VERSIONED_TABLES = ("Parts", "Instructions")
+# The coding job tables (hosts/mac/coding.py), marked by the job module itself: the record, "{jobId}#{seq}" events, "{jobId}#{chunk}" diffs.
+JOB_TABLES = ("coding_jobs", "coding_job_events", "coding_job_diffs")
+# The settings tables: a pull's snapshot replaces them whole; a row the server refused stays, marked `syncRefused`.
+SETTINGS_TABLES = ("CustomerTools", "CustomerLocalMcpServers", "CodingPreferences")
+# A local tombstone's table to the wire's name for it (and back). Agents have no tombstone on the wire going up.
+TOMBSTONE_WIRE = {"Conversation": "conversations", "CustomerProjects": "projects", "Parts": "parts", "Instructions": "instructions",
+                  "CustomerTools": "connectors", "CustomerLocalMcpServers": "localMcpServers", "CodingPreferences": "codingPreferences"}
 WIRE_TOMBSTONE = {wire: table for table, wire in TOMBSTONE_WIRE.items()}
 
 _applying: contextvars.ContextVar[bool] = contextvars.ContextVar("sync_applying", default=False)
@@ -45,6 +53,11 @@ def key_of(table: str, pk: str) -> dict:
     return {TABLE_KEYS[table]: pk}
 
 
+def mark_pk(table: str, pk: str) -> str:
+    """What a mark names for a row: the item id of a versioned table's row, else the row's key."""
+    return pk.split("#", 1)[0] if table in VERSIONED_TABLES else pk
+
+
 def tombstone_table(pk: str) -> Optional[str]:
     """The storage table a tombstone key (`<table>#<id>`) names, when the wire carries it."""
     table = pk.split("#", 1)[0]
@@ -67,15 +80,11 @@ class SyncState:
             (account_id, table, pk, int(time.time() * 1000)))
 
     def unmark(self, account_id: str, keys: Iterable[tuple[str, str]]) -> None:
+        """One statement, so it also runs inside a caller's transaction (rows.accept)."""
         keys = list(keys)
-        if not keys:
-            return
-
-        def remove(conn):
-            conn.executemany("DELETE FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ?",
-                             [(account_id, table, pk) for table, pk in keys])
-
-        self.db.write(remove)
+        if keys:
+            self.db.conn().executemany("DELETE FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ?",
+                                       [(account_id, table, pk) for table, pk in keys])
 
     def pending(self, account_id: str, table: str) -> list[str]:
         """The marked keys of one table, oldest mark first."""
@@ -90,16 +99,32 @@ class SyncState:
         return self.db.conn().execute("SELECT 1 FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ?",
                                       (account_id, table, pk)).fetchone() is not None
 
+    def pending_prefix(self, account_id: str, table: str, prefix: str) -> list[str]:
+        """The marked keys of one table starting with `prefix` (a job's events), in key order."""
+        rows = self.db.conn().execute("SELECT pk FROM sync_marks WHERE account_id = ? AND tbl = ? AND substr(pk, 1, ?) = ?"
+                                      " ORDER BY pk", (account_id, table, len(prefix), prefix)).fetchall()
+        return [r[0] for r in rows]
+
     @staticmethod
     def mark_moved(conn, from_account: str, to_account: str) -> int:
         """Inside an attach (storage.attach_partition): every row about to move to the
-        account is pending there, before the rows change hands."""
+        account is pending there, before the rows change hands; a versioned row's mark
+        names its item, a coding job's its record, events and diff chunks."""
+        now = int(time.time() * 1000)
         marks = ",".join("?" * len(PUSHED_TABLES))
+        versioned = ",".join("?" * len(VERSIONED_TABLES))
         cur = conn.execute(
-            f"INSERT OR REPLACE INTO sync_marks (account_id, tbl, pk, marked_at) SELECT ?, tbl, pk, ?"
+            f"INSERT OR REPLACE INTO sync_marks (account_id, tbl, pk, marked_at) SELECT DISTINCT ?, tbl,"
+            f" CASE WHEN tbl IN ({versioned}) AND instr(pk, '#') > 0 THEN substr(pk, 1, instr(pk, '#') - 1) ELSE pk END, ?"
             f" FROM items WHERE account_id = ? AND tbl IN ({marks})",
-            (to_account, int(time.time() * 1000), from_account, *PUSHED_TABLES))
-        return cur.rowcount
+            (to_account, *VERSIONED_TABLES, now, from_account, *PUSHED_TABLES))
+        count = cur.rowcount
+        for table, pk in (("coding_jobs", "job_id"), ("coding_job_events", "job_id || '#' || seq"),
+                          ("coding_job_diffs", "job_id || '#' || chunk")):
+            cur = conn.execute(f"INSERT OR REPLACE INTO sync_marks (account_id, tbl, pk, marked_at) SELECT ?, ?, {pk}, ?"
+                               f" FROM {table} WHERE account_id = ?", (to_account, table, now, from_account))
+            count += cur.rowcount
+        return count
 
     # --- state -----------------------------------------------------------------
     def get(self, account_id: str) -> dict:
