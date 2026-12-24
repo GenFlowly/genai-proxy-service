@@ -63,6 +63,11 @@ class HostSocket:
         return module.Client(transport=module.HTTPTransport(uds=self.socket_path), base_url=base_url,
                              auth=_auth_for(module, self._token, partition), timeout=timeout)
 
+    def signed(self, method: str, target: str, partition: str) -> dict:
+        """The auth headers of one request to the host socket, for a client
+        that isn't httpx (the sideband's WebSocket)."""
+        return auth.headers(self._token, method, target, partition)
+
     def shared(self) -> httpx.AsyncClient:
         """One long-lived async client for the engine's own calls (coding, MCP)."""
         if self._async is None:

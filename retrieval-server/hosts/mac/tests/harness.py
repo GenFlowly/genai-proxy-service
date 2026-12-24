@@ -48,6 +48,8 @@ class Script:
         self.run_active_fails = False
         self.fail_answers = 0
         self.agents: dict[str, dict] = {}
+        self.realtime: list[dict] = []
+        self.realtime_fail_with_transcription = False
 
     def answer_for(self, prompt: str) -> str:
         for key, text in self.answers.items():
@@ -67,7 +69,7 @@ def _last_user_text(body: dict) -> str:
 
 
 def build_fake_host(token: bytes, script: Script):
-    from fastapi import FastAPI, Request
+    from fastapi import FastAPI, Request, WebSocket
     from fastapi.responses import JSONResponse, StreamingResponse
 
     from hosts.mac import auth
@@ -211,6 +213,46 @@ def build_fake_host(token: bytes, script: Script):
         script.stopped.append(job_id)
         script.partitions.append(request.headers.get("x-engine-partition"))
         return {"ok": True}
+
+    @app.post("/vendor/openai/v1/realtime/client_secrets")
+    async def realtime_secret(request: Request):
+        body = await request.json()
+        script.realtime.append({"kind": "secret", "auth": request.headers.get("authorization"), "body": body,
+                                "partition": request.headers.get("x-engine-partition")})
+        if script.realtime_fail_with_transcription and (body["session"].get("audio") or {}).get("input"):
+            return JSONResponse({"error": {"message": "bad transcription model"}}, status_code=400)
+        return {"value": "ek_test_secret", "expires_at": 1999999999}
+
+    @app.post("/vendor/openai/v1/realtime/calls")
+    async def realtime_call(request: Request):
+        from fastapi.responses import PlainTextResponse
+
+        form = await request.form()
+        script.realtime.append({"kind": "call", "auth": request.headers.get("authorization"),
+                                "sdp": form.get("sdp"), "session": json.loads(form.get("session") or "{}")})
+        return PlainTextResponse("v=0 answer", status_code=201, headers={"Location": "/v1/realtime/calls/rtc_test1"})
+
+    @app.websocket("/vendor/openai/v1/realtime")
+    async def realtime_sideband(websocket: WebSocket):
+        script.realtime.append({"kind": "sideband", "call_id": websocket.query_params.get("call_id"),
+                                "auth": websocket.headers.get("authorization"),
+                                "partition": websocket.headers.get("x-engine-partition")})
+        await websocket.accept()
+        await websocket.send_text(json.dumps({"type": "session.created"}))
+        try:
+            while True:
+                event = json.loads(await websocket.receive_text())
+                script.realtime.append({"kind": "event", "event": event})
+                if event.get("type") == "response.create":
+                    responses = sum(1 for e in script.realtime if e.get("event", {}).get("type") == "response.create")
+                    calls = [{"type": "function_call", "name": "lookup", "call_id": "fc_1", "arguments": "{}"}]
+                    await websocket.send_text(json.dumps({"type": "response.done", "response": {
+                        "output": calls if responses == 1 else [],
+                        "usage": {"input_tokens": 7, "output_tokens": 5, "total_tokens": 12,
+                                  "input_token_details": {"audio_tokens": 4, "text_tokens": 3},
+                                  "output_token_details": {"audio_tokens": 5}}}}))
+        except Exception:
+            return
 
     @app.get("/agents/{graph_id}")
     async def agent(graph_id: str, request: Request):

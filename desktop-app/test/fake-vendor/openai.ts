@@ -18,8 +18,8 @@ export interface FakeOpenAiOptions {
 /**
  * A fake OpenAI on loopback for the real sidecar's turns (the gateway is pointed at it with
  * GENFLOWLY_GATEWAY_OPENAI_URL and GENFLOWLY_TEST_GATEWAY_HTTP=1): `/v1/responses` streams the
- * Responses API's events, `/v1/chat/completions` the chat completions' chunks. Nothing reaches a
- * real vendor.
+ * Responses API's events, `/v1/chat/completions` the chat completions' chunks, and the Realtime
+ * client secret and WebRTC offer answer as OpenAI's do. Nothing reaches a real vendor.
  */
 export class FakeOpenAi {
   readonly calls: VendorCall[] = [];
@@ -59,6 +59,16 @@ export class FakeOpenAi {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const word of words) res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-5.4-nano', choices: [{ index: 0, delta: { content: word }, finish_reason: null }] })}\n\n`);
       res.end(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-5.4-nano', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } })}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    if (url.startsWith('/v1/realtime/client_secrets')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ value: 'ek_fake_secret', expires_at: 1999999999 }));
+      return;
+    }
+    if (url.startsWith('/v1/realtime/calls')) {
+      res.writeHead(201, { 'content-type': 'application/sdp', location: '/v1/realtime/calls/rtc_fake1' });
+      res.end('v=0 fake answer');
       return;
     }
     if (!url.startsWith('/v1/responses')) {

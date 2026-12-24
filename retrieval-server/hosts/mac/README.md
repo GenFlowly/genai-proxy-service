@@ -94,6 +94,16 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `GET /api/v1/attachments/url?attachmentId=` | `{attachmentId, url}`, the content route; 404 `ATTACHMENT_NOT_FOUND` |
 | `GET /api/v1/attachments/{id}/content` | the bytes, typed by their magic number, `nosniff`, `CSP: sandbox`; an untyped file as a download |
 
+**Voice** (`routes/voice.py`, UA-621): the proxy's Realtime routes for a WebRTC call the page holds, every vendor call through the gateway with the partition's OpenAI key; the page's SDP offer comes here too, so its CSP stays `connect-src 'self'`.
+
+| Route | Answer |
+| -- | -- |
+| `POST /api/v1/voice/client-secret` | `{model, instructions, voice?, inputTranscriptionModel?}` → `{value, expiresAt, model}`; transcription is best effort (retried once without it); 400 `VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED`, 422 `VOICE_NO_OPENAI_KEY` or `VOICE_CLIENT_SECRET_FAILED` |
+| `POST /api/v1/voice/calls` | `{sdp, model, instructions, voice?}` → `{sdp, callId}`: the vendor's answer and the call's id from its `Location`; 502 `VOICE_CALL_FAILED` |
+| `POST /api/v1/voice/calls/attach` | `{callId, sessionUpdate?}`: the call's sideband, a WebSocket to the same session through the gateway (`voice/call_control.py`), usage counted from every `response.done`; a function call gets the no-webhook answer |
+| `POST /api/v1/voice/calls/events` | `{callId, events}`: `session.update`, `conversation.item.create`/`delete`, `response.create`/`cancel` only |
+| `POST /api/v1/voice/calls/status`, `/detach` | `{callId}` → `{attached, usage, tool_calls_relayed, …}`; a call of another partition is unknown |
+
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
 **While starting:** until durable runs are up, every `/api/v1` route answers 503 `{"code":"ENGINE_STARTING","retryAfterMs":1000}` with `Retry-After: 1`.
@@ -145,7 +155,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 | Vendor | Endpoints |
 | -- | -- |
-| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime` (WebSocket, voice) |
+| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime/client_secrets` and `/v1/realtime/calls` (multipart: `sdp`, `session`) for voice; `/v1/realtime?call_id=` (WebSocket, a voice call's sideband) |
 | anthropic | `/v1/messages` (streams as SSE) |
 | google | `/v1beta/models/{model}:generateContent`, `/v1beta/models/{model}:streamGenerateContent` (with `?alt=sse`); the Gemini Live WebSocket path |
 | xai, mistral, deepseek, together_ai, nvidia_nim | `/v1/chat/completions` |

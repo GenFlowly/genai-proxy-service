@@ -326,6 +326,19 @@ describe('the vendor gateway (UA-607)', () => {
     expect(upgrade.headers['sec-websocket-key']).toBe('abc');
   });
 
+  it("passes the voice endpoints through with the key (UA-621): the client secret's mint and the WebRTC offer, multipart and all", async () => {
+    const minted = await call('POST', '/vendor/openai/v1/realtime/client_secrets', JSON.stringify({ session: { type: 'realtime', model: 'gpt-realtime' } }), { authorization: 'Bearer gateway' });
+    expect(minted.status).toBe(200);
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/v1/realtime/client_secrets', body: '{"session":{"type":"realtime","model":"gpt-realtime"}}' });
+    expect(seen[0].headers.authorization).toBe(`Bearer ${KEY}`);
+    const form = '--b\r\ncontent-disposition: form-data; name="sdp"\r\n\r\nv=0\r\n--b--\r\n';
+    const offer = await call('POST', '/vendor/openai/v1/realtime/calls', form, { authorization: 'Bearer gateway', 'content-type': 'multipart/form-data; boundary=b' });
+    expect(offer.status).toBe(200);
+    expect(seen[1]).toMatchObject({ url: '/v1/realtime/calls', body: form });
+    expect(seen[1].headers['content-type']).toBe('multipart/form-data; boundary=b');
+    expect(seen[1].headers.authorization).toBe(`Bearer ${KEY}`);
+  });
+
   it('refuses an upgrade anywhere but a realtime path', async () => {
     const text = await new Promise<string>((resolve) => {
       const conn = net.connect(socket);

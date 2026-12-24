@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 MODULES = [
     "attachments",
+    "voice",
 ]
 
 ROUTE_UNKNOWN = "ENGINE_ROUTE_UNKNOWN"
