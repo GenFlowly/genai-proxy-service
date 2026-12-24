@@ -228,7 +228,7 @@ fun appModule(): Module = module {
         CustomerCredentialsService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
             refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
-            accountEmbeddingModel = get(), engineVectors = get(),
+            accountEmbeddingModel = get(), engineVectors = get(), devices = get(),
         )
     }
     single {

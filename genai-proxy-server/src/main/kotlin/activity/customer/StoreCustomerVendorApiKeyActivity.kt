@@ -5,6 +5,7 @@ import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
@@ -62,6 +63,7 @@ fun Route.registerStoreApiKeyRoutes(
                 vendor = aiVendor,
                 apiKey = request.apiKey,
                 sealed = request.sealed,
+                setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
             )
 
             call.respond(StoreCustomerVendorApiKeyResponse(apiKeyStatus = apiKeyStatus))
