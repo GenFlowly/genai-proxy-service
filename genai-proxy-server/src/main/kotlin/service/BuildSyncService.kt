@@ -35,6 +35,8 @@ import com.genflowly.models.PartBlock
 import com.genflowly.models.VersionedType
 import com.genflowly.models.Message
 import com.genflowly.models.Space
+import com.genflowly.models.SyncKind
+import com.genflowly.models.UsageCategory
 import com.genflowly.models.VersionReason
 import com.genflowly.models.api.CodingScope
 import com.genflowly.models.api.ConnectorOperation
@@ -53,8 +55,10 @@ import com.genflowly.repository.ConversationRepository.SyncedConversation
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.UsageSyncRepository
 import com.genflowly.utils.StoredTextScrub
 import com.genflowly.utils.isRunnerId
+import java.math.BigDecimal
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -138,6 +142,13 @@ private val logger = KotlinLogging.logger {}
  * made), and `macKeys` replaces what one Mac says it holds keys for. A pull answers all three as
  * one snapshot, with its hash, whenever the hash differs from the one the Mac has (`settingsHash`):
  * a row missing from it was removed.
+ *
+ * Memories sync as operations ([MemorySyncService]): a push's `memoryOps` apply in the order
+ * they happened, each once, a later change winning and a beaten text kept in the history; a
+ * pull that asks for them (`kinds=memoryOps`) answers the operations numbered after its
+ * cursor, after one CREATE per live memory the first time it asks (the cursor remembers).
+ * The Macs' usage rows (`usage`) are added to the account's rollup exactly once each, by the
+ * number the Mac gave them ([UsageSyncRepository]); the reply's `usageSeq` is the last added.
  */
 class BuildSyncService(
     private val conversations: ConversationRepository,
@@ -158,6 +169,8 @@ class BuildSyncService(
     private val localServers: LocalMcpServerService? = null,
     private val codingPreferences: CodingPreferenceService? = null,
     private val cacheVersions: CacheVersionService? = null,
+    private val memorySync: MemorySyncService? = null,
+    private val usageSync: UsageSyncRepository? = null,
 ) {
 
     /** A row the push didn't take, and why; the rest of the push applied. */
@@ -174,9 +187,12 @@ class BuildSyncService(
         val partIds: Map<String, String> = emptyMap(),
         val instructionIds: Map<String, String> = emptyMap(),
         val connectorIds: Map<String, String> = emptyMap(),
+        /** The number of the last usage row of this Mac the cloud has; null when the push named no Mac. */
+        val usageSeq: Long? = null,
     ) {
         fun toJson(): JsonObject = buildJsonObject {
             put("cursor", cursor)
+            usageSeq?.let { put("usageSeq", it) }
             put("agentIds", JsonObject(agentIds.mapValues { JsonPrimitive(it.value) }))
             put("partIds", JsonObject(partIds.mapValues { JsonPrimitive(it.value) }))
             put("instructionIds", JsonObject(instructionIds.mapValues { JsonPrimitive(it.value) }))
@@ -213,6 +229,10 @@ class BuildSyncService(
         val localMcpServers = rows(LOCAL_MCP_SERVERS)
         val codingPreferences = rows(CODING_PREFERENCES)
         val macKeys = rows(MAC_KEYS)
+        val memoryOps = rows(MEMORY_OPS)
+        val usage = rows(USAGE)
+        /** A Mac that speaks memory operations sends the table, empty or not: it has the memory history. */
+        val speaksMemoryOps = body.containsKey(MEMORY_OPS)
     }
 
     /** The ids [push]'s tombstones of [table] name. */
@@ -254,7 +274,7 @@ class BuildSyncService(
      * as a re-render isn't.
      * @throws com.genflowly.messages.InvalidInputException SYNC_BAD_ID when a row's id isn't one the Mac makes; nothing is applied then.
      */
-    suspend fun push(customerId: String, body: JsonObject, bearerToken: String? = null): PushResult {
+    suspend fun push(customerId: String, body: JsonObject, bearerToken: String? = null, deviceId: String? = null): PushResult {
         val push = Push(body)
         validateIds(push)
         val graphRows = graphRepository.listCustomerGraphRows(customerId).filterNot { it.containsKey(DELETED_AT_KEY) }
@@ -277,21 +297,73 @@ class BuildSyncService(
         applyLocalServers(context, push.localMcpServers.filterNot { it.string("id") in deleted(push, LOCAL_MCP_SERVERS) })
         applyMacKeys(context, push.macKeys)
         applyCodingPreferences(context, push.codingPreferences.filterNot { preferenceKey(it) in deleted(push, CODING_PREFERENCES) })
-        bumpCacheVersions(customerId, push, deletedConversations, deletedProjects)
+        val memoriesChanged = applyMemoryOps(context, push.memoryOps)
+        val usageSeq = applyUsage(context, push.usage, deviceId)
+        bumpCacheVersions(customerId, push, deletedConversations, deletedProjects, memoriesChanged)
 
         return PushResult(
-            encode(Cursor.Changes(sequence.current(customerId), context.now.minus(CHAT_WATERMARK_LAG), null)), context.agents.ids, context.rejected, context.clamped,
-            partIds = context.parts.ids, instructionIds = context.instructions.ids, connectorIds = context.connectorIds,
+            encode(Cursor.Changes(sequence.current(customerId), context.now.minus(CHAT_WATERMARK_LAG), null, memories = push.speaksMemoryOps)),
+            context.agents.ids, context.rejected, context.clamped,
+            partIds = context.parts.ids, instructionIds = context.instructions.ids, connectorIds = context.connectorIds, usageSeq = usageSeq,
         )
     }
 
-    /** The web and the iPhone refetch what a push may have changed: the conversations (turns and pins too) and the projects. */
-    private suspend fun bumpCacheVersions(customerId: String, push: Push, deletedConversations: Set<String>, deletedProjects: Set<String>) {
+    /** The web and the iPhone refetch what a push may have changed: the conversations (turns and pins too), the projects and the memories. */
+    private suspend fun bumpCacheVersions(customerId: String, push: Push, deletedConversations: Set<String>, deletedProjects: Set<String>, memoriesChanged: Boolean) {
         val versions = cacheVersions ?: return
         if (push.conversations.isNotEmpty() || push.pins.isNotEmpty() || push.messages.isNotEmpty() || deletedConversations.isNotEmpty()) {
             versions.bumpCustomer(customerId, CacheVersionRepository.Resource.CONVERSATIONS)
         }
         if (push.projects.isNotEmpty() || deletedProjects.isNotEmpty()) versions.bumpCustomer(customerId, CacheVersionRepository.Resource.PROJECTS)
+        if (memoriesChanged) versions.bumpCustomer(customerId, CacheVersionRepository.Resource.MEMORIES)
+    }
+
+    // ─── Memories and usage ───────────────────────────────────────────────────
+
+    /** The memory operations, through [MemorySyncService]; true when one changed a memory. */
+    private suspend fun applyMemoryOps(context: PushContext, rows: List<JsonObject>): Boolean {
+        val sync = memorySync ?: return false
+        if (rows.isEmpty()) return false
+        val outcomes = sync.apply(context.customerId, rows) { id, createdAt -> context.clampedTime(MEMORY_OPS, id, createdAt, report = true) }
+        outcomes.filterIsInstance<MemorySyncService.Refused>().forEach { context.reject(MEMORY_OPS, it.id, it.code, *it.params.toList().toTypedArray()) }
+        return outcomes.any { it is MemorySyncService.Applied }
+    }
+
+    /** One usage row as pushed: its number on the Mac, the rollup row it adds to, and the counters it adds. */
+    private class UsageRow(val seq: Long, val usageDate: String, val counters: Map<String, BigDecimal>)
+
+    /**
+     * The usage rows of the Mac [deviceId] (its runner id), each added once: those numbered
+     * past the last one the cloud has, in number order. Answers that number afterwards; null
+     * when the push named no Mac, which refuses every row.
+     */
+    private suspend fun applyUsage(context: PushContext, rows: List<JsonObject>, deviceId: String?): Long? {
+        val usage = usageSync ?: return null
+        if (deviceId == null) {
+            rows.forEach { context.badRow(USAGE, it["seq"]?.toString().orEmpty(), "deviceId") }
+            return null
+        }
+        var last = usage.lastSeq(context.customerId, deviceId)
+        val parsed = rows.mapNotNull { row -> usageRow(context, row) }.sortedBy { it.seq }
+        for (row in parsed) {
+            if (row.seq <= last) continue
+            // A refused add means another push of this Mac got there first: its number stands.
+            last = if (usage.add(context.customerId, deviceId, row.seq, row.usageDate, row.counters)) row.seq else usage.lastSeq(context.customerId, deviceId)
+        }
+        return last
+    }
+
+    private fun usageRow(context: PushContext, row: JsonObject): UsageRow? {
+        val id = row["seq"]?.toString().orEmpty()
+        val seq = (row["seq"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 } ?: return context.badRow(USAGE, id, "seq")
+        val usageDate = row.string("usageDate")?.takeIf { USAGE_DATE.matches(it) && UsageCategory.fromStorageKey(it.split('#')[1]) != null }
+            ?: return context.badRow(USAGE, id, "usageDate")
+        val counters = (row["counters"] as? JsonObject)?.takeIf { it.isNotEmpty() && it.size <= MAX_USAGE_COUNTERS }
+            ?.mapValues { (name, value) ->
+                if (!COUNTER_NAME.matches(name) || name in RESERVED_USAGE_KEYS) return context.badRow(USAGE, id, "counters")
+                (value as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBigDecimalOrNull() ?: return context.badRow(USAGE, id, "counters")
+            } ?: return context.badRow(USAGE, id, "counters")
+        return UsageRow(seq, usageDate, counters)
     }
 
     /** The space a pushed row names; build when it names none (a 0.4.x push), null when it names something else. */
@@ -907,15 +979,26 @@ class BuildSyncService(
 
     // ─── Pull ─────────────────────────────────────────────────────────────────
 
-    /** Where a pull continues: a history's index page, or the number and the time read up to. */
+    /**
+     * Where a pull continues: a history's index page, or the number and the time read up to.
+     * [memories] says the Mac has the memory history (one CREATE per live memory), so a pull
+     * that asks for memory operations gets the changes alone.
+     */
     private sealed class Cursor {
         abstract val seq: Long
+        abstract val memories: Boolean
         /** The first pull, page by page over the Build listing; [seq] is the sequence when it began. */
-        data class History(override val seq: Long, val key: Map<String, String>?) : Cursor()
+        data class History(override val seq: Long, val key: Map<String, String>?, override val memories: Boolean = false) : Cursor()
         /** After the Build history, page by page over the Chat listing; [since] is the Chat watermark, fixed when this pass began. */
-        data class ChatHistory(override val seq: Long, val key: Map<String, String>?, val since: Instant?) : Cursor()
+        data class ChatHistory(override val seq: Long, val key: Map<String, String>?, val since: Instant?, override val memories: Boolean = false) : Cursor()
         /** Every later pull: the Build rows numbered after [seq] and, with a watermark, the Chat rows changed after [since]; [key] continues a Chat page. */
-        data class Changes(override val seq: Long, val since: Instant?, val key: Map<String, String>?) : Cursor()
+        data class Changes(override val seq: Long, val since: Instant?, val key: Map<String, String>?, override val memories: Boolean = false) : Cursor()
+
+        fun withMemories(flag: Boolean): Cursor = when (this) {
+            is History -> copy(memories = flag)
+            is ChatHistory -> copy(memories = flag)
+            is Changes -> copy(memories = flag)
+        }
     }
 
     private fun encode(cursor: Cursor): String {
@@ -925,7 +1008,7 @@ class BuildSyncService(
                 (cursor.since?.let { mapOf(CHAT_SINCE to it.toString()) } ?: emptyMap()) + cursor.key.orEmpty()
             is Cursor.Changes -> mapOf(PHASE to CHANGES, SEQ to cursor.seq.toString()) +
                 (cursor.since?.let { mapOf(CHAT_SINCE to it.toString()) } ?: emptyMap()) + cursor.key.orEmpty()
-        }
+        } + (if (cursor.memories) mapOf(MEMORIES to "1") else emptyMap())
         return Base64.getUrlEncoder().withoutPadding().encodeToString(Json.encodeToString(cursorSerializer, values).toByteArray())
     }
 
@@ -943,15 +1026,16 @@ class BuildSyncService(
         }
         val seq = values[SEQ]?.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         val watermark = values[CHAT_SINCE]?.let { runCatching { Instant.parse(it) }.getOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
-        val key = (values - setOf(PHASE, SEQ, CHAT_SINCE)).takeIf { it.isNotEmpty() }
+        val memories = values[MEMORIES] == "1"
+        val key = (values - setOf(PHASE, SEQ, CHAT_SINCE, MEMORIES)).takeIf { it.isNotEmpty() }
         if (key != null && key[CUSTOMER_ID_KEY] != customerId) invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         return when (values[PHASE]) {
             HISTORY -> {
                 if (key != null && key[BUILD_CUSTOMER_ID_KEY] != customerId) invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
-                Cursor.History(seq, key)
+                Cursor.History(seq, key, memories)
             }
-            CHAT -> Cursor.ChatHistory(seq, key, watermark)
-            CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(seq, null, null) else Cursor.Changes(seq, watermark, key)
+            CHAT -> Cursor.ChatHistory(seq, key, watermark, memories)
+            CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(seq, null, null, memories) else Cursor.Changes(seq, watermark, key, memories)
             else -> invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         }
     }
@@ -959,13 +1043,27 @@ class BuildSyncService(
     /**
      * The account's [spaces] as they changed since [since] (null: from the beginning), at most
      * [limit] conversations a page and space, with the cursor to continue from. Build alone is
-     * the 0.4.x pull, rows and cursor as before; Chat rows come only when asked for.
+     * the 0.4.x pull, rows and cursor as before; Chat rows come only when asked for, and the
+     * memory operations ([kinds]) likewise: the whole state as CREATEs the first time, then
+     * the operations numbered after the cursor.
      * @throws com.genflowly.messages.InvalidInputException SYNC_CURSOR_INVALID for a cursor that isn't this account's.
      */
-    suspend fun pull(customerId: String, since: String?, limit: Int, settingsHash: String? = null, spaces: Set<Space> = setOf(Space.BUILD)): JsonObject {
+    suspend fun pull(
+        customerId: String,
+        since: String?,
+        limit: Int,
+        settingsHash: String? = null,
+        spaces: Set<Space> = setOf(Space.BUILD),
+        kinds: Set<SyncKind> = emptySet(),
+    ): JsonObject {
         val chat = Space.CHAT in spaces
         val cursor = decode(customerId, since, chat) ?: Cursor.History(sequence.current(customerId), null)
         val out = PullPage()
+        val ops = SyncKind.MEMORY_OPS in kinds && memorySync != null
+        val memoryHistory = ops && !cursor.memories
+        out.includeMemoryOps = ops
+        if (memoryHistory) memorySync!!.history(customerId).forEach { out.memoryOps += it.toJson() }
+        val changes = ops && !memoryHistory
         val next: Cursor = when (cursor) {
             is Cursor.History -> {
                 val page = conversations.listBuildRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit)
@@ -983,22 +1081,22 @@ class BuildSyncService(
                 }
             }
             // A Build-only pull leaves a Chat history where it stands, for a pull that asks for Chat to finish.
-            is Cursor.ChatHistory -> if (chat) chatHistory(customerId, cursor, limit, out) else cursor.copy(seq = buildChanges(customerId, cursor.seq, limit, out))
+            is Cursor.ChatHistory -> if (chat) chatHistory(customerId, cursor, limit, out) else cursor.copy(seq = buildChanges(customerId, cursor.seq, limit, out, changes))
             is Cursor.Changes -> {
-                val bound = buildChanges(customerId, cursor.seq, limit, out)
+                val bound = buildChanges(customerId, cursor.seq, limit, out, changes)
                 val position = if (chat && cursor.since != null) chatChanges(customerId, cursor.since, cursor.key, limit, out) else ChatPosition(cursor.since, cursor.key)
                 out.hasMore = out.hasMore || (chat && position.key != null)
                 Cursor.Changes(bound, position.since, position.key)
             }
         }
-        return out.toJson(encode(next)).let { page ->
+        return out.toJson(encode(next.withMemories(cursor.memories || memoryHistory))).let { page ->
             val settings = settings(customerId)?.takeIf { it["hash"]?.let { h -> (h as JsonPrimitive).content } != settingsHash }
             if (settings == null) page else JsonObject(page + ("settings" to settings))
         }
     }
 
-    /** One page of the Build rows numbered after [seq], with the projects, agents and items in its range; answers the number read up to. */
-    private suspend fun buildChanges(customerId: String, seq: Long, limit: Int, out: PullPage): Long {
+    /** One page of the Build rows numbered after [seq], with the projects, agents, items and ([memoryOps]) memory operations in its range; answers the number read up to. */
+    private suspend fun buildChanges(customerId: String, seq: Long, limit: Int, out: PullPage, memoryOps: Boolean = false): Long {
         val upper = sequence.current(customerId)
         val page = conversations.listBuildRowsBySequence(customerId, seq, upper, limit)
         page.rows.forEach { row -> out.conversation(row, Space.BUILD) { (it.syncSeq ?: -1) > seq } }
@@ -1006,6 +1104,7 @@ class BuildSyncService(
         projects.listProjectRows(customerId, Space.BUILD).filter { it.seq()?.let { s -> s > seq && s <= bound } == true }.forEach { out.project(it, Space.BUILD) }
         codeAgents(customerId, since = seq, upper = bound).forEach { out.agent(it) }
         changedItems(customerId, seq, bound, out)
+        if (memoryOps) memorySync?.changes(customerId, seq, bound)?.forEach { out.memoryOps += it.toJson() }
         out.hasMore = page.nextKey != null
         return bound
     }
@@ -1164,6 +1263,9 @@ class BuildSyncService(
         val agents = mutableListOf<JsonObject>()
         val parts = linkedMapOf<String, JsonObject>()
         val instructions = linkedMapOf<String, JsonObject>()
+        val memoryOps = mutableListOf<JsonObject>()
+        /** Only a pull that asked for memory operations carries the table, so a 0.4.x pull reads as before. */
+        var includeMemoryOps = false
         private val placed = mutableSetOf<String>()
         private val names = mutableMapOf<String, String?>()
         var hasMore = false
@@ -1279,6 +1381,7 @@ class BuildSyncService(
             put(AGENTS, JsonArray(agents))
             put(PARTS, JsonArray(parts.values.toList()))
             put(INSTRUCTIONS, JsonArray(instructions.values.toList()))
+            if (includeMemoryOps) put(MEMORY_OPS, JsonArray(memoryOps))
         }
     }
 
@@ -1339,10 +1442,18 @@ class BuildSyncService(
         const val LOCAL_MCP_SERVERS = "localMcpServers"
         const val CODING_PREFERENCES = "codingPreferences"
         const val MAC_KEYS = "macKeys"
+        const val MEMORY_OPS = MemorySyncService.TABLE
+        const val USAGE = "usage"
         val TABLES = listOf(
             PARTS, INSTRUCTIONS, AGENTS, CONVERSATIONS, MESSAGES, PROJECTS, PINS, TOMBSTONES, JOBS,
-            CONNECTORS, LOCAL_MCP_SERVERS, CODING_PREFERENCES, MAC_KEYS,
+            CONNECTORS, LOCAL_MCP_SERVERS, CODING_PREFERENCES, MAC_KEYS, MEMORY_OPS, USAGE,
         )
+        /** A pushed usage row's rollup key: `<YYYY-MM-DD>#<category>#<vendor>#<dim3>`. */
+        private val USAGE_DATE = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}#[a-z_]+#[^#]{1,64}#[^#]{1,128}")
+        private val COUNTER_NAME = Regex("[A-Za-z][A-Za-z0-9_.]{0,63}")
+        private const val MAX_USAGE_COUNTERS = 50
+        /** The rollup row's own attributes, which no counter may be named after. */
+        private val RESERVED_USAGE_KEYS = setOf(CUSTOMER_ID_KEY, "usageDate", "category", "vendor", "dim3")
         /** The tables the pull answers as the settings snapshot; their tombstones name their own ids. */
         private val SETTINGS_TABLES = setOf(CONNECTORS, LOCAL_MCP_SERVERS, CODING_PREFERENCES)
         private const val MCP = "mcp"
@@ -1365,6 +1476,7 @@ class BuildSyncService(
         private const val PHASE = "phase"
         private const val SEQ = "seq"
         private const val CHAT_SINCE = "chatSince"
+        private const val MEMORIES = "mem"
         private const val HISTORY = "history"
         private const val CHAT = "chat"
         private const val CHANGES = "changes"

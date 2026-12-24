@@ -59,8 +59,8 @@ class MemoryVersionsTest {
     private val memoryRepo = mockk<MemoryRepository>(relaxed = true).also { repo ->
         coEvery { repo.getMemory(any(), any()) } answers { rows[firstArg<String>() to secondArg<String>()] }
         coEvery { repo.ensureVersioned(any(), any()) } answers { secondArg<CustomerMemory>().copy(versioned = true) }
-        coEvery { repo.memoryRowUpdate(any(), any(), any(), any(), any()) } answers {
-            builder.memoryRowUpdate(firstArg(), secondArg(), thirdArg(), arg(3), arg(4))
+        coEvery { repo.memoryRowUpdate(any(), any(), any(), any(), any(), any()) } answers {
+            builder.memoryRowUpdate(firstArg(), secondArg(), thirdArg(), arg(3), arg(4), arg(5))
         }
     }
     private val vectors = mockk<MemoryVectorService>(relaxed = true)

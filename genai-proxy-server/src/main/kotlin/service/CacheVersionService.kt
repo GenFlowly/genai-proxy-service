@@ -43,6 +43,7 @@ class CacheVersionService(private val cacheVersionRepository: CacheVersionReposi
             requestAgents = (c[Resource.REQUEST_AGENTS] ?: 0) + (s[Resource.REQUEST_AGENTS] ?: 0),
             projects = (c[Resource.PROJECTS] ?: 0),
             conversations = (c[Resource.CONVERSATIONS] ?: 0),
+            memories = (c[Resource.MEMORIES] ?: 0),
             instructions = (c[Resource.INSTRUCTIONS] ?: 0) + (s[Resource.INSTRUCTIONS] ?: 0),
             parts = (c[Resource.PARTS] ?: 0) + (s[Resource.PARTS] ?: 0),
         )

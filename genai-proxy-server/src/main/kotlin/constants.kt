@@ -201,6 +201,9 @@ object DynamoDBConstants {
     const val SYNC_SEQ_KEY = "syncSeq"
     const val CONVERSATION_SYNC_GSI_KEY = "syncIndex"
     const val BUILD_SYNC_SEQ_KEY = "buildSyncSeq"
+    // "usageSeq#<deviceId>" on the customer's CustomerPreferences item: the last usage row of
+    // that Mac added to CustomerAIUsage, advanced in the transaction that adds the row.
+    const val USAGE_SYNC_SEQ_PREFIX = "usageSeq#"
     // When a build row's synced fields (title, project, read mark; a project's
     // name) and its pin were last set, by a sync push or on the server: the
     // clocks last-writer-wins compares, apart from updatedAt, which every
@@ -311,6 +314,10 @@ object DynamoDBConstants {
     const val MEMORY_USAGE_PREFIX = "MEMUSE#"
     /** One row per extraction run: what the memory agent read, decided and cost. */
     const val MEMORY_RUN_PREFIX = "MEMRUN#"
+    // The memory sync's operation log, "MEMOP#<13-digit ms>#<uuid>": every change to a memory,
+    // the cloud's or one a Mac pushed, numbered on the account's sync sequence (SYNC_SEQ_KEY) when
+    // it changed the server's copy. A Mac's row doubles as the proof its operation was applied.
+    const val MEMORY_OP_PREFIX = "MEMOP#"
     // hitCount always equals the memory's number of usage rows: each row is
     // written and deleted in one transaction with its hit. lastUsedAt is the
     // newest row's usedAt.

@@ -234,10 +234,18 @@ class MemoryService(
                 return false
             }
         }
-        deleteEverywhere(customerId, memoryId)
+        deleteEverywhere(customerId, memoryId, cause ?: MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU))
         if (cause == null) Metrics.count("memory_user_change_total", 1.0, "operation" to "delete")
         return true
     }
+
+    /**
+     * A Mac's DELETE operation, taken as the person's own deletion: the memory, its logs and
+     * its vectors go, and the operation keeps its id and time in the feed.
+     * @throws MemoryNotFoundException when the memory is gone already.
+     */
+    suspend fun applySyncedDelete(customerId: String, memoryId: String, cause: MemoryChangeCause, at: String, opId: String) =
+        deleteEverywhere(customerId, memoryId, cause, at, opId)
 
     /**
      * Forget everything: hard-deletes every memory and its change and usage
@@ -382,7 +390,13 @@ class MemoryService(
         )
     }
 
-    private suspend fun deleteEverywhere(customerId: String, memoryId: String) {
+    private suspend fun deleteEverywhere(
+        customerId: String,
+        memoryId: String,
+        cause: MemoryChangeCause,
+        at: String? = null,
+        opId: String? = null,
+    ) {
         // The conversations that learned it and the runs that wrote it, read before its history goes
         val changes = try {
             MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)) + memoryRepository.getChanges(customerId, memoryId)
@@ -393,7 +407,7 @@ class MemoryService(
         }
         val conversationIds = changes.mapNotNull { it.conversationId }.distinct()
         val runIds = changes.mapNotNull { it.runId }.distinct()
-        if (!memoryRepository.deleteMemory(customerId, memoryId)) throw MemoryNotFoundException()
+        if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId)) throw MemoryNotFoundException()
         // Off the request path, like the history purge: the replies that listed
         // it stop showing it
         appScope.launch {
