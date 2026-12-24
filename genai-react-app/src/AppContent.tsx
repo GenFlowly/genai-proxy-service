@@ -10,7 +10,7 @@ import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
-import { lacksAccount } from './utils/macBridge'
+import { isHostIdentity, lacksAccount } from './utils/macBridge'
 import ChatPage from './pages/ChatPage'
 import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -86,8 +86,9 @@ function NewChatRoute(): React.ReactElement {
 export default function AppContent(): React.ReactElement | null {
     const {
         isLoading, isOnboarding, isAuthenticated, onboardingCompleted, completeOnboarding,
-        aiDataConsentRequired, acceptAiDataConsent, logout,
+        aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity,
     } = useAuth()
+    const onThisMac = isHostIdentity(hostIdentity)
     const { isNarrow } = useResponsiveBreakpoints()
     const navigate = useNavigate()
     const { pathname } = useLocation()
@@ -106,7 +107,8 @@ export default function AppContent(): React.ReactElement | null {
         return (
             <AiDataConsentScreen
                 onAgree={acceptAiDataConsent}
-                onDecline={() => logout({ returnTo: window.location.origin })}
+                onDecline={hostIdentity?.mode === 'local' ? undefined : () => logout({ returnTo: window.location.origin })}
+                onThisMac={onThisMac}
             />
         )
     }
@@ -119,7 +121,7 @@ export default function AppContent(): React.ReactElement | null {
             await completeOnboarding()
             if (isNarrow) navigate(spacePath('chat'), { state: OPEN_L2_MENU_STATE })
         }
-        return <OnboardingWizard onDone={finishOnboarding} />
+        return <OnboardingWizard onDone={finishOnboarding} onThisMac={onThisMac} />
     }
 
     return (

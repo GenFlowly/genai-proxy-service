@@ -7,7 +7,10 @@ import styles from './AiDataConsentScreen.module.scss'
 export interface AiDataConsentScreenProps {
     /** Records the agreement on the backend; rethrows on failure. */
     onAgree: () => Promise<void>
-    onDecline: () => void
+    /** Signs out; left out as This Mac, which has no account to sign out of. */
+    onDecline?: () => void
+    /** In the Mac app: says where the data stays. */
+    onThisMac?: boolean
 }
 
 /**
@@ -15,7 +18,7 @@ export interface AiDataConsentScreenProps {
  * place of the whole app (see the AppContent gate) until the customer agrees.
  * Declining signs out: without the sharing there is no app to fall back to.
  */
-export function AiDataConsentScreen({ onAgree, onDecline }: AiDataConsentScreenProps): React.ReactElement {
+export function AiDataConsentScreen({ onAgree, onDecline, onThisMac = false }: AiDataConsentScreenProps): React.ReactElement {
     const { t } = useTranslation()
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -45,6 +48,8 @@ export function AiDataConsentScreen({ onAgree, onDecline }: AiDataConsentScreenP
 
                 <AiDataConsentRows />
 
+                {onThisMac && <p className={styles.note} data-testid="ai-data-consent-mac">{t('aiDataConsent.macNote')}</p>}
+
                 <p className={styles.note}>
                     {t('aiDataConsent.note')}{' '}
                     <a
@@ -71,15 +76,17 @@ export function AiDataConsentScreen({ onAgree, onDecline }: AiDataConsentScreenP
                     >
                         {t('aiDataConsent.agree')}
                     </button>
-                    <button
-                        type="button"
-                        className={styles.decline}
-                        onClick={onDecline}
-                        disabled={saving}
-                        data-testid="ai-data-consent-decline"
-                    >
-                        {t('aiDataConsent.decline')}
-                    </button>
+                    {onDecline && (
+                        <button
+                            type="button"
+                            className={styles.decline}
+                            onClick={onDecline}
+                            disabled={saving}
+                            data-testid="ai-data-consent-decline"
+                        >
+                            {t('aiDataConsent.decline')}
+                        </button>
+                    )}
                 </div>
             </div>
         </div>

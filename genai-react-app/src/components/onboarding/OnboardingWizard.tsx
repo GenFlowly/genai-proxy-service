@@ -11,6 +11,8 @@ import styles from './OnboardingWizard.module.scss'
 export interface OnboardingWizardProps {
     /** Persists onboarding-completed on the backend; rethrows on failure. */
     onDone: () => Promise<void>
+    /** In the Mac app: keys stay on this Mac, and a coding-only person can skip. */
+    onThisMac?: boolean
 }
 
 const STEPS = [StepLlmApiKey, StepZillizConfig, StepVoyageApiKey, StepTavilyApiKey]
@@ -21,7 +23,7 @@ const STEPS = [StepLlmApiKey, StepZillizConfig, StepVoyageApiKey, StepTavilyApiK
  * dismissible overlay — the only way out is "Skip setup" or completing step 4,
  * both of which call onDone().
  */
-export function OnboardingWizard({ onDone }: OnboardingWizardProps): React.ReactElement {
+export function OnboardingWizard({ onDone, onThisMac = false }: OnboardingWizardProps): React.ReactElement {
     const { t } = useTranslation()
     const [stepIndex, setStepIndex] = useState(0)
     const [finishing, setFinishing] = useState(false)
@@ -68,6 +70,7 @@ export function OnboardingWizard({ onDone }: OnboardingWizardProps): React.React
                     />
                 </div>
                 <p className={styles.skipHint}>{t('onboarding.skipHint')}</p>
+                {onThisMac && <p className={styles.skipHint} data-testid="onboarding-mac-hint">{t('onboarding.macHint')}</p>}
                 <StepComponent
                     onBack={stepIndex > 0 ? handleBack : undefined}
                     onNext={handleNext}
