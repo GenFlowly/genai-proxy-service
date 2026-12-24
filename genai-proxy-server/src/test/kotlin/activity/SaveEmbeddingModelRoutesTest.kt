@@ -29,8 +29,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * The save route takes one embedding model — from embeddingModel, or from the
- * per-category fields older apps still send — and answers 409 with the locked
+ * The save route takes one embedding model (embeddingModel; the per-category
+ * fields older apps still send are ignored) and answers 409 with the locked
  * model when a different one was already chosen.
  */
 class SaveEmbeddingModelRoutesTest {
@@ -54,10 +54,10 @@ class SaveEmbeddingModelRoutesTest {
     }
 
     @Test
-    fun `an older app's conversations field is saved as the one model`() = testApplication {
+    fun `the one model is saved, and an older app's per-category fields are ignored`() = testApplication {
         app()
 
-        val response = save("""{"aiConfigPreferences":{"embeddingModelConversations":"voyage-4-large"}}""")
+        val response = save("""{"aiConfigPreferences":{"embeddingModel":"voyage-4-large","embeddingModelNotes":"text-embedding-3-large"}}""")
 
         assertEquals(HttpStatusCode.OK, response.status)
         coVerify {
@@ -66,13 +66,13 @@ class SaveEmbeddingModelRoutesTest {
     }
 
     @Test
-    fun `two different models in one request are refused`() = testApplication {
+    fun `a per-category field alone chooses nothing`() = testApplication {
         app()
 
-        val response = save("""{"aiConfigPreferences":{"embeddingModel":"voyage-4-large","embeddingModelNotes":"text-embedding-3-large"}}""")
+        val response = save("""{"aiConfigPreferences":{"embeddingModelConversations":"voyage-4-large"}}""")
 
-        assertEquals(HttpStatusCode.BadRequest, response.status)
-        coVerify(exactly = 0) { profiles.savePreferences(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        assertEquals(HttpStatusCode.OK, response.status)
+        coVerify { profiles.savePreferences("CU-1", null, null, null, null, null, null, null, null, null) }
     }
 
     @Test
@@ -97,7 +97,7 @@ class SaveEmbeddingModelRoutesTest {
             EmbeddingModelLockedException("voyage-multimodal-3.5") andThen Unit
         coEvery { credentials.isEmbeddingModelUnusable("CU-1", "voyage-multimodal-3.5") } returns true
 
-        val response = save("""{"aiConfigPreferences":{"embeddingModelConversations":"voyage-4-large"}}""")
+        val response = save("""{"aiConfigPreferences":{"embeddingModel":"voyage-4-large"}}""")
 
         assertEquals(HttpStatusCode.OK, response.status)
         coVerify(exactly = 1) { profiles.replaceUnusableEmbeddingModel("CU-1", "voyage-multimodal-3.5", "voyage-4-large") }

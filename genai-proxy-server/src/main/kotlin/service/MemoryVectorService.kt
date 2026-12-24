@@ -91,9 +91,7 @@ class MemoryVectorService(
 
     private suspend fun embed(customerId: String, memory: CustomerMemory) {
         val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()
-        // Memories are extracted from conversations, so they follow the
-        // conversations-category default.
-        val model = prefs?.embeddingModelConversations ?: prefs?.embeddingModel
+        val model = prefs?.embeddingModel
         retrievalServerClient.encodeMemoryVector(
             customerId = customerId,
             memoryKey = memory.memoryId,

@@ -641,13 +641,17 @@ class CustomerProfileRepository(
                 attrValues[":embeddingMode"] = AttributeValue.builder().s(embeddingMode).build()
             }
 
+            val removeParts = mutableListOf<String>()
             val lockedModel = embeddingModel?.takeIf { it.isNotBlank() }
             if (lockedModel != null) {
-                EMBEDDING_MODEL_ATTRIBUTES.forEach { attribute ->
-                    updateParts.add("#$attribute = :embeddingModel")
+                updateParts.add("#$EMBEDDING_MODEL_ATTRIBUTE = :embeddingModel")
+                attrNames["#$EMBEDDING_MODEL_ATTRIBUTE"] = EMBEDDING_MODEL_ATTRIBUTE
+                attrValues[":embeddingModel"] = AttributeValue.builder().s(lockedModel).build()
+                // The per-category fields older clients wrote: the one field is the choice from now on.
+                LEGACY_EMBEDDING_MODEL_ATTRIBUTES.forEach { attribute ->
+                    removeParts.add("#$attribute")
                     attrNames["#$attribute"] = attribute
                 }
-                attrValues[":embeddingModel"] = AttributeValue.builder().s(lockedModel).build()
             }
 
             listOf(
@@ -664,7 +668,6 @@ class CustomerProfileRepository(
             }
 
             // Blank = clear (revert to the default agent), non-blank = set.
-            val removeParts = mutableListOf<String>()
             if (context != null) {
                 fun set(attribute: String, value: AttributeValue?) {
                     if (value == null) return
@@ -773,13 +776,13 @@ class CustomerProfileRepository(
                         .tableName(CUSTOMER_PREFERENCES_TABLE)
                         .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
                         .updateExpression(
-                            "SET " + (EMBEDDING_MODEL_ATTRIBUTES.map { "#$it = :to" } +
-                                "#embeddingModelChosenAt = :chosenAt" + "#updatedAt = :chosenAt").joinToString(", ")
+                            "SET #$EMBEDDING_MODEL_ATTRIBUTE = :to, #embeddingModelChosenAt = :chosenAt, #updatedAt = :chosenAt" +
+                                " REMOVE " + LEGACY_EMBEDDING_MODEL_ATTRIBUTES.joinToString(", ") { "#$it" }
                         )
                         .conditionExpression(SAME_MODEL_CONDITION)
                         .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                         .expressionAttributeNames(
-                            EMBEDDING_MODEL_ATTRIBUTES.associateBy { "#$it" } +
+                            (LEGACY_EMBEDDING_MODEL_ATTRIBUTES + EMBEDDING_MODEL_ATTRIBUTE).associateBy { "#$it" } +
                                 mapOf("#embeddingModelChosenAt" to "embeddingModelChosenAt", "#updatedAt" to "updatedAt")
                         )
                         .expressionAttributeValues(mapOf(
@@ -819,9 +822,7 @@ class CustomerProfileRepository(
             AIConfigPreferences(
                 preferredModels = preferredModels,
                 embeddingMode = item["embeddingMode"]?.s(),
-                embeddingModel = item["embeddingModel"]?.s(),
-                embeddingModelConversations = item["embeddingModelConversations"]?.s(),
-                embeddingModelNotes = item["embeddingModelNotes"]?.s(),
+                embeddingModel = chosenEmbeddingModel(item),
                 embeddingModelChosenAt = item["embeddingModelChosenAt"]?.s(),
                 preferredAgentId = item[PREFERRED_AGENT_ID]?.s(),
                 preferredCodeAgentId = item[PREFERRED_CODE_AGENT_ID]?.s(),
@@ -1268,8 +1269,10 @@ class CustomerProfileRepository(
     }
 
     companion object {
-        /** All three are written with the one chosen model, so every consumer agrees. */
-        private val EMBEDDING_MODEL_ATTRIBUTES = listOf("embeddingModel", "embeddingModelConversations", "embeddingModelNotes")
+        /** The one chosen model (UA-637); the per-category fields older clients wrote are read for the lock and removed on a save. */
+        private const val EMBEDDING_MODEL_ATTRIBUTE = "embeddingModel"
+        private val LEGACY_EMBEDDING_MODEL_ATTRIBUTES = listOf("embeddingModelConversations", "embeddingModelNotes")
+        private val EMBEDDING_MODEL_ATTRIBUTES = listOf(EMBEDDING_MODEL_ATTRIBUTE) + LEGACY_EMBEDDING_MODEL_ATTRIBUTES
 
         /** Absent or blank counts as unset, for rows saved by older clients. */
         private fun unset(attribute: String) = "(attribute_not_exists(#$attribute) OR #$attribute = :empty)"

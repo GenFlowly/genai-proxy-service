@@ -42,16 +42,15 @@ class EmbeddingModelLockTest {
     }
 
     @Test
-    fun `the first choice writes all three fields, stamps the time and is conditional on nothing chosen`() = runTest {
+    fun `the first choice writes the one field, removes the per-category ones, stamps the time and is conditional on nothing chosen`() = runTest {
         val updates = mutableListOf<UpdateItemRequest>()
         every { ddb.updateItem(capture(updates)) } returns UpdateItemResponse.builder().build()
 
         repo.savePreferences("CU1", preferredModels = null, otherPreferences = null, embeddingModel = "voyage-4-large")
 
         val first = updates.single()
-        listOf("#embeddingModel", "#embeddingModelConversations", "#embeddingModelNotes").forEach {
-            assertTrue(first.updateExpression().contains("$it = :embeddingModel"))
-        }
+        assertTrue(first.updateExpression().contains("#embeddingModel = :embeddingModel"))
+        assertTrue(first.updateExpression().contains("REMOVE #embeddingModelConversations, #embeddingModelNotes"))
         assertTrue(first.updateExpression().contains("#embeddingModelChosenAt = :chosenAt"))
         assertTrue(first.conditionExpression().startsWith("(attribute_not_exists(#embeddingModel) OR #embeddingModel = :empty) AND"))
         assertEquals("voyage-4-large", first.expressionAttributeValues().getValue(":embeddingModel").s())
@@ -113,6 +112,7 @@ class EmbeddingModelLockTest {
         assertEquals("voyage-multimodal-3.5", replace.expressionAttributeValues().getValue(":embeddingModel").s())
         assertEquals("voyage-4-large", replace.expressionAttributeValues().getValue(":to").s())
         assertTrue(replace.updateExpression().contains("#embeddingModelChosenAt = :chosenAt"))
+        assertTrue(replace.updateExpression().contains("REMOVE #embeddingModelConversations, #embeddingModelNotes"))
         assertTrue(replace.conditionExpression().startsWith("#embeddingModelConversations = :embeddingModel OR"))
         assertNoUnusedPlaceholders(replace)
         assertEquals("voyage-4", refused.lockedModel)

@@ -16,10 +16,11 @@ data class AIConfigPreferences(
     // "batch" (swept from CustomerNotes into a Voyage batch job). Defaults to
     // realtime when unset. embeddingModel names the batch model (e.g. voyage-4-large).
     val embeddingMode: String? = null,
-    // One embedding model for all of the customer's data, chosen once and then
-    // locked (a different model on a later save is refused with 409). Saving
-    // writes it to all three attributes; the per-category fields are still
-    // accepted from older clients as the same single choice.
+    // One embedding model for all of the customer's data (UA-637: the model
+    // follows the account's embedding key; this names the key's model), chosen
+    // once and then locked (a different model on a later save is refused with
+    // 409). Older clients' per-category fields are taken in and ignored, never
+    // stored or answered.
     val embeddingModel: String? = null,
     val embeddingModelConversations: String? = null,
     val embeddingModelNotes: String? = null,

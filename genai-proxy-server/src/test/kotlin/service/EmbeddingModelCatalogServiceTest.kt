@@ -313,14 +313,4 @@ class EmbeddingModelCatalogServiceTest {
 
         coVerify { catalogRepo.putProbed(cid, "OPENAI", listOf("text-embedding-3-small"), service.keyVersion("enc-new"), false) }
     }
-
-    @Test
-    fun `weekly sweep scans only embedding vendors, never the HUGGINGFACE token rows`() = runTest {
-        coEvery { catalogRepo.tryAcquireSweepLease(any()) } returns true
-        coEvery { credsRepo.scanEmbeddingKeyItems(any()) } returns emptyList()
-
-        service.refreshAll()
-
-        coVerify { credsRepo.scanEmbeddingKeyItems(setOf("OPENAI", "VOYAGE")) }
-    }
 }

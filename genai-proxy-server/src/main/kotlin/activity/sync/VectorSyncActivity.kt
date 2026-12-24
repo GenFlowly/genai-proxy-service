@@ -1,0 +1,117 @@
+package com.genflowly.activity.sync
+
+import com.genflowly.Routes
+import com.genflowly.activity.desktop.desktopRunnerRoutes
+import com.genflowly.messages.DesktopMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.SyncMessage
+import com.genflowly.messages.respondMessage
+import com.genflowly.providers.EngineReply
+import com.genflowly.providers.EngineVectorsClient
+import com.genflowly.service.AccountEmbeddingModelService
+import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DesktopReleaseService
+import com.genflowly.utils.requireAuthenticatedCustomerId
+import io.github.smiley4.ktoropenapi.get
+import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+private val lenientJson = Json { ignoreUnknownKeys = true }
+
+/** The account's embedding model as the Mac asks for it: null fields without an embedding key. */
+@Serializable
+data class SyncEmbeddingModelResponse(val model: String?, val vendor: String?, val modelName: String?)
+
+/**
+ * The Mac app's vectors (UA-637): after a sync, the sidecar asks which model the account embeds with and
+ * pushes the vectors it made on it into the account's own vector DB, through the engine. Signed in like the
+ * runner's routes and gated on the Mac app's minimum version like them. A push whose model isn't the
+ * account's is refused (409 SYNC_EMBEDDING_MODEL_MISMATCH): the Mac resolves the model again and re-embeds.
+ */
+fun Route.registerVectorSyncRoutes(
+    vectors: EngineVectorsClient,
+    accountModel: AccountEmbeddingModelService,
+    customerProfileService: CustomerProfileService,
+    maxRows: Int,
+    releases: DesktopReleaseService? = null,
+) {
+    desktopRunnerRoutes(releases) {
+        get(Routes.SYNC_EMBEDDING_MODEL, {
+            tags("Sync")
+            summary = "The account's embedding model"
+            description = "{ model, vendor, modelName }: the vendor of the account's embedding key and the model it chose " +
+                "(or the vendor's default), as `<provider>/<model>`; every field null without an embedding key, when a Mac " +
+                "embeds on its own model and pushes nothing."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val model = accountModel.resolve(customerId)
+            call.respond(SyncEmbeddingModelResponse(model?.id, model?.vendor?.name, model?.modelName))
+        }
+
+        post(Routes.SYNC_VECTORS, {
+            tags("Sync")
+            summary = "Push vectors the Mac made on the account's model"
+            description = "Body { model, modelRevision, chunkParams, rows[{ id, itemId, chunk, dataType, text, metadata, vector }] }, " +
+                "at most $maxRows rows (413 SYNC_VECTORS_TOO_MANY). model must be the account's (409 " +
+                "SYNC_EMBEDDING_MODEL_MISMATCH). Relayed to the engine, which writes them into the account's vector DB: " +
+                "{ upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE while the cloud " +
+                "re-embeds the collection for the current model."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val text = call.receiveText()
+            val body = text.asJsonObject() ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
+            val rows = body["rows"] as? JsonArray ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
+            if (rows.size > maxRows) {
+                return@post call.respondMessage(HttpStatusCode.PayloadTooLarge, SyncMessage.SYNC_VECTORS_TOO_MANY, "maxRows" to maxRows.toString())
+            }
+            if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
+            call.relayEngine(vectors.upsert(customerId, text))
+        }
+
+        post(Routes.SYNC_VECTORS_DELETE, {
+            tags("Sync")
+            summary = "Delete items' vectors the Mac removed"
+            description = "Body { model, itemIds[], dataType? }: the items' chunks go from the account's vector DB. " +
+                "model must be the account's (409 SYNC_EMBEDDING_MODEL_MISMATCH). Answers { deleted }."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val text = call.receiveText()
+            val body = text.asJsonObject() ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
+            if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
+            call.relayEngine(vectors.delete(customerId, text))
+        }
+    }
+}
+
+private fun String.asJsonObject(): JsonObject? = runCatching { lenientJson.parseToJsonElement(this) as? JsonObject }.getOrNull()
+
+/** True when the body's model is the account's; otherwise the 409 is sent and false comes back. */
+private suspend fun ApplicationCall.modelIsTheAccounts(body: JsonObject, accountModel: AccountEmbeddingModelService, customerId: String): Boolean {
+    val model = (body["model"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    val expected = accountModel.resolve(customerId)?.id
+    if (model.isNotEmpty() && model == expected) return true
+    respondMessage(HttpStatusCode.Conflict, SyncMessage.SYNC_EMBEDDING_MODEL_MISMATCH, "model" to model, "expected" to expected.orEmpty())
+    return false
+}
+
+/** The engine's own answer for what it decided (its codes are the apps'); anything else means it couldn't be reached. */
+private suspend fun ApplicationCall.relayEngine(reply: EngineReply) {
+    if (reply.ok || reply.status in RELAYED_REFUSALS) {
+        return respondText(reply.body, ContentType.Application.Json, HttpStatusCode.fromValue(reply.status))
+    }
+    respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
+}
+
+private val RELAYED_REFUSALS = setOf(400, 409, 413)

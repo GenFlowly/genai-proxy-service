@@ -1,55 +1,43 @@
 package com.genflowly.service
 
-import com.genflowly.models.Message
 import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem
-import com.genflowly.observability.Metrics
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.NotesRepository
-import com.genflowly.repository.PendingVectorType
-import com.genflowly.repository.VectorSyncPendingRepository
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import org.slf4j.LoggerFactory
 
 /**
  * Unified search across everything the customer has saved — conversations,
- * notes, memories, emails and future data types. Two sources, merged:
+ * notes, memories, emails and future data types. The engine's search is
+ * hybrid (UA-637, I-9 rule 31): words and vectors over the one chunker's
+ * chunks, fused by reciprocal rank, so an item comes once, as a semantic hit
+ * with its score or as a keyword-only hit without one; without an embedding
+ * key it answers by words alone. Its failures propagate — a search that
+ * couldn't run is never reported as an empty one.
  *
- *  - Semantic: the retrieval-server's vector hits, grouped per source item.
- *    Its failures propagate — a search that couldn't run is never reported
- *    as an empty one.
- *  - Keyword: records saved but not yet in the vector DB (VectorSyncPending:
- *    embeds in flight, batch-mode notes waiting for their batch, failed
- *    embeds), matched when they contain every query word. Best-effort: a
- *    failed lookup only drops keyword results.
- *
- * Both get the same per-type visibility rules (owner-only + archived
+ * Every hit gets the per-type visibility rules (owner-only + archived
  * conversations and those of the other space hidden, soft-deleted notes and
- * forgotten memories dropped) and
- * current titles from DynamoDB — the index stores only chunk text and keys.
- * Semantic data types without an enrichment rule pass through as-is, so newly
- * indexed types become searchable without proxy changes.
+ * forgotten memories dropped) and current titles from DynamoDB — the index
+ * stores only chunk text and keys. Data types without an enrichment rule
+ * pass through as-is, so newly indexed types become searchable without
+ * proxy changes.
  */
 class UnifiedSearchService(
     private val retrievalServerClient: RetrievalServerClient,
     private val conversationRepository: ConversationRepository,
     private val notesRepository: NotesRepository,
     private val memoryRepository: MemoryRepository,
-    private val vectorSyncPendingRepository: VectorSyncPendingRepository,
     private val customerEntitlementService: CustomerEntitlementService
 ) {
     private val logger = LoggerFactory.getLogger(UnifiedSearchService::class.java)
 
     /**
      * Throws [com.genflowly.providers.SearchNotConfiguredException] before
-     * searching anything when the customer has no vector DB or embedding key.
-     * Conversation hits are those of [space]; other types have no space.
+     * searching anything when the customer has no vector DB. Conversation
+     * hits are those of [space]; other types have no space.
      */
     suspend fun search(
         customerId: String,
@@ -57,10 +45,9 @@ class UnifiedSearchService(
         limit: Int,
         types: List<String>? = null,
         space: Space = Space.CHAT
-    ): List<SearchResultItem> = coroutineScope {
+    ): List<SearchResultItem> {
         customerEntitlementService.requireSearchable(customerId)
-        val keyword = async { keywordMatches(customerId, query, types, space) }
-        val semantic = retrievalServerClient.search(customerId, query, limit, types).mapNotNull { hit ->
+        return retrievalServerClient.search(customerId, query, limit, types).mapNotNull { hit ->
             when (hit.type) {
                 "conversation" -> enrichConversation(customerId, hit, space)
                 "notes" -> enrichNote(customerId, hit)
@@ -68,10 +55,7 @@ class UnifiedSearchService(
                 else -> toResult(hit, title = hit.title)
             }
         }
-        KeywordMatcher.mergeKeywordFirst(semantic, keyword.await(), limit) { it.type to it.key }
     }
-
-    // ─── Semantic ─────────────────────────────────────────────────────────────
 
     private suspend fun enrichConversation(customerId: String, hit: SearchVectorHit, space: Space): SearchResultItem? {
         val visible = visibleConversation(customerId, hit.key, space) ?: return null
@@ -89,136 +73,22 @@ class UnifiedSearchService(
     // version); the snippet is its category.
     private suspend fun enrichMemory(customerId: String, hit: SearchVectorHit): SearchResultItem? {
         val memory = memoryRepository.getMemory(customerId, hit.key) ?: return null
-        return toResult(hit, title = memory.text).copy(snippet = memoryLabel(memory))
+        return toResult(hit, title = memory.text).copy(snippet = memory.category ?: memory.kind.name.lowercase())
     }
 
-    private fun memoryLabel(memory: com.genflowly.models.api.CustomerMemory) =
-        memory.category ?: memory.kind.name.lowercase()
-
-    private fun toResult(hit: SearchVectorHit, title: String?) = SearchResultItem(
-        type = hit.type,
-        key = hit.key,
-        title = title?.takeIf { it.isNotBlank() },
-        snippet = hit.snippet,
-        score = hit.score,
-        matchedChunks = hit.matchedChunks,
-        createdAt = hit.createdAt.takeIf { it.isNotBlank() }
-    )
-
-    // ─── Keyword ──────────────────────────────────────────────────────────────
-
-    private suspend fun keywordMatches(
-        customerId: String,
-        query: String,
-        types: List<String>?,
-        space: Space
-    ): List<SearchResultItem> {
-        val matcher = KeywordMatcher(query)
-        if (matcher.isEmpty) return emptyList()
-        fun wanted(type: PendingVectorType) = types == null || type.token in types
-        return coroutineScope {
-            listOfNotNull(
-                if (wanted(PendingVectorType.CONVERSATION)) async {
-                    bestEffort(PendingVectorType.CONVERSATION) { conversationMatches(customerId, matcher, space) }
-                } else null,
-                if (wanted(PendingVectorType.NOTE)) async {
-                    bestEffort(PendingVectorType.NOTE) { noteMatches(customerId, matcher) }
-                } else null,
-                if (wanted(PendingVectorType.MEMORY)) async {
-                    bestEffort(PendingVectorType.MEMORY) { memoryMatches(customerId, matcher) }
-                } else null
-            ).awaitAll().flatten()
-        }.sortedByDescending { it.createdAt ?: "" }
-    }
-
-    private suspend fun bestEffort(
-        type: PendingVectorType,
-        lookup: suspend () -> List<SearchResultItem>
-    ): List<SearchResultItem> = try {
-        lookup()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Metrics.count("search_keyword_failure_total", 1.0, "type" to type.token)
-        logger.warn("Keyword search over pending ${type.token} failed: ${e.message}")
-        emptyList()
-    }
-
-    /** One result per conversation: its newest matching exchange. */
-    private suspend fun conversationMatches(customerId: String, matcher: KeywordMatcher, space: Space): List<SearchResultItem> {
-        val pending = vectorSyncPendingRepository
-            .listPending(customerId, PendingVectorType.CONVERSATION, KEYWORD_SCAN_LIMIT)
-            .mapNotNull { item -> item.conversationId?.let { it to item.key } }
-        if (pending.isEmpty()) return emptyList()
-
-        val responses = conversationRepository.getMessages(pending)
-        val prompts = conversationRepository
-            .getMessages(responses.mapNotNull { r -> r.previousMessageId?.let { r.conversationId to it } })
-            .associateBy { it.conversationId to it.messageId }
-        fun promptOf(response: Message) = response.previousMessageId?.let { prompts[response.conversationId to it]?.text } ?: ""
-
-        return responses
-            .filter { matcher.matches(promptOf(it), it.text) }
-            .groupBy { it.conversationId }
-            .values
-            .mapNotNull { exchanges ->
-                val newest = exchanges.maxBy { it.createdAt ?: "" }
-                val visible = visibleConversation(customerId, newest.conversationId, space) ?: return@mapNotNull null
-                keywordResult(
-                    type = PendingVectorType.CONVERSATION,
-                    key = newest.conversationId,
-                    title = visible.title,
-                    snippet = matcher.snippet(ConversationIndexingService.exchangeText(promptOf(newest), newest.text)),
-                    createdAt = newest.createdAt
-                )
-            }
-    }
-
-    private suspend fun noteMatches(customerId: String, matcher: KeywordMatcher): List<SearchResultItem> {
-        val pending = vectorSyncPendingRepository.listPending(customerId, PendingVectorType.NOTE, KEYWORD_SCAN_LIMIT)
-        if (pending.isEmpty()) return emptyList()
-        return notesRepository.getNotesByKeys(customerId, pending.map { it.key }).mapNotNull { note ->
-            val noteKey = note["noteKey"]?.s() ?: return@mapNotNull null
-            val title = note["title"]?.s()
-            val body = note["noteValue"]?.s() ?: ""
-            if (!matcher.matches(title, body)) return@mapNotNull null
-            keywordResult(
-                type = PendingVectorType.NOTE,
-                key = noteKey,
-                title = title,
-                snippet = matcher.snippet(body.ifBlank { title ?: "" }),
-                createdAt = note["noteCreatedAt"]?.s() ?: note["createdAt"]?.s()
-            )
-        }
-    }
-
-    private suspend fun memoryMatches(customerId: String, matcher: KeywordMatcher): List<SearchResultItem> {
-        val pending = vectorSyncPendingRepository.listPending(customerId, PendingVectorType.MEMORY, KEYWORD_SCAN_LIMIT)
-        return pending.mapNotNull { item ->
-            val memory = memoryRepository.getMemory(customerId, item.key) ?: return@mapNotNull null
-            if (!matcher.matches(memory.text)) return@mapNotNull null
-            keywordResult(
-                type = PendingVectorType.MEMORY,
-                key = memory.memoryId,
-                title = memory.text,
-                snippet = memoryLabel(memory),
-                createdAt = memory.createdAt
-            )
-        }
-    }
-
-    private fun keywordResult(type: PendingVectorType, key: String, title: String?, snippet: String, createdAt: String?) =
-        SearchResultItem(
-            type = type.token,
-            key = key,
+    private fun toResult(hit: SearchVectorHit, title: String?): SearchResultItem {
+        val keyword = hit.match == SearchResultItem.MATCH_KEYWORD
+        return SearchResultItem(
+            type = hit.type,
+            key = hit.key,
             title = title?.takeIf { it.isNotBlank() },
-            snippet = snippet,
-            matchedChunks = 1,
-            createdAt = createdAt?.takeIf { it.isNotBlank() },
-            match = SearchResultItem.MATCH_KEYWORD
+            snippet = hit.snippet,
+            score = if (keyword) null else hit.score,
+            matchedChunks = hit.matchedChunks,
+            createdAt = hit.createdAt.takeIf { it.isNotBlank() },
+            match = if (keyword) SearchResultItem.MATCH_KEYWORD else SearchResultItem.MATCH_SEMANTIC
         )
-
-    // ─── Shared ───────────────────────────────────────────────────────────────
+    }
 
     private class VisibleConversation(val title: String?)
 
@@ -239,10 +109,5 @@ class UnifiedSearchService(
         // vectors until they are purged (scratch/purge_archived_items.py).
         if (conversationRepository.isConversationArchived(conversationId, customerId)) return null
         return VisibleConversation(conversationRepository.getConversationTitle(conversationId, customerId))
-    }
-
-    companion object {
-        /** Most pending records of one type read per search. */
-        private const val KEYWORD_SCAN_LIMIT = 200
     }
 }
