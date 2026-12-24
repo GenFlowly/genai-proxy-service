@@ -50,15 +50,26 @@ class AuthTest(unittest.TestCase):
             self.assertFalse(verifier.verify("GET", "/x", *args), args)
 
     def test_a_full_nonce_store_refuses_instead_of_forgetting(self):
-        now = [0.0]
-        cache = auth.NonceCache(capacity=2, ttl=600, clock=lambda: now[0])
-        self.assertTrue(cache.first_use("a"))
-        self.assertTrue(cache.first_use("b"))
-        self.assertFalse(cache.first_use("c"))
-        self.assertFalse(cache.first_use("a"))
-        now[0] = 601
-        self.assertTrue(cache.first_use("c"))
-        self.assertEqual((auth.NONCE_CAPACITY, auth.SKEW_SEC), (10_000, 300))
+        now = [1000.0]
+        cache = auth.NonceCache(capacity=2, clock=lambda: now[0])
+        self.assertTrue(cache.first_use("a", 1000))
+        self.assertTrue(cache.first_use("b", 990))
+        self.assertFalse(cache.first_use("c", 1000))
+        self.assertFalse(cache.first_use("a", 1000))
+        now[0] = 1291
+        self.assertTrue(cache.first_use("c", 1291))
+        self.assertFalse(cache.first_use("a", 1000))
+        self.assertEqual(len(cache), 2)
+        self.assertEqual((auth.NONCE_CAPACITY, auth.SKEW_SEC), (200_000, 300))
+
+    def test_a_nonce_is_kept_until_its_signed_time_plus_the_window(self):
+        now = [1000.0]
+        cache = auth.NonceCache(clock=lambda: now[0])
+        self.assertTrue(cache.first_use("n", 1000))
+        now[0] = 1299
+        self.assertFalse(cache.first_use("n", 1000))
+        now[0] = 1301
+        self.assertTrue(cache.first_use("n", 1301))
 
     def test_outgoing_headers_verify(self):
         token = os.urandom(32)

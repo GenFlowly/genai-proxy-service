@@ -14,11 +14,14 @@ header's value, or "" when the header is absent.
 
 The key is the launch token's base64 text as UTF-8 bytes. A receiver
 refuses, with 401 and the connection closed (a WebSocket upgrade with 401
-before the handshake, or close 1008 where the server can't answer HTTP): a malformed or non-ASCII header, a bad MAC, a time more than 300 s
-from its clock, a nonce already seen within the window, and any request while
-its nonce store is full (it refuses rather than forget a nonce early).
+before the handshake, or close 1008 where the server can't answer HTTP): a
+malformed or non-ASCII header, a bad MAC, a time more than 300 s from its
+clock, a nonce already seen before its signed time + 300 s, and any request
+while its nonce store (200,000) is full: it refuses rather than forget a
+nonce early.
 """
 import hashlib
+import heapq
 import hmac
 import json
 import re
@@ -37,8 +40,7 @@ _MAC = re.compile(r"^[0-9a-f]{64}$")
 _TIME = re.compile(r"^[0-9]{1,12}$")
 _PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 SKEW_SEC = 300
-NONCE_TTL_SEC = 2 * SKEW_SEC
-NONCE_CAPACITY = 10_000
+NONCE_CAPACITY = 200_000
 
 
 def mac(token: bytes, method: str, target: str, nonce: str, at: str, partition: str = "") -> str:
@@ -57,27 +59,31 @@ def headers(token: bytes, method: str, target: str, partition: str | None) -> di
 
 
 class NonceCache:
-    def __init__(self, capacity: int = NONCE_CAPACITY, ttl: float = NONCE_TTL_SEC, clock=time.monotonic):
-        self._seen: OrderedDict[str, float] = OrderedDict()
+    """Nonces seen within the window. Each is kept until its own signed time
+    plus SKEW_SEC, after which its time alone refuses a replay."""
+
+    def __init__(self, capacity: int = NONCE_CAPACITY, clock=time.time):
+        self._seen: dict[str, float] = {}
+        self._expiries: list[tuple[float, str]] = []
         self._capacity = capacity
-        self._ttl = ttl
         self._clock = clock
         self._lock = threading.Lock()
 
-    def first_use(self, nonce: str) -> bool:
+    def first_use(self, nonce: str, signed_at: float) -> bool:
         """True the first time a nonce is seen within the window; it is then
         remembered. False for a replay, and for every nonce while the store is
-        full of unexpired ones."""
+        full of unexpired ones (it refuses rather than forget one early)."""
         now = self._clock()
         with self._lock:
-            while self._seen:
-                oldest, at = next(iter(self._seen.items()))
-                if now - at < self._ttl:
-                    break
-                del self._seen[oldest]
+            while self._expiries and self._expiries[0][0] <= now:
+                _, old = heapq.heappop(self._expiries)
+                if self._seen.get(old, now + 1) <= now:
+                    del self._seen[old]
             if nonce in self._seen or len(self._seen) >= self._capacity:
                 return False
-            self._seen[nonce] = now
+            expires = signed_at + SKEW_SEC
+            self._seen[nonce] = expires
+            heapq.heappush(self._expiries, (expires, nonce))
             return True
 
     def __len__(self) -> int:
@@ -97,7 +103,7 @@ def _ascii(value):
 class Verifier:
     def __init__(self, token: bytes, nonces: NonceCache | None = None, clock=time.time):
         self._token = token
-        self.nonces = nonces or NonceCache()
+        self.nonces = nonces or NonceCache(clock=clock)
         self._clock = clock
 
     def verify(self, method: str, target: str, nonce, at, given, partition=None) -> bool:
@@ -114,7 +120,7 @@ class Verifier:
             ok = hmac.compare_digest(mac(self._token, method, target, nonce, at, partition or ""), given)
         except TypeError:
             return False
-        return ok and self.nonces.first_use(nonce)
+        return ok and self.nonces.first_use(nonce, int(at))
 
 
 def _identity_partition(raw):

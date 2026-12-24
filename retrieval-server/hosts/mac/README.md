@@ -44,11 +44,17 @@ X-Engine-Auth:      hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE
   * a header is malformed or not ASCII;
   * the MAC doesn't match;
   * `|now − TIME|` is more than 300 seconds;
-  * the nonce was already seen within the window (nonces are kept 600 s);
-  * the nonce store is full (10,000 nonces within the window). The receiver refuses rather than forget a nonce early.
+  * the nonce was already seen. A nonce is kept until its own signed `TIME` + 300 s; after that, its time alone refuses a replay.
+  * the nonce store is full (200,000 unexpired nonces). The receiver refuses rather than forget a nonce early.
 * The HMAC key is the launch token's base64 text as UTF-8 bytes (not the 32 decoded bytes).
 * A WebSocket upgrade with a bad MAC is refused with HTTP 401 before the handshake. Where the server can't answer HTTP there, it closes with 1008.
 * The token lives only in memory on both sides. It is given to the sidecar on stdin only.
+
+### Threat model
+
+* The API socket is mode 0600, in a 0700 folder made for each launch. The sidecar is the only client of the host socket, and Electron is the only client of the API socket. The token and the time-bounded nonces keep any other client on the Mac out, as well as replays.
+* What this does not stop: a process running as the same user outside any sandbox (a coding CLI run, for example) that edits the engine's code after the launch hash check. Such a process could *use* the vendor keys through the gateway as that engine, but never read them, because keys stay in Electron.
+* Electron re-checks the engine tree's hashes before every launch and every restart.
 
 ## Identity
 
