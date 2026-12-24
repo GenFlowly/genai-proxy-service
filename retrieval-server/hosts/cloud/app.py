@@ -45,6 +45,7 @@ from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
 from routes import validation
 from routes.connectors import router as connectors_router
 from routes.debug_memory import router as debug_memory_router
+from routes.device_keys import router as device_keys_router
 from routes.embedding_providers import router as embedding_providers_router
 from routes.model_metadata import router as model_metadata_router
 from routes.models import router as models_router
@@ -174,6 +175,7 @@ if coding_router is not None:
     app.include_router(coding_router)
 if turns_router is not None:
     app.include_router(turns_router)
+app.include_router(device_keys_router)
 app.include_router(models_router)
 app.include_router(probe_models_router)
 app.include_router(providers_router)
