@@ -26,6 +26,8 @@ class CacheVersionRepository(private val dynamoDbClient: DynamoDbClient) {
         PROJECTS("cacheVersionProjects"),
         // The history lists, a conversation's turns and its pin: bumped when a Mac's sync push changes any of them.
         CONVERSATIONS("cacheVersionConversations"),
+        // The memories list and every memory's history: bumped when a Mac's sync push applies a memory operation.
+        MEMORIES("cacheVersionMemories"),
         // Bumped for the owner and every sharee; a public item's change bumps the System counter.
         INSTRUCTIONS("cacheVersionInstructions"),
         PARTS("cacheVersionParts"),

@@ -5,6 +5,7 @@ import com.genflowly.models.api.MemoryChangeType
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemoryPlacement
 import com.genflowly.models.api.MemorySourceType
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -25,6 +26,7 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
@@ -106,6 +108,32 @@ class MemoryRepositoryTest {
         assertEquals("V#0000000003", version.put().item()["versionKey"]!!.s())
         assertEquals("COMMITTED" to "CU1", version.put().item()["reason"]!!.s() to version.put().item()["authorId"]!!.s())
         assertEquals("Prefers concise answers.", MemorySnapshot.decode(version.put().item()["snapshot"]!!.s())!!.text)
+    }
+
+    @Test
+    fun `with an operation log, a change writes its sync operation in the same numbered transaction`() = runTest {
+        val sequence = mockk<BuildSyncSequenceRepository>()
+        var items: List<TransactWriteItem> = emptyList()
+        coEvery { sequence.allocate("CU1", any()) } coAnswers { items = secondArg<(Long) -> List<TransactWriteItem>>()(7); 7L }
+        val logged = MemoryRepository(client, KotlinLogging.logger {}, EntityVersionRepository(client, KotlinLogging.logger {}), ops = MemoryOpLog(client, sequence, KotlinLogging.logger {}))
+        val opId = "MEMOP#1766570400000#3f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"
+
+        assertTrue(logged.updateMemoryText("CU1", tracked(version = 2), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU), at = "2026-12-24T10:00:00Z", opId = opId))
+
+        val (update, version, op) = items
+        assertEquals("2026-12-24T10:00:00Z", update.update().expressionAttributeValues()[":now"]!!.s())
+        assertEquals("V#0000000003", version.put().item()["versionKey"]!!.s())
+        assertEquals("CustomerMemory" to opId, op.put().tableName() to op.put().item()["memoryId"]!!.s())
+        assertEquals("7" to "MEM#u1", op.put().item()["syncSeq"]!!.n() to op.put().item()["target"]!!.s())
+        val stored = MemoryOp.json.decodeFromString(MemoryOp.serializer(), op.put().item()["opJson"]!!.s())
+        assertEquals(
+            MemoryOp(
+                opId, MemoryOpKind.SET_TEXT, "MEM#u1", 3, MemoryChangeType.EDITED_BY_YOU, "2026-12-24T10:00:00Z",
+                text = "Prefers concise answers.", placements = listOf(MemoryPlacement(null, MemoryKind.CORE)), kind = MemoryKind.CORE,
+                previousText = "Prefers short answers.",
+            ),
+            stored,
+        )
     }
 
     @Test
