@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from hosts.mac import auth, turns
@@ -38,6 +38,11 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
 
     app = FastAPI(lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
     app.state.engine = state
+
+    @app.exception_handler(HTTPException)
+    async def refusal(request: Request, error: HTTPException):
+        body = error.detail if isinstance(error.detail, dict) else {"code": "INVALID_BODY"}
+        return JSONResponse(body, status_code=error.status_code, headers=error.headers)
 
     @app.middleware("http")
     async def starting(request: Request, call_next):
@@ -77,6 +82,15 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         return await _partition_change(lambda store: store.remove_partition(account_id))
 
     app.include_router(turns.router)
+    from hosts.mac import routes
+
+    for router in routes.routers():
+        app.include_router(router)
+
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    async def unknown_route(path: str):
+        return JSONResponse({"code": "ENGINE_ROUTE_UNKNOWN"}, status_code=404)
+
     return auth.AuthMiddleware(app, auth.Verifier(token))
 
 

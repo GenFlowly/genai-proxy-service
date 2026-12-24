@@ -29,7 +29,11 @@ def prepare(launch, version: str):
     mcp = HostMcp(host)
     blobs = FolderBlobs(launch.blobs_dir)
     vectors = SqliteVectors(database)
-    ports.install("storage", storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs))
+    store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
+    ports.install("storage", store)
+    from hosts.mac import search
+
+    ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
     ports.install("blobs", blobs)
     ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
@@ -51,10 +55,12 @@ def prepare(launch, version: str):
         from graph import embedder
 
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
+        await search.start(state.embedder)
 
     async def shutdown():
         from hosts.mac import awake
 
+        await search.stop()
         await durable_runtime.shutdown()
         await awake.drain()
         await host.aclose()

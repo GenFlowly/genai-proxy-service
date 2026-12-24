@@ -82,6 +82,18 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
+| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build), memories, and the agent-data notes (`notes`), grouped by item, best first |
+| `GET /api/v1/instructions/search?q=` | `{"instructions": [...]}`: the latest version of each, best first, at most 25; a blank `q` lists them all |
+| `GET /api/v1/parts/search?q=&scope=&limit=` | `{"parts": [...]}` of `scope` mine (default) or all; shared and library are the cloud's and answer empty |
+| `GET /engine/search/status` | the indexer: `{"phase", "pausedBy", "chunks": {"indexed", "total", "byKind"}, "model", "progress", "lastIndexedAt", "lastError"}` |
+| `POST /engine/search/pause` | `{"reasons": ["battery" \| "job" \| "user", ...]}`, the whole set; the status |
+| `POST /engine/search/reindex` | every row of the store checked against the index; `{"changed", "removed"}` |
+| `GET /engine/search/revs?kind=turn\|note` | `{"revs": {"<kind>:<id>": "<rev>"}}`: the agent-data documents held, with the rev Electron sent |
+| `POST /engine/search/documents` | `{"kind", "documents": [{"rev", "text", "workspaceId", "vendor", "createdAt", "title"?, "conversationId" + "seq" (turn) \| "path" (note)}]}`; `{"changed", "skipped", "refused"}` |
+| `POST /engine/search/keep` | `{"kind", "ids": ["<conversation>:<seq>" \| "<path>"]}`: the others of the kind go; `{"removed"}` |
+| `POST /engine/search/query` | `{"q", "kinds"?, "workspaceIds"?, "limit"?}` over the agent-data folder; `{"mode", "hits": [{"kind", "sourceId", "sourceRef", "workspaceId", "vendor", "createdAt", "text", "chunk", "score", "keywordRank", "vectorRank"}]}` |
+
+A path no route knows answers 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`. The routers are listed in `routes/__init__.py`, one module per line.
 
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
@@ -192,6 +204,15 @@ Rules:
   * Otherwise it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
 * A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
+Search (`search.py`, I-9 rules 29 to 31):
+
+* One index over the store's Chat and Build messages, instructions (latest version), parts (latest version) and memories (`MEM#` rows), and the agent-data folder's turns and notes, which Electron sends (`/engine/search/documents`) under the partition `agent-data`: searched under every partition of this Mac, never attached, removed or synced with one.
+* A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port; `search.register_source(table, extractor)` for another table). At start every row is checked against the index.
+* Tables `search_docs` and `search_chunks` (both with `account_id`), an FTS5 word index (unicode61, `_` a token character) and an FTS5 trigram index over each chunk's identifiers, both external-content over `search_chunks`; vectors in the vectors port's table for the model. They carry their own version (`engine_meta.search_schema`): derived data, rebuilt from the store.
+* A query runs the word index (all words, the last a prefix, bm25), then the trigram index, and cosine over the vectors, fused by reciprocal rank (k = 60). Keyword search works as soon as a document is chunked; the answer says `semantic` once vectors are in.
+* Vectors are made in the background one chunk at a time, newest first, and stand still while Electron says the Mac is on battery, a coding job runs or the person paused it. Chunking goes on meanwhile.
+* The engine's knowledge search, the memory node's recall and `search_memories` use the index through `ports.search` (`LocalSearchPort`).
+
 Embeddings:
 
 * Granite is read from `<modelsDir>/granite-embedding-small-english-r2/` (its `manifest.json` must name the pinned revision).
@@ -204,6 +225,7 @@ Embeddings:
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
+* `search.py`: the index and its indexer, and `ports.search`; `routes/`: the routers beside the turn routes (`routes/search.py`).
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `bootstrap.py`: wiring. `__main__.py`: the process.
 * The Mac tree is `requirements.txt` / `requirements.lock.txt` in this folder. It excludes boto3, pymilvus and the Postgres pool and saver, and is installed with `pip install --no-deps -r requirements.lock.txt`.

@@ -132,6 +132,14 @@ async def search_knowledge(
     exclude_message_ids = exclude_message_ids or set()
     if conversation_keys is not None and not conversation_keys:
         return []
+    import ports
+
+    if (local := ports.installed("search")) is not None:
+        import asyncio
+
+        return await asyncio.to_thread(local.knowledge, customer_id, query, top_n=top_n,
+                                       min_score=similarity_threshold, exclude_message_ids=exclude_message_ids,
+                                       conversation_keys=conversation_keys)
     conversation_filter = (
         "conversation_key in [" + ", ".join(f'"{escape_filter_value(key)}"' for key in conversation_keys) + "]"
         if conversation_keys else None

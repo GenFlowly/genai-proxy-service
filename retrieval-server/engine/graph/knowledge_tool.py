@@ -156,11 +156,17 @@ class SearchKnowledgeBaseTool(GraphTool):
         # Imported here, not at module top: pulls in pymilvus + the embedding
         # stack, which registry construction (and the graph_tools-only unit
         # tests) must not pay for.
+        import ports
         from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
-        from ports.cloud.lazy import cloud_module
 
-        VectorDBNotConfigured = cloud_module("encoding_library.utils.vector_db",  # noqa: N806
-                                             "knowledge search").VectorDBNotConfigured
+        if ports.installed("search") is not None:
+            class VectorDBNotConfigured(Exception):  # noqa: N801  (the host's own index needs none)
+                pass
+        else:
+            from ports.cloud.lazy import cloud_module
+
+            VectorDBNotConfigured = cloud_module("encoding_library.utils.vector_db",  # noqa: N806
+                                                 "knowledge search").VectorDBNotConfigured
         from graph.nodes.retrieval import search_knowledge
 
         # The exchanges already in the prompt (and the ones they were forked
