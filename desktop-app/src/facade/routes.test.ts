@@ -67,18 +67,15 @@ describe('the route table', () => {
 
   it.each([
     ['GET', '/v1/conversations?space=build&pageSize=10', 'local:conversations.list', 'local:conversations.list'],
-    ['GET', '/v1/conversations?space=chat', 'forward:chat', 'forward:chat'],
-    ['GET', '/v1/conversations', 'forward:chat', 'forward:chat'],
     ['GET', '/v1/conversations/pinned?space=build', 'local:conversations.pinned', 'local:conversations.pinned'],
     ['GET', '/v1/projects?space=build', 'local:projects.list', 'local:projects.list'],
-    ['GET', '/v1/projects/conversations?space=chat&projectId=p', 'forward:chat', 'forward:chat'],
     ['POST', '/v1/conversation/pin?conversationId=c1', 'local:conversations.pin', 'forward:chat'],
     ['POST', '/v1/conversation/read?conversationId=c1', 'local:conversations.read', 'forward:chat'],
     ['POST', '/v1/conversation/fork?conversationId=c1&messageId=m', 'local:conversations.fork', 'forward:chat'],
     ['GET', '/v1/chat?conversationId=c1', 'local:conversations.get', 'forward:chat'],
     ['DELETE', '/v1/conversation/c1', 'local:conversations.delete', 'forward:chat'],
     ['GET', '/v1/conversation/c1/messages/m1/activity-detail', 'local:conversations.activityDetail', 'forward:chat'],
-    ['GET', '/v1/conversation/learned-facts?conversationId=c1&messageId=m1', 'local:engine.relay', 'forward:chat'],
+    ['GET', '/v1/conversation/learned-facts?conversationId=c1&messageId=m1', 'local:empties.learnedFacts', 'forward:chat'],
     ['POST', '/v1/conversation/share', 'forward:sharing', 'forward:sharing'],
     ['GET', '/v1/conversation/shared?conversationId=c1', 'forward:sharing', 'forward:sharing'],
     ['POST', '/v1/project/rename?projectId=p1', 'local:projects.rename', 'forward:chat'],
@@ -197,6 +194,18 @@ describe('the route table', () => {
     expect(await classOf(method, pathAndQuery, LOCAL)).toBe(asLocal);
     expect(await classOf(method, pathAndQuery, { mode: 'cached', user: SIGNED_IN.user })).toBe(asLocal);
     expect(await classOf(method, pathAndQuery, SIGNED_IN)).toBe(asSignedIn);
+  });
+
+  it.each([
+    ['/v1/conversations?space=chat', 'empties.conversations'],
+    ['/v1/conversations', 'empties.conversations'],
+    ['/v1/conversations/pinned?space=chat', 'empties.conversations'],
+    ['/v1/projects?space=chat', 'empties.projects'],
+    ['/v1/projects/conversations?space=chat&projectId=p', 'empties.conversations'],
+  ])("Chat's lists GET %s are empty as This Mac in a build without the engine, and the cloud's for an account, cached or signed in (UA-623)", async (pathAndQuery, handler) => {
+    expect(await classOf('GET', pathAndQuery, LOCAL)).toBe(`local:${handler}`);
+    expect(await classOf('GET', pathAndQuery, { mode: 'cached', user: SIGNED_IN.user })).toBe('forward:chat');
+    expect(await classOf('GET', pathAndQuery, SIGNED_IN)).toBe('forward:chat');
   });
 
   it('reads the Build space from the body for a new project and a turn', async () => {

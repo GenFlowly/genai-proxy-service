@@ -28,6 +28,8 @@ export const NOTHING_KNOWN: KnownIds = {
 
 /** This Mac, or a cached account: the store is the only place that answers. */
 export const hostOnly = (request: FacadeRequest): boolean => request.identity.mode !== 'signedIn';
+/** This Mac alone: a cached account's cloud lists are the cloud's, out of reach offline. */
+const thisMac = (request: FacadeRequest): boolean => request.identity.mode === 'local';
 
 /** The versioning routes' `:type` for the kinds this Mac versions. */
 export const VERSIONED_AGENTS = 'agents';
@@ -232,10 +234,14 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/profile/onboarding-completed', 'empties.ok', hostOnly),
     cloud('POST', '/v1/profile/*', 'account'),
 
-    // Conversations in the Build space.
+    // Conversations in the Build space. Chat's lists as This Mac are the engine's; in a build without
+    // one (production until the engine ships, UA-623) they are empty rather than refused, and the
+    // turn itself says to sign in.
     local('GET', '/v1/conversations', 'conversations.list', buildSpace),
+    local('GET', '/v1/conversations', 'empties.conversations', thisMac),
     forward('GET', '/v1/conversations', 'chat'),
     local('GET', '/v1/conversations/pinned', 'conversations.pinned', buildSpace),
+    local('GET', '/v1/conversations/pinned', 'empties.conversations', thisMac),
     forward('GET', '/v1/conversations/pinned', 'chat'),
     local('POST', '/v1/conversation/title', 'conversations.title', ownedBody('conversation', 'conversationId')),
     forward('POST', '/v1/conversation/title', 'chat'),
@@ -245,7 +251,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/conversation/fork', 'conversations.fork', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/assign-project', 'conversations.assignProject', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/unassign-project', 'conversations.unassignProject', ownedQuery('conversation', 'conversationId')),
-    local('GET', '/v1/conversation/learned-facts', 'engine.relay', ownedQuery('conversation', 'conversationId')),
+    // The sidecar's (UA-619); in a build without one, a turn's facts are none, so the turn shows no refusal.
+    local('GET', '/v1/conversation/learned-facts', 'empties.learnedFacts', ownedQuery('conversation', 'conversationId')),
     // Signed in, a conversation the cloud holds learns there (UA-619).
     cloud('GET', '/v1/conversation/learned-facts', 'chat'),
     cloud('*', '/v1/conversation/share', 'sharing'),
@@ -258,8 +265,10 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
 
     // Projects in the Build space.
     local('GET', '/v1/projects', 'projects.list', buildSpace),
+    local('GET', '/v1/projects', 'empties.projects', thisMac),
     forward('GET', '/v1/projects', 'chat'),
     local('GET', '/v1/projects/conversations', 'projects.conversations', buildSpace),
+    local('GET', '/v1/projects/conversations', 'empties.conversations', thisMac),
     forward('GET', '/v1/projects/conversations', 'chat'),
     local('POST', '/v1/project', 'projects.create', async (request) => hostOnly(request) || await buildSpace(request)),
     forward('POST', '/v1/project', 'chat'),
