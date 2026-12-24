@@ -327,3 +327,24 @@ struct CustomerRequestAgentStatus: Codable, Equatable, Identifiable {
 }
 
 struct GetCustomerRequestAgentsResponse: Codable, Equatable { var entries: [CustomerRequestAgentStatus] }
+
+// MARK: - Devices (devices.models.ts, UA-636)
+
+/// A Mac signed in to the account, as `GET /api/v1/devices` lists it. `current` marks the Mac the
+/// web page runs in; from a phone it is never true.
+nonisolated struct CustomerDevice: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var appVersion: String
+    /// UTC instants, ISO-8601.
+    var registeredAt: String
+    var lastSeenAt: String?
+    var revokedAt: String?
+    var current: Bool?
+
+    var isRevoked: Bool { revokedAt?.isEmpty == false }
+}
+
+nonisolated struct ListDevicesResponse: Codable {
+    var devices: [CustomerDevice]
+}

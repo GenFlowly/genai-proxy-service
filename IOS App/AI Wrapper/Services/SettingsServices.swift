@@ -294,3 +294,17 @@ enum OnboardingService {
         try await APIClient.requestJSON(Endpoints.aiDataConsent, method: .post, token: token, as: AiDataConsentResponse.self).aiDataConsentAt
     }
 }
+
+/// The Macs signed in to the account (UA-636): the list, and Revoke, which stops new keys reaching
+/// a Mac and removes its keys the next time it connects. Calls in a value, so a screen can be
+/// tested against a fake.
+struct DevicesClient {
+    var list: (_ token: String) async throws -> [CustomerDevice]
+    /// The device as the server shows it once revoked.
+    var revoke: (_ token: String, _ deviceId: String) async throws -> CustomerDevice
+
+    static let live = DevicesClient(
+        list: { token in try await APIClient.requestJSON(Endpoints.devices, token: token, as: ListDevicesResponse.self).devices },
+        revoke: { token, id in try await APIClient.requestJSON(Endpoints.revokeDevice(id), method: .post, token: token, as: CustomerDevice.self) }
+    )
+}

@@ -89,6 +89,11 @@ enum Endpoints {
 
     static var onboardCustomer: URL { URL(string: "\(base)/onboard")! }
     static var getCustomerProfile: URL { URL(string: "\(base)/customer/profile")! }
+    /// The Macs signed in to the account (UA-636).
+    static var devices: URL { URL(string: "\(base)/devices")! }
+    static func revokeDevice(_ id: String) -> URL {
+        URL(string: "\(base)/devices/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)/revoke")!
+    }
     static var storeCustomerVendorApiKey: URL { URL(string: "\(base)/store-api-key")! }
     static var storeCustomerVendorConfig: URL { URL(string: "\(base)/store-vendor-config")! }
     static var storeCustomerVectorDBConfig: URL { URL(string: "\(base)/store-vector-db-config")! }

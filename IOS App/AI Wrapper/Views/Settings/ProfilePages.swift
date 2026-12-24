@@ -93,11 +93,13 @@ struct AccountSettingsView: View {
                     .webText(14)
                     .foregroundStyle(AppTheme.textMuted)
             }
+            DevicesCardView()
             PlanCardView()
         }
         .settingsPage(knowledge: [
             KnowledgeItem(title: L("settingsPage.account.sourceTitle"), text: L("settingsPage.account.sourceText")),
-            KnowledgeItem(title: L("settingsPage.account.usernameTitle"), text: L("settingsPage.account.usernameText"))
+            KnowledgeItem(title: L("settingsPage.account.usernameTitle"), text: L("settingsPage.account.usernameText")),
+            KnowledgeItem(title: L("settingsPage.devices.knowledgeTitle"), text: L("settingsPage.devices.knowledgeText"))
         ] + (paygo.isPaygo && paygo.tier != "PAID"
             ? [KnowledgeItem(title: L("settingsPage.plan.limitsTitle"), text: L("settingsPage.plan.limitsText"))]
             : []))

@@ -2206,6 +2206,23 @@
 "settingsPage.nav.webSearchKey" = "Web Search API Key";
 "settingsPage.plan.byok" = "Your own keys";
 "settingsPage.plan.byokText" = "Chats, memories and search run on the keys you add in BYOK Settings.";
+"settingsPage.devices.card" = "Devices";
+"settingsPage.devices.knowledgeTitle" = "What a device is";
+"settingsPage.devices.knowledgeText" = "Each Mac signed in to this account. Revoking one stops new keys reaching it.";
+"settingsPage.devices.appVersion" = "App version";
+"settingsPage.devices.registered" = "Registered";
+"settingsPage.devices.lastSeen" = "Last seen";
+"settingsPage.devices.revoked" = "Revoked";
+"settingsPage.devices.revoke" = "Revoke";
+"settingsPage.devices.revoking" = "Revoking…";
+"settingsPage.devices.confirmTitle" = "Revoke {{name}}?";
+"settingsPage.devices.confirmText" = "Revoking stops new keys reaching it and removes its keys the next time it connects. If the Mac is lost, also change your keys with each provider.";
+"settingsPage.devices.revokedToast" = "{{name}} was revoked.";
+"settingsPage.devices.empty" = "No Mac is signed in to this account.";
+"settingsPage.devices.loading" = "Loading…";
+"settingsPage.devices.loadError" = "Couldn't load your devices.";
+"settingsPage.devices.retry" = "Try again";
+
 "settingsPage.plan.card" = "Plan";
 "settingsPage.plan.free" = "Free";
 "settingsPage.plan.freeText" = "Chats, memories and search are included up to the free plan's daily and monthly limits.";
