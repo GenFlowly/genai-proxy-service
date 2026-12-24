@@ -132,6 +132,8 @@ const local = (method: Route['method'], pattern: string, handlerName: string, wh
   ({ method, pattern, class: 'local', handlerName, ...(when && { when }) });
 const forward = (method: Route['method'], pattern: string, feature?: Feature, when?: Route['when']): Route =>
   ({ method, pattern, class: 'forward', feature: feature ?? featureOf(pattern), ...(when && { when }) });
+/** A forward line only the cloud answers: never relayed to the engine sidecar (Route.cloud). */
+const cloud = (method: Route['method'], pattern: string, feature?: Feature): Route => ({ ...forward(method, pattern, feature), cloud: true });
 const publicRoute = (method: Route['method'], pattern: string): Route => ({ method, pattern, class: 'public' });
 
 /**
@@ -179,14 +181,14 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
   return [
     // Who the app is: locally for This Mac and a cached account, the server for an account.
     local('POST', '/v1/onboard', 'onboard.post', hostOnly),
-    forward('POST', '/v1/onboard', 'account'),
+    cloud('POST', '/v1/onboard', 'account'),
     local('GET', '/v1/profile', 'profile.get', hostOnly),
-    forward('GET', '/v1/profile', 'account'),
+    cloud('GET', '/v1/profile', 'account'),
     local('POST', '/v1/profile/username', 'empties.ok', hostOnly),
     local('POST', '/v1/profile/discoverability', 'empties.ok', hostOnly),
     local('POST', '/v1/profile/ai-data-consent', 'empties.ok', hostOnly),
     local('POST', '/v1/profile/onboarding-completed', 'empties.ok', hostOnly),
-    forward('POST', '/v1/profile/*', 'account'),
+    cloud('POST', '/v1/profile/*', 'account'),
 
     // Conversations in the Build space.
     local('GET', '/v1/conversations', 'conversations.list', buildSpace),
@@ -202,8 +204,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/conversation/assign-project', 'conversations.assignProject', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/unassign-project', 'conversations.unassignProject', ownedQuery('conversation', 'conversationId')),
     local('GET', '/v1/conversation/learned-facts', 'empties.learnedFacts', ownedQuery('conversation', 'conversationId')),
-    forward('*', '/v1/conversation/share', 'sharing'),
-    forward('GET', '/v1/conversation/shared', 'sharing'),
+    cloud('*', '/v1/conversation/share', 'sharing'),
+    cloud('GET', '/v1/conversation/shared', 'sharing'),
     local('GET', '/v1/conversation/:conversationId/messages/:messageId/activity-detail', 'conversations.activityDetail', ownedParam('conversation', 'conversationId')),
     local('GET', '/v1/chat', 'conversations.get', ownedQuery('conversation', 'conversationId')),
     forward('GET', '/v1/chat', 'chat'),
@@ -247,10 +249,10 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/usage/*', 'empties.usage', hostOnly),
     forward('GET', '/v1/usage/*', 'account'),
     local('GET', '/v1/blocks', 'empties.blocks', hostOnly),
-    forward('*', '/v1/blocks', 'sharing'),
-    forward('*', '/v1/blocks/*', 'sharing'),
-    forward('*', '/v1/reports', 'sharing'),
-    forward('GET', '/v1/shared-item/owner', 'sharing'),
+    cloud('*', '/v1/blocks', 'sharing'),
+    cloud('*', '/v1/blocks/*', 'sharing'),
+    cloud('*', '/v1/reports', 'sharing'),
+    cloud('GET', '/v1/shared-item/owner', 'sharing'),
 
     // What this Mac runs: coding preferences, local MCP servers, coding job records.
     local('GET', '/v1/coding-preferences', 'preferences.list'),
@@ -325,8 +327,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/instruction', 'instructions.create', ownedBody('instruction', 'existingInstructionId')),
     local('GET', '/v1/instruction/version', 'instructions.version', ownedQuery('instruction', 'instructionId')),
     local('GET', '/v1/instruction/:instructionId/usage', 'instructions.usage', hostOnly),
-    forward('*', '/v1/instruction/share', 'instructions'),
-    forward('GET', '/v1/instruction/shared', 'instructions'),
+    cloud('*', '/v1/instruction/share', 'instructions'),
+    cloud('GET', '/v1/instruction/shared', 'instructions'),
     local('DELETE', '/v1/instruction/:instructionId', 'instructions.delete', ownedParam('instruction', 'instructionId')),
     forward('*', '/v1/instruction', 'instructions'),
     forward('*', '/v1/instruction/*', 'instructions'),
@@ -342,8 +344,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/parts', 'parts.list', ownParts),
     forward('*', '/v1/parts', 'instructions'),
     forward('*', '/v1/parts/search', 'instructions'),
-    forward('*', '/v1/parts/share', 'instructions'),
-    forward('GET', '/v1/parts/shared', 'instructions'),
+    cloud('*', '/v1/parts/share', 'instructions'),
+    cloud('GET', '/v1/parts/shared', 'instructions'),
     local('GET', '/v1/parts/:partId/version', 'parts.version', ownedParam('part', 'partId')),
     local('GET', '/v1/parts/:partId/followers', 'parts.followers', ownedParam('part', 'partId')),
     local('GET', '/v1/parts/:partId', 'parts.get', ownedParam('part', 'partId')),
@@ -371,12 +373,12 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('DELETE', '/v1/tool-credentials/:toolType', 'credentials.delete'),
     forward('*', '/v1/tool-credentials', 'connectors'),
     forward('*', '/v1/tool-credentials/*', 'connectors'),
-    forward('*', '/v1/developer/api-keys', 'account'),
-    forward('*', '/v1/developer/api-keys/:keyId', 'account'),
-    forward('GET', '/v1/users/search', 'sharing'),
+    cloud('*', '/v1/developer/api-keys', 'account'),
+    cloud('*', '/v1/developer/api-keys/:keyId', 'account'),
+    cloud('GET', '/v1/users/search', 'sharing'),
     forward('DELETE', '/v1/indexing/chats', 'sync'),
     forward('DELETE', '/v1/credentials', 'account'),
-    forward('DELETE', '/v1/account', 'account'),
+    cloud('DELETE', '/v1/account', 'account'),
 
     // A route this table doesn't know is the server's.
     line({ method: '*', pattern: '/v1/*', class: 'forward' }),

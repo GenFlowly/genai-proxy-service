@@ -3,6 +3,7 @@ import path from 'path';
 import { MCP_TIMEOUT_MS, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
 import type { EngineGate } from '../facade/facade';
+import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
 import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
@@ -56,6 +57,8 @@ export interface EngineApp {
   gateway: VendorGateway;
   /** What a turn or a search waits for (the facade's gate). */
   gate(): EngineGate | null;
+  /** The sidecar as the facade's relay reaches it (UA-610). */
+  link: EngineLink;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   exportDiagnostics(): Promise<string>;
@@ -224,6 +227,11 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     packages,
     gateway,
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
+    link: {
+      gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
+      ready: (ms) => supervisor.whenReady(ms),
+      open: (request, onResponse) => supervisor.open(request, onResponse),
+    },
     secrets,
     exportDiagnostics: async () => writeDiagnostics({
       dir: deps.logsDir,

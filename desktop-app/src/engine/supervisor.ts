@@ -1,12 +1,13 @@
 import { ChildProcess, execFile, spawn as nodeSpawn, SpawnOptions } from 'child_process';
 import fs from 'fs';
+import type http from 'http';
 import path from 'path';
 import type { LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
 import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
-import { engineRequest, EngineReply, EngineRequest } from './unixHttp';
+import { engineRequest, EngineReply, EngineRequest, openRequest } from './unixHttp';
 
 /**
  * Where the sidecar stands (UA-605, I-9 rule 13), as the facade and the page see it.
@@ -240,6 +241,35 @@ export class EngineSupervisor {
     const { sockets, launchToken } = this;
     if (!sockets || !launchToken) throw new Error('The engine is not running.');
     return engineRequest(sockets.api, launchToken, request);
+  }
+
+  /** An authenticated request to the api socket whose answer is handed over as it comes; throws while there is no launch. */
+  open(request: EngineRequest, onResponse: (res: http.IncomingMessage) => void): http.ClientRequest {
+    const { sockets, launchToken } = this;
+    if (!sockets || !launchToken) throw new Error('The engine is not running.');
+    return openRequest(sockets.api, launchToken, request, onResponse);
+  }
+
+  /** True once the sidecar is ready, within `ms`; false at once while it installs or once it failed or is off. */
+  whenReady(ms: number): Promise<boolean> {
+    const waitable = (state: EngineState) => state.kind === 'starting' || state.kind === 'degraded';
+    if (this.current.kind === 'ready') return Promise.resolve(true);
+    if (!waitable(this.current) || ms <= 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ready: boolean) => {
+        if (done) return;
+        done = true;
+        this.timers.clearTimeout(timer);
+        unsubscribe();
+        resolve(ready);
+      };
+      const unsubscribe = this.onState((state) => {
+        if (state.kind === 'ready') finish(true);
+        else if (!waitable(state)) finish(false);
+      });
+      const timer = this.timers.setTimeout(() => finish(false), ms);
+    });
   }
 
   async start(): Promise<void> {

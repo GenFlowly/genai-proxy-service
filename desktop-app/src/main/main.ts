@@ -143,6 +143,8 @@ let appearance: AppearanceSetting | null = null;
 let refreshAppMenu: (() => void) | null = null;
 // The facade, once made: the main process's own calls as This Mac go through it, as the page's do (P-UA-41).
 let pageApi: ((raw: Request) => Promise<Response>) | null = null;
+// The relayed routes (UA-610), `METHOD pattern` without ids: answered by the sidecar, or by the route table as it doesn't serve them yet.
+const relayRoutes = { engine: new Set<string>(), table: new Set<string>(), calls: 0 };
 
 /** One of the page's API calls, answered in-process by the facade. */
 const localCall: LocalCall = async (method, apiPath, body) => {
@@ -896,6 +898,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
       // The engine sidecar (GENFLOWLY_TEST_ENGINE_DIR): its state and pid, and a signed call to its api as the app makes one.
       engine: () => (engine ? { state: engine.supervisor.state, pid: engine.supervisor.pid, runActive: engine.supervisor.runIsActive } : null),
+      // The relay (UA-610): a call through the facade as the page makes it, and the relayed routes the route table answered instead.
+      facadeCall: async (method: string, apiPath: string, body?: unknown) => {
+        if (!pageApi) throw new Error('The facade is not made yet.');
+        const response = await pageApi(new Request(`${APP_SCHEME}://app${apiPath}`, {
+          method,
+          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          ...(body !== undefined && method !== 'GET' && method !== 'HEAD' && { body: JSON.stringify(body) }),
+        }));
+        const headers: Record<string, string> = {};
+        response.headers.forEach((value, name) => { headers[name] = value; });
+        return { status: response.status, body: await response.text().catch(() => ''), headers };
+      },
+      relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
       engineCall: async (method: string, apiPath: string, body?: unknown) => {
         if (!engine) throw new Error('This build runs no engine.');
         const who = identityHeader(identityService.state);
@@ -1075,7 +1090,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate() }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, relayed: (method: string, route: string, by: 'engine' | 'table') => { relayRoutes[by].add(`${method} ${route}`); relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.
