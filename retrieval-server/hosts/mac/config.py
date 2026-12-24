@@ -24,6 +24,8 @@ class LaunchConfig:
     data_dir: str
     models_dir: str
     engine_version: str
+    # The person's "Send crash reports" setting at launch (crash_reports.py); off when absent.
+    crash_reports: bool = False
 
     def __repr__(self) -> str:
         return (f"LaunchConfig(api_socket={self.api_socket!r}, host_socket={self.host_socket!r}, "
@@ -71,6 +73,7 @@ def parse(line: str, own_version: str) -> LaunchConfig:
     return LaunchConfig(
         token=token, api_socket=raw["apiSocket"], host_socket=raw["hostSocket"],
         data_dir=raw["dataDir"], models_dir=raw["modelsDir"], engine_version=raw["engineVersion"],
+        crash_reports=raw.get("crashReports") is True,
     )
 
 
