@@ -25,6 +25,8 @@ import com.genflowly.activity.conversation.registerGetCustomerConversationsPagin
 import com.genflowly.activity.conversation.registerGetPinnedConversationsRoutes
 import com.genflowly.activity.project.registerProjectRoutes
 import com.genflowly.activity.search.registerSearchRoutes
+import com.genflowly.activity.sync.registerBlobSyncRoutes
+import java.time.Duration
 import com.genflowly.activity.sync.registerBuildSyncRoutes
 import com.genflowly.activity.conversation.registerForkConversationRoutes
 import com.genflowly.activity.conversation.registerMarkConversationReadRoutes
@@ -138,6 +140,8 @@ object Routes {
     const val DESKTOP_RELEASES = "$API_V1/desktop/releases"
     // The Mac app's offline-first Build sync: one path, POST pushes and GET pulls.
     const val SYNC_BUILD = "$API_V1/sync/build"
+    // The Mac's attachments both ways (UA-638): presigned S3 URLs for the blobs a sync named.
+    const val SYNC_BLOBS = "$API_V1/sync/blobs"
     const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
     // The Macs signed in to an account (UA-633): registered at sign-in, listed and revoked from Settings.
     const val DEVICES = "$API_V1/devices"
@@ -423,6 +427,7 @@ fun Application.configureRouting(
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
+        registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
