@@ -29,7 +29,8 @@ def prepare(launch, version: str):
     mcp = HostMcp(host)
     blobs = FolderBlobs(launch.blobs_dir)
     vectors = SqliteVectors(database)
-    ports.install("storage", storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs))
+    store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
+    ports.install("storage", store)
     ports.install("blobs", blobs)
     ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
@@ -40,6 +41,7 @@ def prepare(launch, version: str):
     import runs  # noqa: F401  (registers the workflows before launch)
 
     price_map.assert_local()
+    _import_build_store(database, store, launch.data_dir)
 
     from hosts.mac import api
 
@@ -61,3 +63,14 @@ def prepare(launch, version: str):
         database.close()
 
     return api.create_app(launch.token, boot=boot, shutdown=shutdown, version=version), boot, shutdown
+
+
+def _import_build_store(database, store, data_dir: str) -> None:
+    """The app's Build store copy, once (build_import.py). A failed import is retried
+    at the next launch and never keeps the engine from starting."""
+    from hosts.mac import build_import
+
+    try:
+        build_import.run(database, store, build_import.snapshot_path(data_dir))
+    except Exception:
+        logger.exception("The Build store could not be imported; the next launch tries again")

@@ -185,6 +185,7 @@ Rules:
 * Every data table of ours has `account_id`.
 * Our schema migrates forward only. A file from a newer engine is refused.
 * Attachments and generated files are in `<dataDir>/blobs/`.
+* The Build store the app kept before (`agent-data/index.sqlite`) comes in once: at the first launch the app copies it to `<dataDir>/import/build-store.sqlite` (it makes `import/` once and never copies again); at boot the sidecar writes its rows as items, keeping ids and partitions, in one transaction with the `build_store_imported` mark, then deletes the copy (`build_import.py`).
 * Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
 * There is no resume timeout on the Mac.
 * DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:
