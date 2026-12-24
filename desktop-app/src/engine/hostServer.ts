@@ -114,6 +114,10 @@ export interface EngineHostOptions {
   agents?: AgentsPort;
   /** `GET /host/account`: the partition's session while the app is signed in to that account; null otherwise. Without it the route answers 404. */
   account?(partition: string): Promise<AccountSession | null>;
+  /** `POST /host/account/token-rejected`: our API refused the partition's bearer (the sync client's 401); the identity drops it and signs in again. */
+  tokenRejected?(partition: string): Promise<void> | void;
+  /** `POST /host/sync-status`: the sync client's status, whenever it changed (UA-630). */
+  syncStatus?(status: Record<string, unknown>): void;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
   /** `POST /host/crash-report`: an envelope the sidecar's crash reporting made, for the app's reporter to send on or drop. */
@@ -230,7 +234,8 @@ export class EngineHost implements HostSocket {
     // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
-    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/') || url.pathname === '/host/account';
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/') || url.pathname === '/host/account'
+      || url.pathname === '/host/account/token-rejected';
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -255,6 +260,18 @@ export class EngineHost implements HostSocket {
       return send(res, 202, {});
     }
     if (partition && url.pathname === '/host/account' && method === 'GET') return this.account(req, res, partition);
+    if (partition && url.pathname === '/host/account/token-rejected' && method === 'POST') {
+      req.resume();
+      this.options.log('engine account token rejected', { partition });
+      await this.options.tokenRejected?.(partition);
+      return send(res, 200, { rejected: true });
+    }
+    if (url.pathname === '/host/sync-status' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(res, 400, 'INVALID_INPUT');
+      this.options.syncStatus?.(body as Record<string, unknown>);
+      return send(res, 200, {});
+    }
     if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);

@@ -44,6 +44,10 @@ export interface EngineAppDeps {
   agents?: Pick<AgentCatalog, 'get'>;
   /** The account's session for the sidecar's own calls to our API (UA-630): a fresh token while signed in to that partition, else null. */
   account?(partition: string): Promise<AccountSession | null>;
+  /** Our API refused the partition's bearer (the sync client's 401): the identity drops it. */
+  tokenRejected?(partition: string): Promise<void> | void;
+  /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
+  syncStatus?(status: Record<string, unknown>): void;
   localJobs: LocalJobApi;
   /** Ends a job's CLI, as the job loop does on Stop. */
   stopJob(jobId: string): void;
@@ -230,6 +234,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
     ...(deps.account && { account: deps.account }),
+    ...(deps.tokenRejected && { tokenRejected: deps.tokenRejected }),
+    ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
     runActive: (active) => holder.supervisor?.runActive(active),
     crashReport: (envelope) => deps.crashReports?.forward(envelope),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),

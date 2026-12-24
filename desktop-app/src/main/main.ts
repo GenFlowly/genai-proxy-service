@@ -25,6 +25,7 @@ import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
 import { EngineApp, engineApp } from '../engine/app';
+import { EngineSync } from '../engine/sync';
 import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
@@ -162,6 +163,8 @@ let identity: IdentityService | null = null;
 let browserSignIn: BrowserSignIn | null = null;
 // The Build store's mirror to the account (UA-458); its status shows in the menu bar.
 let syncEngine: SyncEngine | null = null;
+// The sync client in the sidecar (UA-630), while this build runs an engine: the TypeScript engine above then stays stopped.
+let engineSync: EngineSync | null = null;
 // The Build store, one handle for the facade's handlers, the local runs and the sync engine, so every local write is heard.
 let buildStore: BuildStore | null = null;
 // View › Appearance (UA-521): kept across launches, applied through nativeTheme.
@@ -193,7 +196,7 @@ const localCall: LocalCall = async (method, apiPath, body) => {
 
 /** The sync's lines for the menu bar: offline while the account is cached or our API can't be reached, with what waits. */
 function syncMenu(): SyncMenu | undefined {
-  const status = syncEngine?.status();
+  const status = engineSync?.status() ?? syncEngine?.status();
   if (!status || !status.account) return undefined;
   return { offline: !status.online, pending: status.pendingCount };
 }
@@ -682,6 +685,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       const session = await identityService.accessSession();
       return session && { ...session, userAgent: desktopMarker(app.getVersion(), runnerId) };
     },
+    tokenRejected: (partition) => {
+      const identity = identityService.state;
+      if (identity.mode === 'signedIn' && identity.user.id === partition) return identityService.tokenRejected(identityService.token());
+    },
+    syncStatus: (status) => engineSync?.statusPosted(status),
     localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
@@ -698,6 +706,26 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
   });
   engineSecrets = () => engine?.secrets() ?? [];
+  // While the sidecar runs, it is the sync client (UA-630): the identity goes to it, Sync now and the status are its.
+  const sidecarSync = engine && new EngineSync({
+    request: (request) => engine.supervisor.request(request),
+    identity: () => identityService.state,
+    appVersion: app.getVersion(),
+    runnerId,
+    apiOrigin: config.apiOrigin,
+    log: (event, fields) => log.write(event, fields),
+  });
+  engineSync = sidecarSync;
+  const syncBridge: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'> = sidecarSync
+    ? {
+      status: () => sidecarSync.status(),
+      syncNow: () => sidecarSync.syncNow(),
+      attachLocalData: () => sync.attachLocalData(),
+      dismissAttachOffer: () => sync.dismissAttachOffer(),
+      removeAccountData: (accountId) => sync.removeAccountData(accountId),
+      partitions: () => sync.partitions(),
+    }
+    : sync;
   if (engine) {
     items.use(engine.items);
     sync.useEngine(engine.partitions);
@@ -806,7 +834,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     agentData,
     updates,
     identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
-    sync,
+    sync: syncBridge,
     search: {
       status: () => search.status(),
       indexNow: async () => {
@@ -873,10 +901,22 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     if (!config.liveSite) sendIdentity(mainWindow?.webContents ?? null, who, config.appOrigins);
     if (who.mode === 'signedIn') runner.signIn();
     else if (who.mode === 'local') runner.signOut();
+    void sidecarSync?.identityChanged();
   });
   // The sync's status changes the menu bar's offline line and its count.
-  sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
-  sync.start();
+  if (engine && sidecarSync) {
+    sidecarSync.onStatus((status) => {
+      sendSyncStatus(mainWindow?.webContents ?? null, status, config.appOrigins);
+      showRunnerState(runner.state, updates.state, trayActions);
+    });
+    // The sidecar keeps nothing across a restart: it hears who the app is each time it comes up.
+    engine.supervisor.onState((state) => {
+      if (state.kind === 'ready') void sidecarSync.engineReady();
+    });
+  } else {
+    sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
+    sync.start();
+  }
   // The indexer runs on power, never on battery (UA-472).
   if (powerMonitor.isOnBatteryPower()) search.pause('battery');
   powerMonitor.on('on-battery', () => search.pause('battery'));
@@ -979,7 +1019,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // The offline and sync suites (UA-466) sign a web-build run in without Auth0, and read the Build store's rows.
       testSignIn: (token: string, user: HostUser) => identityService.testSignIn(token, user),
       rows: (sql: string, ...params: SQLInputValue[]) => store.raw(sql, ...params),
-      sync: () => sync.status(),
+      sync: () => syncBridge.status(),
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
