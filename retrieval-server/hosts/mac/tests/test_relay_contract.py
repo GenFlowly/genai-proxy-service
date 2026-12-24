@@ -14,7 +14,7 @@ GOLDEN = ROOT.parent / "desktop-app" / "test" / "facade" / "fixtures" / "relay.g
 # Each case: what the relay sends (method, path and query, whether it carries
 # X-Identity, a JSON body) and, recorded, what the sidecar answers.
 CASES = [
-    {"name": "a route no router serves", "method": "GET", "path": "/api/v1/conversations?space=build", "identity": True},
+    {"name": "a route no router serves", "method": "GET", "path": "/api/v1/users/search?q=neel", "identity": True},
     {"name": "a served path with another method", "method": "GET", "path": "/api/v1/generate-text-stream", "identity": True},
     {"name": "an unknown route needs no identity", "method": "DELETE", "path": "/api/v1/developer/api-keys/k1", "identity": False},
     {"name": "a turn without an identity", "method": "POST", "path": "/api/v1/generate-text-stream", "identity": False, "body": {}},

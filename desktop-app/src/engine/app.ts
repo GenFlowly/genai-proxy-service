@@ -10,6 +10,7 @@ import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
+import { snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { EngineHost } from './hostServer';
@@ -225,6 +226,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     dataDir,
     modelsDir,
     prepare: async (progress) => {
+      snapshotBuildStoreOnce(deps.store, dataDir, deps.log);
       if (source) return { root: source.root, packaged: false, python: source.python };
       if (testDir) return { root: testDir, packaged: false };
       const prepared = await packages.prepare(pin, progress);

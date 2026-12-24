@@ -53,6 +53,8 @@ def prepare(launch, version: str):
         turn.account_id, turn.conversation_id, turn.response_message_id, turn.ai_config, turn.project_id))
 
     price_map.assert_local()
+    _import_build_store(database, store, launch.data_dir)
+    _seed_reference(store)
 
     from hosts.mac import api
 
@@ -83,3 +85,24 @@ def prepare(launch, version: str):
         database.close()
 
     return api.create_app(launch.token, boot=boot, shutdown=shutdown, version=version), boot, shutdown
+
+
+def _import_build_store(database, store, data_dir: str) -> None:
+    """The app's Build store copy, once (build_import.py). A failed import is retried
+    at the next launch and never keeps the engine from starting."""
+    from hosts.mac import build_import
+
+    try:
+        build_import.run(database, store, build_import.snapshot_path(data_dir))
+    except Exception:
+        logger.exception("The Build store could not be imported; the next launch tries again")
+
+
+def _seed_reference(store) -> None:
+    """The System agents and helpers of this engine's reference data, before any route reads them."""
+    import reference
+
+    try:
+        reference.seed(store)
+    except Exception:
+        logger.exception("The reference data could not be seeded; the item routes seed it when first asked")

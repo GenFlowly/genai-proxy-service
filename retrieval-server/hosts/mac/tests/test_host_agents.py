@@ -1,5 +1,6 @@
-"""A Code agent Electron holds (a bundled one, UA-614) runs in the sidecar's
-graph: read from the host socket under the run's partition, its coding step
+"""A Code agent Electron holds (one the Build store keeps, UA-614; the bundled
+ones are the engine's own reference data now) runs in the sidecar's graph:
+read from the host socket under the run's partition, its coding step
 a job for Electron's runner with the folder the composer picked and the
 conversation the level is saved for."""
 import json
@@ -8,14 +9,14 @@ import unittest
 from hosts.mac.tests.harness import IDENTITY
 from hosts.mac.tests.test_durability import _Durable
 
-BUNDLED = "bundled:codex"
+HELD = "GRAPH-held-codex"
 
 
-def _bundled() -> dict:
+def _held() -> dict:
     return {
-        "graph": {"graphId": BUNDLED, "customerId": "System", "name": "Codex", "isDefault": False, "entryPoint": "code",
+        "graph": {"graphId": HELD, "customerId": "local", "name": "Codex", "isDefault": False, "entryPoint": "code",
                   "maxIterations": 1, "edges": json.dumps({"edges": [{"from": "code", "to": "__end__"}]}),
-                  "isSystem": True, "category": "CODE"},
+                  "isSystem": False, "category": "CODE"},
         "nodes": [{"nodeId": "code", "nodeType": "CODING_AGENT", "name": "Codex", "config": json.dumps(
             {"agent": "codex", "workspace": "{workspace}", "input_template": "{original_query}",
              "output_key": "coding_result"})}],
@@ -23,14 +24,14 @@ def _bundled() -> dict:
 
 
 class HostAgentTest(_Durable):
-    def test_a_bundled_agent_runs_from_the_host_with_the_turns_folder_and_conversation(self):
-        self.script.agents[BUNDLED] = _bundled()
+    def test_an_agent_the_host_holds_runs_with_the_turns_folder_and_conversation(self):
+        self.script.agents[HELD] = _held()
         self.script.coding["default"] = [
             ("event", {"type": "message", "text": "Working."}, 0.1),
             ("finish", {"result": {"finalAnswer": "Done the work.", "exitStatus": 0, "filesChanged": []}}, 0.1),
         ]
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "prompt": {"prompt": "Fix the build"},
-                "conversationId": "", "client": "REACT_APP", "agentId": BUNDLED, "workspace": " /Users/me/site ",
+                "conversationId": "", "client": "REACT_APP", "agentId": HELD, "workspace": " /Users/me/site ",
                 "projectId": "p-1"}
         with self.sidecar.client(timeout=60) as c:
             with c.stream("POST", "/api/v1/generate-text-stream", json=body, headers={"X-Identity": IDENTITY}) as r:
@@ -46,7 +47,7 @@ class HostAgentTest(_Durable):
         self.assertEqual(job["settings"]["agent"], "codex")
         self.assertEqual(job["prompt"], "Fix the build")
         self.assertEqual({k: job["preferences"].get(k) for k in ("conversationId", "projectId", "agentId", "workspace")},
-                         {"conversationId": conversation_id, "projectId": "p-1", "agentId": BUNDLED,
+                         {"conversationId": conversation_id, "projectId": "p-1", "agentId": HELD,
                           "workspace": "/Users/me/site"})
         self.assertIn("local", self.script.partitions)
 

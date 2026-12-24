@@ -2,7 +2,7 @@
   {
     "name": "a route no router serves",
     "method": "GET",
-    "path": "/api/v1/conversations?space=build",
+    "path": "/api/v1/users/search?q=neel",
     "identity": true,
     "answer": {
       "status": 404,

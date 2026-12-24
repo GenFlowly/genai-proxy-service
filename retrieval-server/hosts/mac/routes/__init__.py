@@ -7,16 +7,26 @@ relay can fall back.
 """
 import importlib
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 
 MODULES = [
+    "agents",
     "attachments",
+    "coding_preferences",
+    "connectors",
+    "conversations",
+    "instructions",
     "keys",
+    "mcp_servers",
     "memory",
     "models",
     "onboard",
+    "parts",
+    "projects",
     "search",
+    "versions",
     "voice",
 ]
 
@@ -25,6 +35,14 @@ _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 
 def include(app: FastAPI) -> None:
+    """The modules' routers, the fallback for any other /api/v1 path, and refusals
+    raised as HTTPException(detail={"code", ...}) answered as that body."""
+    @app.exception_handler(HTTPException)
+    async def refusal(request: Request, exc: HTTPException):
+        if isinstance(exc.detail, dict) and "code" in exc.detail:
+            return JSONResponse(exc.detail, status_code=exc.status_code, headers=exc.headers)
+        return await http_exception_handler(request, exc)
+
     for name in MODULES:
         app.include_router(importlib.import_module(f"{__name__}.{name}").router)
 

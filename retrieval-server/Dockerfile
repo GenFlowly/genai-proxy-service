@@ -35,6 +35,8 @@ COPY engine/turn_semantics/ ./turn_semantics/
 COPY engine/activity/ ./activity/
 COPY engine/graph/ ./graph/
 COPY engine/graph_tools/ ./graph_tools/
+COPY engine/items/ ./items/
+COPY engine/reference/ ./reference/
 COPY engine/voice/ ./voice/
 COPY ports/ ./ports/
 

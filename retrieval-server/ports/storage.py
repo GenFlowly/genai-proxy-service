@@ -73,3 +73,36 @@ class StoragePort(Protocol):
         """Every Message row of one of the account's conversations (a turn's
         thread and sequence): the cloud keys Message by conversation, the Mac
         by message, so this read has its own call."""
+
+
+# --- items (engine/items, UA-611..613): the item layer's tables -------------
+TABLE_KEYS.update({
+    "CodingPreferences": "scope",
+    "CustomerProjects": "projectId",
+    "ItemTombstones": "tombstoneKey",
+})
+
+
+# --- items: versions, instructions, parts (engine/items/versions.py, instructions.py, parts.py, UA-612) ---
+TABLE_KEYS.update({
+    "EntityVersions": "versionKey",
+    "Parts": "partKey",
+    "PartFollowers": "followerKey",
+    "InstructionUsage": "instructionId",
+    "InstructionUsageSeen": "convInstKey",
+})
+
+
+# --- items: connectors, Mac-run servers, key names (engine/items, UA-613) ---
+TABLE_KEYS.update({
+    "CustomerLocalMcpServers": "serverId",
+    "CustomerToolCredentials": "toolType",
+})
+
+
+# --- items: agents, helpers, reference data (engine/items/agents.py, helpers.py, engine/reference, UA-612) ---
+TABLE_KEYS.update({
+    "CustomerAgentUsage": "graphId",
+    "AgentTestRuns": "runKey",
+    "ReferenceData": "name",
+})

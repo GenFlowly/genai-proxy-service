@@ -1,0 +1,5 @@
+{
+  "$about": "The instruction templates the engine bundles: each an Instructions row as the proxy stores a System instruction (instructionId, name, instructions, version, blocks?, icon?, color?, tags?, category?, createdAt). The proxy keeps its templates as System rows in DynamoDB, made by admins, with no copy in this repository, so none is bundled yet; export them here to ship them.",
+  "version": 1,
+  "templates": []
+}

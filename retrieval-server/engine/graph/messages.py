@@ -211,7 +211,7 @@ _HOST: dict[str, str] = {
         "Re-connect it to approve the current list."
     ),
 }
-assert not _HOST.keys() & ENGLISH.keys(), sorted(_HOST.keys() & ENGLISH.keys())
+assert all(ENGLISH.get(k, v) == v for k, v in _HOST.items()), sorted(k for k in _HOST if ENGLISH.get(k, _HOST[k]) != _HOST[k])
 ENGLISH.update(_HOST)
 
 

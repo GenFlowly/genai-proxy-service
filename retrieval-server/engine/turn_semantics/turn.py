@@ -284,6 +284,37 @@ def _budget_cap() -> Optional[int]:
     return int(raw) if raw.isdigit() and int(raw) > 0 else None
 
 
+def _agent_space(account_id: str, agent_id) -> str:
+    """The new conversation's space: build for a Code agent (AgentSpaces), chat otherwise."""
+    import ports
+
+    storage = ports.installed("storage")
+    if not agent_id or storage is None:
+        return "chat"
+    try:
+        from items.conversations import agent_space
+
+        return agent_space(storage, account_id, agent_id)
+    except Exception:
+        logger.warning("The space of agent %s could not be read; the conversation is chat", agent_id, exc_info=True)
+        return "chat"
+
+
+def _record_agent_use(account_id: str, agent_id: str) -> None:
+    """One more turn ran the agent (GraphRepository.recordAgentUse), best effort."""
+    import ports
+
+    storage = ports.installed("storage")
+    if storage is None:
+        return
+    try:
+        from items.agents import record_use
+
+        record_use(storage, account_id, agent_id)
+    except Exception:
+        logger.warning("The use of agent %s was not counted", agent_id, exc_info=True)
+
+
 async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, *,
                 run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None) -> Turn:
     import runs
@@ -318,9 +349,11 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     else:
         conversation_id = str(uuid.uuid4())
         stamp = now_iso()
+        space = await asyncio.to_thread(_agent_space, account, body.get("agentId"))
         await asyncio.to_thread(store.create_conversation, account, {
             "conversationId": conversation_id, "client": client,
             **({"projectId": body["projectId"]} if body.get("projectId") else {}),
+            **({"space": space} if space == "build" else {}),
             "createdAt": stamp, "updatedAt": stamp,
         })
 
@@ -392,6 +425,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
                 sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0],
                 project_id=project_id)
     await runs.start_run(run_id, run_input)
+    if body.get("agentId") and not test_run:
+        await asyncio.to_thread(_record_agent_use, account, body["agentId"])
     if not test_run:
         turn.pending_entry = pending_run_entry(response_message_id, run_id, vendor, model)
         await asyncio.to_thread(store.add_pending_run, account, conversation_id, turn.pending_entry)

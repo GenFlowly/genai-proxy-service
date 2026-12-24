@@ -88,11 +88,17 @@ async def start_turn(ident, body: dict, ai_config: dict):
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
                                 ai_config, run_id=run_id)
-    await asyncio.to_thread(_storage().db.write, lambda conn: conn.execute(
-        "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (run_id, ident.partition, started.conversation_id or None, started.message_id,
-         started.response_message_id, body.get("generationId"))))
+    def record(conn):
+        conn.execute(
+            "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, ident.partition, started.conversation_id or None, started.message_id,
+             started.response_message_id, body.get("generationId")))
+        # The run was already publishing while turns.start returned; events.publish
+        # filed those first events under 'local' for want of this row.
+        conn.execute("UPDATE run_events SET account_id = ? WHERE run_id = ?", (ident.partition, run_id))
+
+    await asyncio.to_thread(_storage().db.write, record)
     _awake_after(run_id)
     if not body.get("conversationId") and started.conversation_id and not body.get("testRun"):
         from hosts.mac import keys

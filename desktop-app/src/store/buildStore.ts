@@ -1055,6 +1055,11 @@ export class BuildStore {
     this.db.close();
   }
 
+  /** A consistent copy of the whole store in a new file (VACUUM INTO), for the engine's one-time import. */
+  snapshotTo(file: string): void {
+    this.db.exec(`vacuum into '${file.replace(/'/g, "''")}'`);
+  }
+
   /** The time now, UTC ISO-8601, from the store's clock: the one every row is stamped with, so a time a handler writes orders with the rows' own. */
   stamp(): string {
     return this.now().toISOString();

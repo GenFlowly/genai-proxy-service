@@ -119,6 +119,8 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /api/v1/voice/calls/events` | `{callId, events}`: `session.update`, `conversation.item.create`/`delete`, `response.create`/`cancel` only |
 | `POST /api/v1/voice/calls/status`, `/detach` | `{callId}` → `{attached, usage, tool_calls_relayed, …}`; a call of another partition is unknown |
 
+**Item routes** (`routes/`, the engine's `items` package): every other `/api/v1` route the engine answers, in the proxy's shapes, the partition from `X-Identity`. A path no module answers is 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`, so the app answers it itself or forwards it. What the engine does not answer: what reaches the network or a key value (`POST /connectors/mcp/discover`, `POST /connectors/openapi/preview`, and the value half of `POST /tool-credentials`: the app keeps the value in its vault and sends the engine `{toolType, authType, settings}` only; a body with `credentials` or `sealed` is refused), what involves other people (`/instruction/share`, `/instruction/shared`, `/instructions/search`, `/parts?scope=shared|library|all`, `/parts/search`, `/parts/share`, `/parts/shared`), `/versioning/memories/...`, and `PUT|DELETE /request-agents/{type}`. Electron may add `X-Device: {"id", "name"}` (this Mac) to name it in the connector list's `macs`.
+
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
 **While starting:** until durable runs are up, every `/api/v1` route answers 503 `{"code":"ENGINE_STARTING","retryAfterMs":1000}` with `Retry-After: 1`.
@@ -249,6 +251,7 @@ Rules:
 * Every data table of ours has `account_id`.
 * Our schema migrates forward only. A file from a newer engine is refused.
 * Attachments and generated files are in `<dataDir>/blobs/`.
+* The Build store the app kept before (`agent-data/index.sqlite`) comes in once: at the first launch the app copies it to `<dataDir>/import/build-store.sqlite` (it makes `import/` once and never copies again); at boot the sidecar writes its rows as items, keeping ids and partitions, in one transaction with the `build_store_imported` mark, then deletes the copy (`build_import.py`).
 * Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
 * There is no resume timeout on the Mac.
 * DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:

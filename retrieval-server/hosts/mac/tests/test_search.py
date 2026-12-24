@@ -225,11 +225,10 @@ class RoutesTest(_Index):
         self.assertEqual(routes._ranked("instruction", "local", "pirate", 10), [{"id": "I1", "name": "Pirate", "shaped": True}])
 
     def test_part_search_by_meaning_and_words(self):
-        from ports.storage import TABLE_KEYS
+        from items.parts import row_key
 
-        TABLE_KEYS.setdefault("Parts", "partId")
-        self.addCleanup(TABLE_KEYS.pop, "Parts", None)
-        self.store.put_item("local", "Parts", {"partId": "P1", "version": 1, "name": "Tone", "text": "Be warm and brief"})
+        self.store.put_item("local", "Parts", {"partKey": row_key("P1", 1), "partId": "P1", "version": 1, "name": "Tone",
+                                               "text": "Be warm and brief"})
         self.settle()
         self.assertEqual([p["partId"] for p in routes._ranked("part", "local", "warm", 10)], ["P1"])
 

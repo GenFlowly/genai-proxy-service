@@ -7,7 +7,6 @@ import logging
 import os
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 
 from hosts.mac import auth, routes, turns
@@ -81,12 +80,6 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
         return await _partition_change(lambda store: store.remove_partition(account_id))
-
-    @app.exception_handler(HTTPException)
-    async def refusal(request: Request, exc: HTTPException):
-        if isinstance(exc.detail, dict) and "code" in exc.detail:
-            return JSONResponse(exc.detail, status_code=exc.status_code, headers=exc.headers)
-        return await http_exception_handler(request, exc)
 
     app.include_router(turns.router)
     routes.include(app)
