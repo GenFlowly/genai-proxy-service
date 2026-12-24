@@ -157,7 +157,10 @@ class SearchKnowledgeBaseTool(GraphTool):
         # stack, which registry construction (and the graph_tools-only unit
         # tests) must not pay for.
         from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
-        from encoding_library.utils.vector_db import VectorDBNotConfigured
+        from ports.cloud.lazy import cloud_module
+
+        VectorDBNotConfigured = cloud_module("encoding_library.utils.vector_db",  # noqa: N806
+                                             "knowledge search").VectorDBNotConfigured
         from graph.nodes.retrieval import search_knowledge
 
         # The exchanges already in the prompt (and the ones they were forked

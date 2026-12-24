@@ -244,6 +244,21 @@ class GatewayModelsTest(unittest.TestCase):
             get_llm("openrouter", {"openrouter_api_key": "gateway"}, "x/y")
 
 
+class NotWiredTest(unittest.TestCase):
+    def test_cloud_only_search_paths_say_so(self):
+        import importlib.util
+
+        from graph.nodes import memory, retrieval
+        from ports import NotWired
+
+        if importlib.util.find_spec("boto3") is not None:
+            self.skipTest("this tree has the cloud libraries")
+        for call in (lambda: retrieval.get_milvus_client("local"), lambda: memory._milvus_client("local")):
+            with self.assertRaises(NotWired) as raised:
+                call()
+            self.assertEqual(raised.exception.code, "ENGINE_NOT_WIRED")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -31,6 +31,22 @@ def Attr(name: str):
     return attr(name)
 
 
+_CLOUD_ONLY = frozenset({"boto3", "botocore", "s3transfer", "pymilvus", "psycopg_pool"})
+
+
+def cloud_module(name: str, feature: str):
+    """A module of the cloud path, or ports.NotWired when this tree leaves out
+    the libraries it needs, instead of a bare ModuleNotFoundError."""
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as e:
+        if (e.name or "").split(".")[0] in _CLOUD_ONLY:
+            from ports import NotWired
+
+            raise NotWired(feature) from None
+        raise
+
+
 def s3_errors() -> tuple:
     import urllib3
     from botocore.exceptions import BotoCoreError, ClientError

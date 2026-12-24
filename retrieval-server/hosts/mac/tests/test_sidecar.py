@@ -157,6 +157,12 @@ class SidecarTest(unittest.TestCase):
         call = next(c for c in reversed(self.script.calls) if c.get("vendor") == "anthropic")
         self.assertIn(call["auth"], ("gateway", "Bearer gateway"))
 
+    def test_an_attachment_of_another_account_is_refused(self):
+        body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "mac",
+                "prompt": {"prompt": "look", "attachments": [{"key": "cust-9/C1/a.png", "mediaType": "image/png"}]}}
+        response = self.sidecar.post("/api/v1/generate-text-stream", json=body)
+        self.assertEqual((response.status_code, response.json()["code"]), (404, "ATTACHMENT_NOT_FOUND"))
+
     def test_an_unknown_conversation_is_refused(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"},
                 "prompt": {"prompt": "hi"}, "conversationId": "nope", "client": "mac"}

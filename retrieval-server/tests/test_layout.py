@@ -93,20 +93,30 @@ class Blocker(importlib.abc.MetaPathFinder):
         if any(name == b or name.startswith(b + ".") for b in BLOCKED):
             raise ImportError("not in this tree: " + name)
 sys.meta_path.insert(0, Blocker())
-sys.path.insert(0, sys.argv[1])
+root = sys.argv[1]
+sys.path.insert(0, root)
 import engine
-names = []
-for root, dirs, files in os.walk(engine.ROOT):
-    dirs[:] = [d for d in dirs if d != "__pycache__"]
-    for f in files:
-        if not f.endswith(".py") or (f == "__init__.py" and root == engine.ROOT):
-            continue
-        rel = os.path.relpath(os.path.join(root, f), engine.ROOT)[:-3].replace(os.sep, ".")
-        names.append(rel[:-len(".__init__")] if rel.endswith(".__init__") else rel)
+import hosts.mac
+hosts.mac.use_mac_bindings()
+
+def modules(folder, prefix=""):
+    out = []
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in ("__pycache__", "tests", "bind")]
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            rel = os.path.relpath(os.path.join(here, f), folder)[:-3].replace(os.sep, ".")
+            if rel == "__init__" and not prefix:
+                continue
+            rel = rel[:-len(".__init__")] if rel.endswith(".__init__") else ("" if rel == "__init__" else rel)
+            out.append((prefix + "." + rel if rel else prefix) if prefix else rel)
+    return out
+
+names = modules(engine.ROOT) + modules(os.path.join(root, "ports"), "ports") + \\
+    modules(os.path.join(root, "hosts", "mac"), "hosts.mac") + ["durable_runtime", "run_events", "run_cleanup", "coding_jobs"]
 failed = []
-for name in sorted(names):
-    if name == "runs":
-        continue
+for name in sorted(set(names)):
     try:
         importlib.import_module(name)
     except Exception as e:
@@ -119,7 +129,7 @@ print(len(names))
 class EngineImportsWithoutCloudLibrariesTest(unittest.TestCase):
     """UA-595: the Mac tree leaves out boto3, pymilvus and the Postgres pool."""
 
-    def test_every_engine_module_imports_without_them(self):
+    def test_every_engine_port_and_mac_host_module_imports_without_them(self):
         out = subprocess.run(
             [sys.executable, "-I", "-c", _BLOCKER, str(ROOT)],
             capture_output=True, text=True, timeout=300,
@@ -128,7 +138,7 @@ class EngineImportsWithoutCloudLibrariesTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-3000:])
         *failed, count = out.stdout.strip().splitlines()
         self.assertEqual([line for line in failed if line], [])
-        self.assertGreater(int(count), 50)
+        self.assertGreater(int(count), 90)
 
     def test_an_engine_dot_name_is_refused(self):
         import engine
@@ -136,6 +146,58 @@ class EngineImportsWithoutCloudLibrariesTest(unittest.TestCase):
         self.assertEqual(engine.__path__, [])
         with self.assertRaises(ModuleNotFoundError):
             __import__("engine.graph")
+
+
+_MAC_LOCK = ROOT / "hosts" / "mac" / "requirements.lock.txt"
+
+
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _module_level_imports(path: pathlib.Path) -> set[str]:
+    """Top-level names imported when the module loads (not inside a function)."""
+    tree = ast.parse(path.read_text(), filename=str(path))
+    out = set()
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Import):
+            out |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            out.add(node.module.split(".")[0])
+        elif isinstance(node, (ast.If, ast.Try, ast.With)):
+            for field in ("body", "orelse", "finalbody", "handlers"):
+                for child in getattr(node, field, []) or []:
+                    pending += child.body if isinstance(child, ast.ExceptHandler) else [child]
+    return out
+
+
+class MacTreeRequirementsTest(unittest.TestCase):
+    """Every module the Mac tree loads imports only the standard library, the
+    tree's own modules, and packages pinned in hosts/mac/requirements.lock.txt."""
+
+    def test_module_level_imports_are_in_the_mac_lock(self):
+        from importlib.metadata import packages_distributions
+
+        pinned = {_normalized(line.split("==")[0]) for line in _MAC_LOCK.read_text().splitlines()
+                  if "==" in line and not line.startswith(("#", " "))}
+        distributions = packages_distributions()
+        local = set(_local_names()) | {"engine", "ports", "hosts", "durable_runtime", "run_events", "run_cleanup",
+                                       "coding_jobs"}
+        folders = [ROOT / "engine", ROOT / "ports", ROOT / "hosts" / "mac"]
+        missing = {}
+        for folder in folders:
+            for path in folder.rglob("*.py"):
+                if "tests" in path.relative_to(folder).parts:
+                    continue
+                for name in _module_level_imports(path):
+                    if name in sys.stdlib_module_names or name in local or name == "__future__":
+                        continue
+                    dists = {_normalized(d) for d in distributions.get(name, [])} or {_normalized(name)}
+                    if not dists & pinned:
+                        missing.setdefault(name, []).append(str(path.relative_to(ROOT)))
+        self.assertEqual(missing, {}, "imported at load by the Mac tree but not pinned in its lock")
 
 
 if __name__ == "__main__":

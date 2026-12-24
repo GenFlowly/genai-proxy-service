@@ -89,7 +89,10 @@ def _history(account_id: str, conversation_id: str, before_message_id: Optional[
     return history
 
 
-def _attachments(prompt: dict) -> tuple[list[dict], list[dict]]:
+def _attachments(prompt: dict, account_id: str) -> tuple[list[dict], list[dict]]:
+    """The prompt's attachments as the engine's refs. A key outside the
+    partition's own folder (<account>/...) is refused: the proxy checked
+    ownership before, here the blob folder is shared by every account."""
     images, files = [], []
     for ref in prompt.get("attachments") or []:
         if not isinstance(ref, dict):
@@ -98,6 +101,8 @@ def _attachments(prompt: dict) -> tuple[list[dict], list[dict]]:
         media_type = ref.get("mediaType") or ref.get("contentType") or "application/octet-stream"
         if not key:
             continue
+        if not isinstance(key, str) or not key.startswith(f"{account_id}/") or ".." in key.split("/"):
+            raise TurnRefused(404, "ATTACHMENT_NOT_FOUND")
         if media_type.startswith("image/"):
             images.append({"s3_key": key, "media_type": media_type})
         else:
@@ -110,7 +115,7 @@ async def start_turn(ident: Identity, body: dict, ai_config: dict) -> Turn:
 
     prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
     text = prompt.get("prompt") if isinstance(prompt.get("prompt"), str) else ""
-    images, files = _attachments(prompt)
+    images, files = _attachments(prompt, ident.partition)
     if not text.strip() and not images and not files:
         raise TurnRefused(400, "GENERATION_EMPTY_PROMPT")
     vendor = ai_config.get("aiVendor") if isinstance(ai_config, dict) else None

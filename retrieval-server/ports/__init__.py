@@ -18,6 +18,17 @@ Two kinds:
 """
 import threading
 
+class NotWired(RuntimeError):
+    """A cloud-only path reached on a host that leaves its libraries out (the
+    Mac's knowledge search and memory recall until phase 3)."""
+
+    code = "ENGINE_NOT_WIRED"
+
+    def __init__(self, feature: str):
+        super().__init__(f"{feature} isn't wired on this host yet ({self.code})")
+        self.feature = feature
+
+
 NAMES = ("storage", "blobs", "vectors", "credentials", "gateway", "mcp", "sync")
 
 _lock = threading.Lock()

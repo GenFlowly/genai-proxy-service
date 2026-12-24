@@ -205,8 +205,9 @@ def record_usage(
 
 def _milvus_client(customer_id: str):
     # Lazy import: pymilvus must not be a price of importing this module.
-    from encoding_library.utils.vector_db import get_milvus_client
+    from ports.cloud.lazy import cloud_module
 
+    get_milvus_client = cloud_module("encoding_library.utils.vector_db", "memory recall").get_milvus_client
     return get_milvus_client(customer_id)
 
 
@@ -227,7 +228,9 @@ def _embed_query(
 def _is_memory_collection(name: str) -> bool:
     # Lazy import: pymilvus/boto3-adjacent modules must not be a price of
     # importing this module.
-    from encoding_library.utils.vector_db import collection_data_type
+    from ports.cloud.lazy import cloud_module
+
+    collection_data_type = cloud_module("encoding_library.utils.vector_db", "memory recall").collection_data_type
 
     return collection_data_type(name) == "memory"
 
@@ -305,7 +308,9 @@ def _recall_episodic(
     customer_id = state["customer_id"]
 
     # Lazy import, same reason as _milvus_client.
-    from encoding_library.utils.vector_db import customer_filter
+    from ports.cloud.lazy import cloud_module
+
+    customer_filter = cloud_module("encoding_library.utils.vector_db", "memory recall").customer_filter
 
     client = _milvus_client(customer_id)
     grouped = _memory_collections(
