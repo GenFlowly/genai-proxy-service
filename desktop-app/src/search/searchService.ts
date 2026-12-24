@@ -70,7 +70,7 @@ export interface SearchServiceDeps {
   spawn(): EmbedWorkerHandle;
   log(event: string, fields: LogFields): void;
   now?(): Date;
-  /** The embed batch; 32 by default. */
+  /** Texts per forward pass in the embed worker and per call to it; unset, the worker's DEFAULT_BATCH (2) and FILL_BATCH. */
   batchSize?: number;
   /** How long after a Build message is written before its vectors are made; 2 s by default. */
   debounceMs?: number;
@@ -90,6 +90,8 @@ const PREVIOUS_MODEL_KEY = 'indexer.previousModel';
 export const BUILD_WORKSPACE = 'build';
 
 const STATUS_THROTTLE_MS = 500;
+/** Chunks handed to the worker per call when batchSize is unset; the worker embeds them DEFAULT_BATCH at a time. */
+const FILL_BATCH = 32;
 const NOTE_CANDIDATES = 200;
 
 type Pass = 'full' | 'embed';
@@ -424,7 +426,7 @@ export class SearchService {
     };
     try {
       const done = await vectors.fill(yielding, {
-        batch: this.deps.batchSize ?? 32,
+        batch: this.deps.batchSize ?? FILL_BATCH,
         newestFirst: true,
         cancelled: () => this.cancelled(),
         progress: (count) => {
