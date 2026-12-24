@@ -131,13 +131,15 @@ class SidecarTest(unittest.TestCase):
         conn = self.sidecar.db()
         for _ in range(50):
             row = conn.execute("SELECT body FROM items WHERE tbl = 'Message' AND pk = ?", (reply_id,)).fetchone()
-            if row and json.loads(row[0]).get("status") == "done":
+            if row and json.loads(row[0]).get("role") == "assistant":
                 break
             import time
             time.sleep(0.1)
         reply = json.loads(row[0])
         self.assertEqual(reply["text"], "Lisbon is the capital.")
         self.assertEqual(reply["conversationId"], conversation)
+        self.assertEqual(reply["previousMessageId"], response.headers["x-message-id"])
+        self.assertEqual(reply["aiConfig"], [{"aiVendor": "OPENAI", "model": "gpt-test"}])
         events = conn.execute("SELECT account_id, terminal FROM run_events ORDER BY seq").fetchall()
         self.assertTrue(events and all(r[0] == "local" for r in events))
 
@@ -159,16 +161,17 @@ class SidecarTest(unittest.TestCase):
 
     def test_an_attachment_of_another_account_is_refused(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "mac",
-                "prompt": {"prompt": "look", "attachments": [{"key": "cust-9/C1/a.png", "mediaType": "image/png"}]}}
+                "prompt": {"prompt": "look", "attachments": [
+                    {"attachmentId": "a1", "s3Key": "cust-9/C1/a.png", "mediaType": "image/png"}]}}
         response = self.sidecar.post("/api/v1/generate-text-stream", json=body)
         self.assertEqual((response.status_code, response.json()["code"]), (404, "ATTACHMENT_NOT_FOUND"))
 
-    def test_an_unknown_conversation_is_refused(self):
+    def test_an_unknown_conversation_is_refused_as_the_proxy_refuses_it(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"},
                 "prompt": {"prompt": "hi"}, "conversationId": "nope", "client": "mac"}
         response = self.sidecar.post("/api/v1/generate-text-stream", json=body)
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["code"], "CONVERSATION_NOT_FOUND")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "CONVERSATION_WRITE_FORBIDDEN")
 
 
 class LaunchTest(unittest.TestCase):

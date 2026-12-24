@@ -377,13 +377,26 @@ describe('customerToolsService API calls', () => {
             expect(postedBody()).toEqual(payload);
         });
 
-        test('a cloud that predates sealing still takes the plain map', async () => {
+        test('a cloud without the sealing key route gets nothing, never the plain map', async () => {
             fail(404, 'Not Found');
+
+            await expect(storeToolCredentials(token, payload, 'cust-1')).rejects.toThrow("Keys can't be saved right now. Try again shortly.");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(fetchMock).toHaveBeenCalledWith(endpoints.toolCredentialSealingKey, expect.objectContaining({ method: 'GET' }));
+        });
+
+        test('after a refused key the next save asks for the sealing key again', async () => {
+            const { sealingKey } = await keyPair();
+            fail(404, 'Not Found');
+            await expect(storeToolCredentials(token, payload, 'cust-1')).rejects.toThrow();
+            ok(sealingKey);
             ok(stored);
 
             await storeToolCredentials(token, payload, 'cust-1');
 
-            expect(postedBody()).toEqual(payload);
+            expect(postedBody()).toHaveProperty('sealed');
+            expect(postedBody()).not.toHaveProperty('credentials');
         });
 
         test('sends nothing when the sealing key cannot be read', async () => {

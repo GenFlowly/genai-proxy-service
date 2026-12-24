@@ -12,6 +12,8 @@ def prepare(launch, version: str):
 
     use_mac_bindings()
 
+    import price_map  # before anything imports litellm: the bundled price map, no fetch
+
     import ports
     from hosts.mac import db, hostclient, storage
     from hosts.mac.blobs import FolderBlobs
@@ -36,6 +38,8 @@ def prepare(launch, version: str):
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)
+
+    price_map.assert_local()
 
     from hosts.mac import api
 

@@ -82,62 +82,50 @@ ENGINE_UPDATED_ERROR = ("This run was started by an earlier version of the app a
                         "Send the message again.")
 
 
-def adopt_earlier_runs(path: str) -> dict:
-    """Before DBOS launches: a run left PENDING by an earlier engine version
-    would never be recovered (DBOS takes only its own version's). One of the
-    same runs format becomes this version's, keeping its id (= the run id the
-    app reattaches and answers by; a DBOS fork would give it a new one), and
-    is recovered from its recorded steps like any interrupted run. Any other
-    is cancelled with its children, and its stream ends with an error event."""
-    import sqlite3
-
+def _same_runs_format(version) -> bool:
     from ports.durability import RUNS_FORMAT
 
-    current = application_version()
-    suffix = f"+runs{RUNS_FORMAT}"
-    conn = sqlite3.connect(path, timeout=30, isolation_level=None)
-    try:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_status'").fetchone():
-            return {"adopted": [], "cancelled": []}
-        rows = conn.execute(
-            "SELECT workflow_uuid, application_version, parent_workflow_id FROM workflow_status"
-            " WHERE status IN ('PENDING', 'ENQUEUED') AND (application_version IS NULL OR application_version != ?)",
-            (current,)).fetchall()
-        adopted, cancelled = [], []
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            for workflow_id, version, parent in rows:
-                if version and version.endswith(suffix):
-                    conn.execute("UPDATE workflow_status SET application_version = ? WHERE workflow_uuid = ?",
-                                 (current, workflow_id))
-                    adopted.append(workflow_id)
-                else:
-                    conn.execute("UPDATE workflow_status SET status = 'CANCELLED' WHERE workflow_uuid = ?",
-                                 (workflow_id,))
-                    cancelled.append(workflow_id)
-                    if parent is None:
-                        _end_stream(conn, workflow_id)
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-    finally:
-        conn.close()
-    if adopted or cancelled:
-        logger.warning("Runs of earlier engine versions: %d adopted, %d cancelled", len(adopted), len(cancelled))
-    return {"adopted": adopted, "cancelled": cancelled}
+    return bool(version) and version.endswith(f"+runs{RUNS_FORMAT}")
 
 
-def _end_stream(conn, run_id: str) -> None:
-    import json
+async def adopt_earlier_runs() -> dict:
+    """After DBOS launches: a run an earlier engine left PENDING would never be
+    recovered (DBOS takes only its own version's). One of the same runs format
+    is adopted onto this version through ports.durability, the cloud's own
+    adoption, keeping its run id. Any other is cancelled with its children,
+    and its stream ends with an engine_updated error."""
+    from dbos import DBOS
+    from dbos._utils import GlobalParams
 
-    event = {"status": "error", "run_id": run_id, "generated_response": None, "error": ENGINE_UPDATED_ERROR,
-             "error_type": "engine_updated"}
-    conn.execute(
-        "INSERT INTO run_events (run_id, seq, event, terminal, account_id) VALUES "
-        "(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = ?), ?, 1,"
-        " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local'))",
-        (run_id, run_id, json.dumps(event), run_id))
+    from ports.durability import adopt_earlier_runs as adopt
+
+    adopted, refused = await asyncio.to_thread(adopt, application_version(), [GlobalParams.executor_id],
+                                               adoptable=_same_runs_format)
+    if not refused:
+        return {"adopted": adopted, "cancelled": []}
+    import run_events
+
+    from hosts.mac import storage
+
+    def parents():
+        marks = ",".join("?" * len(refused))
+        return dict(storage.database().conn().execute(
+            f"SELECT workflow_uuid, parent_workflow_id FROM workflow_status WHERE workflow_uuid IN ({marks})",
+            refused).fetchall())
+
+    parent_of = await asyncio.to_thread(parents)
+    for run_id in refused:
+        await DBOS.cancel_workflow_async(run_id, cancel_children=True)
+    for run_id in refused:
+        if parent_of.get(run_id) is None:
+            await run_events.publish(run_id, _engine_updated_event(run_id), terminal=True)
+    logger.warning("Runs of earlier engine versions: %d adopted, %d cancelled", len(adopted), len(refused))
+    return {"adopted": adopted, "cancelled": refused}
+
+
+def _engine_updated_event(run_id: str) -> dict:
+    return {"status": "error", "run_id": run_id, "generated_response": None, "error": ENGINE_UPDATED_ERROR,
+            "error_type": "engine_updated"}
 
 
 def _construct_dbos() -> None:
@@ -233,7 +221,6 @@ async def startup() -> None:
 
     path = launch.current().db_path
     await asyncio.to_thread(db.migrate, path)
-    await asyncio.to_thread(adopt_earlier_runs, path)
     _saver_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000)
     await _saver_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")
     _checkpointer = AsyncSqliteSaver(_saver_conn)
@@ -245,6 +232,7 @@ async def startup() -> None:
     coding.set_question_listener(_publish_coding_question)
 
     DBOS.launch()
+    await adopt_earlier_runs()
     await _delete_unused_queues()
     _launched_at = time.time()
     _cleanup_task = asyncio.create_task(_cleanup_loop())

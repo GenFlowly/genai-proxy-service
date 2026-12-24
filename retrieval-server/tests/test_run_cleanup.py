@@ -351,6 +351,50 @@ class ConnectionBudgetTest(unittest.TestCase):
 
 
 
+class ReleasePinTest(unittest.TestCase):
+    """UA-590: ENGINE_RELEASE is DBOS's application_version, and with it each Fly
+    machine recovers under its own executor id; unset, DBOS keeps its defaults."""
+
+    def _config(self, release, executor_id):
+        dbos_cls = MagicMock()
+        with patch.object(durable_runtime, "_dbos_constructed", False), \
+             patch.object(durable_runtime, "DATABASE_URL", "postgresql://user:pw@localhost:5432/postgres"), \
+             patch.object(durable_runtime, "ENGINE_RELEASE", release), \
+             patch.object(durable_runtime, "_EXECUTOR_ID", executor_id), \
+             patch("dbos.DBOS", dbos_cls), \
+             patch.object(durable_runtime, "_quiet_idle_polling"):
+            durable_runtime._construct_dbos()
+        return dbos_cls.call_args.kwargs["config"]
+
+    def test_the_release_is_the_application_version(self):
+        config = self._config("abc123", "machine-1")
+        self.assertEqual(config["application_version"], "abc123")
+        self.assertEqual(config["executor_id"], "machine-1")
+
+    def test_unset_keeps_dbos_defaults(self):
+        config = self._config(None, None)
+        self.assertIsNone(config["application_version"])
+        self.assertIsNone(config["executor_id"])
+
+    def test_a_machine_recovers_its_own_runs_and_those_every_machine_shared(self):
+        from dbos._utils import GlobalParams
+
+        with patch.object(GlobalParams, "executor_id", "machine-1"):
+            self.assertEqual(durable_runtime._own_executor_ids(), ["machine-1", "local"])
+        with patch.object(GlobalParams, "executor_id", "local"):
+            self.assertEqual(durable_runtime._own_executor_ids(), ["local"])
+
+    def test_the_queue_poll_follows_its_setting(self):
+        import importlib
+        import os
+
+        with patch.dict(os.environ, {"DBOS_INTERNAL_QUEUE_POLL_SEC": "1"}):
+            fresh = importlib.reload(durable_runtime)
+            self.assertEqual(fresh._INTERNAL_QUEUE_POLL_SEC, 1.0)
+        importlib.reload(durable_runtime)
+        self.assertEqual(durable_runtime._INTERNAL_QUEUE_POLL_SEC, 10.0)
+
+
 class StartupUnreachableDatabaseTest(unittest.IsolatedAsyncioTestCase):
     async def test_gives_up_within_the_connect_timeout_and_closes_the_pool(self):
         unreachable = "postgresql://user:pw@127.0.0.1:1/postgres?connect_timeout=1"

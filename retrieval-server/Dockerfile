@@ -23,17 +23,24 @@ COPY hosts/cloud/durable_runtime.py .
 COPY hosts/cloud/mcp_bridge.py .
 COPY hosts/cloud/run_cleanup.py .
 COPY hosts/cloud/run_events.py .
+COPY hosts/cloud/turn_store.py .
 COPY hosts/cloud/routes/ ./routes/
 COPY engine/content_logging.py .
 COPY engine/models.py .
+COPY engine/price_map.py .
 COPY engine/runs.py .
 COPY engine/streaming.py .
 COPY engine/turn_setup.py .
+COPY engine/turn_semantics/ ./turn_semantics/
 COPY engine/activity/ ./activity/
 COPY engine/graph/ ./graph/
 COPY engine/graph_tools/ ./graph_tools/
 COPY engine/voice/ ./voice/
 COPY ports/ ./ports/
+
+# Price from the map bundled with the pinned litellm: no GitHub fetch at import
+# (price_map.py refuses to start otherwise).
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
 EXPOSE 5001
 

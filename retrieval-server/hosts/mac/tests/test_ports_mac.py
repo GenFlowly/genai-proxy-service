@@ -54,19 +54,19 @@ class StorageTest(_Folder):
         self.assertEqual(self.store.get_item("local", "Conversation", {"conversationId": "C1"})["customerId"], "local")
         self.assertIsNone(self.store.get_item("cust-1", "Conversation", {"conversationId": "C1"}))
         self.assertEqual(self.store.update_item("local", "Conversation", {"conversationId": "C1"}, {"title": "b"})["title"], "b")
-        self.store.put_item("local", "CustomerMemories", {"memoryId": "MEM#2", "text": "x"})
-        self.store.put_item("local", "CustomerMemories", {"memoryId": "MEM#1", "text": "y"})
-        self.store.put_item("local", "CustomerMemories", {"memoryId": "OTHER#1"})
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#2", "text": "x"})
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "y"})
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "OTHER#1"})
         self.assertEqual([m["memoryId"] for m in self.store.memories("local")], ["MEM#1", "MEM#2"])
         with self.assertRaises(ValueError):
             self.store.put_item("local", "CustomerVendorApiKeys", {"vendor": "openai"})
 
     def test_memory_usage_counts_once_per_reply(self):
-        self.store.put_item("local", "CustomerMemories", {"memoryId": "MEM#1", "text": "y"})
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "y"})
         context = {"turn_started_at": "t1", "response_message_id": "R1", "conversation_id": "C"}
         self.store.record_memory_usage("local", context, [("MEM#1", "core")])
         self.store.record_memory_usage("local", context, [("MEM#1", "core")])
-        self.assertEqual(self.store.get_item("local", "CustomerMemories", {"memoryId": "MEM#1"})["hitCount"], 1)
+        self.assertEqual(self.store.get_item("local", "CustomerMemory", {"memoryId": "MEM#1"})["hitCount"], 1)
 
     def test_default_graph_and_lineage_and_visibility(self):
         self.assertIsNone(self.store.default_graph("local"))

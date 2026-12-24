@@ -399,17 +399,45 @@ class _Spawner(GraphTool):
         return ToolResult(content=out["content"])
 
 
+class _Reservations:
+    """Stands in for DBOS.reserve_step: hands out ids in order and runs the
+    step inline, recording (id, step name) as each one runs, or replays a
+    recorded result for an id in `recorded`."""
+
+    def __init__(self, recorded=None):
+        self.next_id = 1
+        self.ran: list[tuple[int, str]] = []
+        self.recorded = dict(recorded or {})
+
+    def reserve(self):
+        step_id, self.next_id = self.next_id, self.next_id + 1
+        owner = self
+
+        class _Step:
+            async def run_async(self, options, fn, *args, **kwargs):
+                if step_id in owner.recorded:
+                    return owner.recorded[step_id]
+                out = await fn(*args, **kwargs)
+                owner.ran.append((step_id, options["name"]))
+                owner.recorded[step_id] = out
+                return out
+
+        return _Step()
+
+
 class DurableRoundTests(unittest.IsolatedAsyncioTestCase):
     """On the durable /runs path a round runs concurrently too. Spawned
     children run side by side as child workflows; what they record on the run
     — every start, then every result — happens in the model's call order.
     Inline sequential children made a 5-way fan-out take 7+ minutes."""
 
-    async def _run_durable(self, state, tools, fake_run_subagent):
+    async def _run_durable(self, state, tools, fake_run_subagent, reservations=None):
         import graph.nodes.llm_node as llm_node_module
         import graph.subagent as subagent_module
 
+        self.reservations = reservations or _Reservations()
         with patch.object(llm_node_module, "_dbos_active", return_value=True), \
+                patch.object(tool_executor_module, "_reserve_step", self.reservations.reserve), \
                 patch.object(subagent_module, "run_subagent", fake_run_subagent):
             return await asyncio.wait_for(_run(state, tools), timeout=5)
 
@@ -482,6 +510,22 @@ class DurableRoundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["start p2", "result p2"])
         self.assertEqual(out["loop_messages"][2]["content"], "report p2")
 
+    async def test_a_child_spawned_in_the_first_round_shares_the_namespace_it_mints(self):
+        seen = {}
+
+        async def fake_run_subagent(parent_state, profile, prompt, depth, child_slot=None):
+            seen["ns"] = (parent_state.get("scratch") or {}).get("fs_namespace")
+            return {"content": "report"}
+
+        import graph.subagent as subagent_module
+
+        with patch.object(subagent_module, "run_subagent", fake_run_subagent):
+            out = await _run(_state([{"id": "1", "name": "spawn_agent", "args": {"prompt": "p"}}],
+                                    ["spawn_agent"]), [_Spawner()])
+
+        self.assertTrue(seen["ns"])
+        self.assertEqual(seen["ns"], out["scratch"]["fs_namespace"])
+
     async def test_the_stateless_path_spawns_without_a_child_slot(self):
         seen = {}
 
@@ -496,6 +540,110 @@ class DurableRoundTests(unittest.IsolatedAsyncioTestCase):
                               ["spawn_agent"]), [_Spawner()])
 
         self.assertIsNone(seen["slot"])
+
+
+class DurableToolStepTests(DurableRoundTests):
+    """UA-589: after a crash LangGraph runs the graph again from START, and only
+    DBOS steps replay. Every call that reaches its tool is a DBOS step at an id
+    drawn in call order before the calls start, so a recovered run replays a
+    finished call instead of repeating its side effect."""
+
+    _no_spawn = AsyncMock(side_effect=AssertionError("no spawn in this round"))
+
+    async def test_each_call_runs_as_a_step_reserved_in_call_order(self):
+        release_a = asyncio.Event()
+
+        class _Slow(_Recorder):
+            async def run(self, args, context):
+                await asyncio.wait_for(release_a.wait(), timeout=2)
+                return await super().run(args, context)
+
+        class _Fast(_Recorder):
+            async def run(self, args, context):
+                out = await super().run(args, context)
+                release_a.set()
+                return out
+
+        out = await self._run_durable(
+            _state([{"id": "1", "name": "a"}, {"id": "2", "name": "b"}], ["a", "b"]),
+            [_Slow("a"), _Fast("b")], self._no_spawn,
+        )
+
+        # b finished first, yet a holds the first id: ids follow the call order.
+        self.assertEqual(self.reservations.ran, [(2, "tool_call:b"), (1, "tool_call:a")])
+        self.assertEqual([m["content"] for m in out["loop_messages"][1:]], ["a ran", "b ran"])
+
+    async def test_a_replayed_round_repeats_no_tool_call(self):
+        tool = _Recorder("generate_pdf")
+        calls = [{"id": "1", "name": "generate_pdf", "args": {"title": "x"}}]
+        first = await self._run_durable(_state(calls, ["generate_pdf"]), [tool], self._no_spawn)
+        recorded = self.reservations.recorded
+
+        replay = _Recorder("generate_pdf")
+        again = await self._run_durable(
+            _state(calls, ["generate_pdf"]), [replay], self._no_spawn, _Reservations(recorded))
+
+        self.assertEqual(tool.run_count, 1)
+        self.assertEqual(replay.run_count, 0)
+        self.assertEqual(again["loop_messages"], first["loop_messages"])
+
+    async def test_a_failed_call_is_recorded_and_replays_as_the_same_failure(self):
+        tool = _Recorder("connector", raises=RuntimeError("upstream down"))
+        calls = [{"id": "1", "name": "connector"}]
+        first = await self._run_durable(_state(calls, ["connector"]), [tool], self._no_spawn)
+
+        replay = _Recorder("connector")
+        again = await self._run_durable(
+            _state(calls, ["connector"]), [replay], self._no_spawn, _Reservations(self.reservations.recorded))
+
+        self.assertEqual(replay.run_count, 0)
+        self.assertIn("upstream down", first["loop_messages"][1]["content"])
+        self.assertEqual(again["loop_messages"], first["loop_messages"])
+
+    async def test_calls_that_never_reach_a_tool_take_no_step(self):
+        state = _state(
+            [{"id": str(i), "name": "web_search", "args": {"q": str(i)}} for i in range(1, 5)],
+            ["web_search"])
+        state["node_configs"] = {"node-1": {"max_web_searches": 1, "max_web_searches_hard": 2}}
+        await self._run_durable(state, [_Recorder("web_search")], self._no_spawn)
+
+        self.assertEqual(self.reservations.ran, [(1, "tool_call:web_search")])
+        self.assertEqual(self.reservations.next_id, 2)
+
+    async def test_spawn_calls_stay_child_workflows(self):
+        async def fake_run_subagent(parent_state, profile, prompt, depth, child_slot=None):
+            return {"content": f"report {prompt}"}
+
+        calls = [{"id": "1", "name": "spawn_agent", "args": {"prompt": "p1"}}, {"id": "2", "name": "t"}]
+        await self._run_durable(_state(calls, ["spawn_agent", "t"]), [_Spawner(), _Recorder("t")],
+                                fake_run_subagent)
+
+        self.assertEqual(self.reservations.ran, [(1, "tool_call:t")])
+
+    async def test_inside_a_for_each_branch_calls_run_plain(self):
+        state = _state([{"id": "1", "name": "t"}], ["t"])
+        state["branch_key"] = "FE#1"
+        tool = _Recorder("t")
+        await self._run_durable(state, [tool], self._no_spawn)
+
+        self.assertEqual(tool.run_count, 1)
+        self.assertEqual(self.reservations.next_id, 1)
+
+    async def test_the_scratch_namespace_comes_from_the_run_so_a_replay_finds_its_files(self):
+        calls = [{"id": "1", "name": "t"}]
+        with patch.object(tool_executor_module, "_run_namespace", return_value="run-ns"):
+            out = await self._run_durable(_state(calls, ["t"]), [_Recorder("t")], self._no_spawn)
+
+        self.assertEqual(out["scratch"]["fs_namespace"], "run-ns")
+
+    async def test_the_stateless_path_takes_no_step(self):
+        tool = _Recorder("t")
+        reservations = _Reservations()
+        with patch.object(tool_executor_module, "_reserve_step", reservations.reserve):
+            await _run(_state([{"id": "1", "name": "t"}], ["t"]), [tool])
+
+        self.assertEqual(tool.run_count, 1)
+        self.assertEqual(reservations.next_id, 1)
 
 
 class HarnessStateTests(unittest.IsolatedAsyncioTestCase):

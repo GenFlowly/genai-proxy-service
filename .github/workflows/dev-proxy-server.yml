@@ -155,8 +155,13 @@ jobs:
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
           # Fetch AWS credentials from CDK outputs (now required since retrieval-server queries DynamoDB)
-          FLY_AWS_ACCESS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='FlyioAwsAccessKeyId'].OutputValue" --output text)
-          FLY_AWS_SECRET_ACCESS_KEY=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='FlyioAwsSecretAccessKey'].OutputValue" --output text)
+          # The retrieval app runs as its own IAM user (UA-580): it alone may open
+          # keys sealed on a device, and the proxy's user can't.
+          FLY_AWS_ACCESS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='RetrievalAwsAccessKeyId'].OutputValue" --output text)
+          FLY_AWS_SECRET_ACCESS_KEY=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='RetrievalAwsSecretAccessKey'].OutputValue" --output text)
+          if [ -z "$FLY_AWS_ACCESS_KEY_ID" ] || [ "$FLY_AWS_ACCESS_KEY_ID" = "None" ] || [ -z "$FLY_AWS_SECRET_ACCESS_KEY" ] || [ "$FLY_AWS_SECRET_ACCESS_KEY" = "None" ]; then
+            echo "::error::FlyioIamStack has no Retrieval* access key outputs"; exit 1
+          fi
           ATTACHMENTS_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='AttachmentsBucketName'].OutputValue" --output text)
           # The key that opens connector keys sealed on a device (Decrypt only).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
@@ -182,7 +187,10 @@ jobs:
           # resolved against a now-stale PyPI snapshot (2026-10-25 prod
           # outage: a crash-looping image shipped with an old library wheel).
           # Always rebuild from scratch so this class of staleness can't recur.
-          flyctl deploy --app $APP_NAME --no-cache --yes
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (retrieval-server/development.md, "Releases, recovery and replay").
+          flyctl deploy --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io
         working-directory: ${{ env.SERVICE_APP_PATH }}

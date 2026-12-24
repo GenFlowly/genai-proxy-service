@@ -219,7 +219,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.providers.SealingKeyProvider(get(), get<AppConfig>().sealingKmsKeyId) }
-    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get()) }
+    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(), refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials) }
     single {
         com.genflowly.service.CustomerToolsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl
@@ -355,6 +355,14 @@ fun appModule(): Module = module {
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }
+    single { com.genflowly.repository.EnginePathRepository(get()) }
+    single {
+        val config = get<AppConfig>()
+        val accounts = get<com.genflowly.repository.EnginePathRepository>()
+        com.genflowly.service.EnginePathSwitch(accounts::accountSetting, config.enginePathAccounts, config.enginePathAll)
+    }
+    single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>()) }
+    single { com.genflowly.service.EngineTurnRelay(get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get()) }
     single { AIModelsService(get(), get()) }

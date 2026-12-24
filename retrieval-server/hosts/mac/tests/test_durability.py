@@ -130,6 +130,13 @@ class _Durable(unittest.TestCase):
         finally:
             conn.close()
 
+    def wait_status(self, run_id: str, status: str, timeout: float = 15.0) -> None:
+        """DBOS records the workflow's end just after its terminal event."""
+        deadline = time.time() + timeout
+        while time.time() < deadline and (self.status(run_id) or (None,))[0] != status:
+            time.sleep(0.1)
+        self.assertEqual((self.status(run_id) or (None,))[0], status)
+
     def resume(self, run_id: str, reply: str = "yes", identity: str = IDENTITY) -> None:
         response = self.sidecar.post(f"/api/v1/runs/{run_id}/resume", json={"reply": reply},
                                      headers={"X-Identity": identity})
@@ -173,7 +180,7 @@ class ParkAndResumeTest(_Durable):
         end = self.done(run)
         self.assertEqual(end["event"]["status"], "completed")
         self.assertEqual(end["event"]["generated_response"], "Approved and done.")
-        self.assertEqual(self.status(run)[0], "SUCCESS")
+        self.wait_status(run, "SUCCESS")
         self.assert_in_order(run)
         self.assertEqual((self.calls("SLOW"), self.calls("FINAL")), (1, 1))
         self.assertIn("approved", next(c["prompt"] for c in self.script.calls if "FINAL" in c["prompt"]))
@@ -362,7 +369,8 @@ class RetentionTest(_Durable):
             ended.append(run)
         parked = self.turn("stay parked")
         asked = self.parked(parked)
-        self.assertEqual({self.status(r)[0] for r in ended}, {"SUCCESS"})
+        for r in ended:
+            self.wait_status(r, "SUCCESS")
         self.sidecar.stop()
         self.sidecar.env["RUN_RETENTION_SEC"] = "0"
         self.sidecar.start()
@@ -447,13 +455,13 @@ class RestartKeepsTheReplyTest(_Durable):
             body = {}
             while time.time() < deadline:
                 row = conn.execute("SELECT body FROM items WHERE tbl = 'Message' AND pk = ?", (reply_id,)).fetchone()
-                body = json.loads(row[0])
-                if body.get("status") != "pending":
+                body = json.loads(row[0]) if row else {}
+                if body.get("role") == "assistant":
                     break
                 time.sleep(0.2)
         finally:
             conn.close()
-        self.assertEqual(body["status"], "done")
+        self.assertEqual(body.get("role"), "assistant")
         self.assertEqual(body["text"], "Stored after the crash.")
 
 
