@@ -535,23 +535,28 @@ class ConnectorsService(
     }
 
     /**
-     * Writes a synced row as [persist] does, stamped [updatedAt]; one whose definition, label
-     * and description are what [existing] already holds is left as it is, its dry run with it.
+     * Writes a synced row stamped [updatedAt]. A new row starts as a draft, as [persist] makes
+     * it. A row that exists ([existing]) is changed in place: it keeps its status, its dry run
+     * and its birth date, and its version goes up only when its definition changed; one whose
+     * definition, label and description are already these is left as it is.
      */
     private suspend fun persistSynced(
         customerId: String, draft: UpsertCustomerToolRequest, existing: CustomerTool?, label: String, updatedAt: String,
     ) {
-        if (existing != null && existing.label == label && existing.description == draft.description &&
-            existing.definitionFingerprint() == draft.asTool(label).definitionFingerprint()
-        ) return
-        persist(customerId, draft, label = label, updatedAt = updatedAt)
+        if (existing == null) {
+            persist(customerId, draft, label = label, updatedAt = updatedAt)
+            return
+        }
+        val changed = existing.copy(
+            description = draft.description, parameters = draft.parameters, provider = draft.provider, request = draft.request,
+            credentialRef = draft.credentialRef, responseTransform = draft.responseTransform, discoveredTools = draft.discoveredTools,
+            origin = draft.origin, originRef = draft.originRef, label = label,
+        )
+        val redefined = changed.definitionFingerprint() != existing.definitionFingerprint()
+        if (!redefined && changed.label == existing.label && changed.description == existing.description) return
+        val tool = if (redefined) changed.copy(version = existing.version + 1) else changed
+        customerToolsRepository.saveCustomerTool(customerId, tool, updatedAt = updatedAt)
     }
-
-    private fun UpsertCustomerToolRequest.asTool(label: String) = CustomerTool(
-        name = name, description = description, parameters = parameters, provider = provider, request = request,
-        credentialRef = credentialRef, responseTransform = responseTransform, discoveredTools = discoveredTools,
-        status = status, origin = origin, originRef = originRef, label = label,
-    )
 
     // ── Deriving connectors from rows ─────────────────────────────────────────
 
