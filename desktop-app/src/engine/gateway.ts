@@ -98,10 +98,27 @@ export interface GatewayOptions {
 }
 
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host']);
-/** What the sidecar's request never carries on: auth of any kind, our own headers, cookies. */
-const DROPPED = new Set(['authorization', 'x-api-key', 'x-goog-api-key', 'api-key', 'cookie', 'x-identity', 'x-engine-nonce', 'x-engine-auth', 'x-engine-origin']);
+/** What the sidecar's request never carries on: our own headers. */
+const OURS = new Set(['x-identity']);
+/**
+ * Auth the sidecar's request never carries on as it came: it holds no key. On a connector call a
+ * header that names a `{{credential.x}}` is filled in and kept; any other is dropped.
+ */
+const AUTH = new Set(['authorization', 'proxy-authorization', 'x-api-key', 'x-goog-api-key', 'api-key', 'apikey', 'x-auth-token', 'x-access-token', 'cookie']);
 const TLS_ERRORS = /^(CERT_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|ERR_TLS_|ERR_SSL_|HOSTNAME_MISMATCH)/;
 const PLACEHOLDER = /\{\{\s*credential\.([A-Za-z0-9_]+)\s*\}\}/g;
+const PLACEHOLDER_TEST = /\{\{\s*credential\.[A-Za-z0-9_]+\s*\}\}/;
+
+/** A Google query without its `key` parameter: the key goes in x-goog-api-key, and a placeholder the sidecar's SDK put there goes nowhere. */
+export function withoutKeyParam(query: string): string {
+  const params = new URLSearchParams(query.replace(/^\?/, ''));
+  if (!params.has('key')) return query;
+  params.delete('key');
+  const rest = params.toString();
+  return rest ? `?${rest}` : '';
+}
+/** How long a vendor may take to answer a WebSocket upgrade. */
+const UPGRADE_TIMEOUT_MS = 30_000;
 /** The most of an error answer read to take a key out of it; past it the answer is replaced. */
 const MAX_ERROR_BODY = 256 * 1024;
 
@@ -242,6 +259,7 @@ export class VendorGateway {
 
   /** A WebSocket upgrade on `/vendor/...`: only the vendor's realtime paths, piped both ways once the vendor answers 101. */
   async upgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer, partition: string, vendor: string, rest: string, query: string): Promise<void> {
+    socket.on('error', () => socket.destroy());
     const started = Date.now();
     const spec = VENDORS[vendor];
     let routed: Routed;
@@ -251,9 +269,10 @@ export class VendorGateway {
     } catch (error) {
       const status = error instanceof GatewayError ? error.status : 502;
       this.options.log('gateway refused', { vendor: this.vendorLabel(vendor), method: 'GET', status, code: error instanceof GatewayError ? error.code : GATEWAY_CODES.VENDOR_UNREACHABLE, upgrade: true });
-      socket.end(`HTTP/1.1 ${status} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+      if (socket.writable) socket.end(`HTTP/1.1 ${status} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
       return;
     }
+    if (socket.destroyed) return;
     const { url, headers } = routed;
     const transport = url.protocol === 'https:' ? https : http;
     const upstream = transport.request(url, {
@@ -261,7 +280,11 @@ export class VendorGateway {
       headers: { ...headers, connection: 'Upgrade', upgrade: String(req.headers.upgrade ?? 'websocket') },
       ...(url.protocol === 'https:' && { agent: false as const, ...(this.options.ca && { ca: this.options.ca }) }),
     });
+    // A vendor that never answers the upgrade doesn't hold the sidecar's socket open.
+    upstream.setTimeout(UPGRADE_TIMEOUT_MS, () => upstream.destroy(Object.assign(new Error('the vendor did not answer the upgrade'), { code: 'ETIMEDOUT' })));
+    socket.once('close', () => upstream.destroy());
     upstream.on('upgrade', (answer, upstreamSocket, upstreamHead) => {
+      upstreamSocket.setTimeout(0);
       const lines = [`HTTP/1.1 101 Switching Protocols`];
       for (const [name, value] of Object.entries(answer.headers)) {
         for (const one of Array.isArray(value) ? value : [value ?? '']) lines.push(`${name}: ${one}`);
@@ -282,13 +305,13 @@ export class VendorGateway {
       this.logCall(routed, 'GET', 101, started, 0, 0);
     });
     upstream.on('response', (answer) => {
-      socket.end(`HTTP/1.1 ${answer.statusCode ?? 502} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+      if (socket.writable) socket.end(`HTTP/1.1 ${answer.statusCode ?? 502} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
       answer.resume();
       this.logCall(routed, 'GET', answer.statusCode ?? 502, started, 0, 0);
     });
     upstream.on('error', (error: NodeJS.ErrnoException) => {
       const code = TLS_ERRORS.test(String(error.code ?? '')) ? GATEWAY_CODES.VENDOR_TLS : GATEWAY_CODES.VENDOR_UNREACHABLE;
-      socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+      if (socket.writable) socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
       this.logCall(routed, 'GET', 502, started, 0, 0, code);
     });
     upstream.end();
@@ -296,13 +319,18 @@ export class VendorGateway {
 
   /** The call for `partition`, the one the sidecar's request names (X-Engine-Partition), never whoever the app is now. */
   private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string): Promise<Routed> {
+    const connectorCall = vendor.startsWith('connector:');
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
-      if (HOP_BY_HOP.has(lower) || DROPPED.has(lower) || lower.startsWith('x-engine-')) continue;
-      if (value !== undefined) headers[lower] = Array.isArray(value) ? value.join(', ') : value;
+      if (value === undefined || HOP_BY_HOP.has(lower) || OURS.has(lower) || lower.startsWith('x-engine-')) continue;
+      const joined = Array.isArray(value) ? value.join(', ') : value;
+      if (AUTH.has(lower) && !(connectorCall && PLACEHOLDER_TEST.test(joined))) continue;
+      headers[lower] = joined;
     }
-    if (vendor.startsWith('connector:')) {
+    // Error bodies are read to take the key out, which needs them as text.
+    headers['accept-encoding'] = 'identity';
+    if (connectorCall) {
       const id = vendor.slice('connector:'.length);
       const connector = id ? await this.options.connector(partition, id) : null;
       if (!connector) throw new GatewayError(404, GATEWAY_CODES.VENDOR_KEY_MISSING);
@@ -322,7 +350,7 @@ export class VendorGateway {
     const base = this.bases[vendor];
     if (!spec || !base) throw new GatewayError(404, GATEWAY_CODES.VENDOR_UNKNOWN);
     this.checkScheme(base);
-    const url = targetUrl(base, rest, query);
+    const url = targetUrl(base, rest, vendor === 'google' ? withoutKeyParam(query) : query);
     const namespace = namespaceFor(vendor, `/${rest}`);
     let key = await this.options.key(namespace, partition, vendor);
     if (!key && namespace === 'embedding' && spec.namespace === 'llm') key = await this.options.key('llm', partition, vendor);

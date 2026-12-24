@@ -160,6 +160,72 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(lines.filter((line) => line.startsWith('engine restarting'))).toHaveLength(0);
   });
 
+  it('a spawn that fails (no interpreter) is a crash, restarted with the backoff, then failed, never stuck starting', async () => {
+    const missing = path.join(root, 'nothing-here');
+    fs.mkdirSync(missing);
+    const engine = make({ prepare: async () => ({ root: missing, packaged: false }) });
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'failed', 15_000);
+    expect(engine.state).toEqual({ kind: 'failed', code: 'ENGINE_CRASHED' });
+    expect(lines.filter((line) => line.startsWith('engine spawn failed')).length).toBe(6);
+  });
+
+  it('checks the package before every launch, a restart\'s too', async () => {
+    let prepared = 0;
+    const engine = make({ prepare: async () => { prepared += 1; return { root: engineDir, packaged: false }; } });
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    process.kill(engine.pid!, 'SIGKILL');
+    await waitFor(() => fakeStarts(dataDir).length === 2 && engine.state.kind === 'ready');
+    expect(prepared).toBe(2);
+  });
+
+  it('spawns nothing when stopped while the host socket comes up', async () => {
+    let release: () => void = () => undefined;
+    const stopped: string[] = [];
+    const slowHost: HostSocket = { start: () => new Promise<void>((resolve) => { release = resolve; }), stop: async () => { stopped.push('host'); } };
+    const engine = make({ host: slowHost });
+    const starting = engine.start();
+    await waitFor(() => engine.state.kind === 'installing' && release !== undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const stopping = engine.stop();
+    release();
+    await Promise.all([starting, stopping]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fakeStarts(dataDir)).toHaveLength(0);
+    expect(engine.pid).toBeNull();
+    expect(stopped.length).toBeGreaterThan(0);
+  });
+
+  it('tries a failed download again while online, and Retry starts it again at once; a version it cannot run is never retried', async () => {
+    let online = false;
+    let tries = 0;
+    const engine = make({
+      downloadRetryMs: [50],
+      online: () => online,
+      prepare: async () => {
+        tries += 1;
+        if (tries < 3) throw new EngineUnavailableError('ENGINE_DOWNLOAD_FAILED', 'offline');
+        return { root: engineDir, packaged: false };
+      },
+    });
+    await engine.start();
+    expect(engine.state).toEqual({ kind: 'failed', code: 'ENGINE_DOWNLOAD_FAILED' });
+    expect(engine.canRetry()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(tries).toBe(1);
+    online = true;
+    await waitFor(() => tries === 2);
+    await waitFor(() => engine.state.kind === 'failed');
+    await engine.retry();
+    await waitFor(() => engine.state.kind === 'ready');
+    expect(tries).toBe(3);
+    setKnobs(dataDir, { crashOnStart: true, exitCode: 65 });
+    process.kill(engine.pid!, 'SIGKILL');
+    await waitFor(() => engine.state.kind === 'failed');
+    expect(engine.canRetry()).toBe(false);
+  });
+
   it('kills a sidecar that ignores SIGTERM after the grace, on stop', async () => {
     setKnobs(dataDir, { ignoreSigterm: true });
     const engine = make();

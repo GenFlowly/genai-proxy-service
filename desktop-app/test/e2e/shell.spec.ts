@@ -66,7 +66,7 @@ test.describe('Mac app shell, CI mode', () => {
         'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'indexNow',
         'localSecrets', 'mcpProposals', 'models', 'onAttachOffer', 'onEngine', 'onIdentityChange', 'onModelDownload', 'onSearchStatus', 'onSyncStatus',
         'onUpdate', 'partitions', 'pauseIndexing', 'planRemoveOriginals', 'recallSetting', 'removeAccountData', 'removeImported', 'removeModel',
-        'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'revealAgentData', 'reviewRuns', 'searchStatus', 'setActiveModel', 'setLocalSecret',
+        'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'retryEngine', 'revealAgentData', 'reviewRuns', 'searchStatus', 'setActiveModel', 'setLocalSecret',
         'setRecallSetting', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff',
         'terminalSwitch', 'testLocalServer', 'updateAction', 'updateState',
       ],

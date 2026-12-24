@@ -96,10 +96,10 @@ describe('the vendor gateway (UA-607)', () => {
       key: async (namespace, part, name) => keys.get(`${namespace}:${part}/${name}`) ?? null,
       connector: async (_part, id) => (id === 'notion' ? connector : null),
       log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
-      bases: { ...vendorBases({}, false), openai: base, voyage: base, anthropic: base },
+      bases: { ...vendorBases({}, false), openai: base, voyage: base, anthropic: base, google: base },
       allowLoopbackHttp: true,
     });
-    host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`) });
+    host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, knownPartition: (p) => ['local', 'acct-2', 'acct-3'].includes(p), log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`) });
     await host.start(socket, token);
   });
 
@@ -109,6 +109,7 @@ describe('the vendor gateway (UA-607)', () => {
     keys.set('llm:local/openai', KEY);
     keys.set('llm:acct-2/openai', OTHER_KEY);
     keys.set('llm:local/anthropic', KEY);
+    keys.set('llm:local/google', KEY);
     seen.length = 0;
     lines.length = 0;
     connector = { base: new URL(`http://127.0.0.1:${port}/mcp`), origins: [`http://127.0.0.1:${port}`], headers: { 'x-mcp-auth': CONNECTOR_KEY }, credentials: { token: CONNECTOR_KEY } };
@@ -157,6 +158,25 @@ describe('the vendor gateway (UA-607)', () => {
     expect(seen.map((s) => s.headers.authorization)).toEqual([`Bearer ${KEY}`, `Bearer ${OTHER_KEY}`]);
     expect(none.status).toBe(401);
     expect(JSON.parse(none.body.toString()).code).toBe('VENDOR_KEY_MISSING');
+  });
+
+  it('refuses a partition this Mac does not have', async () => {
+    partition = 'cus_stranger';
+    const reply = await call('GET', '/vendor/openai/v1/models');
+    expect(reply.status).toBe(403);
+    expect(JSON.parse(reply.body.toString()).code).toBe('PARTITION_UNKNOWN');
+    expect(seen).toHaveLength(0);
+  });
+
+  it("asks every vendor for an unencoded answer, so an error's key can be taken out", async () => {
+    await call('GET', '/vendor/openai/v1/models', undefined, { 'accept-encoding': 'gzip, br' });
+    expect(seen[0].headers['accept-encoding']).toBe('identity');
+  });
+
+  it("sends Google's key in x-goog-api-key only, never a key= the sidecar's SDK put in the query", async () => {
+    await call('POST', '/vendor/google/v1beta/models/gemini:generateContent?key=gateway&alt=sse', '{}');
+    expect(seen[0].url).toBe('/v1beta/models/gemini:generateContent?alt=sse');
+    expect(seen[0].headers['x-goog-api-key']).toBe(KEY);
   });
 
   it("puts a vendor's key in its own header", async () => {
@@ -245,6 +265,35 @@ describe('the vendor gateway (UA-607)', () => {
     expect(lines.join('\n')).not.toContain(CONNECTOR_KEY);
   });
 
+  it("keeps a connector's auth header that names a credential, filled in, and drops one that names none", async () => {
+    connector = { base: new URL(`http://127.0.0.1:${port}/api`), origins: [`http://127.0.0.1:${port}`], headers: {}, credentials: { token: CONNECTOR_KEY } };
+    await call('GET', '/vendor/connector:notion/items', undefined, { authorization: 'Bearer {{credential.token}}', 'x-api-key': 'typed-by-the-sidecar', cookie: 'a=b' });
+    expect(seen[0].headers.authorization).toBe(`Bearer ${CONNECTOR_KEY}`);
+    expect(seen[0].headers['x-api-key']).toBeUndefined();
+    expect(seen[0].headers.cookie).toBeUndefined();
+  });
+
+  it('survives a sidecar that hangs up in the middle of an upgrade', async () => {
+    const slow = new VendorGateway({
+      key: () => new Promise((resolve) => setTimeout(() => resolve(KEY), 100)), connector: async () => null, log: () => undefined,
+      bases: { ...vendorBases({}, false), openai: new URL(`http://127.0.0.1:${port}`) }, allowLoopbackHttp: true,
+    });
+    const slowSocket = path.join(dir, 'slow.sock');
+    const slowHost = new EngineHost({ gateway: slow, coding: noCoding, mcp: noMcp, runActive: () => undefined, knownPartition: () => true, log: () => undefined });
+    await slowHost.start(slowSocket, token);
+    try {
+      const conn = net.connect(slowSocket);
+      const headers = authHeaders(token, 'GET', '/vendor/openai/v1/realtime', 'local');
+      conn.write(`GET /vendor/openai/v1/realtime HTTP/1.1\r\nhost: engine\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-key: abc\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      conn.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } finally {
+      await slowHost.stop();
+      slow.close();
+    }
+  });
+
   it('reads the origins an OpenAPI connector may call from its operations', () => {
     expect(operationOrigins([
       { request: JSON.stringify({ url: 'https://api.example.com/v1/{{args.id}}' }) },
@@ -325,7 +374,7 @@ describe("the vendor gateway's TLS", () => {
       key: async () => KEY, connector: async () => null, log: () => undefined,
       bases: { ...vendorBases({}, false), openai: new URL(`https://127.0.0.1:${port}`) }, ...(ca && { ca }),
     });
-    const host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, log: () => undefined });
+    const host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, knownPartition: () => true, log: () => undefined });
     await host.start(socket, token);
     try {
       const reply = await engineRequest(socket, token, { method: 'GET', path: '/vendor/openai/v1/models', partition: 'local' });

@@ -53,6 +53,8 @@ export interface EngineHostOptions {
   mcp: McpPort;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
+  /** Whether a partition is one this Mac has: `local`, or an account the Build store knows. Any other is refused. */
+  knownPartition(partition: string): boolean;
   log(event: string, fields?: LogFields): void;
 }
 
@@ -145,6 +147,10 @@ export class EngineHost implements HostSocket {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
     }
+    if (scoped && !this.options.knownPartition(partition!)) {
+      req.resume();
+      return refuse(res, 403, GATEWAY_CODES.PARTITION_UNKNOWN);
+    }
     const vendor = vendorRoute(url.pathname);
     if (vendor) return this.options.gateway.handle(req, res, partition!, vendor.vendor, vendor.rest, url.search);
     if (url.pathname === '/host/run-active' && method === 'POST') {
@@ -161,11 +167,12 @@ export class EngineHost implements HostSocket {
   }
 
   private async upgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer): Promise<void> {
+    socket.on('error', () => socket.destroy());
     const url = new URL(req.url ?? '/', 'http://host');
     const vendor = vendorRoute(url.pathname);
     const partition = requestPartition(req);
-    if (!vendor || !partition) {
-      socket.end(`HTTP/1.1 ${vendor ? 400 : 404} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+    if (!vendor || !partition || !this.options.knownPartition(partition)) {
+      if (socket.writable) socket.end(`HTTP/1.1 ${!vendor ? 404 : !partition ? 400 : 403} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
       return;
     }
     await this.options.gateway.upgrade(req, socket, head, partition, vendor.vendor, vendor.rest, url.search);

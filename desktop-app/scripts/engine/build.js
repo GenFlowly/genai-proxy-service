@@ -2,20 +2,23 @@
  * Builds the engine package (UA-600, I-9 rule 16): the Python engine as the Mac app runs it, a
  * signed CPython 3.11 tree for Apple silicon with the engine's code and its packages, zipped.
  *
- *   node scripts/engine/build.js --version <engine version> [--out out/engine] [--source ../retrieval-server]
+ *   node scripts/engine/build.js [--version <must match hosts/mac/VERSION>] [--out out/engine] [--source ../retrieval-server]
  *     [--identity "Developer ID Application: …" | --unsigned] [--cache <dir>] [--import hosts.mac,…]
  *     [--zip <file>] [--entry <file>]
  *
  * 1. python-build-standalone's CPython 3.11 aarch64-apple-darwin `install_only` tarball, the pinned
  *    release (PYTHON), checked against its sha256.
- * 2. retrieval-server/requirements.lock.txt without the cloud-only packages (CLOUD_ONLY, and what only
- *    they needed), plus scripts/engine/requirements.mac.txt, installed with --no-deps
- *    --only-binary=:all: --platform macosx_14_0_arm64 into the tree's own site-packages.
+ * 2. The Mac host's lock, retrieval-server/hosts/mac/requirements.lock.txt (the one source of the Mac
+ *    tree's packages, compiled by the Python side against the cloud lock), installed with --no-deps
+ *    --only-binary=:all: --platform macosx_14_0_arm64 into the tree's own site-packages. The build
+ *    first checks it against the cloud lock: none of the cloud-only packages (CLOUD_ONLY), and every
+ *    package both name at the same version; otherwise it stops.
  * 3. The engine's code (retrieval-server without its tests, evals and deploy files) at the package's
  *    root, where `bin/python3.11 -m hosts.mac` finds it (cwd = the root).
  * 4. Pruned: caches, tests, pip, Tcl/Tk, headers, the static libpython, every bin/ entry but the
  *    interpreter, .dist-info cruft. No symlink may remain: the zip carries files only.
- * 5. Bytecode for every module the Mac host imports (--import), unchecked-hash .pyc beside each
+ * 5. Bytecode for every module the Mac host imports (--import), every module of the engine's own
+ *    packages (ENGINE_PACKAGES) and the heavy packages it imports lazily (WARM_IMPORTS), unchecked-hash .pyc beside each
  *    source, so nothing is compiled at launch and nothing is ever written into the tree: the app runs
  *    it with PYTHONDONTWRITEBYTECODE, and the hash check at launch covers the .pyc files too.
  * 6. THIRD_PARTY_LICENSES.txt from every installed distribution's metadata and licence files, and
@@ -53,12 +56,19 @@ const MINIMUM_MACOS = '14.0';
 
 /**
  * Packages only the cloud host imports, lazily (I-9 rule 10): S3 and KMS, the customer's Zilliz,
- * the Postgres checkpointer and pool, the metrics middleware. What only they need goes with them.
+ * the Postgres checkpointer and pool, the metrics middleware. The Mac lock may name none of them.
  */
-const CLOUD_ONLY = ['boto3', 'pymilvus', 'langgraph-checkpoint-postgres', 'psycopg-pool', 'prometheus-fastapi-instrumentator'];
+const CLOUD_ONLY = ['boto3', 'botocore', 's3transfer', 'jmespath', 'pymilvus', 'langgraph-checkpoint-postgres', 'psycopg-pool', 'prometheus-fastapi-instrumentator'];
+
+/** The Mac host's lock, relative to retrieval-server. */
+const MAC_LOCK = path.join('hosts', 'mac', 'requirements.lock.txt');
 
 /** The module the Mac host runs as, and so the imports the bytecode is made for. */
 const HOST_MODULE = 'hosts.mac';
+/** The engine's own packages, every module of which gets bytecode too. */
+const ENGINE_PACKAGES = ['engine', 'ports', 'hosts'];
+/** The heavy packages the engine imports lazily, at a turn's first call: their bytecode is made too, so no turn compiles them. */
+const WARM_IMPORTS = ['litellm', 'langchain_openai', 'langchain_anthropic', 'langchain_google_genai', 'langchain_litellm', 'langgraph.checkpoint.sqlite.aio', 'dbos', 'onnxruntime', 'tokenizers', 'numpy', 'uvicorn', 'fastapi', 'httpx', 'mcp', 'PIL.Image', 'pypdfium2', 'xhtml2pdf'];
 
 /** What of retrieval-server stays out of the package. */
 const SOURCE_EXCLUDED = [/^tests?$/, /^evals$/, /^Dockerfile$/, /^fly(\..+)?\.toml$/, /\.md$/, /^requirements.*\.txt$/, /^__pycache__$/, /^\.pytest_cache$/, /^\.venv$/, /^\./];
@@ -144,42 +154,19 @@ function parseLock(text) {
 }
 
 /**
- * The lock without `drop` and every package only they needed, repeatedly: a package goes when each
- * thing it is there for has gone, and it isn't a direct requirement.
+ * The Mac lock held to the cloud lock: none of the cloud-only packages, and every package both name
+ * at the same version. The problems found, empty when it holds.
  */
-function filterLock(entries, drop) {
-  const dropped = new Set(drop.map(normalize));
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const entry of entries) {
-      if (dropped.has(entry.name)) continue;
-      if (entry.via.length && entry.via.every((v) => !v.startsWith('-') && dropped.has(v))) {
-        dropped.add(entry.name);
-        changed = true;
-      }
-    }
+function checkMacLock(mac, cloud, cloudOnly = CLOUD_ONLY) {
+  const problems = [];
+  const banned = new Set(cloudOnly.map(normalize));
+  const cloudVersions = new Map(cloud.map((e) => [e.name, e.version]));
+  for (const entry of mac) {
+    if (banned.has(entry.name)) problems.push(`${entry.name} is cloud-only but in the Mac lock`);
+    const cloudVersion = cloudVersions.get(entry.name);
+    if (cloudVersion && cloudVersion !== entry.version) problems.push(`${entry.name} is ${entry.version} in the Mac lock and ${cloudVersion} in the cloud lock`);
   }
-  return { kept: entries.filter((e) => !dropped.has(e.name)), dropped: [...dropped].sort() };
-}
-
-/** `name==version` lines of a plain requirements file; comments and blanks skipped. */
-function parsePins(text) {
-  return text.split('\n').map((l) => l.replace(/#.*$/, '').trim()).filter(Boolean).map((line) => {
-    const pin = /^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)$/.exec(line);
-    if (!pin) throw new Error(`Not a pin: "${line}" (requirements.mac.txt takes name==version lines only).`);
-    return { name: normalize(pin[1]), version: pin[2] };
-  });
-}
-
-/** The pins to install: the kept lock and the Mac's own; a package both name must have one version. */
-function installPins(kept, extras) {
-  const pins = new Map(kept.map((e) => [e.name, e.version]));
-  for (const extra of extras) {
-    const have = pins.get(extra.name);
-    if (have && have !== extra.version) throw new Error(`${extra.name} is ${have} in the cloud lock and ${extra.version} in requirements.mac.txt: they must agree.`);
-    pins.set(extra.name, extra.version);
-  }
-  return [...pins.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, version]) => `${name}==${version}`);
+  return problems;
 }
 
 /** Every file and symlink under a folder, as paths relative to it with forward slashes. */
@@ -309,12 +296,31 @@ function copySource(source, root) {
   return copied.sort();
 }
 
-/** The Python run in the tree to make the bytecode: imports the modules, then compiles every source they loaded from the tree. */
+/**
+ * The Python run in the tree to make the bytecode: imports the modules, and every module of the
+ * engine's own packages (the host imports much of the engine lazily, at start), then compiles every
+ * source they loaded from the tree. A module of the packages that can't be imported is named on
+ * stderr; one named on the command line stops the build.
+ */
 const PRECOMPILE = `
-import importlib, importlib.util, os, py_compile, sys
+import importlib, importlib.util, os, pkgutil, py_compile, sys
 root = os.path.realpath(sys.argv[1])
 for name in sys.argv[2].split(','):
     importlib.import_module(name)
+for name in filter(None, sys.argv[4].split(',')):
+    try:
+        importlib.import_module(name)
+    except Exception as error:
+        print('not imported:', name, type(error).__name__, file=sys.stderr)
+for package in filter(None, sys.argv[3].split(',')):
+    base = importlib.import_module(package)
+    for info in pkgutil.walk_packages(base.__path__, package + '.'):
+        if '.tests' in info.name or info.name.endswith('.__main__'):
+            continue
+        try:
+            importlib.import_module(info.name)
+        except Exception as error:
+            print('not imported:', info.name, type(error).__name__, file=sys.stderr)
 done = 0
 for module in list(sys.modules.values()):
     source = getattr(module, '__file__', None)
@@ -335,8 +341,9 @@ function treeEnv(root) {
 }
 
 /** Makes unchecked-hash .pyc files for what the modules import; how many. */
-function precompile(root, modules) {
-  const out = run(path.join(root, 'bin', 'python3.11'), ['-c', PRECOMPILE, root, modules.join(',')], { cwd: root, env: treeEnv(root) });
+function precompile(root, modules, packages) {
+  const present = packages.filter((name) => fs.existsSync(path.join(root, name, '__init__.py')));
+  const out = run(path.join(root, 'bin', 'python3.11'), ['-c', PRECOMPILE, root, modules.join(','), present.join(','), WARM_IMPORTS.join(',')], { cwd: root, env: treeEnv(root), stdio: ['ignore', 'pipe', 'inherit'] });
   return Number(out.trim().split('\n').pop());
 }
 
@@ -539,12 +546,26 @@ function parseArgs(argv) {
     if (!arg.startsWith('--') || i + 1 >= argv.length) throw new Error(`Unexpected argument "${arg}".`);
     options[arg.slice(2)] = argv[++i];
   }
-  if (!options.version || !/^\d+\.\d+\.\d+$/.test(options.version)) throw new Error('Give --version major.minor.patch, the engine version the app pins.');
+  if (options.version !== undefined && !/^\d+\.\d+\.\d+$/.test(options.version)) throw new Error('--version is major.minor.patch, the engine version the app pins.');
   return options;
 }
 
-async function build(options) {
+/** The version the Mac host says it is (hosts/mac/VERSION), which the package must carry: the host refuses a launch under another (exit 65). */
+function hostVersion(source) {
+  try {
+    const version = fs.readFileSync(path.join(source, 'hosts', 'mac', 'VERSION'), 'utf8').trim();
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+async function build(given) {
   const started = Date.now();
+  const declared = hostVersion(given.source);
+  if (!declared) throw new Error(`No version in ${path.join(given.source, 'hosts', 'mac', 'VERSION')}: the engine's version is the Mac host's.`);
+  if (given.version && given.version !== declared) throw new Error(`--version ${given.version} isn't the Mac host's ${declared} (hosts/mac/VERSION): the host would refuse to start under it.`);
+  const options = { ...given, version: declared };
   const tree = path.join(options.out, 'engine');
   removeIfThere(options.out);
   fs.mkdirSync(options.out, { recursive: true });
@@ -554,12 +575,13 @@ async function build(options) {
   fs.renameSync(path.join(options.out, 'python'), tree);
   log(`CPython ${PYTHON.version} in ${tree}`);
 
-  const lock = parseLock(fs.readFileSync(path.join(options.source, 'requirements.lock.txt'), 'utf8'));
-  const { kept, dropped } = filterLock(lock, CLOUD_ONLY);
-  const pins = installPins(kept, parsePins(fs.readFileSync(path.join(__dirname, 'requirements.mac.txt'), 'utf8')));
-  const requirements = path.join(options.out, 'requirements.txt');
-  fs.writeFileSync(requirements, `${pins.join('\n')}\n`);
-  log(`${pins.length} packages (${lock.length} in the cloud lock; left out: ${dropped.join(', ')})`);
+  const requirements = path.join(options.source, MAC_LOCK);
+  if (!fs.existsSync(requirements)) throw new Error(`No Mac lock at ${requirements}: the engine package is built from the Mac host's lock.`);
+  const mac = parseLock(fs.readFileSync(requirements, 'utf8'));
+  const cloud = parseLock(fs.readFileSync(path.join(options.source, 'requirements.lock.txt'), 'utf8'));
+  const problems = checkMacLock(mac, cloud);
+  if (problems.length) throw new Error(`The Mac lock doesn't agree with the cloud lock:\n  ${problems.join('\n  ')}`);
+  log(`${mac.length} packages from ${MAC_LOCK} (${cloud.length} in the cloud lock)`);
   const sitePackages = path.join(tree, 'lib', 'python3.11', 'site-packages');
   run(path.join(tree, 'bin', 'python3.11'), ['-m', 'pip', 'install', '--no-deps', '--only-binary=:all:', '--platform', PLATFORM,
     '--implementation', 'cp', '--python-version', '3.11', '--abi', 'cp311', '--target', sitePackages, '--upgrade',
@@ -573,7 +595,7 @@ async function build(options) {
   log(`Pruned ${removed} paths`);
 
   const modules = options.import.split(',').map((m) => m.trim()).filter(Boolean);
-  const compiled = precompile(tree, modules);
+  const compiled = precompile(tree, modules, ENGINE_PACKAGES);
   log(`Bytecode for ${compiled} modules (${modules.join(', ')})`);
   fs.writeFileSync(path.join(tree, LICENSES_FILE), licences(tree));
 
@@ -599,8 +621,8 @@ async function build(options) {
 }
 
 module.exports = {
-  PYTHON, PLATFORM, CLOUD_ONLY, HOST_MODULE, ENGINE_MANIFEST, LICENSES_FILE, MANIFEST_FORMAT, IDENTIFIER_PREFIX, MINIMUM_MACOS,
-  parseLock, filterLock, parsePins, installPins, isMachO, signOrder, identifierFor, metadataOf, licences, prune, copySource,
+  PYTHON, PLATFORM, CLOUD_ONLY, MAC_LOCK, HOST_MODULE, ENGINE_MANIFEST, LICENSES_FILE, MANIFEST_FORMAT, IDENTIFIER_PREFIX, MINIMUM_MACOS,
+  parseLock, checkMacLock, hostVersion, isMachO, signOrder, identifierFor, metadataOf, licences, prune, copySource,
   manifestFor, writeManifest, writeZip, walk, sha256File, parseArgs, build,
 };
 

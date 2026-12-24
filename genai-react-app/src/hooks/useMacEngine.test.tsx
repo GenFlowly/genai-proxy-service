@@ -21,6 +21,7 @@ function installEngine(initial: MacEngineState) {
             }
         }),
         exportDiagnostics: jest.fn().mockResolvedValue(true),
+        retryEngine: jest.fn().mockResolvedValue(undefined),
     })
     const send = (state: MacEngineState) => act(() => handler?.(state))
     return { bridge, send }
@@ -58,6 +59,23 @@ describe('useMacEngine', () => {
         installEngine({ kind: 'degraded', restarts: 1 })
         await renderHook()
         expect(screen.getByRole('status')).toHaveTextContent('Starting the engine…')
+    })
+
+    it('offers Try again next to Export diagnostics for a failure a retry can mend, and not for one only an update mends', async () => {
+        const { bridge } = installEngine({ kind: 'failed', code: 'ENGINE_DOWNLOAD_FAILED' })
+        await renderHook()
+        const toast = screen.getByRole('status')
+        expect(within(toast).getByRole('button', { name: 'Export diagnostics' })).toBeInTheDocument()
+        await act(async () => {
+            fireEvent.click(within(toast).getByRole('button', { name: 'Try again' }))
+        })
+        expect(bridge.retryEngine).toHaveBeenCalled()
+    })
+
+    it('offers no Try again when the app must be updated', async () => {
+        installEngine({ kind: 'failed', code: 'ENGINE_SCHEMA_TOO_NEW' })
+        await renderHook()
+        expect(within(screen.getByRole('status')).queryByRole('button', { name: 'Try again' })).toBeNull()
     })
 
     it('asks for an update when the data on this Mac is from a newer version', async () => {

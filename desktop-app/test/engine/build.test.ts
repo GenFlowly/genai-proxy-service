@@ -10,13 +10,12 @@ const build = require('../../scripts/engine/build.js') as {
   PYTHON: { version: string; url: string; sha256: string };
   PLATFORM: string;
   CLOUD_ONLY: string[];
+  MAC_LOCK: string;
   ENGINE_MANIFEST: string;
   MANIFEST_FORMAT: number;
   MINIMUM_MACOS: string;
   parseLock(text: string): LockEntry[];
-  filterLock(entries: LockEntry[], drop: string[]): { kept: LockEntry[]; dropped: string[] };
-  parsePins(text: string): { name: string; version: string }[];
-  installPins(kept: LockEntry[], extras: { name: string; version: string }[]): string[];
+  checkMacLock(mac: LockEntry[], cloud: LockEntry[], cloudOnly?: string[]): string[];
   isMachO(head: Buffer): boolean;
   signOrder(files: string[]): string[];
   identifierFor(rel: string): string;
@@ -26,12 +25,13 @@ const build = require('../../scripts/engine/build.js') as {
   writeManifest(root: string, version: string): { sha256: string };
   writeZip(root: string, files: string[], zipPath: string): number;
   parseArgs(argv: string[]): Record<string, unknown>;
+  hostVersion(source: string): string | null;
 };
 const { MINIMUM_MACOS } = require('../../scripts/package.js') as { MINIMUM_MACOS: string };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const LOCK = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'retrieval-server', 'requirements.lock.txt'), 'utf8');
-const EXTRAS = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'engine', 'requirements.mac.txt'), 'utf8');
+const RETRIEVAL = path.join(__dirname, '..', '..', '..', 'retrieval-server');
+const LOCK = fs.readFileSync(path.join(RETRIEVAL, 'requirements.lock.txt'), 'utf8');
 
 describe('the engine package build (UA-600)', () => {
   it('pins python-build-standalone CPython 3.11 for Apple silicon, install_only, with its sha256', () => {
@@ -45,23 +45,27 @@ describe('the engine package build (UA-600)', () => {
     expect(build.PLATFORM).toBe(`macosx_${MINIMUM_MACOS.replace('.', '_')}_arm64`);
   });
 
-  it("reads the cloud lock and leaves out the cloud-only packages and what only they need", () => {
+  it('reads a pip-compile lock with what each pin is there for', () => {
     const lock = build.parseLock(LOCK);
     expect(lock.length).toBeGreaterThan(100);
     expect(lock.find((e) => e.name === 'botocore')?.via).toEqual(['boto3', 's3transfer']);
-    const { kept, dropped } = build.filterLock(lock, build.CLOUD_ONLY);
-    expect(dropped).toEqual(expect.arrayContaining(['boto3', 'botocore', 's3transfer', 'jmespath', 'pymilvus', 'grpcio', 'pandas', 'langgraph-checkpoint-postgres', 'psycopg-pool']));
-    const names = kept.map((e) => e.name);
-    for (const needed of ['dbos', 'psycopg', 'litellm', 'langgraph', 'fastapi', 'uvicorn', 'numpy', 'cryptography']) expect(names).toContain(needed);
   });
 
-  it("adds the Mac's packages, which agree with the cloud lock wherever both name one", () => {
-    const { kept } = build.filterLock(build.parseLock(LOCK), build.CLOUD_ONLY);
-    const pins = build.installPins(kept, build.parsePins(EXTRAS));
-    for (const pin of ['onnxruntime==1.32.0', 'aiosqlite==0.22.1', 'langgraph-checkpoint-sqlite==3.2.0', 'protobuf==7.36.2']) expect(pins).toContain(pin);
-    expect(pins.some((p) => p.startsWith('boto3=='))).toBe(false);
-    expect(() => build.installPins(kept, [{ name: 'numpy', version: '0.0.1' }])).toThrow(/numpy is .* in the cloud lock and 0\.0\.1/);
-    expect(() => build.parsePins('numpy>=2')).toThrow(/Not a pin/);
+  it('holds the Mac lock to the cloud lock: no cloud-only package, every shared one at the same version', () => {
+    const cloud = build.parseLock(LOCK);
+    const pin = (name: string) => cloud.find((e) => e.name === name)!;
+    const good = [pin('numpy'), pin('litellm'), { name: 'onnxruntime', version: '1.32.0', via: ['-r hosts/mac/requirements.txt'] }];
+    expect(build.checkMacLock(good, cloud)).toEqual([]);
+    expect(build.checkMacLock([...good, pin('boto3'), pin('pymilvus')], cloud)).toEqual(['boto3 is cloud-only but in the Mac lock', 'pymilvus is cloud-only but in the Mac lock']);
+    expect(build.checkMacLock([{ ...pin('numpy'), version: '0.0.1' }], cloud)).toEqual([`numpy is 0.0.1 in the Mac lock and ${pin('numpy').version} in the cloud lock`]);
+  });
+
+  const macLock = path.join(RETRIEVAL, 'hosts', 'mac', 'requirements.lock.txt');
+  (fs.existsSync(macLock) ? it : it.skip)("the Mac host's own lock agrees with the cloud lock", () => {
+    expect(build.MAC_LOCK).toBe(path.join('hosts', 'mac', 'requirements.lock.txt'));
+    const mac = build.parseLock(fs.readFileSync(macLock, 'utf8'));
+    expect(build.checkMacLock(mac, build.parseLock(LOCK))).toEqual([]);
+    expect(mac.map((e) => e.name)).toEqual(expect.arrayContaining(['onnxruntime', 'aiosqlite', 'langgraph-checkpoint-sqlite']));
   });
 
   it('tells Mach-O files, thin or fat, from everything else, a Java class included', () => {
@@ -78,9 +82,19 @@ describe('the engine package build (UA-600)', () => {
     expect(build.identifierFor('lib/python3.11/site-packages/onnxruntime/capi/onnxruntime_pybind11_state.so')).toBe('com.unbiase.engine.lib.python3.11.site.packages.onnxruntime.capi.onnxruntime.pybind11.state.so');
   });
 
-  it('needs an engine version', () => {
-    expect(() => build.parseArgs([])).toThrow(/--version/);
+  it("takes the engine's version from the Mac host, and refuses a malformed one", () => {
+    expect(() => build.parseArgs(['--version', '1.0'])).toThrow(/major\.minor\.patch/);
     expect(build.parseArgs(['--version', '1.0.0', '--unsigned'])).toMatchObject({ version: '1.0.0', unsigned: true });
+    expect(build.parseArgs([]).version).toBeUndefined();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-ver-'));
+    try {
+      expect(build.hostVersion(dir)).toBeNull();
+      fs.mkdirSync(path.join(dir, 'hosts', 'mac'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'hosts', 'mac', 'VERSION'), '0.1.0\n');
+      expect(build.hostVersion(dir)).toBe('0.1.0');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   describe('on a small tree', () => {

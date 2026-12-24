@@ -6,7 +6,7 @@ import { LogFields, RunnerLog } from '../runner/log';
 import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
-import type { BuildStore } from '../store/buildStore';
+import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { writeDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { EngineHost } from './hostServer';
@@ -41,6 +41,8 @@ export interface EngineAppDeps {
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
   powerSave: PowerSave;
+  /** Whether the Mac is online now (Electron's net.isOnline). */
+  online?(): boolean;
   log(event: string, fields?: LogFields): void;
   /** The secrets the app holds besides the engine's own, for the engine log's scrub list. */
   otherSecrets(): readonly (string | null | undefined)[];
@@ -119,9 +121,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const { pin, testDir } = pinned;
   const dataDir = path.join(deps.userData, 'engine-data');
   const modelsDir = path.join(deps.userData, 'models');
-  const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log });
-  const keys = vendorKeys(testKeys(deps) ?? deps.vault);
   const holder: { supervisor: EngineSupervisor | null } = { supervisor: null };
+  const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
+  const keys = vendorKeys(testKeys(deps) ?? deps.vault);
   const secrets = (): string[] => [holder.supervisor?.token, ...gateway.keysSeen()].filter((s): s is string => !!s);
   const engineLog = new RunnerLog(path.join(deps.logsDir, 'engine.log'), () => [...deps.otherSecrets(), ...secrets()]);
   const testHttp = !deps.isPackaged && deps.env.GENFLOWLY_TEST_GATEWAY_HTTP === '1';
@@ -134,7 +136,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   });
   const host = new EngineHost({
     gateway,
-    coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, stopJob: deps.stopJob }),
+    coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, connectors: deps.connectors, stopJob: deps.stopJob }),
     mcp: localMcpPort({
       store: deps.store,
       secrets: deps.mcpSecrets,
@@ -149,6 +151,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     runActive: (active) => holder.supervisor?.runActive(active),
+    knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,
   });
   const sandboxOff = !deps.isPackaged && deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0';
@@ -171,6 +174,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     powerSave: deps.powerSave,
     log: deps.log,
     output: (stream, line) => engineLog.write('engine output', { stream, line }),
+    online: deps.online,
   });
   holder.supervisor = supervisor;
   return {

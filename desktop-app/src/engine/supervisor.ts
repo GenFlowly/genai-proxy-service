@@ -101,6 +101,10 @@ export interface SupervisorOptions {
   maxRestarts?: number;
   restartWindowMs?: number;
   quitGraceMs?: number;
+  /** Whether the Mac is online now; a download that failed is tried again only then. Online when left out. */
+  online?(): boolean;
+  /** The waits between tries of a download that failed. */
+  downloadRetryMs?: readonly number[];
 }
 
 /** The restarts' waits: 1 s, 5 s, then 30 s. */
@@ -113,6 +117,10 @@ export const MEMORY_LIMIT_BYTES = 1.2 * 1024 ** 3;
 /** The first launch after an install also waits for macOS to scan every new binary in the package (~25 s measured). */
 export const START_TIMEOUT_MS = 120_000;
 export const QUIT_GRACE_MS = 5_000;
+/** A failed engine download is tried again after 30 s, 1, 2, then every 5 minutes, while online. */
+export const DOWNLOAD_RETRY_MS = [30_000, 60_000, 120_000, 300_000] as const;
+/** The failures a Retry can mend; a version or schema the app can't run needs an update instead. */
+const RETRYABLE: ReadonlySet<EngineFailure> = new Set<EngineFailure>(['ENGINE_MISSING', 'ENGINE_CORRUPT', 'ENGINE_DOWNLOAD_FAILED', 'ENGINE_CRASHED', 'ENGINE_START_TIMEOUT']);
 const HEALTH_FAILURES_TO_RESTART = 3;
 const PID_FILE = 'sidecar.pid';
 
@@ -161,6 +169,8 @@ export class EngineSupervisor {
   private watchdogTimer: unknown = null;
   private relaunchTimer: unknown = null;
   private startTimer: unknown = null;
+  private retryTimer: unknown = null;
+  private retryAttempt = 0;
   private generation = 0;
   private readonly timers: Timers;
   private readonly now: () => number;
@@ -199,6 +209,11 @@ export class EngineSupervisor {
     return this.child?.pid ?? null;
   }
 
+  /** The tree the sidecar runs from now; null when none runs. */
+  get runningRoot(): string | null {
+    return this.child ? this.engine?.root ?? null : null;
+  }
+
   /** How long a caller should wait before asking again while the sidecar isn't ready; null when it is ready or can't be. */
   retryAfterMs(): number | null {
     switch (this.current.kind) {
@@ -223,23 +238,60 @@ export class EngineSupervisor {
   async start(): Promise<void> {
     this.stopping = false;
     this.set({ kind: 'installing', received: 0, total: null });
-    let engine: PreparedEngine;
+    await this.killOrphan();
+    const swept = sweepSocketDirs(this.options.userData);
+    if (swept) this.options.log('engine socket folders swept', { folders: swept });
+    await this.launch();
+  }
+
+  /** Whether the failed state is one a Retry can mend (a download, a corrupt package, crashes), not a version the app can't run. */
+  canRetry(): boolean {
+    return this.current.kind === 'failed' && RETRYABLE.has(this.current.code);
+  }
+
+  /** Starts again from `failed`: the page's Retry, the network coming back, a wake. Nothing in any other state. */
+  async retry(): Promise<void> {
+    if (!this.canRetry() || this.stopping) return;
+    if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.restarts = [];
+    this.restartFailed = null;
+    this.options.log('engine retry');
+    await this.start();
+  }
+
+  /**
+   * The package put in place and checked, before every launch, a restart's too (I-9 rule 16). A
+   * failure is `failed`; a download that failed is tried again later while online.
+   */
+  private async prepareEngine(): Promise<PreparedEngine | null> {
     try {
-      engine = await this.options.prepare((received, total) => {
+      return await this.options.prepare((received, total) => {
         if (this.current.kind === 'installing') this.set({ kind: 'installing', received, total }, true);
       });
     } catch (error) {
       const code = error instanceof EngineUnavailableError ? error.code : 'ENGINE_MISSING';
       this.options.log('engine unavailable', { code, message: error instanceof Error ? error.message.slice(0, 200) : String(error) });
       this.set({ kind: 'failed', code });
-      return;
+      if (code === 'ENGINE_DOWNLOAD_FAILED') this.scheduleRetry();
+      return null;
     }
+  }
+
+  private scheduleRetry(): void {
     if (this.stopping) return;
-    this.engine = engine;
-    await this.killOrphan();
-    const swept = sweepSocketDirs(this.options.userData);
-    if (swept) this.options.log('engine socket folders swept', { folders: swept });
-    await this.launch();
+    const waits = this.options.downloadRetryMs ?? DOWNLOAD_RETRY_MS;
+    const wait = waits[Math.min(this.retryAttempt, waits.length - 1)];
+    this.retryAttempt += 1;
+    this.retryTimer = this.timers.setTimeout(() => {
+      this.retryTimer = null;
+      if (this.stopping || !this.canRetry()) return;
+      if (this.options.online && !this.options.online()) {
+        this.scheduleRetry();
+        return;
+      }
+      void this.retry();
+    }, wait);
   }
 
   /** The sidecar's run started or ended (`POST /host/run-active`): idle sleep is blocked while one is live. */
@@ -262,6 +314,8 @@ export class EngineSupervisor {
   async stop(): Promise<void> {
     this.stopping = true;
     this.clearTimers();
+    if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     const child = this.child;
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
@@ -361,9 +415,11 @@ export class EngineSupervisor {
   }
 
   private async launch(): Promise<void> {
-    const engine = this.engine;
-    if (!engine || this.stopping) return;
+    if (this.stopping) return;
     const generation = ++this.generation;
+    const engine = await this.prepareEngine();
+    if (!engine || this.stopping || this.generation !== generation) return;
+    this.engine = engine;
     this.healthFailures = 0;
     this.lastHealth = null;
     this.plannedRestart = false;
@@ -377,15 +433,29 @@ export class EngineSupervisor {
       this.crashed(generation, 'ENGINE_CRASHED');
       return;
     }
+    // A stop while the host socket came up: nothing is spawned after it.
+    if (this.stopping || this.generation !== generation) {
+      await this.options.host.stop().catch(() => undefined);
+      fs.rmSync(sockets.dir, { recursive: true, force: true });
+      return;
+    }
     this.sockets = sockets;
     this.launchToken = token;
     const spec = this.spec(engine, sockets);
     const child = this.spawnImpl(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     this.pipeOutput(child);
-    child.once('exit', (code, signal) => this.exited(generation, child, code, signal));
+    let ended = false;
+    const end = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (ended) return;
+      ended = true;
+      this.exited(generation, child, code, signal);
+    };
+    child.once('exit', end);
+    // A spawn that fails (ENOENT, EAGAIN, EMFILE) emits an error and no exit: it is a crash of this launch.
     child.once('error', (error) => {
       this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
+      if (child.pid === undefined) end(null, null);
     });
     if (child.pid) fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python: path.join(engine.root, PYTHON) }), { mode: 0o600 });
     const launch: LaunchMessage = {
@@ -475,6 +545,7 @@ export class EngineSupervisor {
     this.startTimer = null;
     this.lastHealth = health;
     this.restartFailed = null;
+    this.retryAttempt = 0;
     this.set({ kind: 'ready', version: health.version });
     this.scheduleHealth(generation);
     this.scheduleWatchdog(generation);

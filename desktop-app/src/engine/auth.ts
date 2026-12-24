@@ -50,28 +50,46 @@ export function authHeaders(token: string, method: string, target: string, parti
 }
 
 /**
- * The nonces seen within the window (the time skew both ways), at most `max`. A nonce seen again
- * is a replay; a store at capacity refuses rather than forgetting one that could still be replayed.
+ * The nonces seen, each kept until its signed time plus MAX_SKEW_SECONDS: past that, its request
+ * is refused for its time anyway, so the nonce can go. At most `max`; a store that is full refuses
+ * rather than forgetting a nonce that could still be replayed.
  */
 export class NonceCache {
   private readonly seen = new Map<string, number>();
+  private readonly order: { nonce: string; expires: number }[] = [];
+  private head = 0;
 
-  constructor(private readonly max = 10_000, private readonly ttlMs = 2 * MAX_SKEW_SECONDS * 1000, private readonly now: () => number = Date.now) {}
+  constructor(private readonly max = 200_000, private readonly now: () => number = Date.now) {}
 
-  /** Records the nonce; false when it was already seen, or the store is full. */
-  add(nonce: string): boolean {
-    const now = this.now();
-    for (const [key, at] of this.seen) {
-      if (now - at <= this.ttlMs) break;
-      this.seen.delete(key);
-    }
+  /** Records the nonce until `signedAt` (unix seconds) + MAX_SKEW_SECONDS; false when it was already seen, or the store is full. */
+  add(nonce: string, signedAt: number): boolean {
+    this.expire();
     if (this.seen.has(nonce) || this.seen.size >= this.max) return false;
-    this.seen.set(nonce, now);
+    const expires = (signedAt + MAX_SKEW_SECONDS) * 1000;
+    this.seen.set(nonce, expires);
+    this.order.push({ nonce, expires });
+    // Requests arrive nearly in signed order; one signed earlier than the last is found by the sweep below in time.
+    for (let i = this.order.length - 1; i > this.head && this.order[i - 1].expires > this.order[i].expires; i--) {
+      [this.order[i - 1], this.order[i]] = [this.order[i], this.order[i - 1]];
+    }
     return true;
   }
 
   get size(): number {
+    this.expire();
     return this.seen.size;
+  }
+
+  private expire(): void {
+    const now = this.now();
+    while (this.head < this.order.length && this.order[this.head].expires < now) {
+      const { nonce, expires } = this.order[this.head++];
+      if (this.seen.get(nonce) === expires) this.seen.delete(nonce);
+    }
+    if (this.head > 1024 && this.head * 2 > this.order.length) {
+      this.order.splice(0, this.head);
+      this.head = 0;
+    }
   }
 }
 
@@ -104,6 +122,6 @@ export function verify(token: string, nonces: NonceCache, method: string, target
   if (Math.abs(Math.floor(now() / 1000) - Number(time)) > MAX_SKEW_SECONDS) return { ok: false, reason: 'time' };
   const expected = Buffer.from(mac(token, method, target, nonce, time, partition ?? ''), 'hex');
   if (!crypto.timingSafeEqual(expected, Buffer.from(given, 'hex'))) return { ok: false, reason: 'mac' };
-  if (!nonces.add(nonce)) return { ok: false, reason: 'replay' };
+  if (!nonces.add(nonce, Number(time))) return { ok: false, reason: 'replay' };
   return { ok: true, partition };
 }

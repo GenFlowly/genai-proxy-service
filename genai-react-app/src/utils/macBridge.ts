@@ -665,6 +665,8 @@ export interface MacEngineBridge {
     onEngine(handler: (state: MacEngineState) => void): () => void
     /** Writes a diagnostics file with the logs, keys taken out, and shows it in Finder; true when written. */
     exportDiagnostics(): Promise<boolean>
+    /** Starts the engine again after a failure a retry can mend (a download, a damaged package, crashes). Missing in Mac apps before it. */
+    retryEngine?(): Promise<void>
 }
 
 /** The engine's bridge, or null on the website and in a Mac app without an engine. */
