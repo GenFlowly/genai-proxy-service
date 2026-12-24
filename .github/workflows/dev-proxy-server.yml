@@ -182,7 +182,10 @@ jobs:
           # resolved against a now-stale PyPI snapshot (2026-10-25 prod
           # outage: a crash-looping image shipped with an old library wheel).
           # Always rebuild from scratch so this class of staleness can't recur.
-          flyctl deploy --app $APP_NAME --no-cache --yes
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (retrieval-server/development.md, "Releases, recovery and replay").
+          flyctl deploy --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io
         working-directory: ${{ env.SERVICE_APP_PATH }}

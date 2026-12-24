@@ -550,6 +550,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `embedding_failure_total` | source, model | retrieval-server |
 | `zilliz_credential_fallback_total` | — | encoding-library (both runtimes) |
 | `agent_run_restarted_total` | source | retrieval-server `runs.py` — a durable run DBOS recovered after a crash/redeploy and reran from the top |
+| `agent_run_adopted_total` | — | retrieval-server `durable_runtime.py` — runs an earlier release left pending on this machine, taken over at start-up (only with `ENGINE_RELEASE` set) |
 | `agent_run_recovery_wait_duration_seconds` | — | retrieval-server `runs.py` — how long a recovered run waited for one of the `RUN_RECOVERY_CONCURRENCY` slots (DBOS hands back every in-flight run at once after a crash) |
 | `attachment_cache_total` | data_type (`image`\|`pdf`), status (`hit`\|`reused`\|`joined`\|`prepared`) | retrieval-server `graph/attachment_cache.py`, `graph/s3_images.py` — how each attachment request was served: `reused` = another vendor's passthrough image that fits, `joined` = waited on a concurrent preparation, `prepared` = fetched/converted |
 | `memory_released_bytes_total` / `memory_release_duration_seconds` | operation (`run_end`\|`periodic`) | retrieval-server `graph/allocator.py` — RSS returned to the OS by `gc.collect()` + `malloc_trim(0)`, and the event-loop pause it cost |

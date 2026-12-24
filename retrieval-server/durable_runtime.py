@@ -14,7 +14,8 @@ Lifecycle:
   startup()     -> open the checkpointer connection pool, run checkpointer + DBOS
                    migrations, turn on row-level security for the public tables,
                    DBOS.launch() (also recovers interrupted workflows),
-                   delete unused DBOS queues, start the run cleanup loop.
+                   adopt runs an earlier release left pending, delete unused
+                   DBOS queues, start the run cleanup loop.
   shutdown()    -> DBOS.destroy() + close the pool.
 
 P0-verified config for the Supabase session pooler: use_listen_notify=False
@@ -56,8 +57,9 @@ RUN_CLEANUP_INTERVAL_SEC = int(os.getenv("RUN_CLEANUP_INTERVAL_SEC", "600"))
 # The DBOS version _quiet_idle_polling() was written against; requirements pin it.
 _TUNED_DBOS_VERSION = "3.4.0"
 # Crash recovery re-enqueues onto DBOS's internal queue, so this bounds how long
-# a recovered run waits to restart after startup.
-_INTERNAL_QUEUE_POLL_SEC = 10.0
+# a recovered run waits to restart after startup. The Mac host sets 1: its
+# database is a local file, and 10 s there is most of a recovery.
+_INTERNAL_QUEUE_POLL_SEC = float(os.getenv("DBOS_INTERNAL_QUEUE_POLL_SEC", "10"))
 # Workflow timeouts and delayed starts; runs use neither.
 _BACKGROUND_JOBS_SEC = 30.0
 # The queue manager re-lists database-backed queues every second; a new queue
@@ -79,6 +81,20 @@ _PUBLIC_TABLES = (
     "coding_runners",
     "coding_jobs", "coding_questions",
 )
+
+# The release this process runs: the git sha in the cloud, the engine version on
+# the Mac (a frozen build has no source for DBOS to hash). DBOS recovers only
+# runs of its own application_version, and by default that is a hash of the
+# workflow source, so a deploy that changed it stranded every run in flight.
+# Set, it is the application_version, runs a different release left pending on
+# this machine are adopted at start-up (_adopt_earlier_releases), and each Fly
+# machine recovers only its own runs. Unset, DBOS keeps its defaults.
+ENGINE_RELEASE = (os.getenv("ENGINE_RELEASE") or "").strip() or None
+# DBOS's default executor id, which every machine shared until ENGINE_RELEASE.
+_SHARED_EXECUTOR_ID = "local"
+_EXECUTOR_ID = (os.getenv("FLY_MACHINE_ID") or None) if ENGINE_RELEASE else None
+# The workflows a new release takes over from an earlier one.
+_ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run")
 
 _dbos_constructed = False  # DBOS() instance exists -> workflows may register/decorate
 _ready = False             # checkpointer setup + DBOS.launch() succeeded -> runs usable
@@ -136,6 +152,8 @@ def _construct_dbos() -> None:
                 run_migrations=True,
                 sys_db_pool_size=_DBOS_POOL_SIZE,
                 scheduler_polling_interval_sec=_SCHEDULER_POLL_SEC,
+                application_version=ENGINE_RELEASE,
+                executor_id=_EXECUTOR_ID,
             )
         )
         _dbos_constructed = True
@@ -261,6 +279,11 @@ async def startup() -> None:
         await _enable_row_level_security()
 
         DBOS.launch()  # runs migrations + recovers any interrupted workflows
+        if ENGINE_RELEASE:
+            try:
+                await asyncio.to_thread(adopt_earlier_releases, ENGINE_RELEASE, _own_executor_ids())
+            except Exception:
+                logger.exception("Could not adopt the runs an earlier release left pending")
         await _delete_unused_queues()
 
         _cleanup_task = asyncio.create_task(_cleanup_loop())
@@ -274,6 +297,64 @@ async def startup() -> None:
         _checkpointer = None
         # An open pool keeps reconnecting in the background forever.
         await _close_pool()
+
+
+def _own_executor_ids() -> list[str]:
+    """The executor ids whose pending runs are this process's to recover: its
+    own, plus the id every machine shared before ENGINE_RELEASE. A Fly machine
+    keeps its id across deploys, so a run it left pending is still its own."""
+    from dbos._utils import GlobalParams
+
+    return list(dict.fromkeys([GlobalParams.executor_id, _SHARED_EXECUTOR_ID]))
+
+
+def adopt_earlier_releases(release: str, executor_ids: list[str], workflow_names=_ADOPTED_WORKFLOWS) -> list[str]:
+    """Moves the runs a different release left PENDING on these executors onto
+    [release] and queues them for recovery; returns their ids. DBOS.launch()
+    recovers only runs of the current version, so without this a deploy
+    strands every run in flight until the proxy gives up on it.
+
+    Recovery replays the run's recorded DBOS steps in order. When the new
+    release reaches a different step at the same position, DBOS raises
+    DBOSUnexpectedStepError and the run ends in error at once, instead of
+    waiting out the proxy's reconnect window. DBOS 3.4 has no public call for
+    this (its auto-upgrade is an enterprise feature), so it writes the same
+    columns DBOS's own recovery does; _TUNED_DBOS_VERSION pins the schema."""
+    import sqlalchemy as sa
+    from dbos._dbos import _get_dbos_instance
+    from dbos._sys_db import WorkflowStatusString
+    from dbos._utils import INTERNAL_QUEUE_NAME
+
+    sys_db = _get_dbos_instance()._sys_db
+    ws = sys_db.tables.workflow_status
+    pending = (
+        ws.c.status == WorkflowStatusString.PENDING.value,
+        ws.c.executor_id.in_(executor_ids),
+        ws.c.name.in_(list(workflow_names)),
+        sa.or_(ws.c.application_version.is_(None), ws.c.application_version != release),
+        sys_db._name_filter(ws.c.application_name, sys_db.app_name),
+    )
+    with sys_db.engine.begin() as c:
+        ids = list(c.execute(sa.select(ws.c.workflow_uuid).where(*pending)).scalars())
+        if ids:
+            c.execute(
+                sa.update(ws)
+                .where(ws.c.workflow_uuid.in_(ids), *pending)
+                .values(
+                    application_version=release,
+                    status=WorkflowStatusString.ENQUEUED.value,
+                    owner_xid=None,
+                    started_at_epoch_ms=None,
+                    updated_at=sys_db._now_ms_sql(),
+                    queue_name=sa.func.coalesce(ws.c.queue_name, INTERNAL_QUEUE_NAME),
+                )
+            )
+    if ids:
+        from encoding_library.observability import count
+
+        count("agent_run_adopted_total", len(ids))
+        logger.warning("Adopted %d run(s) an earlier release left pending", len(ids))
+    return ids
 
 
 async def _close_pool() -> None:
