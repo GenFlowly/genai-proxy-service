@@ -1,0 +1,66 @@
+"""Electron's handle on the sync client, on the api socket (HMAC like every route):
+
+  POST /engine/sync/account {mode, partition, user, appVersion, runnerId, apiOrigin}
+      on every identity change: signedIn starts the account's loop, cached waits
+      offline and probes, local or none stops it (phase signedOut).
+  POST /engine/sync/now     a forced run (a halted client tries too); the status after it.
+  GET  /engine/sync/status  the last SyncStatus.
+"""
+import os
+import re
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from hosts.mac import sync
+from hosts.mac.identity import MODES
+
+router = APIRouter(prefix="/engine/sync")
+_PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _client():
+    client = sync.client()
+    if client is None:
+        return None, JSONResponse({"code": "ENGINE_STARTING"}, status_code=503)
+    return client, None
+
+
+@router.post("/account")
+async def account(request: Request):
+    client, refused = _client()
+    if refused is not None:
+        return refused
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+    mode = body.get("mode")
+    partition = body.get("partition")
+    api_origin = body.get("apiOrigin") or os.environ.get("ENGINE_SYNC_API_ORIGIN") or ""
+    if mode not in (*MODES, "none") or (mode in ("signedIn", "cached") and (
+            not isinstance(partition, str) or not _PARTITION.match(partition) or not api_origin)):
+        return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+    client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
+                   user=body.get("user") if isinstance(body.get("user"), dict) else None,
+                   app_version=str(body.get("appVersion") or ""), runner_id=str(body.get("runnerId") or ""),
+                   api_origin=str(api_origin))
+    return client.status()
+
+
+@router.post("/now")
+async def sync_now():
+    client, refused = _client()
+    if refused is not None:
+        return refused
+    return await client.sync_now()
+
+
+@router.get("/status")
+async def status():
+    client, refused = _client()
+    if refused is not None:
+        return refused
+    return client.status()

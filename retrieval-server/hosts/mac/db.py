@@ -83,11 +83,30 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         created_at    INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
     );
     """),
+    # The sync client's local state (hosts/mac/sync, UA-630): the rows waiting to go up, and the account's cursor.
+    (2, """
+    CREATE TABLE sync_marks (
+        account_id TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        pk         TEXT    NOT NULL,
+        marked_at  INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+        PRIMARY KEY (account_id, tbl, pk)
+    );
+    CREATE TABLE sync_state (
+        account_id    TEXT PRIMARY KEY,
+        cursor        TEXT,
+        last_push_at  TEXT,
+        last_pull_at  TEXT,
+        last_error    TEXT,
+        settings_hash TEXT,
+        halted        INTEGER NOT NULL DEFAULT 0
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Our tables that hold account rows (vector tables are listed in vector_collections).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs")
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "sync_marks", "sync_state")
 
 
 def prepare_file(path: str) -> None:

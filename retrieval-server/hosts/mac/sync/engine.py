@@ -1,0 +1,467 @@
+"""The sync client (UA-630): the sidecar's storage mirrored to the signed-in
+account over the proxy's `/api/v1/sync/build`, as the TypeScript SyncEngine
+did from Electron. One run at a time: push what is pending in the server's
+order and under its caps, then pull from the stored cursor; a trigger during
+a run queues one more. Runs on sign-in, 10 s after a local write (each write
+starts the wait over), every 5 minutes while signed in, when the origin
+answers again, on Sync now, after an attach, and before a turn on a
+conversation the cloud wrote. Server errors and no connection back off
+(1 m, 5 m, 30 m, 2 h) and keep the marks; a 426 halts until Sync now.
+
+Electron drives it through routes.py (identity changes, Sync now, status) and
+hears every status change on `POST /host/sync-status`. The clock and the
+timers are injected so the tests run in seconds.
+"""
+import asyncio
+import logging
+import os
+import time
+from typing import Awaitable, Callable, Optional, Protocol
+
+from hosts.mac.config import env_int
+from hosts.mac.sync import rows, wire
+from hosts.mac.sync.state import PUSHED_TABLES, SyncState, is_applying, iso, key_of, tombstone_table
+
+logger = logging.getLogger(__name__)
+
+DEBOUNCE_MS = env_int("ENGINE_SYNC_DEBOUNCE_MS", 10_000)
+PERIODIC_MS = env_int("ENGINE_SYNC_PERIODIC_MS", 5 * 60_000)
+PROBE_MS = env_int("ENGINE_SYNC_PROBE_MS", 30_000)
+BACKOFF_MS = tuple(int(v) for v in os.environ.get("ENGINE_SYNC_BACKOFF_MS", "60000,300000,1800000,7200000").split(","))
+MAX_PUSHES_PER_RUN = env_int("ENGINE_SYNC_MAX_PUSHES_PER_RUN", 200)
+
+PHASES = ("signedOut", "idle", "syncing", "offline", "backoff", "halted")
+CODES = {"UNREACHABLE": "SYNC_UNREACHABLE", "SERVER_ERROR": "SYNC_SERVER_ERROR", "UNAUTHORIZED": "SYNC_UNAUTHORIZED",
+         "REFUSED": "SYNC_REFUSED", "UPDATE_REQUIRED": "DESKTOP_UPDATE_REQUIRED", "CURSOR_INVALID": "SYNC_CURSOR_INVALID",
+         "BAD_ID": "SYNC_BAD_ID", "TOO_LARGE": "SYNC_TOO_LARGE"}
+LOCAL_PARTITION = "local"
+UNSYNCED_PARTITIONS = (LOCAL_PARTITION, "System")
+
+
+class SyncError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class UpdateRequired(Exception):
+    def __init__(self, minimum_version: Optional[str]):
+        super().__init__(CODES["UPDATE_REQUIRED"])
+        self.minimum_version = minimum_version
+
+
+class Scheduler(Protocol):
+    def later(self, delay_s: float, fn: Callable[[], None]):
+        """Runs fn on the loop after delay_s; returns a handle."""
+
+    def cancel(self, handle) -> None: ...
+
+    def soon(self, fn: Callable[[], None]) -> None:
+        """Runs fn on the loop; safe from any thread."""
+
+
+class LoopScheduler:
+    """The running loop's timers; bound to the loop the first call comes from."""
+
+    def __init__(self):
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _bind(self) -> asyncio.AbstractEventLoop:
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+        return self._loop
+
+    def later(self, delay_s, fn):
+        return self._bind().call_later(delay_s, fn)
+
+    def cancel(self, handle) -> None:
+        handle.cancel()
+
+    def soon(self, fn) -> None:
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(fn)
+
+
+class StatusSink(Protocol):
+    async def post(self, status: dict) -> None: ...
+
+
+class SyncClient:
+    def __init__(self, *, storage, state: SyncState, session: wire.SessionProvider, status_sink: StatusSink,
+                 wire_factory: Callable[..., wire.Wire] = wire.Wire, clock: Callable[[], float] = time.time,
+                 scheduler: Optional[Scheduler] = None, push_bytes: int = wire.MAX_PUSH_BYTES,
+                 periodic_ms: int = PERIODIC_MS):
+        self._storage = storage
+        self._state = state
+        self._session = session
+        self._sink = status_sink
+        self._wire_factory = wire_factory
+        self._clock = clock
+        self._timers: Scheduler = scheduler or LoopScheduler()
+        self._push_bytes = push_bytes
+        self._periodic_ms = periodic_ms
+        self._mode = "none"
+        self._account: Optional[str] = None
+        self._wire: Optional[wire.Wire] = None
+        self._phase = "signedOut"
+        self._last_error: Optional[str] = None
+        self._next_retry_at: Optional[str] = None
+        self._attempt = 0
+        self._running: Optional[asyncio.Task] = None
+        self._again = False
+        self._debounce = self._periodic = self._probe_timer = self._retry = None
+        self._posted: Optional[dict] = None
+        self._tasks: set = set()
+        # Hooks for the pull's other tables (agents, parts, instructions, settings): fn(account, page).
+        self.appliers: list[Callable[[str, dict], None]] = []
+
+    # --- Electron's calls --------------------------------------------------------
+    def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], app_version: str, runner_id: str,
+                api_origin: str) -> None:
+        """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
+        probing; local or none stops everything."""
+        self._mode = mode
+        if mode in ("signedIn", "cached") and partition:
+            if partition != self._account:
+                self._account = partition
+                self._attempt = 0
+                self._last_error = None
+                self._next_retry_at = None
+            self._wire = self._wire_factory(api_origin, self._session, partition, wire.user_agent_for(app_version, runner_id))
+            self._ensure_periodic()
+        if mode == "signedIn" and partition:
+            self._clear("_probe_timer")
+            if self._phase in ("signedOut", "offline"):
+                self._set_phase("idle")
+            self._attempt = 0
+            self.run("sign-in")
+            return
+        if mode == "cached" and partition:
+            self._cancel_run_timers()
+            self._set_phase("offline")
+            self._schedule_probe()
+            return
+        self._cancel_run_timers()
+        self._clear("_probe_timer")
+        self._account = None
+        self._wire = None
+        self._set_phase("signedOut")
+
+    async def sync_now(self) -> dict:
+        """Sync now: a halted client tries once more too."""
+        await self.run("sync-now", force=True)
+        return self.status()
+
+    def attached(self, account_id: str) -> None:
+        if account_id == self.partition():
+            self.run("attach")
+
+    async def pull_before_turn(self, partition: str, conversation_id: str) -> None:
+        """Before a turn on a conversation the cloud wrote (`syncOrigin: cloud`), while online: one run
+        so the conversation is current here. Anything else returns at once."""
+        if self.partition() != partition or self._phase in ("offline", "halted"):
+            return
+        row = await asyncio.to_thread(self._storage.get_item, partition, "Conversation", {"conversationId": conversation_id})
+        if not row or row.get("syncOrigin") != "cloud":
+            return
+        await self.run("turn")
+
+    def partition(self) -> Optional[str]:
+        return self._account if self._mode == "signedIn" else None
+
+    def status(self) -> dict:
+        account = self._account if self._mode in ("signedIn", "cached") else None
+        state = self._state.get(account) if account else None
+        return {
+            "account": account,
+            "phase": self._phase if account else "signedOut",
+            "online": self._mode == "signedIn" and self._phase != "offline",
+            "lastSyncAt": _latest(state["last_push_at"], state["last_pull_at"]) if state else None,
+            "pendingCount": self._state.pending_count(account) if account else 0,
+            "lastError": self._last_error,
+            "nextRetryAt": self._next_retry_at,
+            "local": self._local_counts(),
+            "offer": None,
+            "detached": False,
+        }
+
+    async def stop(self) -> None:
+        self._cancel_run_timers()
+        self._clear("_probe_timer")
+        self._clear("_periodic")
+        if self._running is not None:
+            self._running.cancel()
+        await asyncio.gather(self._running or asyncio.sleep(0), *list(self._tasks), return_exceptions=True)
+
+    # --- the storage listener -------------------------------------------------
+    def changed(self, account_id: str, table: str, pk: str) -> None:
+        """A row written or deleted through the storage port (storage.add_listener), on the writer's
+        thread. An account's row of a synced table is marked whatever the account (it goes up when
+        that account syncs, as rows written before Electron said who the app is must); This Mac's
+        rows never are. Only the signed-in account's write makes a sync due, 10 s later."""
+        if account_id in UNSYNCED_PARTITIONS or table not in PUSHED_TABLES:
+            return
+        if is_applying() or (table == "ItemTombstones" and tombstone_table(pk) is None):
+            return
+        if self._storage.get_item(account_id, table, key_of(table, pk)) is None:
+            self._state.unmark(account_id, [(table, pk)])
+            return
+        self._state.mark(account_id, table, pk)
+        if account_id == self._account and self._mode == "signedIn" and self._phase != "halted":
+            self._timers.soon(self._debounce_run)
+
+    def _debounce_run(self) -> None:
+        self._clear("_debounce")
+        self._debounce = self._timers.later(DEBOUNCE_MS / 1000, lambda: self.run("change"))
+
+    # --- timers ------------------------------------------------------------------
+    def _ensure_periodic(self) -> None:
+        if self._periodic is None:
+            self._periodic = self._timers.later(self._periodic_ms / 1000, self._periodic_fired)
+
+    def _periodic_fired(self) -> None:
+        self._periodic = None
+        if self.partition() and self._phase != "halted":
+            self.run("periodic")
+        self._ensure_periodic()
+
+    def _schedule_probe(self) -> None:
+        self._clear("_probe_timer")
+        self._probe_timer = self._timers.later(PROBE_MS / 1000, lambda: self._spawn(self._probe()))
+
+    async def _probe(self) -> None:
+        """While the account is cached or our API can't be reached: is the origin answering? A cached
+        account asks Electron for a token (a sign-in follows as a new identity); an offline one syncs."""
+        if (self._mode != "cached" and self._phase != "offline") or self._wire is None:
+            return
+        if not await self._wire.probe():
+            self._schedule_probe()
+            return
+        logger.info("sync: api reachable again")
+        if self._mode == "cached":
+            try:
+                await self._session.session(self._account)
+            except Exception:
+                pass
+            if self._mode == "cached":
+                self._schedule_probe()
+            return
+        self._attempt = 0
+        self.run("network")
+
+    def _cancel_run_timers(self) -> None:
+        self._clear("_debounce")
+        self._clear("_retry")
+        self._next_retry_at = None
+
+    def _clear(self, name: str) -> None:
+        handle = getattr(self, name)
+        if handle is not None:
+            self._timers.cancel(handle)
+            setattr(self, name, None)
+
+    def _spawn(self, coro: Awaitable) -> asyncio.Task:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    # --- runs --------------------------------------------------------------------
+    def run(self, reason: str, force: bool = False) -> Awaitable[None]:
+        """One run at a time; a trigger during a run queues exactly one more after it."""
+        if self._running is not None:
+            self._again = True
+            return self._running
+        if self._phase == "halted" and not force:
+            done = asyncio.get_running_loop().create_future()
+            done.set_result(None)
+            return done
+        self._running = self._spawn(self._run_once(reason, force))
+        self._running.add_done_callback(self._run_done)
+        return self._running
+
+    def _run_done(self, _task) -> None:
+        self._running = None
+        if self._again:
+            self._again = False
+            self.run("queued")
+
+    async def _run_once(self, reason: str, force: bool) -> None:
+        partition = self.partition()
+        if not partition or self._wire is None:
+            return
+        self._clear("_retry")
+        self._clear("_debounce")
+        if force:
+            self._attempt = 0
+        self._next_retry_at = None
+        self._set_phase("syncing")
+        logger.info("sync started reason=%s", reason)
+        try:
+            requeued = await self._push(partition)
+            await self._pull(partition)
+            if requeued:
+                await self._push(partition)
+            self._attempt = 0
+            self._last_error = None
+            self._state.set(partition, last_error=None, halted=0)
+            self._set_phase("idle")
+            logger.info("sync finished pending=%s", self._state.pending_count(partition))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self._failed(partition, error)
+
+    def _failed(self, partition: str, error: Exception) -> None:
+        if self.partition() != partition:
+            self._set_phase("idle" if self.partition() else "signedOut")
+            return
+        if isinstance(error, UpdateRequired):
+            self._last_error = CODES["UPDATE_REQUIRED"]
+            self._state.set(partition, last_error=self._last_error, halted=1)
+            logger.warning("sync halted: update required (minimum %s)", error.minimum_version)
+            self._set_phase("halted")
+            return
+        unreachable = isinstance(error, wire.Unreachable)
+        if unreachable:
+            code = CODES["UNREACHABLE"]
+        elif isinstance(error, SyncError):
+            code = error.code
+        else:
+            code = CODES["SERVER_ERROR"]
+            logger.warning("sync error: %s", type(error).__name__, exc_info=True)
+        self._last_error = code
+        self._state.set(partition, last_error=code)
+        wait_ms = BACKOFF_MS[min(self._attempt, len(BACKOFF_MS) - 1)]
+        self._attempt += 1
+        self._next_retry_at = iso(self._clock() + wait_ms / 1000)
+        logger.info("sync failed code=%s retryInMs=%s", code, wait_ms)
+        self._set_phase("offline" if unreachable else "backoff")
+        self._clear("_retry")
+        self._retry = self._timers.later(wait_ms / 1000, lambda: self.run("retry"))
+        if unreachable:
+            self._schedule_probe()
+
+    def _check(self, reply: wire.Reply) -> None:
+        """The answers that end the run: 401, 426 and a server error."""
+        if reply.status == 401:
+            self._spawn(self._session.token_rejected(self._account))
+            raise SyncError(CODES["UNAUTHORIZED"])
+        if reply.status == 426:
+            raise UpdateRequired(str(reply.params.get("minimumVersion") or "") or None)
+        if reply.status >= 500:
+            raise SyncError(CODES["SERVER_ERROR"])
+
+    # --- push ----------------------------------------------------------------------
+    async def _push(self, partition: str) -> bool:
+        """Everything pending, batch by batch; True when a row waits for the pull (a parent the server lacks)."""
+        requeued: set = set()
+        for _ in range(MAX_PUSHES_PER_RUN):
+            batch = await asyncio.to_thread(rows.build_batch, self._storage, self._state, partition, requeued,
+                                            self._push_bytes, wire.MAX_ROWS_PER_TABLE)
+            if batch is None:
+                break
+            reply = await self._wire.push(batch.body)
+            if reply.status == 200:
+                body = reply.body if isinstance(reply.body, dict) else {}
+                await asyncio.to_thread(rows.accept, self._storage, self._state, partition, batch, body, requeued, iso(self._clock()))
+                self._emit()
+                continue
+            if reply.status == 413:
+                if len(batch.pushed) <= 1:
+                    self._refuse(partition, batch.pushed, reply.code or CODES["TOO_LARGE"])
+                    continue
+                self._push_bytes = max(wire.MIN_PUSH_BYTES, self._push_bytes // 2)
+                logger.info("sync push too large: smaller batches bytes=%s", self._push_bytes)
+                continue
+            if reply.status == 400 and reply.code == CODES["BAD_ID"]:
+                bad = rows.bad_ids(batch, reply.params)
+                if not bad:
+                    raise SyncError(reply.code)
+                self._refuse(partition, bad, reply.code)
+                continue
+            self._check(reply)
+            raise SyncError(reply.code or CODES["REFUSED"])
+        return bool(requeued)
+
+    def _refuse(self, partition: str, keys: list, code: str) -> None:
+        logger.info("sync rows refused code=%s rows=%s", code, len(keys))
+        self._state.unmark(partition, keys)
+
+    # --- pull ----------------------------------------------------------------------
+    async def _pull(self, partition: str) -> None:
+        """The server's changes from the stored cursor (the whole history on the first pull), page by
+        page, each applied as it comes; a refused cursor starts from the beginning once."""
+        since = self._state.get(partition)["cursor"]
+        restarted = False
+        while True:
+            reply = await self._wire.pull(since, wire.MAX_PULL_LIMIT, self._state.get(partition)["settings_hash"])
+            if reply.status == 200 and isinstance(reply.body, dict):
+                page = reply.body
+                applied = await asyncio.to_thread(rows.apply_page, self._storage, self._state, partition, page)
+                for applier in self.appliers:
+                    try:
+                        applier(partition, page)
+                    except Exception:
+                        logger.warning("A sync page applier failed", exc_info=True)
+                for name in ("agents", "parts", "instructions"):
+                    if page.get(name):
+                        logger.debug("sync page carries %s %s rows no applier here takes", len(page[name]), name)
+                if page.get("settings"):
+                    logger.debug("sync page carries settings no applier here takes")
+                since = page["cursor"] if isinstance(page.get("cursor"), str) else since
+                self._state.set(partition, cursor=since, last_pull_at=iso(self._clock()))
+                if sum(applied.values()):
+                    self._emit()
+                if not page.get("hasMore"):
+                    return
+                await asyncio.sleep(0)
+                continue
+            if reply.status == 400 and reply.code == CODES["CURSOR_INVALID"] and not restarted:
+                logger.info("sync cursor refused: pulling from the start")
+                restarted = True
+                since = None
+                self._state.set(partition, cursor=None)
+                continue
+            self._check(reply)
+            raise SyncError(reply.code or CODES["REFUSED"])
+
+    # --- status ----------------------------------------------------------------------
+    def _set_phase(self, phase: str) -> None:
+        self._phase = phase
+        self._emit()
+
+    def _emit(self) -> None:
+        """Electron hears the status whenever it changed."""
+        status = self.status()
+        if status == self._posted:
+            return
+        self._posted = status
+        self._spawn(self._post(status))
+
+    async def _post(self, status: dict) -> None:
+        try:
+            await self._sink.post(status)
+        except Exception as e:
+            logger.warning("Could not post the sync status to the app (%s)", type(e).__name__)
+
+    def _local_counts(self) -> dict:
+        """What This Mac holds apart from any account, by the attach offer's rules (partitions.counts)."""
+        from hosts.mac import partitions
+
+        counts = {"conversations": 0, "agents": 0, "jobs": 0, "instructions": 0, "parts": 0, "connectors": 0}
+        try:
+            counts.update(partitions.counts(self._storage, LOCAL_PARTITION))
+            counts["jobs"] = self._storage.db.conn().execute("SELECT COUNT(*) FROM coding_jobs WHERE account_id = ?",
+                                                             (LOCAL_PARTITION,)).fetchone()[0]
+        except Exception:
+            logger.debug("The local counts could not be read", exc_info=True)
+        return counts
+
+
+def _latest(a: Optional[str], b: Optional[str]) -> Optional[str]:
+    if not a:
+        return b
+    if not b:
+        return a
+    return a if rows.after(a, b) or a == b else b

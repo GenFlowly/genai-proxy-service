@@ -73,7 +73,12 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         source, target = body.get("from"), body.get("to")
         if not _partition_id(source) or not _partition_id(target) or source == target:
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.attach_partition(source, target))
+        response = await _partition_change(lambda store: store.attach_partition(source, target))
+        if not isinstance(response, JSONResponse):
+            from hosts.mac import sync
+
+            sync.after_attach(target)
+        return response
 
     @app.delete("/engine/partitions/{account_id}")
     async def remove_partition(account_id: str):
@@ -93,6 +98,9 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         return await asyncio.to_thread(partitions.counts, ports.installed("storage"), account_id)
 
     app.include_router(turns.router)
+    from hosts.mac.sync import routes as sync_routes
+
+    app.include_router(sync_routes.router)
     routes.include(app)
     return auth.AuthMiddleware(app, auth.Verifier(token))
 

@@ -87,6 +87,10 @@ async def start_turn(ident, body: dict, ai_config: dict):
         await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
     except chat.KeyMissing as e:
         raise turns.TurnRefused(400, "MAC_VENDOR_KEY_MISSING", vendor=e.vendor)
+    if ident.mode == "signedIn" and isinstance(body.get("conversationId"), str) and body["conversationId"]:
+        from hosts.mac import sync
+
+        await sync.pull_before_turn(ident.partition, body["conversationId"])
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
                                 ai_config, run_id=run_id)

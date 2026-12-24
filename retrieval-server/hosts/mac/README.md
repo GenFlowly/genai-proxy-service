@@ -80,6 +80,9 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `GET /engine/version` | `{"version"}` |
 | `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
 | `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints, `blobs/<accountId>/` and `blobs/customers/<accountId>/`; the counts |
+| `POST /engine/sync/account` | `{"mode", "partition", "user", "appVersion", "runnerId", "apiOrigin"}` on every identity change (UA-630): `signedIn` starts the account's sync loop against `apiOrigin`, `cached` waits offline and probes, `local`/`none` stops it; the SyncStatus |
+| `POST /engine/sync/now` | a forced sync run (a halted one tries too); the SyncStatus after it |
+| `GET /engine/sync/status` | the SyncStatus: `{"account", "phase": signedOut\|idle\|syncing\|offline\|backoff\|halted, "online", "lastSyncAt", "pendingCount", "lastError", "nextRetryAt", "local": {counts}, "offer": null, "detached": false}` |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `{"results": [{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]}` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
@@ -200,6 +203,8 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * The call is best effort: a failed call is logged and never fails a run.
 
 **Crash reports:** `POST /host/crash-report`, the body one Sentry envelope (`application/x-sentry-envelope`), signed with the context's partition or `local`. Answers 202.
+
+**Sync (UA-630, hosts/mac/sync):** the sidecar is the Mac half of Build sync; the proxy's `/api/v1/sync/build` stays the server, unchanged on the wire. The bearer is Electron's: `GET /host/account` before each call (hostclient.account_session_async), `POST /host/account/token-rejected` (signed for the account) when our API answers 401. Every status change goes to `POST /host/sync-status` with the SyncStatus body above. The schedule is the TypeScript engine's (10 s debounce after a local write, every 5 min while signed in, a probe every 30 s while unreachable or cached, backoff 1 m/5 m/30 m/2 h, at most 200 pushes a run), each number an `ENGINE_SYNC_*` env tunable. Local state: `sync_marks` (the pending rows) and `sync_state` (cursor, last push/pull, last error, settings hash, halted); an attach marks every moved row, a removal drops the account's marks and state. Rows a pull writes carry `syncOrigin: "cloud"`; a turn on one of those pulls first while online.
 
 * The sidecar sends one only when the launch line's `crashReports` is true. It has no DSN and no network: `crash_reports.py` runs sentry-sdk with this route as its transport.
 * Only error events go: uncaught exceptions and ERROR log records. There are no traces, sessions, breadcrumbs, local variables or source lines.

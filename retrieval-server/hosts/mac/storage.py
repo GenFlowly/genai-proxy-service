@@ -258,14 +258,23 @@ class SqliteStorage:
     def attach_partition(self, from_account: str, to_account: str) -> dict:
         """This Mac's rows become the account's, in one transaction. A row the
         account already has under the same key is replaced by this Mac's."""
+        from hosts.mac.sync.state import SyncState
+
         def attach(conn):
             out = {}
             for table in _account_tables(conn):
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
                                  " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
+                    # Every row moved is pending for the account (hosts/mac/sync): marked before it changes hands.
+                    out["sync_marks"] = SyncState.mark_moved(conn, from_account, to_account)
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
                                        " WHERE account_id = ?", (to_account, to_account, from_account))
+                elif table in ("sync_marks", "sync_state"):
+                    # This Mac's partition is never synced: whatever it holds here is dropped, the account's kept.
+                    cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))
+                    if table == "sync_marks":
+                        continue
                 elif table.startswith("vec_") or table in KEYED_ACCOUNT_TABLES:
                     key = KEYED_ACCOUNT_TABLES.get(table, "id")
                     conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
