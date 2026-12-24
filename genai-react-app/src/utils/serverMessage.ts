@@ -103,12 +103,26 @@ interface ActivityErrorCode {
     error_detail?: string | null
 }
 
-/** The activity event with a failed step's or branch's `error` in the app's wording. */
+/** The codes a step about the run itself (activity.schema.run_notice) names its `name` and `summary` by. */
+interface ActivityNoticeCode {
+    name_code?: string | null
+    summary_code?: string | null
+}
+
+/**
+ * The activity event in the app's wording: a failed step's or branch's `error` by its code, and a
+ * run notice's `name` and `summary` by theirs.
+ */
 export function translatedActivity(event: ActivityEvent): ActivityEvent {
-    if (event.type !== 'step.end' && event.type !== 'step.branch') return event
-    const { error_code: code, error_params: params, error_detail: detail } = event as ActivityErrorCode
-    if (!code) return event
-    return { ...event, error: serverMessageText({ error: event.error, code, params, detail }) }
+    if (event.type !== 'step.start' && event.type !== 'step.end' && event.type !== 'step.branch') return event
+    let out = event
+    const { name_code: nameCode, summary_code: summaryCode } = event as ActivityNoticeCode
+    if (nameCode && 'name' in out) out = { ...out, name: serverMessageText({ error: out.name, code: nameCode }) }
+    if (summaryCode && out.type === 'step.end') out = { ...out, summary: serverMessageText({ error: out.summary, code: summaryCode }) }
+    if (out.type === 'step.start') return out
+    const { error_code: code, error_params: params, error_detail: detail } = out as ActivityErrorCode
+    if (!code) return out
+    return { ...out, error: serverMessageText({ error: out.error, code, params, detail }) }
 }
 
 /** A refused request: the text to show for it, the HTTP status, and the server's code and params. */

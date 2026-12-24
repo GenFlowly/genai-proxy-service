@@ -1,7 +1,8 @@
 """Launch settings: one JSON line Electron writes to stdin, then closes.
 
 {"token": "<base64 32 bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
- "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<version>"}
+ "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<version>",
+ "crashReports": bool, "wokeFromSleep": bool}
 """
 import base64
 import json
@@ -26,6 +27,8 @@ class LaunchConfig:
     engine_version: str
     # The person's "Send crash reports" setting at launch (crash_reports.py); off when absent.
     crash_reports: bool = False
+    # This launch is the wake after a sleep that parked the sidecar mid-run (durability.note_sleep_pause).
+    woke_from_sleep: bool = False
 
     def __repr__(self) -> str:
         return (f"LaunchConfig(api_socket={self.api_socket!r}, host_socket={self.host_socket!r}, "
@@ -73,7 +76,7 @@ def parse(line: str, own_version: str) -> LaunchConfig:
     return LaunchConfig(
         token=token, api_socket=raw["apiSocket"], host_socket=raw["hostSocket"],
         data_dir=raw["dataDir"], models_dir=raw["modelsDir"], engine_version=raw["engineVersion"],
-        crash_reports=raw.get("crashReports") is True,
+        crash_reports=raw.get("crashReports") is True, woke_from_sleep=raw.get("wokeFromSleep") is True,
     )
 
 

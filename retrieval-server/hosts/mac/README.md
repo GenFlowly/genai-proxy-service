@@ -9,10 +9,11 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 ```json
 {"token": "<base64 of 32 random bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
  "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>",
- "crashReports": true}
+ "crashReports": true, "wokeFromSleep": false}
 ```
 
 * `crashReports` is the person's "Send crash reports" setting at launch (Settings › Privacy). Absent counts as off.
+* `wokeFromSleep` is true on the launch that follows a sleep which parked the sidecar mid-run (see Sleep). Absent counts as false.
 * Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
 * Other exit codes:
@@ -145,7 +146,7 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 
 **Titles (UA-617):** with a key, a new conversation's first-prompt title is replaced by the model's once the first reply is in (the primary vendor's configured model, else the turn's), unless it was renamed meanwhile. Without a key the first prompt stays.
 
-**Sleep:** on powerMonitor `suspend` with a run live, Electron SIGKILLs the sidecar (`EngineSupervisor.sleep()`), so the run stops at its last DBOS step and checkpoint instead of failing on a vendor connection that dies while the Mac sleeps. On `resume` it starts the sidecar again (`wake()`); the run is recovered and the page's reattach (`/runs/{id}/stream`) carries the reply on. Without a live run nothing happens.
+**Sleep:** on powerMonitor `suspend` with a run live, Electron SIGKILLs the sidecar (`EngineSupervisor.sleep()`), so the run stops at its last DBOS step and checkpoint instead of failing on a vendor connection that dies while the Mac sleeps. On `resume` it starts the sidecar again (`wake()`) with `wokeFromSleep` in the launch line; the run is recovered and the page's reattach (`/runs/{id}/stream`) carries the reply on. Before the recovery, every run still going (not one parked on the person) gets two activity events in its stream, a finished step on the node `__run__` named by the code `RUN_PAUSED_FOR_SLEEP` with the summary `RUN_RESUMED_AFTER_SLEEP` (`activity.schema.run_notice`; `name_code` and `summary_code` on the events), which the thinking panel shows in the apps' words. Without a live run nothing happens.
 
 ## Host socket routes (Electron serves, the sidecar calls)
 

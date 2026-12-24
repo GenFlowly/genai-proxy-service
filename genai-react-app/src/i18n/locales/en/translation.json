@@ -3943,7 +3943,9 @@
         "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
         "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
         "KEY_REPLACED_ELSEWHERE": "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.",
-        "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again."
+        "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+        "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
+        "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off."
     },
     "connectivity": {
         "noInternet": "No internet. Nothing works until you're back online."

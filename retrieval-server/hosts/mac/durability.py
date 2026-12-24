@@ -128,6 +128,47 @@ def _engine_updated_event(run_id: str) -> dict:
             "error_type": "engine_updated"}
 
 
+async def note_sleep_pause() -> list[str]:
+    """The launch after a sleep that parked the sidecar (the launch line's
+    `wokeFromSleep`): every run still going gets a notice in its activity,
+    RUN_PAUSED_FOR_SLEEP, before it is recovered, so the panel of a reattached
+    stream says the run paused and went on rather than nothing. A run parked on
+    the person waits as before and gets none."""
+    from dbos import DBOS
+
+    import run_events
+    from activity import schema
+    from graph.messages import ENGLISH
+
+    from hosts.mac import storage
+
+    pending = await DBOS.list_workflows_async(status=["PENDING", "ENQUEUED"], name="agent_run",
+                                              app_version=application_version(), load_input=False, load_output=False)
+    run_ids = [w.workflow_id for w in pending]
+    if not run_ids:
+        return []
+
+    def parents():
+        marks = ",".join("?" * len(run_ids))
+        return dict(storage.database().conn().execute(
+            f"SELECT workflow_uuid, parent_workflow_id FROM workflow_status WHERE workflow_uuid IN ({marks})",
+            run_ids).fetchall())
+
+    parent_of = await asyncio.to_thread(parents)
+    noted = []
+    for run_id in run_ids:
+        if parent_of.get(run_id) is not None or await run_events.awaiting_input(run_id):
+            continue
+        at = await run_events.elapsed_ms(run_id) or 0
+        seq = await run_events.latest_seq(run_id)
+        for event in schema.run_notice(at, f"sleep-{seq}", "RUN_PAUSED_FOR_SLEEP", ENGLISH["RUN_PAUSED_FOR_SLEEP"],
+                                       "RUN_RESUMED_AFTER_SLEEP", ENGLISH["RUN_RESUMED_AFTER_SLEEP"]):
+            await run_events.publish(run_id, {"activity": event})
+        noted.append(run_id)
+    logger.info("Runs paused for sleep: %d noted", len(noted))
+    return noted
+
+
 def _construct_dbos() -> None:
     global _dbos_constructed
     if _dbos_constructed or not config_present():
@@ -233,6 +274,8 @@ async def startup() -> None:
 
     DBOS.launch()
     await adopt_earlier_runs()
+    if launch.current().woke_from_sleep:
+        await note_sleep_pause()
     await _delete_unused_queues()
     _launched_at = time.time()
     _cleanup_task = asyncio.create_task(_cleanup_loop())

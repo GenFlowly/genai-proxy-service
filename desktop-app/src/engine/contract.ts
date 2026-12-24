@@ -20,6 +20,8 @@ export interface LaunchMessage {
   engineVersion: string;
   /** The person's "Send crash reports" setting at launch: the sidecar's SDK starts only when it is on. */
   crashReports: boolean;
+  /** This launch is the wake after a sleep that parked the sidecar mid-run: its runs' streams say they paused (UA-617). */
+  wokeFromSleep?: boolean;
 }
 
 /** The module the sidecar runs as: `<engine>/bin/python3.11 -m hosts.mac`, in the package's root. */

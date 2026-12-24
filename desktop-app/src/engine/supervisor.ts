@@ -178,6 +178,7 @@ export class EngineSupervisor {
   private runLive = false;
   private parked = false;
   private parking: Promise<void> | null = null;
+  private wakingFromSleep = false;
   private blocker: number | null = null;
   private healthTimer: unknown = null;
   private watchdogTimer: unknown = null;
@@ -378,6 +379,7 @@ export class EngineSupervisor {
     this.parking = null;
     if (!this.parked) return this.retry();
     this.parked = false;
+    this.wakingFromSleep = true;
     this.options.log('engine woke');
     await this.start();
   }
@@ -553,7 +555,9 @@ export class EngineSupervisor {
       modelsDir: this.options.modelsDir,
       engineVersion: this.options.version,
       crashReports: this.options.crashReports?.() ?? false,
+      ...(this.wakingFromSleep && { wokeFromSleep: true }),
     };
+    this.wakingFromSleep = false;
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(`${JSON.stringify(launch)}\n`);
     this.options.log('engine launched', { pid: child.pid ?? null, packaged: engine.packaged });

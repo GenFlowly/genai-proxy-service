@@ -359,7 +359,7 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     await engine.wake();
     await waitFor(() => engine.state.kind === 'ready');
     expect(engine.isParked).toBe(false);
-    expect(fakeStarts(dataDir)).toHaveLength(2);
+    expect(fakeStarts(dataDir).map((s) => s.wokeFromSleep)).toEqual([false, true]);
     expect(lines.join('\n')).toContain('engine parked for sleep');
     expect(lines.join('\n')).not.toContain('engine restarting');
   });

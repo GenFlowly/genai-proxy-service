@@ -73,6 +73,10 @@ _HOST: dict[str, str] = {
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
     # The Mac's engine: an account's data can't be moved or removed while runs go on.
     "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+    # The Mac slept mid-run: the run stopped at its last checkpoint and went on after the wake. The
+    # thinking panel shows the two as a step's name and its detail (activity.schema.run_notice).
+    "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
+    "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
     # An attached image couldn't be prepared for the model.
     "ATTACHMENT_EMPTY": "The attached file is empty.",
     "ATTACHMENT_EMPTY_DECLARED": "The attached file is empty (declared {mediaType}).",

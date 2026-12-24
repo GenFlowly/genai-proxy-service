@@ -137,6 +137,13 @@ describe('translatedActivity', () => {
         expect(translatedActivity(branch)).toMatchObject({ error: 'Connection to the retrieval server was lost mid-response.' })
     })
 
+    it("shows a run notice's name and summary in the app's wording (RUN_PAUSED_FOR_SLEEP)", () => {
+        const start = { v: 2, at: 900, type: 'step.start', id: 'sleep-4', kind: 'llm', node: '__run__', name: 'x', name_code: 'RUN_PAUSED_FOR_SLEEP', summary_code: 'RUN_RESUMED_AFTER_SLEEP' } as unknown as ActivityEvent
+        const end = { ...start, type: 'step.end', outcome: 'output', summary: 'y' } as unknown as ActivityEvent
+        expect(translatedActivity(start)).toMatchObject({ name: 'Paused while this Mac slept' })
+        expect(translatedActivity(end)).toMatchObject({ name: 'Paused while this Mac slept', summary: 'Picking up where it left off.' })
+    })
+
     it("keeps the server's English for a code this app doesn't know, and leaves uncoded events as they are", () => {
         const unknown = { ...failedStep, error: 'Something new', error_code: 'NOT_A_CODE_YET' } as ActivityEvent
         expect(translatedActivity(unknown)).toMatchObject({ error: 'Something new' })
