@@ -38,6 +38,7 @@ from graph.tool_credentials import SEALED_PREFIX, SEALING_ALGORITHM, SealedCrede
 BLOB_VERSION = 1
 DEVICE_KEY_INFO = b"gfy-device-key:v1"
 VENDOR_KEY_SEALED_AAD_PREFIX = "gfy-vendor-key:v1"
+VECTOR_DB_SEALED_AAD_PREFIX = "gfy-vectordb:v1"
 KINDS = ("llm", "embedding", "vectordb", "search", "tool")
 _IV_BYTES = 12
 _AES_KEY_BYTES = 32
@@ -65,6 +66,12 @@ def vendor_key_sealed_aad(customer_id: str, vendor: str) -> bytes:
     """The AES-GCM additional data an LLM or embedding key sealed on a device is bound to: the
     account and the vendor it is stored under. The Mac that seals a key UP must use the same."""
     return f"{VENDOR_KEY_SEALED_AAD_PREFIX}\n{customer_id}\n{vendor}".encode("utf-8")
+
+
+def vector_db_sealed_aad(customer_id: str, vendor: str) -> bytes:
+    """The additional data a vector DB connection sealed on a device is bound to; the sealed
+    plaintext is the whole `{"endpoint", "token"}` document."""
+    return f"{VECTOR_DB_SEALED_AAD_PREFIX}\n{customer_id}\n{vendor}".encode("utf-8")
 
 
 def load_device_public_key(spki_b64: str) -> ec.EllipticCurvePublicKey:
@@ -138,6 +145,8 @@ def _open_sealed(stored: str, aad: bytes, kms) -> str:
 def _sealed_aad_for(kind: str, vendor: str, customer_id: str) -> bytes:
     if kind in ("search", "tool"):
         return sealed_aad(customer_id, vendor)
+    if kind == "vectordb":
+        return vector_db_sealed_aad(customer_id, vendor)
     return vendor_key_sealed_aad(customer_id, vendor)
 
 
@@ -185,6 +194,14 @@ def plaintext_for_device(item: dict, customer_id: str, kms) -> str:
             raise StoredKeyError("the web-search credential holds no api_key")
         return api_key
     if kind == "vectordb":
+        if item.get("endpoint") is None:
+            # Sealed on the device: the stored value is the whole document.
+            try:
+                document = json.loads(opened)
+                token, endpoint = document["token"], document["endpoint"]
+            except (ValueError, KeyError, TypeError):
+                raise StoredKeyError("the sealed vector DB document holds no token and endpoint") from None
+            return json.dumps({"token": token, "endpoint": endpoint}, separators=(",", ":"))
         endpoint = open_stored(item.get("endpoint"), kind, vendor, customer_id, kms, item.get("context"))
         return json.dumps({"token": opened, "endpoint": endpoint}, separators=(",", ":"))
     return opened

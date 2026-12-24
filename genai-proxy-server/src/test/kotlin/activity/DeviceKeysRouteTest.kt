@@ -218,4 +218,26 @@ class DeviceKeysRouteTest {
         assertEquals(HttpStatusCode.ServiceUnavailable, down.status)
         assertEquals("KEY_STORE_UNAVAILABLE", down.code())
     }
+
+    @Test
+    fun `a vector DB connection sealed on the device goes to the engine as one document`() = testApplication {
+        setUp()
+        coEvery { devices.get("CU-A", mac) } returns record()
+        coEvery { credentials.getCustomerVendorItems("CU-A") } returns emptyList()
+        coEvery { credentials.getCustomerVectorDBConfigItem("CU-A") } returns mapOf(
+            "vendor" to s("Zilliz"), "endpoint" to s("sealed:v1:doc"), "updatedAt" to s("2026-12-10T00:00:00Z"), "setOn" to s("Studio"),
+        )
+        coEvery { credentials.getCustomerToolCredentials("CU-A", "WEB_SEARCH") } returns null
+        val sent = slot<List<RewrapKey>>()
+        coEvery { engine.rewrap("CU-A", mac, publicKey, capture(sent)) } answers {
+            RewrapResponse(sent.captured.map { WrappedKey(it.kind, it.vendor, blob(it.kind, it.vendor)) })
+        }
+
+        val response = pull()
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(listOf(RewrapKey("vectordb", "Zilliz", "sealed:v1:doc")), sent.captured)
+        val key = response.json()["keys"]!!.jsonArray.single().jsonObject
+        assertEquals("Studio", key["setOn"]?.jsonPrimitive?.content)
+    }
 }

@@ -138,6 +138,15 @@ class OpenStoredTest(unittest.TestCase):
         self.assertEqual(json.loads(device_keys.plaintext_for_device(item, CUSTOMER, self.kms)),
                          {"token": "tok", "endpoint": "https://z.example"})
 
+    def test_a_vector_db_connection_sealed_on_the_device_hands_the_document_apart(self):
+        document = json.dumps({"endpoint": "https://z.example", "token": "tok"})
+        value = sealed(document, device_keys.vector_db_sealed_aad(CUSTOMER, "Zilliz"))
+        item = {"kind": "vectordb", "vendor": "Zilliz", "value": value}
+        self.assertEqual(json.loads(device_keys.plaintext_for_device(item, CUSTOMER, self.kms)),
+                         {"token": "tok", "endpoint": "https://z.example"})
+        with self.assertRaises(device_keys.StoredKeyError):
+            device_keys.plaintext_for_device({**item, "value": sealed("not a document", device_keys.vector_db_sealed_aad(CUSTOMER, "Zilliz"))}, CUSTOMER, self.kms)
+
     def test_a_value_that_will_not_open_is_a_stored_key_error(self):
         self.kms.decrypt.side_effect = RuntimeError("denied")
         with self.assertRaises(device_keys.StoredKeyError):

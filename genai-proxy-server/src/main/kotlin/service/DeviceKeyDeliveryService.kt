@@ -68,10 +68,12 @@ class DeviceKeyDeliveryService(
 
     private suspend fun vectorDbRow(customerId: String): List<KeyRow> {
         val item = credentials.getCustomerVectorDBConfigItem(customerId) ?: return emptyList()
-        val token = item[CustomerCredentialsRepository.VECTOR_DB_TOKEN]?.s() ?: return emptyList()
-        val endpoint = item[CustomerCredentialsRepository.VECTOR_DB_ENDPOINT]?.s() ?: return emptyList()
+        val endpoint = item[CustomerCredentialsRepository.VECTOR_DB_ENDPOINT]?.s()?.takeIf { it.isNotBlank() } ?: return emptyList()
         val vendor = item[VENDOR_KEY]?.s()?.takeIf { it.isNotBlank() } ?: DEFAULT_VECTOR_DB_VENDOR
-        return listOf(row(item, RewrapKey("vectordb", vendor, token, endpoint = endpoint)))
+        val token = item[CustomerCredentialsRepository.VECTOR_DB_TOKEN]?.s()?.takeIf { it.isNotBlank() }
+        // A connection sealed on the device has no token attribute: the endpoint holds the whole sealed document.
+        val key = if (token == null) RewrapKey("vectordb", vendor, endpoint) else RewrapKey("vectordb", vendor, token, endpoint = endpoint)
+        return listOf(row(item, key))
     }
 
     private suspend fun searchRow(customerId: String): List<KeyRow> {
