@@ -105,6 +105,13 @@ class SidecarTest(unittest.TestCase):
         with self.sidecar.client() as c:
             response = c.post("/api/v1/generate-text-stream", json={})
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"code": "ENGINE_IDENTITY_MISSING"})
+
+    def test_a_path_no_module_answers_is_a_code_the_relay_falls_back_on(self):
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            with self.sidecar.client() as c:
+                response = c.request(method, "/api/v1/no-such-route/x?y=1")
+            self.assertEqual((response.status_code, response.json()), (404, {"code": "ENGINE_ROUTE_UNKNOWN"}), method)
 
     def test_a_chat_turn_streams_the_proxys_frames_and_stores_the_reply(self):
         self.script.answers["What is the capital of Portugal"] = "Lisbon is the capital."
