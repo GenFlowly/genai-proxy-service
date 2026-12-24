@@ -8,8 +8,9 @@ from typing import Protocol
 
 
 class McpPort(Protocol):
-    def servers(self) -> list[dict]:
-        """[{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]"""
+    def servers(self, partition: str | None = None) -> list[dict]:
+        """[{"id", "name", "tools": [{"name", "description", "inputSchema"}]}] for the
+        partition (the context's when None)."""
 
     async def call(self, server_id: str, tool: str, arguments: dict, *, timeout: float = 60.0) -> dict:
         """The tool's result: {"content": [...], "isError": bool, ...} as MCP returns it."""

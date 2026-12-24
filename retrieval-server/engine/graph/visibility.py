@@ -21,8 +21,9 @@ logger = logging.getLogger(__name__)
 
 
 def collection_data_type(name: str):
-    from encoding_library.utils.vector_db import collection_data_type as data_type
-    return data_type(name)
+    from ports.cloud.lazy import cloud_module
+
+    return cloud_module("encoding_library.utils.vector_db", "knowledge search").collection_data_type(name)
 
 CONVERSATION_TABLE_NAME = os.environ.get("CONVERSATION_TABLE", "Conversation")
 NOTES_TABLE_NAME = os.environ.get("CUSTOMER_NOTES_TABLE", "CustomerNotes")

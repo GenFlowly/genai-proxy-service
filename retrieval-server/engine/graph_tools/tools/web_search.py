@@ -401,6 +401,10 @@ class WebSearchTool(GraphTool):
         record_web_search_usage writes raw credit counts only (no pricing
         here); genai-proxy-server's UsageSummaryService prices them at read
         time against the admin rate card, same as Vector DB."""
+        import ports
+
+        if ports.installed("gateway") is not None:
+            return
         try:
             from encoding_library.utils.usage_tracking import record_web_search_usage
             credits = _CREDITS_PER_SEARCH_DEPTH[search_depth]

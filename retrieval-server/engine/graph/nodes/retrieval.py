@@ -16,8 +16,9 @@ logger = logging.getLogger(__name__)
 
 def _vector_db():
     """encoding_library's Zilliz helpers, imported on first use (boto3, pymilvus)."""
-    from encoding_library.utils import vector_db
-    return vector_db
+    from ports.cloud.lazy import cloud_module
+
+    return cloud_module("encoding_library.utils.vector_db", "knowledge search")
 
 
 def get_milvus_client(*args, **kwargs):

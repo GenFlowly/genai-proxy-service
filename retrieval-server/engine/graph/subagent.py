@@ -382,6 +382,9 @@ if durability.dbos_constructed():
 
     @DBOS.workflow(name="subagent_run")
     async def _subagent_workflow(child_state: dict, recursion_limit: int, name) -> dict:
+        from ports import partition
+
+        partition.set(child_state.get("customer_id"))
         return await _run_child_loop(child_state, recursion_limit, name)
 else:
     _subagent_workflow = None

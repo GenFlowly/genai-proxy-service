@@ -62,6 +62,7 @@ from turn_setup import (
 )
 from activity import ActivityRecorder
 from activity.schema import TURN_COMPLETED, TURN_ERROR
+from ports import partition
 from streaming import stream_events_dicts, user_facing_llm_error
 
 logger = logging.getLogger(__name__)
@@ -273,6 +274,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     # Reconstruct the request. Credentials are intentionally empty so the graph
     # resolves them from DynamoDB by customer_id (never checkpointed).
     req = RetrieveRequest.model_validate({**run_input, "llm_credentials": {}, "stream": True})
+    partition.set(req.customer_id)
 
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
      max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
@@ -464,6 +466,7 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
     # Credentials are forced empty regardless of input: the workflow input is
     # checkpointed to Postgres, so a secret here would be persisted (§5.5).
     req = ExecuteAgentGraphRequest.model_validate({**run_input, "llm_credentials": {}})
+    partition.set(req.customer_id)
 
     graph_data = get_graph_and_nodes_by_id(req.graph_id)
     if graph_data is None:

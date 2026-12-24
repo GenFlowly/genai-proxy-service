@@ -75,7 +75,13 @@ class StorageTest(_Folder):
         self.store.put_item("local", "CustomerGraphs", {"graphId": "GC", "isDefault": True,
                                                          "nodes": [{"nodeId": "c", "nodeType": "CODING_AGENT"}]})
         self.assertEqual(self.store.default_graph("local")[0]["graphId"], "GS")
-        self.assertEqual(self.store.graph_by_id("GC")[1][0]["nodeId"], "c")
+        from ports import partition
+
+        with partition.use("local"):
+            self.assertEqual(self.store.graph_by_id("GC")[1][0]["nodeId"], "c")
+        with partition.use("cust-1"):
+            self.assertIsNone(self.store.graph_by_id("GC"))
+            self.assertEqual(self.store.graph_by_id("GS")[0]["graphId"], "GS")
         self.store.put_item("local", "Conversation", {"conversationId": "C2", "parentConversationId": "C1", "title": "t"})
         self.store.put_item("local", "Conversation", {"conversationId": "C1"})
         self.assertEqual(self.store.conversation_lineage("local", "C2"), ["C2", "C1"])
@@ -99,18 +105,23 @@ class StorageTest(_Folder):
         self.database.conn().execute("INSERT INTO runs (run_id, account_id) VALUES ('r1', 'local')")
         self.database.conn().execute("INSERT INTO run_events (run_id, seq, event, account_id) VALUES ('r1', 1, '{}', 'local')")
         vectors = SqliteVectors(self.database)
+        self.store.vectors = vectors
         vectors.upsert("granite", [{"id": "C1#0", "account_id": "local", "item_id": "C1", "chunk": 0, "vector": [1.0, 0.0]}])
+        self.assertEqual(len(vectors.search("granite", [1.0, 0.0], account_id="local")), 1)
         moved = self.store.attach_partition("local", "cust-1")
+        self.assertEqual(vectors.search("granite", [1.0, 0.0], account_id="local"), [])
         self.assertEqual(moved["runs"], 1)
         self.assertEqual(self.store.get_item("cust-1", "Conversation", {"conversationId": "C1"})["customerId"], "cust-1")
         self.assertIsNone(self.store.get_item("local", "Conversation", {"conversationId": "C1"}))
         self.assertEqual(vectors.count("granite", account_id="cust-1"), 1)
-        removed = self.store.remove_partition("cust-1")
+        self.assertEqual(len(vectors.search("granite", [1.0, 0.0], account_id="cust-1")), 1)
+        removed = self.store.remove_partition("cust-1", delete_workflows=lambda ids: None)
         self.assertEqual(removed["run_events"], 1)
         conn = self.database.conn()
         for table in ("items", "runs", "run_events"):
             self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
         self.assertEqual(vectors.count("granite", account_id="cust-1"), 0)
+        self.assertEqual(vectors.search("granite", [1.0, 0.0], account_id="cust-1"), [])
 
 class BlobsTest(_Folder):
     def test_write_read_range_list_delete(self):
@@ -169,6 +180,37 @@ class VectorsTest(_Folder):
         self.assertEqual(self.vectors.search("m", query, account_id="cust-1"), [])
         self.assertTrue(all(h["score"] >= 0.9 for h in self.vectors.search("m", query, account_id="local", min_score=0.9)))
 
+    def test_the_same_chunk_id_in_two_accounts_is_two_rows(self):
+        self.vectors.upsert("m", [self._row("C1", 0, [1.0, 0.0])])
+        self.vectors.upsert("m", [self._row("C1", 0, [0.0, 1.0], account="cust-1")])
+        self.assertEqual(self.vectors.count("m", account_id="local"), 1)
+        self.assertAlmostEqual(self.vectors.search("m", [1.0, 0.0], account_id="local")[0]["score"], 1.0, places=2)
+        self.assertAlmostEqual(self.vectors.search("m", [0.0, 1.0], account_id="cust-1")[0]["score"], 1.0, places=2)
+
+    def test_a_matrix_loaded_across_an_upsert_is_not_kept(self):
+        self.vectors.upsert("m", [self._row("A", 0, [1.0, 0.0])])
+        collection = self.vectors.collection
+
+        def upsert_meanwhile(model):
+            info = collection(model)
+            self.vectors._forget(model, "local")
+            return info
+
+        self.vectors.collection = upsert_meanwhile
+        self.vectors.search("m", [1.0, 0.0], account_id="local")
+        self.assertNotIn(("m", "local"), self.vectors._loaded)
+        self.vectors.collection = collection
+        self.vectors.search("m", [1.0, 0.0], account_id="local")
+        self.assertIn(("m", "local"), self.vectors._loaded)
+
+    def test_an_index_keeps_one_revision_and_one_set_of_chunk_parameters(self):
+        self.vectors.upsert("g", [self._row("A", 0, [1.0, 0.0])], revision="r1", chunk_params={"chunk_chars": 2000})
+        self.vectors.upsert("g", [self._row("B", 0, [1.0, 0.0])], revision="r1", chunk_params={"chunk_chars": 2000})
+        with self.assertRaises(ValueError):
+            self.vectors.upsert("g", [self._row("C", 0, [1.0, 0.0])], revision="r2", chunk_params={"chunk_chars": 2000})
+        with self.assertRaises(ValueError):
+            self.vectors.upsert("g", [self._row("C", 0, [1.0, 0.0])], revision="r1", chunk_params={"chunk_chars": 1000})
+
     def test_fp16_storage_and_reindex(self):
         self.vectors.upsert("m", [self._row("A", 0, [0.6, 0.8])])
         self.assertEqual(self.vectors.search("m", [0.6, 0.8], account_id="local")[0]["item_id"], "A")
@@ -200,6 +242,21 @@ class GatewayModelsTest(unittest.TestCase):
         self.assertEqual(str(claude._client.base_url).rstrip("/"), "http://engine-host/vendor/anthropic")
         with self.assertRaises(VendorNotOnGateway):
             get_llm("openrouter", {"openrouter_api_key": "gateway"}, "x/y")
+
+
+class NotWiredTest(unittest.TestCase):
+    def test_cloud_only_search_paths_say_so(self):
+        import importlib.util
+
+        from graph.nodes import memory, retrieval
+        from ports import NotWired
+
+        if importlib.util.find_spec("boto3") is not None:
+            self.skipTest("this tree has the cloud libraries")
+        for call in (lambda: retrieval.get_milvus_client("local"), lambda: memory._milvus_client("local")):
+            with self.assertRaises(NotWired) as raised:
+                call()
+            self.assertEqual(raised.exception.code, "ENGINE_NOT_WIRED")
 
 
 if __name__ == "__main__":

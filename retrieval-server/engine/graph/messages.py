@@ -61,6 +61,8 @@ _HOST: dict[str, str] = {
     # A durable run stopped before it finished.
     "RUN_RESUME_LIMIT": "run exceeded the resume-cycle limit",
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
+    # The Mac's engine: an account's data can't be moved or removed while runs go on.
+    "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
     # An attached image couldn't be prepared for the model.
     "ATTACHMENT_EMPTY": "The attached file is empty.",
     "ATTACHMENT_EMPTY_DECLARED": "The attached file is empty (declared {mediaType}).",

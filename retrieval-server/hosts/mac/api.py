@@ -14,7 +14,7 @@ from hosts.mac import auth, turns
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_MS = 1000
-EXIT_BOOT_FAILED = 70
+EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
 
 
 class State:
@@ -62,8 +62,46 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def engine_version():
         return {"version": version}
 
+    @app.post("/engine/partitions/attach")
+    async def attach_partition(request: Request):
+        body = await request.json()
+        source, target = body.get("from"), body.get("to")
+        if not _partition_id(source) or not _partition_id(target) or source == target:
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        return await _partition_change(lambda store: store.attach_partition(source, target))
+
+    @app.delete("/engine/partitions/{account_id}")
+    async def remove_partition(account_id: str):
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        return await _partition_change(lambda store: store.remove_partition(account_id))
+
     app.include_router(turns.router)
     return auth.AuthMiddleware(app, auth.Verifier(token))
+
+
+_partition_lock = asyncio.Lock()
+
+
+def _partition_id(value) -> bool:
+    import re
+
+    return isinstance(value, str) and bool(re.match(r"^[A-Za-z0-9_-]{1,128}$", value))
+
+
+async def _partition_change(change):
+    """Attach and remove rewrite or delete every row of a partition, so they wait
+    for no run: a pending run's input, checkpoints and reply name its partition."""
+    import durable_runtime
+    import ports
+
+    if not _ready():
+        return JSONResponse({"code": "ENGINE_STARTING", "retryAfterMs": RETRY_AFTER_MS}, status_code=503,
+                            headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
+    async with _partition_lock:
+        if await durable_runtime.pending_runs() > 0:
+            return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
+        return await asyncio.to_thread(change, ports.installed("storage"))
 
 
 def _ready() -> bool:

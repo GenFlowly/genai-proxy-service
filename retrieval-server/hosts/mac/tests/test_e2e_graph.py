@@ -64,6 +64,8 @@ class GraphOnTheMacTest(_Durable):
         self.assertEqual(end["event"]["status"], "completed", end)
         self.assertEqual(end["event"]["generated_response"], "The greeting is in.")
 
+        self.assertEqual(set(self.script.partitions), {"local"})
+        self.assertEqual(self.script.jobs[question["job"]]["_partition"], "local")
         self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file",
                                                   "arguments": {"purpose": "Read it", "path": "README.md"}}])
         job = self.script.jobs[question["job"]]

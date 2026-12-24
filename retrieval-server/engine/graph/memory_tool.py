@@ -159,7 +159,9 @@ class SearchMemoriesTool(GraphTool):
             kind_here,
             record_usage,
         )
-        from encoding_library.utils.vector_db import customer_filter
+        from ports.cloud.lazy import cloud_module
+
+        customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
 
         failure = ToolResult(
             content=(

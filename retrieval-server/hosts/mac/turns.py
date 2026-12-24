@@ -89,7 +89,10 @@ def _history(account_id: str, conversation_id: str, before_message_id: Optional[
     return history
 
 
-def _attachments(prompt: dict) -> tuple[list[dict], list[dict]]:
+def _attachments(prompt: dict, account_id: str) -> tuple[list[dict], list[dict]]:
+    """The prompt's attachments as the engine's refs. A key outside the
+    partition's own folder (<account>/...) is refused: the proxy checked
+    ownership before, here the blob folder is shared by every account."""
     images, files = [], []
     for ref in prompt.get("attachments") or []:
         if not isinstance(ref, dict):
@@ -98,6 +101,8 @@ def _attachments(prompt: dict) -> tuple[list[dict], list[dict]]:
         media_type = ref.get("mediaType") or ref.get("contentType") or "application/octet-stream"
         if not key:
             continue
+        if not isinstance(key, str) or not key.startswith(f"{account_id}/") or ".." in key.split("/"):
+            raise TurnRefused(404, "ATTACHMENT_NOT_FOUND")
         if media_type.startswith("image/"):
             images.append({"s3_key": key, "media_type": media_type})
         else:
@@ -110,7 +115,7 @@ async def start_turn(ident: Identity, body: dict, ai_config: dict) -> Turn:
 
     prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
     text = prompt.get("prompt") if isinstance(prompt.get("prompt"), str) else ""
-    images, files = _attachments(prompt)
+    images, files = _attachments(prompt, ident.partition)
     if not text.strip() and not images and not files:
         raise TurnRefused(400, "GENERATION_EMPTY_PROMPT")
     vendor = ai_config.get("aiVendor") if isinstance(ai_config, dict) else None
@@ -165,9 +170,7 @@ async def start_turn(ident: Identity, body: dict, ai_config: dict) -> Turn:
     turn = Turn(run_id, account, conversation_id, message_id, response_message_id, vendor, model or "",
                 str(prompt.get("instructionId") or ""), str(prompt.get("instructionVersion") or ""))
     if not test_run:
-        task = asyncio.create_task(_finalize(turn), name=f"finalize-{run_id}")
-        _finalizers.add(task)
-        task.add_done_callback(_finalizers.discard)
+        _keep(asyncio.create_task(_finalize(turn), name=f"finalize-{run_id}"))
     return turn
 
 
@@ -180,6 +183,30 @@ async def _status(run_id: str):
         return None
 
 
+def _keep(task: asyncio.Task) -> None:
+    _finalizers.add(task)
+    task.add_done_callback(_finalizers.discard)
+
+
+async def resume_finalizers() -> int:
+    """At launch: every reply still pending gets its finalizer again, so a
+    restart (SIGKILL, SIGTERM, a crash) never leaves a reply empty. A run that
+    ended while no finalizer ran is stored from its events at once."""
+    rows = await asyncio.to_thread(lambda: _storage().db.conn().execute(
+        "SELECT r.* FROM runs r JOIN items m ON m.account_id = r.account_id AND m.tbl = 'Message'"
+        " AND m.pk = r.response_message_id WHERE json_extract(m.body, '$.status') = 'pending'").fetchall())
+    for row in rows:
+        turn = Turn(row["run_id"], row["account_id"], row["conversation_id"] or "", row["message_id"] or "",
+                    row["response_message_id"], "", "", "", "")
+        _keep(asyncio.create_task(_finalize(turn), name=f"finalize-{turn.run_id}"))
+    return len(rows)
+
+
+# How long a run may be unknown to DBOS (swept) with no terminal event before
+# its pending reply is given up as interrupted.
+_UNKNOWN_RUN_SEC = 10.0
+
+
 async def _finalize(turn: Turn) -> dict:
     """Follow the run to its end, whoever watches it, and store the reply."""
     import run_events
@@ -187,6 +214,7 @@ async def _finalize(turn: Turn) -> dict:
     relay = frames.Relay()
     last = 0
     status = "ok"
+    unknown = 0.0
     while True:
         rows = await run_events.read_since(turn.run_id, last)
         for row in rows:
@@ -196,6 +224,10 @@ async def _finalize(turn: Turn) -> dict:
             break
         if not rows:
             st = await _status(turn.run_id)
+            unknown = unknown + POLL_SEC if st is None else 0.0
+            if unknown >= _UNKNOWN_RUN_SEC:
+                status = "error"
+                break
             if st is not None and st.status in _TERMINAL_STATES:
                 status = "cancelled" if st.status == "CANCELLED" else "error"
                 for row in await run_events.read_since(turn.run_id, last):

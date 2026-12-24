@@ -83,7 +83,7 @@ def _delete_orphans() -> dict:
                                f"(SELECT 1 FROM workflow_status w WHERE w.workflow_uuid = t.{column})")
             out[table] = cur.rowcount
         cur = conn.execute(
-            "DELETE FROM runs AS r WHERE r.created_at < CAST(unixepoch('subsec') * 1000 AS INTEGER) - ?"
+            "DELETE FROM runs AS r WHERE r.created_at < CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - ?"
             " AND NOT EXISTS (SELECT 1 FROM workflow_status w WHERE w.workflow_uuid = r.run_id)",
             (_RUNS_ROW_GRACE_MS,))
         out["runs"] = cur.rowcount

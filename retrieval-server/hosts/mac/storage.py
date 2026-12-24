@@ -42,9 +42,11 @@ def _key_of(table: str, key_or_item: dict) -> str:
 
 
 class SqliteStorage:
-    def __init__(self, db, mcp=None):
+    def __init__(self, db, mcp=None, vectors=None, blobs=None):
         self.db = db
         self.mcp = mcp
+        self.vectors = vectors
+        self.blobs = blobs
 
     # --- generic items -------------------------------------------------------
     def get_item(self, account_id, table, key):
@@ -56,7 +58,7 @@ class SqliteStorage:
         body = {**item, "customerId": account_id}
         self.db.conn().execute(
             "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, tbl, pk)"
-            " DO UPDATE SET body = excluded.body, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            " DO UPDATE SET body = excluded.body, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
             (account_id, table, _key_of(table, item), json.dumps(body, default=str)))
 
     def update_item(self, account_id, table, key, changes):
@@ -68,7 +70,7 @@ class SqliteStorage:
             if row is None:
                 return None
             body = {**json.loads(row[0]), **changes}
-            conn.execute("UPDATE items SET body = ?, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+            conn.execute("UPDATE items SET body = ?, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
                          " WHERE account_id = ? AND tbl = ? AND pk = ?",
                          (json.dumps(body, default=str), account_id, table, pk))
             return body
@@ -121,9 +123,13 @@ class SqliteStorage:
         return None
 
     def graph_by_id(self, graph_id):
-        row = self.db.conn().execute("SELECT account_id FROM items WHERE tbl = 'CustomerGraphs' AND pk = ?",
-                                     (graph_id,)).fetchone()
-        return self._graph(row[0], graph_id) if row else None
+        """The agent in the context's partition, else a System one: never another account's."""
+        from ports import partition
+
+        for owner in (partition.current(), SYSTEM_ACCOUNT):
+            if owner and (found := self._graph(owner, graph_id)) is not None:
+                return found
+        return None
 
     def instruction_text(self, instruction_id, version):
         rows = self.db.conn().execute(
@@ -168,7 +174,7 @@ class SqliteStorage:
         records = self.query(account_id, "CustomerTools")
         if self.mcp is not None:
             try:
-                records += [host_mcp_record(server) for server in self.mcp.servers()]
+                records += [host_mcp_record(server) for server in self.mcp.servers(account_id)]
             except Exception:
                 logger.warning("The MCP host's servers could not be listed", exc_info=True)
         return records
@@ -216,8 +222,11 @@ class SqliteStorage:
         return kept
 
     # --- partitions (I-9 rule 20) ----------------------------------------------
+    # Callers refuse both while any run is pending (api.py, 409 PARTITION_BUSY):
+    # a run's input, checkpoints and finalizer name its partition.
     def attach_partition(self, from_account: str, to_account: str) -> dict:
-        """This Mac's rows become the account's, in one transaction."""
+        """This Mac's rows become the account's, in one transaction. A row the
+        account already has under the same key is replaced by this Mac's."""
         def attach(conn):
             out = {}
             for table in _account_tables(conn):
@@ -226,34 +235,80 @@ class SqliteStorage:
                                  " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
                                        " WHERE account_id = ?", (to_account, to_account, from_account))
+                elif table.startswith("vec_"):
+                    conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND id IN"
+                                 f" (SELECT id FROM {table} WHERE account_id = ?)", (to_account, from_account))
+                    cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
+                                       (to_account, from_account))
                 else:
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
                                        (to_account, from_account))
                 out[table] = cur.rowcount
             return out
 
-        return self.db.write(attach)
+        try:
+            return self.db.write(attach)
+        finally:
+            self._forget_vectors()
 
-    def remove_partition(self, account_id: str) -> dict:
-        """Every row of one account, its runs' checkpoints and DBOS rows included."""
+    def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
+        """Every row and file of one account: our tables, its runs' DBOS rows
+        (through DBOS, children included), their checkpoints, and its blob folder.
+        delete_workflows(ids) defaults to DBOS.delete_workflows."""
+        conn = self.db.conn()
+        runs = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE account_id = ?", (account_id,))]
+        ids = _with_children(conn, runs)
+        if ids:
+            (delete_workflows or _dbos_delete_workflows)(ids)
+
         def remove(conn):
-            runs = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE account_id = ?", (account_id,))]
             out = {}
-            for start in range(0, len(runs), 500):
-                batch = runs[start:start + 500]
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
                 marks = ",".join("?" * len(batch))
-                for table, column in (("checkpoints", "thread_id"), ("writes", "thread_id"),
-                                      ("operation_outputs", "workflow_uuid"), ("notifications", "destination_uuid"),
-                                      ("workflow_events", "workflow_uuid"), ("workflow_status", "workflow_uuid")):
+                for table in ("checkpoints", "writes"):
                     if _has_table(conn, table):
-                        cur = conn.execute(f"DELETE FROM {table} WHERE {column} IN ({marks})", batch)
+                        cur = conn.execute(f"DELETE FROM {table} WHERE thread_id IN ({marks})", batch)
                         out[table] = out.get(table, 0) + cur.rowcount
             for table in _account_tables(conn):
                 cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
                 out[table] = cur.rowcount
             return out
 
-        return self.db.write(remove)
+        try:
+            out = self.db.write(remove)
+        finally:
+            self._forget_vectors()
+        out["workflows"] = len(ids)
+        if self.blobs is not None:
+            out["blobs"] = self.blobs.remove_prefix(account_id)
+        return out
+
+    def _forget_vectors(self) -> None:
+        if self.vectors is not None:
+            self.vectors.forget_all()
+
+
+def _with_children(conn, run_ids: list[str]) -> list[str]:
+    """The runs and every workflow they started, recursively."""
+    if not run_ids or not _has_table(conn, "workflow_status"):
+        return list(run_ids)
+    found = list(dict.fromkeys(run_ids))
+    frontier = list(found)
+    while frontier:
+        marks = ",".join("?" * len(frontier))
+        children = [r[0] for r in conn.execute(
+            f"SELECT workflow_uuid FROM workflow_status WHERE parent_workflow_id IN ({marks})", frontier)]
+        frontier = [c for c in children if c not in found]
+        found += frontier
+    return found
+
+
+def _dbos_delete_workflows(ids: list[str]) -> None:
+    from dbos import DBOS
+
+    for start in range(0, len(ids), 500):
+        DBOS.delete_workflows(ids[start:start + 500], delete_children=True)
 
 
 def _has_table(conn, name: str) -> bool:

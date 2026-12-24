@@ -136,10 +136,17 @@ async def stop_job(customer_id: str, job_id: str) -> Optional[dict]:
         return None
     await _end(job_id, STOPPED)
     try:
-        await _host().post(f"/coding/jobs/{job_id}/stop")
+        await _post_as(customer_id, f"/coding/jobs/{job_id}/stop")
     except Exception:
         logger.warning("Could not tell the runner to stop job %s", job_id, exc_info=True)
     return _view(await asyncio.to_thread(_row, job_id))
+
+
+async def _post_as(account_id: str, path: str, **kw):
+    from ports import partition
+
+    with partition.use(account_id):
+        return await _host().post(path, **kw)
 
 
 async def stop_run_jobs(run_id: str) -> list[str]:
@@ -155,23 +162,29 @@ async def stop_run_jobs(run_id: str) -> list[str]:
 
 async def answer_question(run_id: str, request_id: Optional[str], reply: str,
                           selections: Optional[list] = None) -> bool:
-    def take(conn):
-        rows = conn.execute("SELECT job_id, question FROM coding_jobs WHERE run_id = ? AND question IS NOT NULL"
-                            " ORDER BY updated_at DESC", (run_id,)).fetchall()
+    """The person's answer to the run's open question. The question stays open
+    until the runner has taken the answer (a 2xx), so a failed delivery can be
+    sent again."""
+    def find():
+        rows = _db().conn().execute(
+            "SELECT job_id, account_id, question FROM coding_jobs WHERE run_id = ? AND question IS NOT NULL"
+            " ORDER BY updated_at DESC", (run_id,)).fetchall()
         for row in rows:
             question = json.loads(row["question"])
             if request_id is None or str(question.get("request_id")) == request_id:
-                conn.execute("UPDATE coding_jobs SET question = NULL WHERE job_id = ?", (row["job_id"],))
-                return row["job_id"], question
+                return row["job_id"], row["account_id"], question
         return None
 
-    taken = await asyncio.to_thread(_db().write, take)
-    if taken is None:
+    found = await asyncio.to_thread(find)
+    if found is None:
         return False
-    job_id, question = taken
+    job_id, account_id, question = found
     body = {"requestId": question.get("request_id"), "reply": reply, "selections": selections}
-    response = await _host().post(f"/coding/jobs/{job_id}/answer", json=body)
+    response = await _post_as(account_id, f"/coding/jobs/{job_id}/answer", json=body)
     response.raise_for_status()
+    await asyncio.to_thread(_db().write, lambda conn: conn.execute(
+        "UPDATE coding_jobs SET question = NULL WHERE job_id = ? AND question = ?",
+        (job_id, json.dumps(question))))
     return True
 
 
@@ -196,7 +209,7 @@ async def _end(job_id: str, status: str, code: Optional[str] = None) -> None:
         row = conn.execute("SELECT record FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
         record = {**json.loads(row["record"]), "status": status, "endedAt": _now(), "errorCode": code}
         conn.execute("UPDATE coding_jobs SET status = ?, record = ?, question = NULL,"
-                     " updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
+                     " updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
                      " ('finished', 'failed', 'stopped')", (status, json.dumps(record), job_id))
 
     await asyncio.to_thread(_db().write, end)
@@ -237,6 +250,12 @@ async def stop_watchers() -> None:
 
 
 async def _watcher(job_id: str) -> None:
+    from ports import partition
+
+    first = await asyncio.to_thread(_row, job_id)
+    if first is None:
+        return
+    partition.set(first["account_id"])
     attempt = 0
     while True:
         row = await asyncio.to_thread(_row, job_id)
@@ -310,7 +329,7 @@ async def _dispatch(job_id: str, kind: str, seq: Optional[int], data: str) -> bo
         request_id = payload.get("request_id") or payload.get("requestId") or f"cq_{seq}"
         question = {**payload, "request_id": request_id}
         await asyncio.to_thread(_db().write, lambda conn: conn.execute(
-            "UPDATE coding_jobs SET question = ?, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+            "UPDATE coding_jobs SET question = ?, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
             " WHERE job_id = ?", (json.dumps(question), job_id)))
         await _advance(job_id, seq, RUNNING)
         await publish_question(job, question)
@@ -333,7 +352,7 @@ async def _advance(job_id: str, seq: Optional[int], status: str) -> None:
     def advance(conn):
         conn.execute(
             "UPDATE coding_jobs SET last_seq = MAX(last_seq, ?), status = CASE WHEN status = 'queued' THEN ?"
-            " ELSE status END, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE job_id = ?",
+            " ELSE status END, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ?",
             (seq if seq is not None else 0, status, job_id))
 
     await asyncio.to_thread(_db().write, advance)

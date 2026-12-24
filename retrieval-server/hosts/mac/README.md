@@ -15,27 +15,46 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
 * Other exit codes:
   * 64: a bad launch line.
+  * 66: `engine.sqlite` was migrated by a newer engine. The app must not start an older engine on it.
   * 75: another sidecar holds `<dataDir>/engine.lock`.
-  * 70: startup failed after the socket was open (health showed `"error"` for half a second first).
-* Environment: Electron sets `LITELLM_LOCAL_MODEL_COST_MAP=True` and `PYTHONPYCACHEPREFIX=<dataDir>/pycache`. The sidecar sets the first itself if it is missing. `LOG_LEVEL` is optional.
+  * 70: startup failed. This covers the data folder or its file, the API socket path (for example, a file that isn't a socket is in the way), and anything after the socket was open; in that last case health shows `"error"` for half a second first.
+* Environment of the packaged engine: `PYTHONDONTWRITEBYTECODE=1` (the hash-checked `.pyc` files ship beside the sources, so there is no `PYTHONPYCACHEPREFIX`), `PYTHONNOUSERSITE=1`, `LITELLM_LOCAL_MODEL_COST_MAP=True` (the sidecar sets it when it is missing) and `TMPDIR=<dataDir>/tmp`. `LOG_LEVEL` is optional.
+* The sidecar writes only under `dataDir`: the SQLite file, the lock, `blobs/`, and temporary files through `TMPDIR`.
+* `import hosts.mac` has no side effects. The host starts only under `__main__`.
 * The sidecar creates the API socket itself with mode 0600 and listens on it. A stale socket file at that path is removed first.
 * SIGTERM stops it gracefully: DBOS is shut down and the files are closed. A SIGKILL is safe as well, because runs recover at the next start.
 
-## The token, on every request in both directions
+## The token, on every request in both directions (auth contract v2)
 
-Two headers, on every request to the API socket and on every request the sidecar makes to the host socket:
+Four headers go on every request to the API socket and on every request the sidecar makes to the host socket:
 
 ```
-X-Engine-Nonce: <16 random bytes as 32 lowercase hex characters>
-X-Engine-Auth:  hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE))
+X-Engine-Nonce:     <16 random bytes as 32 lowercase hex characters>
+X-Engine-Time:      <unix seconds, a decimal integer>
+X-Engine-Partition: <the account id>
+X-Engine-Auth:      hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE + "\n" + TIME + "\n" + PARTITION))
 ```
 
 * `METHOD` is upper case.
-* `TARGET` is the request target exactly as it is sent: the path, plus `?` and the query string when there is one, as it appears on the request line, percent-encoding included.
-* The sidecar signs the full target. As a receiver it also accepts a MAC over the path alone.
-* The receiver answers a bad MAC, a malformed nonce, or a nonce it has already seen (it keeps the last 10,000 for 10 minutes) with 401, `{"code":"ENGINE_UNAUTHORIZED"}` and `Connection: close`.
-* A WebSocket upgrade with a bad token is closed with code 1008.
-* The token lives only in memory on both sides.
+* `TARGET` is the path plus `?` and the query string exactly as sent on the request line, percent-encoding included. There is no fallback that signs the path alone.
+* `PARTITION` is the value of the `X-Engine-Partition` header, or the empty string when that header is absent.
+* `X-Engine-Partition` is required on every call from the sidecar to Electron. It names the account whose key, servers or runner the call is for: the run's own account, even after the app has switched to another one. The sidecar refuses to send a call that has no partition.
+* On calls from Electron to the sidecar, `X-Engine-Partition` is optional. When it is present it must equal the `X-Identity` partition.
+* The receiver answers with 401, `{"code":"ENGINE_UNAUTHORIZED"}` and `Connection: close` (close code 1008 on a WebSocket) when:
+  * a header is malformed or not ASCII;
+  * the MAC doesn't match;
+  * `|now − TIME|` is more than 300 seconds;
+  * the nonce was already seen. A nonce is kept until its own signed `TIME` + 300 s; after that, its time alone refuses a replay.
+  * the nonce store is full (200,000 unexpired nonces). The receiver refuses rather than forget a nonce early.
+* The HMAC key is the launch token's base64 text as UTF-8 bytes (not the 32 decoded bytes).
+* A WebSocket upgrade with a bad MAC is refused with HTTP 401 before the handshake. Where the server can't answer HTTP there, it closes with 1008.
+* The token lives only in memory on both sides. It is given to the sidecar on stdin only.
+
+### Threat model
+
+* The API socket is mode 0600, in a 0700 folder made for each launch. The sidecar is the only client of the host socket, and Electron is the only client of the API socket. The token and the time-bounded nonces keep any other client on the Mac out, as well as replays.
+* What this does not stop: a process running as the same user outside any sandbox (a coding CLI run, for example) that edits the engine's code after the launch hash check. Such a process could *use* the vendor keys through the gateway as that engine, but never read them, because keys stay in Electron.
+* Electron re-checks the engine tree's hashes before every launch and every restart.
 
 ## Identity
 
@@ -47,6 +66,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 
 * The partition is the `account_id` of every row the request reads or writes.
 * Mode `local` always has partition `local`.
+* Electron also sends `X-Engine-Partition`, equal to this partition, on every turn request.
 * A missing or bad header gets 400 `{"code":"ENGINE_IDENTITY_MISSING"}`.
 
 ## API socket routes
@@ -55,11 +75,15 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | -- | -- |
 | `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
 | `GET /engine/version` | `{"version"}` |
+| `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
+| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints and `blobs/<accountId>/`; the counts |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `[{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
+
+**Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
 **While starting:** until durable runs are up, every `/api/v1` route answers 503 `{"code":"ENGINE_STARTING","retryAfterMs":1000}` with `Retry-After: 1`.
 
@@ -139,7 +163,10 @@ Rules:
 * Attachments and generated files are in `<dataDir>/blobs/`.
 * Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
 * There is no resume timeout on the Mac.
-* DBOS runs with `application_version` = the engine version.
+* DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:
+  * With the same runs format, the run is adopted: it keeps its run id and is recovered from its recorded steps.
+  * Otherwise it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
+* A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
 Embeddings:
 

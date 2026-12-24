@@ -14,7 +14,7 @@ class ZillizVectors:
         from encoding_library.utils.vector_db import get_milvus_client
         return get_milvus_client(account_id)
 
-    def upsert(self, model, rows):
+    def upsert(self, model, rows, *, revision=None, chunk_params=None):
         raise NotImplementedError("cloud upserts go through the encoding server until UA-637")
 
     def search(self, model, vector, *, account_id, top_k=10, data_types=None, item_ids=None,

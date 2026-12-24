@@ -25,9 +25,11 @@ def prepare(launch, version: str):
     db.migrate(launch.db_path)
     database = storage.open_database(launch.db_path)
     mcp = HostMcp(host)
-    ports.install("storage", storage.SqliteStorage(database, mcp=mcp))
-    ports.install("blobs", FolderBlobs(launch.blobs_dir))
-    ports.install("vectors", SqliteVectors(database))
+    blobs = FolderBlobs(launch.blobs_dir)
+    vectors = SqliteVectors(database)
+    ports.install("storage", storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs))
+    ports.install("blobs", blobs)
+    ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
     ports.install("gateway", MacGateway(host))
     ports.install("mcp", mcp)
@@ -39,6 +41,9 @@ def prepare(launch, version: str):
 
     async def boot(state):
         await durable_runtime.startup()
+        from hosts.mac import turns
+
+        await turns.resume_finalizers()
         from graph import embedder
 
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)

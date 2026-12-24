@@ -62,7 +62,7 @@ async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[d
 async def elapsed_ms(run_id: str) -> int | None:
     row = await _fetchone(
         "SELECT seq, json_extract(event, '$.activity.at'),"
-        " CAST(unixepoch('subsec') * 1000 AS INTEGER) - created_at"
+        " CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - created_at"
         " FROM run_events WHERE run_id = ? AND json_type(event, '$.activity') IS NOT NULL"
         " AND json_type(event, '$.activity.at') IN ('integer', 'real')"
         " ORDER BY seq DESC LIMIT 1",
