@@ -14,7 +14,7 @@ import type { Workspaces } from '../runner/workspaces';
 import type { PauseReason, SearchStatus } from '../engine/search';
 import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader';
 import type { InstalledModel } from '../models/types';
-import type { AttachOffer, SyncEngine, SyncStatus } from '../sync/syncEngine';
+import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
@@ -148,6 +148,16 @@ export function mainWindowPreferences(preload: string, appOrigins: readonly stri
   return { ...WEB_PREFERENCES, preload, additionalArguments: [`${APP_ORIGINS_SWITCH}${appOrigins.join(',')}`] };
 }
 
+/** The sync as the page's bridge calls it. */
+export interface SyncBridge {
+  status(): SyncStatus;
+  syncNow(): Promise<SyncStatus>;
+  attachLocalData(): Promise<{ rows: number }>;
+  dismissAttachOffer(): void;
+  removeAccountData(accountId: string): Promise<void>;
+  partitions(): PartitionInfo[] | Promise<PartitionInfo[]>;
+}
+
 export interface SettingsBridgeDeps {
   /** The account's local servers, from our app. */
   localServers(): Promise<LocalServer[]>;
@@ -168,8 +178,8 @@ export interface SettingsBridgeDeps {
   updates: Pick<Updater, 'state' | 'action'>;
   /** Who the app is, and the sign-in and sign-out the page asks for (UA-446); a sign-out says what keys left this Mac (UA-636). */
   identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<SignOutEffects | void> };
-  /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461). */
-  sync: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'>;
+  /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461): the TypeScript engine's, or the sidecar's while the engine runs (UA-630). */
+  sync: SyncBridge;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
   search?: {
     status(): Promise<SearchStatus>;

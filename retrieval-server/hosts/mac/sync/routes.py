@@ -1,9 +1,11 @@
 """Electron's handle on the sync client, on the api socket (HMAC like every route):
 
-  POST /engine/sync/account {mode, partition, user, appVersion, runnerId, apiOrigin}
+  POST /engine/sync/account {mode, partition, user, appVersion, runnerId, deviceName, apiOrigin}
       on every identity change: signedIn starts the account's loop, cached waits
       offline and probes, local or none stops it (phase signedOut).
   POST /engine/sync/now     a forced run (a halted client tries too); the status after it.
+  POST /engine/sync/changed something of this Mac's the sidecar doesn't see changed (a server's
+      secret kept or removed): a run follows as after a local write.
   GET  /engine/sync/status  the last SyncStatus.
 """
 import os
@@ -46,7 +48,7 @@ async def account(request: Request):
     client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
                    user=body.get("user") if isinstance(body.get("user"), dict) else None,
                    app_version=str(body.get("appVersion") or ""), runner_id=str(body.get("runnerId") or ""),
-                   api_origin=str(api_origin))
+                   device_name=str(body.get("deviceName") or ""), api_origin=str(api_origin))
     return client.status()
 
 
@@ -56,6 +58,15 @@ async def sync_now():
     if refused is not None:
         return refused
     return await client.sync_now()
+
+
+@router.post("/changed")
+async def changed():
+    client, refused = _client()
+    if refused is not None:
+        return refused
+    client.local_changed()
+    return client.status()
 
 
 @router.get("/status")

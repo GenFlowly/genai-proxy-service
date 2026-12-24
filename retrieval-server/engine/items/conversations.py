@@ -281,12 +281,12 @@ def delete(storage, account_id: str, conversation_id: Optional[str]) -> dict:
     """DELETE /conversation/{id}: the conversation and its messages go, a tombstone stays for sync."""
     from items import coding_preferences
 
-    _owned(storage, account_id, conversation_id, "CONVERSATION_DELETE_FORBIDDEN")
+    row = _owned(storage, account_id, conversation_id, "CONVERSATION_DELETE_FORBIDDEN")
     for message in storage.conversation_messages(account_id, conversation_id):
         storage.delete_item(account_id, messages.TABLE, {"messageId": message["messageId"]})
     coding_preferences.forget(storage, account_id, "chat", conversation_id)
     storage.delete_item(account_id, TABLE, {"conversationId": conversation_id})
-    common.tombstone(storage, account_id, TABLE, conversation_id)
+    common.tombstone(storage, account_id, TABLE, conversation_id, space=common.space_of(row))
     return common.STATUS_SUCCESS
 
 

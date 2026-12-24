@@ -122,6 +122,10 @@ export interface EngineHostOptions {
   tokenRejected?(partition: string): Promise<void> | void;
   /** `POST /host/sync-status`: the sync client's status, whenever it changed (UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
+  /** `POST /host/sync-keys`: a sync run moved the settings; what it leaves for the vault (`{account, removedKeys, removedServers, snapshot}`), and the connector keys to upload. */
+  syncKeys?(body: Record<string, unknown>): void;
+  /** `POST /host/mac-keys` `{servers: [{id, secretNames}]}`: of those Mac-run servers, the ids this Mac's vault holds every secret of (the sync's `macKeys`). */
+  macKeys?(partition: string, servers: { id: string; secretNames: string[] }[]): Promise<string[]>;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
   /** `POST /host/crash-report`: an envelope the sidecar's crash reporting made, for the app's reporter to send on or drop. */
@@ -252,7 +256,7 @@ export class EngineHost implements HostSocket {
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
     const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/') || url.pathname === '/host/account'
-      || url.pathname === '/host/account/token-rejected';
+      || url.pathname === '/host/account/token-rejected' || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -288,6 +292,21 @@ export class EngineHost implements HostSocket {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(res, 400, 'INVALID_INPUT');
       this.options.syncStatus?.(body as Record<string, unknown>);
       return send(res, 200, {});
+    }
+    if (partition && url.pathname === '/host/sync-keys' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(res, 400, 'INVALID_INPUT');
+      this.options.syncKeys?.({ ...(body as Record<string, unknown>), account: partition });
+      return send(res, 200, {});
+    }
+    if (partition && url.pathname === '/host/mac-keys' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined) as { servers?: unknown } | null | undefined;
+      const servers = Array.isArray(body?.servers) ? body!.servers.filter((s): s is { id: string; secretNames: string[] } =>
+        !!s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string' && Array.isArray((s as { secretNames?: unknown }).secretNames)
+        && ((s as { secretNames: unknown[] }).secretNames).every((n) => typeof n === 'string')) : null;
+      if (!servers) return refuse(res, 400, 'INVALID_INPUT');
+      const held = this.options.macKeys ? await this.options.macKeys(partition, servers) : [];
+      return send(res, 200, { held });
     }
     if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);

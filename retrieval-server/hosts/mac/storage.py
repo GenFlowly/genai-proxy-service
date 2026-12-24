@@ -275,6 +275,10 @@ class SqliteStorage:
                     out["attachments"] = _rekey_attachments(conn, from_account, to_account)
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
                                        " WHERE account_id = ?", (to_account, to_account, from_account))
+                    # What This Mac made is the account's own now: the author fields that named the old partition follow.
+                    for field in ("creator", "ownerId", "authorId", "setBy"):
+                        conn.execute(f"UPDATE items SET body = json_set(body, '$.{field}', ?) WHERE account_id = ?"
+                                     f" AND json_extract(body, '$.{field}') = ?", (to_account, to_account, from_account))
                 elif table == "blob_sync":
                     out[table] = BlobMarks.move(conn, from_account, to_account)
                     continue

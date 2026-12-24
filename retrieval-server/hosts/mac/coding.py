@@ -24,8 +24,12 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
 from graph.coding_preferences import LEVELS, capped_preference  # noqa: F401
+from hosts.mac.config import env_int
 
 logger = logging.getLogger(__name__)
+
+# A finished job's diff is kept in chunks this long, as the Build store kept it (localJobApi.ts DIFF_CHUNK_CHARS).
+DIFF_CHUNK_CHARS = env_int("ENGINE_CODING_DIFF_CHUNK_CHARS", 256 * 1024)
 
 QUEUED, RUNNING, FINISHED, FAILED, STOPPED = "queued", "running", "finished", "failed", "stopped"
 ENDED = frozenset({FINISHED, FAILED, STOPPED})
@@ -86,6 +90,24 @@ def _row(job_id: str):
     return _db().conn().execute("SELECT * FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
 
 
+def _mark(account_id: str, table: str, pk: str) -> None:
+    """The sync client hears a job row written (hosts/mac/sync): the record, an event or a diff chunk."""
+    from hosts.mac import sync
+
+    sync.changed(account_id, table, pk)
+
+
+def events_of(db, job_id: str, from_seq: int = 1) -> list[dict]:
+    rows = db.conn().execute("SELECT seq, event FROM coding_job_events WHERE job_id = ? AND seq >= ? ORDER BY seq",
+                             (job_id, from_seq)).fetchall()
+    return [{"seq": int(r["seq"]), "event": json.loads(r["event"])} for r in rows]
+
+
+def diff_chunks_of(db, job_id: str) -> list[dict]:
+    rows = db.conn().execute("SELECT chunk, text FROM coding_job_diffs WHERE job_id = ? ORDER BY chunk", (job_id,)).fetchall()
+    return [{"chunk": int(r["chunk"]), "text": r["text"]} for r in rows]
+
+
 async def get_job(customer_id: str, job_id: str, runner_id: Optional[str] = None) -> Optional[dict]:
     row = await asyncio.to_thread(_row, job_id)
     if row is None or row["account_id"] != customer_id:
@@ -120,6 +142,7 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
     row = await asyncio.to_thread(_db().write, insert)
     if row is None:
         raise TurnTaken(turn_key or "")
+    _mark(customer_id, "coding_jobs", job_id)
     await _send_to_runner(_view(row))
     _watch(job_id)
     return _view(row)
@@ -204,15 +227,30 @@ async def publish_question(job: dict, request: dict) -> None:
             logger.exception("Could not ask about job %s (run %s)", job.get("jobId"), job.get("runId"))
 
 
-async def _end(job_id: str, status: str, code: Optional[str] = None) -> None:
-    def end(conn):
-        row = conn.execute("SELECT record FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
-        record = {**json.loads(row["record"]), "status": status, "endedAt": _now(), "errorCode": code}
-        conn.execute("UPDATE coding_jobs SET status = ?, record = ?, question = NULL,"
-                     " updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
-                     " ('finished', 'failed', 'stopped')", (status, json.dumps(record), job_id))
+async def _end(job_id: str, status: str, code: Optional[str] = None, result: Optional[dict] = None) -> None:
+    """The job ended: the record takes the status and (finished) the result's fields as the
+    cloud's recordEnd keeps them, the diff beside it in chunks."""
+    outcome = {k: v for k, v in (result or {}).items() if k in ("finalAnswer", "exitStatus", "usage", "git", "filesChanged",
+                                                                "diffTruncated")}
+    diff = result.get("diff") if result and isinstance(result.get("diff"), str) else ""
+    chunks = [diff[at:at + DIFF_CHUNK_CHARS] for at in range(0, len(diff), DIFF_CHUNK_CHARS)]
 
-    await asyncio.to_thread(_db().write, end)
+    def end(conn):
+        row = conn.execute("SELECT record, account_id FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        record = {**json.loads(row["record"]), **outcome, "status": status, "endedAt": _now(), "errorCode": code}
+        cur = conn.execute("UPDATE coding_jobs SET status = ?, record = ?, question = NULL,"
+                           " updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
+                           " ('finished', 'failed', 'stopped')", (status, json.dumps(record), job_id))
+        if cur.rowcount:
+            conn.executemany("INSERT OR IGNORE INTO coding_job_diffs (job_id, chunk, account_id, text) VALUES (?, ?, ?, ?)",
+                             [(job_id, i, row["account_id"], text) for i, text in enumerate(chunks)])
+        return row["account_id"] if cur.rowcount else None
+
+    account = await asyncio.to_thread(_db().write, end)
+    if account is not None:
+        _mark(account, "coding_jobs", job_id)
+        for i in range(len(chunks)):
+            _mark(account, "coding_job_diffs", f"{job_id}#{i}")
 
 
 async def _notify_run(run_id: str, message: dict) -> None:
@@ -322,6 +360,11 @@ async def _dispatch(job_id: str, kind: str, seq: Optional[int], data: str) -> bo
     payload = json.loads(data) if data else {}
     job = _view(row)
     if kind in ("event", "message"):
+        if seq is not None:
+            await asyncio.to_thread(_db().write, lambda conn: conn.execute(
+                "INSERT OR IGNORE INTO coding_job_events (job_id, seq, account_id, event) VALUES (?, ?, ?, ?)",
+                (job_id, seq, row["account_id"], json.dumps(payload))))
+            _mark(row["account_id"], "coding_job_events", f"{job_id}#{seq}")
         await _advance(job_id, seq, RUNNING)
         await publish_events({**job, "status": RUNNING}, [payload])
         return False
@@ -336,7 +379,7 @@ async def _dispatch(job_id: str, kind: str, seq: Optional[int], data: str) -> bo
         return False
     if kind == "finish":
         await _advance(job_id, seq, RUNNING)
-        await _end(job_id, FINISHED)
+        await _end(job_id, FINISHED, result=payload.get("result") if isinstance(payload.get("result"), dict) else None)
         await _notify_run(row["run_id"], {"coding_job": job_id, "status": FINISHED,
                                           "result": payload.get("result") or {}})
         return True

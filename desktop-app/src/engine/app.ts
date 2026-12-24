@@ -55,6 +55,10 @@ export interface EngineAppDeps {
   deviceKey?(): Promise<string | null>;
   /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
   notice?(code: string, params: Record<string, string>): void;
+  /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
+  syncKeys?(body: Record<string, unknown>): void;
+  /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
+  macKeys?(partition: string, servers: { id: string; secretNames: string[] }[]): Promise<string[]>;
   localJobs: LocalJobApi;
   /** Ends a job's CLI, as the job loop does on Stop. */
   stopJob(jobId: string): void;
@@ -253,6 +257,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     ...(deps.account && { account: deps.account }),
     ...(deps.tokenRejected && { tokenRejected: deps.tokenRejected }),
     ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
+    ...(deps.syncKeys && { syncKeys: deps.syncKeys }),
+    ...(deps.macKeys && { macKeys: deps.macKeys }),
     runActive: (active) => holder.supervisor?.runActive(active),
     crashReport: (envelope) => deps.crashReports?.forward(envelope),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),

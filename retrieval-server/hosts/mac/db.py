@@ -117,11 +117,30 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         PRIMARY KEY (account_id, key)
     );
     """),
+    # A coding job's events and diff as the runner streamed them (hosts/mac/coding.py), kept for the sync to carry up (UA-630).
+    (4, """
+    CREATE TABLE coding_job_events (
+        job_id     TEXT    NOT NULL,
+        seq        INTEGER NOT NULL,
+        account_id TEXT    NOT NULL,
+        event      TEXT    NOT NULL CHECK (json_valid(event)),
+        PRIMARY KEY (job_id, seq)
+    );
+    CREATE INDEX coding_job_events_by_account ON coding_job_events (account_id);
+    CREATE TABLE coding_job_diffs (
+        job_id     TEXT    NOT NULL,
+        chunk      INTEGER NOT NULL,
+        account_id TEXT    NOT NULL,
+        text       TEXT    NOT NULL,
+        PRIMARY KEY (job_id, chunk)
+    );
+    CREATE INDEX coding_job_diffs_by_account ON coding_job_diffs (account_id);
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Our tables that hold account rows (vector tables are listed in vector_collections).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "sync_marks", "sync_state", "blob_sync")
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync")
 
 
 def prepare_file(path: str) -> None:

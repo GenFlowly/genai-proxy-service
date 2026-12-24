@@ -679,10 +679,11 @@ class Learner:
         thread.reverse()
         return thread
 
-    def _settle(self, account_id: str, reply_id: str, facts: list[dict]) -> None:
+    async def _settle(self, account_id: str, reply_id: str, facts: list[dict]) -> None:
+        # Off the loop thread: a write that waits for the file would otherwise hold the loop the checkpointer needs to commit.
         try:
-            self.storage.update_item(account_id, "Message", {"messageId": reply_id},
-                                     {"learnedFactsJson": json.dumps(facts, separators=(",", ":"))})
+            await asyncio.to_thread(self.storage.update_item, account_id, "Message", {"messageId": reply_id},
+                                    {"learnedFactsJson": json.dumps(facts, separators=(",", ":"))})
         except Exception:
             logger.warning("The learned facts of reply %s could not be written", reply_id, exc_info=True)
 
@@ -694,20 +695,20 @@ class Learner:
                 await self._learn(account_id, conversation_id, reply_id, ai_config, project_id, deferred)
             except Exception:
                 logger.warning("Memory extraction for conversation %s failed", conversation_id, exc_info=True)
-                self._settle(account_id, reply_id, [])
+                await self._settle(account_id, reply_id, [])
 
     async def _learn(self, account_id, conversation_id, reply_id, ai_config, project_id, deferred) -> None:
         if not settings_of(account_id)["learnFromChats"] or not consented(account_id):
-            self._settle(account_id, reply_id, [])
+            await self._settle(account_id, reply_id, [])
             return
         thread = await asyncio.to_thread(self._thread, account_id, conversation_id, reply_id)
         if not thread:
-            self._settle(account_id, reply_id, [])
+            await self._settle(account_id, reply_id, [])
             return
         processed = await asyncio.to_thread(self.rows.mark, account_id, conversation_id)
         fresh = len(thread) - (processed or 0)
         if fresh < 1:
-            self._settle(account_id, reply_id, [])
+            await self._settle(account_id, reply_id, [])
             return
         threshold = FIRST_EXTRACTION_MIN_MESSAGES if processed is None else MESSAGES_PER_EXTRACTION
         if not deferred and fresh < threshold:
@@ -716,7 +717,7 @@ class Learner:
         model = await asyncio.to_thread(pick_model, self.storage, account_id, ai_config)
         if model is None:
             logger.info("Memory extraction for %s skipped: no model with a key on this Mac", conversation_id)
-            self._settle(account_id, reply_id, [])
+            await self._settle(account_id, reply_id, [])
             return
         recent = thread[-MAX_TRANSCRIPT_MESSAGES:]
         lines = [f"[{i}] {'Assistant' if m.get('role') == 'assistant' else 'User'}: "
@@ -725,7 +726,7 @@ class Learner:
         added, run_id = await self._extract(account_id, "\n".join(lines), conversation_id, project_id,
                                             message_ids, reply_id, model)
         await asyncio.to_thread(self.rows.set_mark, account_id, conversation_id, len(thread))
-        self._settle(account_id, reply_id, [{"memoryId": m["memoryId"], "text": m["text"], "kind": m["kind"],
+        await self._settle(account_id, reply_id, [{"memoryId": m["memoryId"], "text": m["text"], "kind": m["kind"],
                                              "runId": run_id} for m in added])
 
     def _defer(self, account_id, conversation_id, reply_id, ai_config, project_id) -> None:

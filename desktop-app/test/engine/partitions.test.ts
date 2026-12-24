@@ -66,9 +66,9 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
   it('attaches with {from, to}, removes by id, and reads the counts, each as the sidecar expects', async () => {
     answer = (call) => (call.path.endsWith('/counts') ? { status: 200, body: { conversations: 3, agents: 1, instructions: 2, parts: 4, connectors: 1, extra: 'ignored' } } : { status: 200, body: { items: 12 } });
     const engine = partitions();
-    await engine.attach('local', 'cus_1');
+    expect(await engine.attach('local', 'cus_1')).toEqual({ rows: 12 });
     await engine.remove('cus_1');
-    expect(await engine.counts('local')).toEqual({ conversations: 3, agents: 1, instructions: 2, parts: 4, connectors: 1 });
+    expect(await engine.counts('local')).toEqual({ conversations: 3, agents: 1, jobs: 0, instructions: 2, parts: 4, connectors: 1 });
     expect(seen).toEqual([
       { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1' }, partition: null },
       { method: 'DELETE', path: '/engine/partitions/cus_1', body: null, partition: null },
@@ -83,7 +83,7 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     const attach = engine.attach('local', 'cus_1').catch((e: SyncError) => e);
     expect(await attach).toMatchObject({ code: 'PARTITION_BUSY', retry: true });
     expect(await engine.remove('cus_1').catch((e: SyncError) => e)).toBeInstanceOf(SyncError);
-    expect(await engine.counts('cus_1')).toEqual({ conversations: 2, agents: 0, instructions: 0, parts: 0, connectors: 0 });
+    expect(await engine.counts('cus_1')).toEqual({ conversations: 2, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
     expect(log).toHaveBeenCalledWith('engine partition call refused', { what: 'attach', status: 409, code: 'PARTITION_BUSY' });
   });
 

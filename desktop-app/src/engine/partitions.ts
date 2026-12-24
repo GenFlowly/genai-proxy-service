@@ -4,10 +4,11 @@ import type { Partition } from '../store/buildStore';
 import { SyncError } from '../sync/syncEngine';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
-/** What the sidecar holds for a partition, as its `GET /engine/partitions/{id}/counts` says. Jobs and keys are Electron's. */
+/** What the sidecar holds for a partition, as its `GET /engine/partitions/{id}/counts` says. Keys are Electron's. */
 export interface EngineCounts {
   conversations: number;
   agents: number;
+  jobs: number;
   instructions: number;
   parts: number;
   connectors: number;
@@ -19,7 +20,8 @@ export interface EngineCounts {
  * sidecar's code (PARTITION_BUSY while runs are live), or the engine's gate while it isn't ready.
  */
 export interface EnginePartitions {
-  attach(from: Partition, to: Partition): Promise<void>;
+  /** Moves the partition's rows; answers how many item rows moved. */
+  attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   remove(partition: Partition): Promise<void>;
   counts(partition: Partition): Promise<EngineCounts>;
 }
@@ -33,7 +35,7 @@ export interface EnginePartitionsDeps {
   log(event: string, fields?: LogFields): void;
 }
 
-const COUNT_FIELDS: readonly (keyof EngineCounts)[] = ['conversations', 'agents', 'instructions', 'parts', 'connectors'];
+const COUNT_FIELDS: readonly (keyof EngineCounts)[] = ['conversations', 'agents', 'jobs', 'instructions', 'parts', 'connectors'];
 
 function parseBody(reply: EngineReply): Record<string, unknown> | null {
   try {
@@ -66,8 +68,10 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
   };
   return {
     attach: async (from, to) => {
-      await call('attach', { method: 'POST', path: '/engine/partitions/attach', body: JSON.stringify({ from, to }) });
-      deps.log('engine partition attached', { from, to });
+      const body = await call('attach', { method: 'POST', path: '/engine/partitions/attach', body: JSON.stringify({ from, to }) });
+      const rows = typeof body.items === 'number' ? body.items : 0;
+      deps.log('engine partition attached', { from, to, rows });
+      return { rows };
     },
     remove: async (partition) => {
       await call('remove', { method: 'DELETE', path: `/engine/partitions/${encodeURIComponent(partition)}` });

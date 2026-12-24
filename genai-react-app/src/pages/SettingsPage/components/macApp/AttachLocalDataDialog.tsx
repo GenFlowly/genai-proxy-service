@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Modal, PillButton } from '@genflowly/component-library'
 import { useToast } from '../../../../context/ToastContext'
 import { MacAttachOffer, syncBridge } from '../../../../utils/macBridge'
+import { bridgeErrorText } from '../../../../utils/serverMessage'
 import styles from './MacAppPages.module.scss'
 
 type T = ReturnType<typeof useTranslation>['t']
@@ -67,7 +68,7 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
             setOffer(null)
         } catch (error) {
             console.error(error)
-            showToast(t('settingsPage.macAccount.errorToast'))
+            showToast(bridgeErrorText(error, t('settingsPage.macAccount.errorToast')))
         } finally {
             setBusy(false)
         }

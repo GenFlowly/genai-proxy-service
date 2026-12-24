@@ -36,7 +36,8 @@ SCOPES = ("mine", "shared", "library", "all")
 
 
 def new_id() -> str:
-    return f"{ID_PREFIX}{uuid.uuid4()}"
+    # A bare UUIDv4: the Mac's id until sync maps it (design rule 33); the server's own ids carry ID_PREFIX.
+    return str(uuid.uuid4())
 
 
 def validated(name: str, text: str) -> tuple[str, str]:
@@ -451,12 +452,13 @@ def delete(storage, account_id: str, part_id: Optional[str], *, freeze_own: bool
                 raise Refused(409, "PART_IN_USE", names=names, count=len(placed), blocking=len(blocking))
             for row in placed:
                 freeze(storage, account_id, row["instructionId"], part_id, account_id)
+        kept = {"row": latest, "followers": followers_of(storage, account_id, part_id)}
         for row in rows_of(storage, account_id, part_id):
             storage.delete_item(account_id, TABLE, {"partKey": row["partKey"]})
         versions.delete_all(storage, account_id, TYPE, part_id)
         for row in followers_of(storage, account_id, part_id):
             unplace(storage, account_id, part_id, row["instructionId"])
-        common.tombstone(storage, account_id, TABLE, part_id)
+        common.tombstone(storage, account_id, TABLE, part_id, kept=kept)
 
 
 # --- the import of the Mac app's Build store ------------------------------------
