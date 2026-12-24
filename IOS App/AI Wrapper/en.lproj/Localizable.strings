@@ -2733,7 +2733,7 @@
 "serverMessages.DESKTOP_ENGINE_UNAVAILABLE" = "The engine {{version}} isn't available for download.";
 "serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
 
-"serverMessages.DEVICE_REVOKED" = "This Mac was removed from the account. It gets no more keys for it.";
+"serverMessages.DEVICE_REVOKED" = "This Mac was removed from {{account}}. Its keys for that account were deleted.";
 "serverMessages.DEVICE_NOT_FOUND" = "No Mac '{{deviceId}}' is registered on this account.";
 "serverMessages.DEVICE_INVALID" = "A Mac registers with its name (at most {{maxName}} characters), its P-256 public key and the app's version.";
 
