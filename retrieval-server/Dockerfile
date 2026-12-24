@@ -23,12 +23,17 @@ COPY run_cleanup.py .
 COPY run_events.py .
 COPY runs.py .
 COPY models.py .
+COPY price_map.py .
 COPY streaming.py .
 COPY activity/ ./activity/
 COPY routes/ ./routes/
 COPY graph/ ./graph/
 COPY graph_tools/ ./graph_tools/
 COPY voice/ ./voice/
+
+# Price from the map bundled with the pinned litellm: no GitHub fetch at import
+# (price_map.py refuses to start otherwise).
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
 EXPOSE 5001
 

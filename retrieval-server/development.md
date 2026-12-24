@@ -134,6 +134,10 @@ In-budget JPEG/PNG pass through in under 30 ms (integrity check included).
 
 The HEIC test fixtures are committed; `tests/fixtures/make_heic_fixtures.py` regenerates them (it needs the full pillow-heif encoder, not a runtime dependency).
 
+## Pricing: the bundled LiteLLM price map
+
+The engine prices from the map bundled with the pinned `litellm` (I-9 rule 15). `LITELLM_LOCAL_MODEL_COST_MAP=True` is set in the Dockerfile and by `price_map.py`, which `app.py` imports before anything that imports litellm; without it, importing litellm fetches the map from GitHub (about 2 s per cold start, and a network call at launch on the Mac). `price_map.assert_local()` runs at start-up and refuses to boot when litellm loaded, or tried to load, a remote map. `/health` reports the map in use (`price_map: {source, litellm, revision}`), so the map's version sits next to the release. A model missing from the bundled map prices as null, never as a guess. A newer price map arrives with a litellm bump in `requirements.lock.txt`. `POST /models/metadata` still reads the live map at request time (cached 6 h, the bundled map as fallback); that is a request, not start-up.
+
 ## Customer-defined tools
 
 A customer's tool is a stored RECORD, not code, so adding one costs a row rather

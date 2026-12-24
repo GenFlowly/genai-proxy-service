@@ -6,6 +6,8 @@ import threading
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+import price_map  # noqa: E402  before anything imports litellm
+
 os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"
 os.environ["NUMBA_CACHE_DIR"] = "/tmp/numba_cache"
 os.environ["JOBLIB_TEMP_FOLDER"] = "/tmp/joblib_tmp"
@@ -96,6 +98,7 @@ LOG_LEVEL = getattr(
 )
 setup_logging("retrieval-server", level=LOG_LEVEL)
 logger = logging.getLogger(__name__)
+PRICE_MAP = price_map.assert_local()
 
 
 def _purge_expired_caches() -> int:
@@ -176,7 +179,7 @@ app.include_router(debug_memory_router)
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy"}
+    return {"status": "healthy", "price_map": PRICE_MAP}
 
 
 if __name__ == "__main__":
