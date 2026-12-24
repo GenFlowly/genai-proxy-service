@@ -168,7 +168,7 @@ describe('the coding and MCP ports on the host socket', () => {
   });
 
   it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }] }] });
+    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }], askBeforeAgentUse: true }] });
     const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
     expect(reply.body).toEqual({ content: [{ type: 'text', text: 'contents' }], isError: false });
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });

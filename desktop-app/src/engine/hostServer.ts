@@ -45,6 +45,8 @@ export interface McpServerManifest {
   id: string;
   name: string;
   tools: { name: string; description?: string; inputSchema?: unknown }[];
+  /** The engine asks the person before an agent's call to one of its tools runs (UA-626). */
+  askBeforeAgentUse: boolean;
 }
 
 /** An MCP tool call's result as the server gave it: its content blocks, whether it is an error, its structured content. */
