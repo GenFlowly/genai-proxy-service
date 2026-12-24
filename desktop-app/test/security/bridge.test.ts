@@ -51,6 +51,7 @@ function setup() {
     sync: recorder('sync', calls, { status: {}, partitions: [] }),
     search: recorder<NonNullable<SettingsBridgeDeps['search']>>('search', calls, { status: {} }),
     models: recorder<NonNullable<SettingsBridgeDeps['models']>>('models', calls, { installed: [], activeId: null, available: Promise.resolve([]), status: [], partialBytes: 0, download: Promise.resolve(), cancel: false, remove: Promise.resolve() }),
+    device: { id: 'runner-1', name: 'Studio' },
     log: jest.fn(),
   };
   return { bridge: settingsBridge(deps), deps, calls, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };

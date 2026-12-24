@@ -32,7 +32,7 @@ describe('WebSearchToolSettings', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         getAccessTokenSilently.mockResolvedValue('test-token')
-        mockUseAuth.mockReturnValue({ isAuthenticated: true, getAccessTokenSilently })
+        mockUseAuth.mockReturnValue({ customerId: 'cust-123', isAuthenticated: true, getAccessTokenSilently })
         mockUseToast.mockReturnValue({ showToast })
         mockStatuses.mockResolvedValue(stored(false))
         mockStore.mockResolvedValue({})
@@ -66,7 +66,7 @@ describe('WebSearchToolSettings', () => {
             toolType: 'WEB_SEARCH',
             authType: 'api_key',
             credentials: { api_key: 'tvly-secret-key' },
-        }))
+        }, 'cust-123'))
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Key saved.'))
         expect(mockStatuses).toHaveBeenCalledTimes(2)
         expect(screen.getByTestId('web-search-credential-key-input')).toHaveValue('')
@@ -142,7 +142,7 @@ describe('WebSearchToolSettings', () => {
             toolType: 'WEB_SEARCH',
             authType: 'api_key',
             settings: { max_searches_per_turn: '8' },
-        }))
+        }, 'cust-123'))
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Search limit saved.'))
     })
 

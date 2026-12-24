@@ -1,6 +1,11 @@
 import http from 'http';
 import crypto from 'crypto';
 import { AddressInfo } from 'net';
+import { holdsPlainSecret } from '../../src/connectors/credentialHeaders';
+import { ConnectorError } from '../../src/connectors/messages';
+import { connectorNameFrom } from '../../src/connectors/names';
+import { importOperations, labelFor, slugFor } from '../../src/connectors/openapi';
+import { sealingAad, SEALING_ALGORITHM, type Sealed } from '../../src/connectors/sealing';
 import { FrozenPart, InstructionBlock, renderBlocks } from '../../src/facade/instructionRenderer';
 
 /**
@@ -18,6 +23,21 @@ import { FrozenPart, InstructionBlock, renderBlocks } from '../../src/facade/ins
  * creator alone (SYNC_FORBIDDEN, table `tombstones`), a part someone else's instruction places
  * refused with PART_IN_USE and the creator's own frozen into text; the pull with clientId, role
  * and creatorName.
+ *
+ * The settings as BuildSyncService does them (UA-572), after every other table, in the order
+ * connectors, localMcpServers, macKeys, codingPreferences, a row tombstoned in the same push
+ * skipped: each with its shape checks (SYNC_BAD_ROW {table, field}), its time an instant clamped to
+ * now past 5 minutes ahead, and last writer wins by it (the row stores the pushed time). An mcp
+ * connector named by its id when that is a tool name, else from its label or host, taking the
+ * first free `_2`… (or the one with its url) when another tool has the name, answered in
+ * connectorIds; an openapi one by slugFor its url, with the import's checks, its rows replaced by
+ * the pushed operations, SYNC_TOOL_NAME_TAKEN for an operation named like another tool. A Mac-run
+ * server by its `lms_` id with the routes' checks; macKeys replacing one Mac's entry on each
+ * server; a preference by `{scope}#{id}`, its agent and connector ids translated through the push,
+ * its target and servers checked. Tombstones of the three (a connector's removal takes its key
+ * unless another tool row uses it, never a built-in's). The pull's settings snapshot with its hash,
+ * on every page whose settingsHash isn't it. And the tool credential routes: the sealing key, and a
+ * sealed key checked for shape, size and key id, stored unopened (tests open it with the private key).
  */
 export interface FakeRow { id: string; updatedAt: string; deletedAt?: string | null; [key: string]: unknown }
 
@@ -27,6 +47,80 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const CLOCK_AHEAD_MS = 5 * 60_000;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+
+/** BuildSyncService's settings rules. */
+const MAX_SETTING_ID_LENGTH = 128;
+const MAX_DEVICE_NAME_LENGTH = 128;
+const NAME_SHAPE = /^[a-z][a-z0-9_]{2,63}$/;
+const LOCAL_SERVER_ID = /^lms_[0-9a-f]{32}$/;
+const RUNNER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+const SCOPES = ['chat', 'project', 'agent'];
+const LEVELS = ['read', 'edit', 'edit_and_run'];
+const BUILT_IN_TOOL_TYPES = ['WEB_SEARCH'];
+const SETTINGS_TABLES = ['connectors', 'localMcpServers', 'codingPreferences'];
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Instant.parse, or null: the server's reading of a row's time. */
+function instantOf(value: unknown): number | null {
+  if (typeof value !== 'string' || !ISO_INSTANT.test(value)) return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+}
+
+/** Instant.toString: no fraction when it is whole seconds. */
+const javaInstant = (at: number): string => new Date(at).toISOString().replace('.000Z', 'Z');
+
+/** A CustomerTools row: an mcp server's (its url and manifest), a spec operation's, or a tool of another kind. */
+export interface FakeTool {
+  name: string;
+  provider: string;
+  origin: string;
+  originRef: string;
+  label: string;
+  description: string;
+  credentialRef: string;
+  /** mcp: the server's url and headers. */
+  url?: string;
+  headers?: Record<string, string>;
+  tools?: Record<string, unknown>[];
+  /** http: the operation's JSON fields. */
+  parameters?: unknown;
+  request?: unknown;
+  responseTransform?: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A CustomerLocalMcpServers item, with the Macs that hold all its secrets. */
+export interface FakeLocalServer {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  secretNames: string[];
+  tools: { name: string; description: string | null }[];
+  toolsReportedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  devices: Record<string, { name: string; at: string }>;
+}
+
+export interface FakePreference { scope: string; id: string; level: string; mcpServers: { kind: string; id: string }[]; setAt: string; updatedAt: string }
+
+/** The process's one sealing key pair: RSA-4096, as the KMS key is (a 512-byte wrapped key). */
+let sealingPair: crypto.KeyPairKeyObjectResult | null = null;
+function sealingKeyPair(): crypto.KeyPairKeyObjectResult {
+  sealingPair ??= crypto.generateKeyPairSync('rsa', { modulusLength: 4096 });
+  return sealingPair;
+}
+
+/** A refusal a settings row's own checks raise, with the server's code and params. */
+class Refusal extends Error {
+  constructor(readonly code: string, readonly params: Record<string, unknown> = {}) {
+    super(code);
+  }
+}
 
 interface Change { seq: number; table: string; id: string }
 
@@ -58,8 +152,23 @@ export class FakeSyncServer {
   readonly conversations = new Map<string, FakeRow>();
   readonly messages = new Map<string, Record<string, unknown>>();
   readonly jobs = new Map<string, FakeJob>();
+  /** The settings: tool rows by name, Mac-run servers by id, preferences by `{scope}#{id}`. */
+  readonly tools = new Map<string, FakeTool>();
+  readonly localServers = new Map<string, FakeLocalServer>();
+  readonly preferences = new Map<string, FakePreference>();
+  /** Stored tool credentials by toolType: a sealed one as `sealed:v1:` + base64 of its JSON, never opened here. */
+  readonly toolCredentials = new Map<string, { authType: string; stored: string }>();
+  /** Every row a push had refused, across pushes. */
+  readonly refusals: { table: string; id: string; code: string; params?: Record<string, unknown> }[] = [];
+  /** Every POST /tool-credentials body that carried the key itself rather than sealed. */
+  readonly plainKeys: unknown[] = [];
+  /** The sealing key's current id; `staleKeyIds` are handed out by the next GETs before it, as a key that just changed. */
+  sealingKeyId = 'kms-key-1';
+  staleKeyIds: string[] = [];
+  /** The next calls to either credential route answer 503 KEY_SEALING_UNAVAILABLE. */
+  sealingUnavailable = 0;
   readonly pushes: unknown[] = [];
-  readonly pulls: { since: string | null; limit: number }[] = [];
+  readonly pulls: { since: string | null; limit: number; settingsHash: string | null }[] = [];
   /** The next pushes fail with this status (and body) until the count runs out. */
   failures: { status: number; body?: unknown; remaining: number } | null = null;
   /** Drops the next n connections. */
@@ -209,10 +318,10 @@ export class FakeSyncServer {
       res.end(JSON.stringify(body));
     };
     if (url.pathname === '/health') return reply(200, { ok: true });
-    if (url.pathname !== '/api/v1/sync/build') return reply(404, { code: 'NOT_FOUND' });
+    if (url.pathname !== '/api/v1/sync/build' && !url.pathname.startsWith('/api/v1/tool-credentials')) return reply(404, { code: 'NOT_FOUND' });
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const answer = this.respond({ method: req.method ?? 'GET', query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+    const answer = this.respond({ method: req.method ?? 'GET', path: url.pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
     if (answer === null) {
       req.socket.destroy();
       return;
@@ -224,19 +333,21 @@ export class FakeSyncServer {
    * The sync route's answer to one request, for this server and for a FakeServer that mounts the
    * route (the e2e suites, where the app has one API origin). Null when the reply is to be lost.
    */
-  respond(request: { method: string; query: URLSearchParams; headers: http.IncomingHttpHeaders; body: string }): { status: number; body: unknown } | null {
+  respond(request: { method: string; path?: string; query: URLSearchParams; headers: http.IncomingHttpHeaders; body: string }): { status: number; body: unknown } | null {
     const { method, query, headers, body: text } = request;
     if (!headers.authorization?.startsWith('Bearer ')) return { status: 401, body: { code: 'UNAUTHORIZED' } };
+    if (request.path === '/api/v1/tool-credentials/sealing-key' && method === 'GET') return this.sealingKeyReply();
+    if (request.path === '/api/v1/tool-credentials' && method === 'POST') return this.storeCredential(text);
     const version = /GenflowlyDesktop\/(\S+)/.exec(headers['user-agent'] ?? '')?.[1];
     if (this.minimumVersion && (!version || compareVersions(version, this.minimumVersion) < 0)) {
       return { status: 426, body: { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: this.minimumVersion } } };
     }
-    if (method === 'GET') this.pulls.push({ since: query.get('since'), limit: Number(query.get('limit') ?? DEFAULT_LIMIT) });
+    if (method === 'GET') this.pulls.push({ since: query.get('since'), limit: Number(query.get('limit') ?? DEFAULT_LIMIT), settingsHash: query.get('settingsHash') });
     if (this.failures && this.failures.remaining > 0) {
       this.failures.remaining--;
       return { status: this.failures.status, body: this.failures.body ?? { code: 'FAILED' } };
     }
-    if (method === 'GET') return { status: 200, body: this.pullPage(query.get('since'), Number(query.get('limit') ?? DEFAULT_LIMIT)) };
+    if (method === 'GET') return { status: 200, body: this.pullPage(query.get('since'), Number(query.get('limit') ?? DEFAULT_LIMIT), query.get('settingsHash')) };
     if (text.length > 5 * 1024 * 1024) return { status: 413, body: { code: 'SYNC_TOO_LARGE' } };
     const body = JSON.parse(text) as Record<string, unknown[]>;
     this.pushes.push(body);
@@ -251,7 +362,8 @@ export class FakeSyncServer {
   }
 
   private applyPush(body: Record<string, unknown[]>): {
-    cursor: string; partIds: Record<string, string>; instructionIds: Record<string, string>; agentIds: Record<string, string>; rejected: unknown[]; clamped: unknown[];
+    cursor: string; partIds: Record<string, string>; instructionIds: Record<string, string>; agentIds: Record<string, string>; connectorIds: Record<string, string>;
+    rejected: unknown[]; clamped: unknown[];
   } | { error: unknown } {
     const rows = (table: string) => (Array.isArray(body[table]) ? (body[table] as Record<string, unknown>[]) : []);
     for (const [table, prefix] of [['parts', 'PRT'], ['instructions', 'INS']] as const) {
@@ -260,7 +372,7 @@ export class FakeSyncServer {
       }
     }
     for (const table of ['agents', 'projects', 'conversations', 'pins', 'messages', 'tombstones']) {
-      for (const row of rows(table)) {
+      for (const row of rows(table).filter((r) => table !== 'tombstones' || !SETTINGS_TABLES.includes(String(r.table)))) {
         const serverForm = table === 'tombstones' && typeof row.id === 'string' && (isServerItemId('PRT', row.id) || isServerItemId('INS', row.id));
         if (typeof row.id !== 'string' || !(UUID_V4.test(row.id) || serverForm)) return { error: { code: 'SYNC_BAD_ID', params: { table, id: String(row.id) } } };
       }
@@ -349,6 +461,7 @@ export class FakeSyncServer {
       if (serverId !== row.id) instructionIds[String(row.id)] = serverId;
       if (pinnedPast) clamped.push({ table: 'instructions', id: row.id, updatedAt: new Date(this.now()).toISOString() });
     }
+    const settings = new SettingsPush(this, rejected, clamped, agentIds);
     for (const row of rows('agents')) {
       const spec = row.spec as { nodes?: { nodeType: string }[] } | undefined;
       if (!spec?.nodes) {
@@ -369,6 +482,10 @@ export class FakeSyncServer {
       agentIds[String(row.id)] = serverId;
     }
     for (const row of rows('tombstones')) {
+      if (SETTINGS_TABLES.includes(String(row.table))) {
+        settings.tombstone(String(row.table), String(row.id));
+        continue;
+      }
       if (row.table === 'parts' || row.table === 'instructions') {
         const items = row.table === 'parts' ? this.parts : this.instructions;
         const item = known(items, String(row.id));
@@ -469,10 +586,19 @@ export class FakeSyncServer {
       if (Array.isArray(entry.diffChunks) && job.diff === null) job.diff = (entry.diffChunks as string[]).join('');
       this.jobs.set(jobId, job);
     }
-    return { cursor: String(this.seq), partIds, instructionIds, agentIds, rejected, clamped };
+    const deleted = (table: string) => new Set(rows('tombstones').filter((t) => t.table === table).map((t) => String(t.id)));
+    const connectorsGone = deleted('connectors');
+    const serversGone = deleted('localMcpServers');
+    const preferencesGone = deleted('codingPreferences');
+    for (const row of rows('connectors')) if (!connectorsGone.has(String(row.id))) settings.connector(row);
+    for (const row of rows('localMcpServers')) if (!serversGone.has(String(row.id))) settings.localServer(row);
+    for (const row of rows('macKeys')) settings.macKeys(row);
+    for (const row of rows('codingPreferences')) if (!preferencesGone.has(`${typeof row.scope === 'string' ? row.scope : ''}#${typeof row.id === 'string' ? row.id : ''}`)) settings.preference(row);
+    this.refusals.push(...(rejected as FakeSyncServer['refusals']));
+    return { cursor: String(this.seq), partIds, instructionIds, agentIds, connectorIds: settings.connectorIds, rejected, clamped };
   }
 
-  private pullPage(since: string | null, limitAsked: number): Record<string, unknown> {
+  private pullPage(since: string | null, limitAsked: number, settingsHash: string | null): Record<string, unknown> {
     const limit = Math.min(Math.max(1, limitAsked || DEFAULT_LIMIT), MAX_LIMIT);
     const from = since ? Number(since) : 0;
     const due = this.changes.filter((c) => c.seq > from).slice(0, limit);
@@ -507,7 +633,177 @@ export class FakeSyncServer {
       }
     }
     const last = due.length ? due[due.length - 1].seq : from;
-    return { cursor: String(last), hasMore: this.changes.some((c) => c.seq > last), ...page };
+    const settings = this.settings();
+    return { cursor: String(last), hasMore: this.changes.some((c) => c.seq > last), ...page, ...(settings.hash !== settingsHash && { settings }) };
+  }
+
+  // Settings: what another client (the website) does, and the snapshot.
+
+  /** An mcp connector connected on the website (connectMcp), or changed there. */
+  putMcpConnector(row: { name: string; url: string; label?: string; credentialRef?: string; headers?: Record<string, string>; tools: { name: string; description?: string }[]; updatedAt?: string }): FakeTool {
+    const at = row.updatedAt ?? javaInstant(this.now());
+    const tool: FakeTool = {
+      name: row.name, provider: 'mcp', origin: 'manual', originRef: row.url, label: row.label ?? '', description: describedBy(row.label || labelFor(row.url), row.url, row.tools.length),
+      credentialRef: row.credentialRef ?? '', url: row.url, headers: row.headers ?? {}, tools: row.tools.map((t) => ({ name: t.name, description: t.description ?? '' })),
+      createdAt: this.tools.get(row.name)?.createdAt ?? at, updatedAt: at,
+    };
+    this.tools.set(row.name, tool);
+    return tool;
+  }
+
+  /** A tool of another kind (a hand-written http tool), holding its name. */
+  putTool(name: string): void {
+    const at = javaInstant(this.now());
+    this.tools.set(name, { name, provider: 'http', origin: 'manual', originRef: '', label: '', description: 'A hand-written tool.', credentialRef: '', createdAt: at, updatedAt: at });
+  }
+
+  /** A key saved on the website, sealed in the browser. */
+  storeKey(toolType: string): void {
+    this.toolCredentials.set(toolType, { authType: 'api_key', stored: 'sealed:v1:website' });
+  }
+
+  /** A Mac-run server added on another Mac or the website. */
+  putLocalServer(row: Omit<FakeLocalServer, 'createdAt' | 'devices' | 'tools' | 'toolsReportedAt'> & Partial<FakeLocalServer>): FakeLocalServer {
+    const server: FakeLocalServer = { tools: [], toolsReportedAt: null, devices: {}, createdAt: row.updatedAt, ...row };
+    this.localServers.set(server.id, server);
+    return server;
+  }
+
+  /** A connector removed on the website (DELETE /connectors/{id}): its rows, its key unless another tool row uses it, and the preferences' references. */
+  removeConnector(id: string): boolean {
+    const rows = this.connectorRows(id);
+    if (!rows.length) return false;
+    for (const row of rows) this.tools.delete(row.name);
+    this.unreference({ kind: 'connector', id });
+    const kept = new Set([...this.tools.values()].map((t) => t.credentialRef.trim()));
+    for (const ref of new Set(rows.map((r) => r.credentialRef.trim()))) {
+      if (ref && !kept.has(ref) && !BUILT_IN_TOOL_TYPES.includes(ref)) this.toolCredentials.delete(ref);
+    }
+    return true;
+  }
+
+  /** A Mac-run server removed: it goes, and every preference forgets it. */
+  removeLocalServer(id: string): boolean {
+    if (!this.localServers.delete(id)) return false;
+    this.unreference({ kind: 'local', id });
+    return true;
+  }
+
+  /** The rows the connector of this id is made of: an mcp one's row by name, or a spec's by its slug. */
+  connectorRows(id: string): FakeTool[] {
+    const mcp = this.tools.get(id);
+    if (mcp?.provider === 'mcp') return [mcp];
+    return [...this.tools.values()].filter((t) => isSpecGenerated(t) && slugFor(t.originRef.trim()) === id);
+  }
+
+  private unreference(ref: { kind: string; id: string }): void {
+    for (const preference of this.preferences.values()) preference.mcpServers = preference.mcpServers.filter((s) => !(s.kind === ref.kind && s.id === ref.id));
+  }
+
+  /** What a key's toolType stores, opened with the sealing key's private half and the account's AAD; null when none is stored or it doesn't open. */
+  openKey(customerId: string, toolType: string): unknown {
+    const stored = this.toolCredentials.get(toolType)?.stored;
+    if (!stored?.startsWith('sealed:v1:')) return null;
+    try {
+      const sealed = JSON.parse(Buffer.from(stored.slice('sealed:v1:'.length), 'base64').toString('utf8')) as Sealed;
+      const aesKey = crypto.privateDecrypt({ key: sealingKeyPair().privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.from(sealed.wrappedKey, 'base64'));
+      const data = Buffer.from(sealed.ciphertext, 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, Buffer.from(sealed.iv, 'base64'));
+      decipher.setAAD(sealingAad(customerId, toolType));
+      decipher.setAuthTag(data.subarray(data.length - 16));
+      return JSON.parse(Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  /** The pull's settings snapshot (BuildSyncService.settings): each list in id order, and the SHA-256 of the three. */
+  settings(): { hash: string; connectors: Record<string, unknown>[]; localMcpServers: Record<string, unknown>[]; codingPreferences: Record<string, unknown>[] } {
+    const keys = new Set(this.toolCredentials.keys());
+    const tools = [...this.tools.values()];
+    const mcp = tools.filter((t) => t.provider === 'mcp').map((t) => ({
+      id: t.name, kind: 'mcp', label: t.label.trim() || labelFor(t.url ?? t.originRef) || t.name, ref: t.url ?? t.originRef, credentialRef: t.credentialRef,
+      headers: t.headers ?? {}, tools: t.tools ?? [], updatedAt: t.updatedAt || t.createdAt, cloud: !t.credentialRef.trim() || keys.has(t.credentialRef),
+    }));
+    const groups = new Map<string, FakeTool[]>();
+    for (const t of tools.filter(isSpecGenerated)) groups.set(t.originRef.trim(), [...(groups.get(t.originRef.trim()) ?? []), t]);
+    const specs = [...groups].map(([ref, group]) => {
+      const credentialRef = group.find((t) => t.credentialRef.trim())?.credentialRef ?? '';
+      return {
+        id: slugFor(ref), kind: 'openapi', label: labelFor(ref) || ref, ref, credentialRef,
+        operations: [...group].sort((a, b) => (a.name < b.name ? -1 : 1)).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters ?? null, request: t.request ?? null, responseTransform: t.responseTransform ?? null })),
+        updatedAt: lastChange(group), cloud: !credentialRef.trim() || keys.has(credentialRef),
+      };
+    });
+    const body = {
+      connectors: [...mcp, ...specs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      localMcpServers: [...this.localServers.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map((server) => ({
+        id: server.id, name: server.name, command: server.command, args: server.args, secretNames: server.secretNames, tools: server.tools.map((t) => ({ name: t.name, description: t.description })),
+        toolsReportedAt: server.toolsReportedAt, updatedAt: server.updatedAt,
+        macs: Object.entries(server.devices).map(([id, device]) => ({ id, name: device.name }))
+          .sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.id < b.id ? -1 : 1)),
+      })),
+      codingPreferences: [...this.preferences.values()].sort((a, b) => (a.scope !== b.scope ? (a.scope < b.scope ? -1 : 1) : a.id < b.id ? -1 : 1))
+        .map((p) => ({ scope: p.scope, id: p.id, level: p.level, mcpServers: p.mcpServers.map((m) => ({ kind: m.kind, id: m.id })), updatedAt: p.updatedAt || p.setAt })),
+    };
+    return { hash: crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex'), ...body };
+  }
+
+  /** GET /api/v1/connectors (ConnectorsService.listConnectors): the remote ones with `cloud`, the Mac-run ones with the Macs holding their secrets, by label. */
+  connectorList(): { connectors: Record<string, unknown>[] } {
+    const snapshot = this.settings();
+    const remote = snapshot.connectors.map((c) => {
+      const rows = this.connectorRows(String(c.id));
+      return {
+        id: c.id, kind: c.kind, label: c.label, ref: c.ref, toolCount: c.kind === 'mcp' ? (c.tools as unknown[]).length : rows.length, credentialRef: c.credentialRef,
+        connectedAt: rows.map((r) => r.createdAt).sort()[0] ?? '', cloud: c.cloud, macs: [],
+      };
+    });
+    const locals = snapshot.localMcpServers.map((server) => ({
+      id: server.id, kind: 'local', label: server.name, ref: [server.command, ...(server.args as string[])].join(' '), toolCount: (server.tools as unknown[]).length, credentialRef: '',
+      connectedAt: this.localServers.get(String(server.id))!.createdAt, local: { ...server, createdAt: this.localServers.get(String(server.id))!.createdAt }, cloud: false, macs: server.macs,
+    }));
+    const label = (c: { label: unknown; id: unknown }) => String(c.label).toLowerCase();
+    return { connectors: [...remote, ...locals].sort((a, b) => (label(a) !== label(b) ? (label(a) < label(b) ? -1 : 1) : String(a.id) < String(b.id) ? -1 : 1)) };
+  }
+
+  // The tool credential routes (ToolCredentialsActivity).
+
+  private sealingKeyReply(): { status: number; body: unknown } {
+    if (this.sealingUnavailable > 0) {
+      this.sealingUnavailable--;
+      return { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } };
+    }
+    const publicKey = sealingKeyPair().publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    return { status: 200, body: { keyId: this.staleKeyIds.shift() ?? this.sealingKeyId, algorithm: SEALING_ALGORITHM, publicKey } };
+  }
+
+  private storeCredential(text: string): { status: number; body: unknown } {
+    let body: { toolType?: unknown; authType?: unknown; credentials?: unknown; sealed?: Record<string, unknown> } | null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+    if (!body || typeof body.toolType !== 'string' || !body.toolType.trim()) return { status: 400, body: { code: 'INVALID_REQUEST' } };
+    if (this.sealingUnavailable > 0) {
+      this.sealingUnavailable--;
+      return { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } };
+    }
+    const authType = typeof body.authType === 'string' ? body.authType : 'api_key';
+    if (body.credentials !== undefined) {
+      this.plainKeys.push(body);
+      this.toolCredentials.set(body.toolType, { authType, stored: 'plain' });
+    } else {
+      const sealed = body.sealed;
+      const bytes = (field: string) => (typeof sealed?.[field] === 'string' ? Buffer.from(sealed[field] as string, 'base64').length : -1);
+      const bad = !sealed || sealed.v !== 1 ? 'v' : typeof sealed.keyId !== 'string' ? 'keyId' : bytes('wrappedKey') !== 512 ? 'wrappedKey' : bytes('iv') !== 12 ? 'iv'
+        : bytes('ciphertext') < 17 || bytes('ciphertext') > 8192 ? 'ciphertext' : null;
+      if (bad) return { status: 400, body: { code: 'KEY_SEALED_INVALID', params: { field: bad } } };
+      if (sealed!.keyId !== this.sealingKeyId) return { status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } };
+      this.toolCredentials.set(body.toolType, { authType, stored: `sealed:v1:${Buffer.from(JSON.stringify(sealed)).toString('base64')}` });
+    }
+    return { status: 200, body: { toolCredentialStatus: { toolType: body.toolType, authType, connected: true, connectedAt: javaInstant(this.now()), settings: null } } };
   }
 }
 
@@ -516,4 +812,256 @@ function compareVersions(a: string, b: string): number {
   const right = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if ((left[i] ?? 0) !== (right[i] ?? 0)) return (left[i] ?? 0) - (right[i] ?? 0);
   return 0;
+}
+
+const isSpecGenerated = (tool: FakeTool) => tool.provider !== 'mcp' && tool.origin === 'openapi' && !!tool.originRef.trim();
+const lastChange = (rows: FakeTool[]): string => rows.map((r) => r.updatedAt).sort((a, b) => (instantOf(a) ?? 0) - (instantOf(b) ?? 0)).at(-1) ?? '';
+const describedBy = (label: string, url: string, count: number) => `The ${label} tools, from the MCP server at ${labelFor(url) || url} (${count} approved ${count === 1 ? 'tool' : 'tools'}).`;
+const stringOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+const stringList = (value: unknown): string[] | null => (value === undefined || value === null ? [] : Array.isArray(value) && value.every((v) => typeof v === 'string') ? (value as string[]) : null);
+
+/** One push's settings, as BuildSyncService applies them: each row's checks, last writer wins, the refusals and clamps in the reply. */
+class SettingsPush {
+  readonly connectorIds: Record<string, string> = {};
+  private readonly now: number;
+
+  constructor(private readonly server: FakeSyncServer, private readonly rejected: unknown[], private readonly clamped: unknown[], private readonly agentIds: Record<string, string>) {
+    this.now = server.now();
+  }
+
+  private reject(table: string, id: string, code: string, params: Record<string, unknown> = {}): void {
+    this.rejected.push({ table, id, code, params });
+  }
+
+  private badRow(table: string, id: string, field: string): null {
+    this.reject(table, id, 'SYNC_BAD_ROW', { table, field });
+    return null;
+  }
+
+  /** PushContext.clampedTime: an instant no later than 5 minutes past now, reported when clamped; null when it isn't one. */
+  private time(table: string, id: string, value: unknown, report: boolean): string | null {
+    const at = instantOf(value);
+    if (at === null) return null;
+    if (at <= this.now + CLOCK_AHEAD_MS) return javaInstant(at);
+    if (report) this.clamped.push({ table, id, updatedAt: javaInstant(this.now) });
+    return javaInstant(this.now);
+  }
+
+  private settle(table: string, id: string, work: () => void): void {
+    try {
+      work();
+    } catch (error) {
+      if (error instanceof Refusal) this.reject(table, id, error.code, error.params);
+      else if (error instanceof ConnectorError) this.reject(table, id, error.code, error.params);
+      else throw error;
+    }
+  }
+
+  private wins = (pushed: string, stored: string | undefined) => {
+    const at = instantOf(stored);
+    return at === null || (instantOf(pushed) ?? 0) > at;
+  };
+
+  connector(row: Record<string, unknown>): void {
+    const id = stringOf(row.id);
+    if (!id || !id.trim() || id.length > MAX_SETTING_ID_LENGTH) return void this.badRow('connectors', stringOf(row.id) ?? '', 'id');
+    const updatedAt = this.time('connectors', id, row.updatedAt, true);
+    if (!updatedAt) return void this.badRow('connectors', id, 'updatedAt');
+    const ref = stringOf(row.ref);
+    if (ref === null) return void this.badRow('connectors', id, 'ref');
+    const credentialRef = row.credentialRef === undefined || row.credentialRef === null ? '' : stringOf(row.credentialRef);
+    if (credentialRef === null) return void this.badRow('connectors', id, 'credentialRef');
+    let serverId: string | null = null;
+    if (row.kind === 'mcp') {
+      const headers = row.headers === undefined || row.headers === null ? {} : row.headers;
+      if (typeof headers !== 'object' || Array.isArray(headers) || Object.values(headers).some((v) => typeof v !== 'string')) return void this.badRow('connectors', id, 'headers');
+      const tools = row.tools === undefined || row.tools === null ? [] : row.tools;
+      if (!Array.isArray(tools) || tools.some((t) => !t || typeof t !== 'object' || typeof (t as { name?: unknown }).name !== 'string'
+        || ((t as { description?: unknown }).description !== undefined && typeof (t as { description?: unknown }).description !== 'string'))) return void this.badRow('connectors', id, 'tools');
+      this.settle('connectors', id, () => {
+        serverId = this.syncMcp(id, stringOf(row.label) ?? '', ref, credentialRef, headers as Record<string, string>, tools as Record<string, unknown>[], updatedAt);
+      });
+    } else if (row.kind === 'openapi') {
+      const operations = row.operations === undefined || row.operations === null ? [] : row.operations;
+      if (!Array.isArray(operations) || operations.some((op) => !op || typeof op !== 'object' || typeof (op as { name?: unknown }).name !== 'string')) return void this.badRow('connectors', id, 'operations');
+      this.settle('connectors', id, () => {
+        serverId = this.syncOpenApi(id, ref, credentialRef, operations as Record<string, unknown>[], updatedAt);
+      });
+    } else {
+      return void this.badRow('connectors', id, 'kind');
+    }
+    if (serverId !== null && serverId !== id) this.connectorIds[id] = serverId;
+  }
+
+  /** ConnectorsService.availableName: the name, or the first free variant (or the one already holding this url). */
+  private availableName(derived: string, url: string): string {
+    const same = (tool: FakeTool) => tool.originRef.trim() === url || tool.url === url;
+    const existing = this.server.tools.get(derived);
+    if (!existing || same(existing)) return derived;
+    for (let suffix = 2; suffix <= 99; suffix++) {
+      const candidate = `${derived.slice(0, 60)}_${suffix}`;
+      if (!NAME_SHAPE.test(candidate)) continue;
+      const taken = this.server.tools.get(candidate);
+      if (!taken || same(taken)) return candidate;
+    }
+    throw new Refusal('CONNECTOR_NAME_TAKEN', { name: derived });
+  }
+
+  private syncMcp(id: string, label: string, serverUrl: string, credentialRef: string, headers: Record<string, string>, tools: Record<string, unknown>[], updatedAt: string): string {
+    const url = serverUrl.trim();
+    if (!url) throw new Refusal('CONNECTOR_MCP_CONNECT_URL_MISSING');
+    for (const [header, value] of Object.entries(headers)) if (holdsPlainSecret(header, value)) throw new Refusal('CONNECTOR_HEADER_PLAIN_TEXT_KEY', { header });
+    if (!tools.length) throw new Refusal('CONNECTOR_MCP_NO_TOOLS_APPROVED');
+    const shown = label.trim() || labelFor(url);
+    const name = this.availableName(NAME_SHAPE.test(id) ? id : connectorNameFrom(shown, url), url);
+    if (!url.startsWith('https://')) throw new Refusal('TOOL_MCP_URL_NOT_HTTPS');
+    if (url.includes('{{')) throw new Refusal('TOOL_MCP_URL_HAS_PLACEHOLDER');
+    const existing = this.server.tools.get(name);
+    if (!existing || this.wins(updatedAt, existing.updatedAt)) {
+      const manifest = tools.map((t) => ({ name: t.name, description: typeof t.description === 'string' ? t.description : '', ...(t.inputSchema !== undefined && t.inputSchema !== null && { inputSchema: t.inputSchema }) }));
+      const next: FakeTool = {
+        name, provider: 'mcp', origin: 'manual', originRef: url, label: label.trim(), description: describedBy(shown, url, tools.length), credentialRef: credentialRef.trim(),
+        url, headers, tools: manifest, createdAt: existing?.createdAt ?? updatedAt, updatedAt,
+      };
+      const same = existing && JSON.stringify({ ...existing, createdAt: '', updatedAt: '' }) === JSON.stringify({ ...next, createdAt: '', updatedAt: '' });
+      if (!same) this.server.tools.set(name, next);
+    }
+    return name;
+  }
+
+  private syncOpenApi(id: string, specUrl: string, credentialRef: string, operations: Record<string, unknown>[], updatedAt: string): string {
+    const url = specUrl.trim();
+    const known = new Set(['name', 'description', 'method', 'path', 'parameters', 'request', 'responseTransform', 'warnings']);
+    const imported = importOperations(url, credentialRef.trim(), operations.map((op) => Object.fromEntries(Object.entries(op).filter(([key]) => known.has(key)))));
+    const group = [...this.server.tools.values()].filter((t) => isSpecGenerated(t) && t.originRef.trim() === url);
+    const serverId = slugFor(url);
+    if (group.length && !this.wins(updatedAt, lastChange(group))) return serverId;
+    const others = new Set([...this.server.tools.values()].filter((t) => !group.includes(t)).map((t) => t.name));
+    const taken = imported.rows.find((r) => others.has(r.name));
+    if (taken) throw new Refusal('SYNC_TOOL_NAME_TAKEN', { id, name: taken.name });
+    const parse = (text: string) => (text ? JSON.parse(text) : undefined);
+    for (const row of imported.rows) {
+      const existing = group.find((t) => t.name === row.name);
+      const next: FakeTool = {
+        name: row.name, provider: 'http', origin: 'openapi', originRef: url, label: '', description: row.description, credentialRef: row.credentialRef,
+        parameters: parse(row.parameters), request: parse(row.request), responseTransform: parse(row.responseTransform), createdAt: existing?.createdAt ?? updatedAt, updatedAt,
+      };
+      const same = existing && JSON.stringify({ ...existing, createdAt: '', updatedAt: '' }) === JSON.stringify({ ...next, createdAt: '', updatedAt: '' });
+      if (!same) this.server.tools.set(row.name, next);
+    }
+    const pushed = new Set(imported.rows.map((r) => r.name));
+    for (const t of group) if (!pushed.has(t.name)) this.server.tools.delete(t.name);
+    return serverId;
+  }
+
+  localServer(row: Record<string, unknown>): void {
+    const id = stringOf(row.id);
+    if (!id || !LOCAL_SERVER_ID.test(id)) return void this.badRow('localMcpServers', stringOf(row.id) ?? '', 'id');
+    const updatedAt = this.time('localMcpServers', id, row.updatedAt, true);
+    if (!updatedAt) return void this.badRow('localMcpServers', id, 'updatedAt');
+    const name = stringOf(row.name);
+    if (name === null) return void this.badRow('localMcpServers', id, 'name');
+    const command = stringOf(row.command);
+    if (command === null) return void this.badRow('localMcpServers', id, 'command');
+    const args = stringList(row.args);
+    if (!args) return void this.badRow('localMcpServers', id, 'args');
+    const secretNames = stringList(row.secretNames);
+    if (!secretNames) return void this.badRow('localMcpServers', id, 'secretNames');
+    const tools = row.tools === undefined || row.tools === null ? [] : row.tools;
+    if (!Array.isArray(tools) || tools.some((t) => !t || typeof t !== 'object' || typeof (t as { name?: unknown }).name !== 'string'
+      || ![undefined, null].includes((t as { description?: unknown }).description as null) && typeof (t as { description?: unknown }).description !== 'string')) return void this.badRow('localMcpServers', id, 'tools');
+    const reportedAt = this.time('localMcpServers', id, row.toolsReportedAt, false);
+    this.settle('localMcpServers', id, () => {
+      const valid = validatedServer(name, command, args, secretNames);
+      if (tools.length > 500 || (tools as { name: string }[]).some((t) => !t.name.trim() || t.name.length > 200)) throw new Refusal('LOCAL_MCP_SERVER_TOOLS_INVALID');
+      const clean = (tools as { name: string; description?: string | null }[]).map((t) => ({ name: t.name.trim(), description: typeof t.description === 'string' ? t.description.slice(0, 2_000) : null }));
+      const old = this.server.localServers.get(id);
+      if (old && !this.wins(updatedAt, old.updatedAt)) return;
+      if ([...this.server.localServers.values()].some((s) => s.id !== id && s.name.toLowerCase() === valid.name.toLowerCase())) throw new Refusal('LOCAL_MCP_SERVER_NAME_TAKEN', { name: valid.name });
+      this.server.localServers.set(id, {
+        id, ...valid, tools: clean, toolsReportedAt: reportedAt, createdAt: old?.createdAt || updatedAt, updatedAt, devices: old?.devices ?? {},
+      });
+    });
+  }
+
+  macKeys(row: Record<string, unknown>): void {
+    const deviceId = stringOf(row.deviceId);
+    if (!deviceId || !RUNNER_ID.test(deviceId)) return void this.badRow('macKeys', stringOf(row.deviceId) ?? '', 'deviceId');
+    const name = stringOf(row.deviceName)?.trim();
+    if (!name || name.length > MAX_DEVICE_NAME_LENGTH) return void this.badRow('macKeys', deviceId, 'deviceName');
+    const held = stringList(row.localMcpServers);
+    if (!held) return void this.badRow('macKeys', deviceId, 'localMcpServers');
+    for (const server of this.server.localServers.values()) {
+      const known = server.devices[deviceId];
+      if (held.includes(server.id) && known?.name !== name) server.devices[deviceId] = { name, at: javaInstant(this.now) };
+      else if (!held.includes(server.id) && known) delete server.devices[deviceId];
+    }
+  }
+
+  /** An agent's Mac id is the agent the server made from it. */
+  private target(scope: string, id: string): string {
+    if (scope !== 'agent' || !UUID_V4.test(id)) return id;
+    return this.agentIds[id] ?? [...this.server.agents.values()].find((a) => a.clientId === id)?.id ?? id;
+  }
+
+  preference(row: Record<string, unknown>): void {
+    const key = `${stringOf(row.scope) ?? ''}#${stringOf(row.id) ?? ''}`;
+    const scope = stringOf(row.scope);
+    if (scope === null) return void this.badRow('codingPreferences', key, 'scope');
+    const target = stringOf(row.id);
+    if (!target || !target.trim()) return void this.badRow('codingPreferences', key, 'id');
+    const updatedAt = this.time('codingPreferences', key, row.updatedAt, true);
+    if (!updatedAt) return void this.badRow('codingPreferences', key, 'updatedAt');
+    const level = stringOf(row.level);
+    if (level === null) return void this.badRow('codingPreferences', key, 'level');
+    const servers = row.mcpServers === undefined || row.mcpServers === null ? [] : row.mcpServers;
+    if (!Array.isArray(servers) || servers.some((s) => !s || typeof s !== 'object' || typeof (s as { kind?: unknown }).kind !== 'string' || typeof (s as { id?: unknown }).id !== 'string')) {
+      return void this.badRow('codingPreferences', key, 'mcpServers');
+    }
+    const id = SCOPES.includes(scope) ? this.target(scope, target) : target;
+    const allowed = (servers as { kind: string; id: string }[]).map((s) => (s.kind === 'connector' ? { kind: s.kind, id: this.connectorIds[s.id] ?? s.id } : { kind: s.kind, id: s.id }));
+    this.settle('codingPreferences', key, () => {
+      if (!SCOPES.includes(scope)) throw new Refusal('CODING_PREFERENCE_SCOPE_INVALID', { scope });
+      if (!LEVELS.includes(level)) throw new Refusal('CODING_PREFERENCE_LEVEL_INVALID', { level });
+      if (scope === 'chat' && (!this.server.conversations.get(id) || this.server.conversations.get(id)!.deletedAt)) throw new Refusal('CONVERSATION_NOT_FOUND');
+      if (scope === 'project' && (!this.server.projects.get(id) || this.server.projects.get(id)!.deletedAt)) throw new Refusal('PROJECT_NOT_FOUND');
+      if (scope === 'agent' && !this.server.agents.has(id)) throw new Refusal('AGENT_GRAPH_NOT_FOUND', { graphId: id });
+      const old = this.server.preferences.get(`${scope}#${id}`);
+      if (old && !this.wins(updatedAt, old.updatedAt || old.setAt)) return;
+      const distinct = allowed.filter((s, i) => allowed.findIndex((o) => o.kind === s.kind && o.id === s.id) === i);
+      const odd = distinct.find((s) => s.kind !== 'connector' && s.kind !== 'local');
+      if (odd) throw new Refusal('CODING_MCP_SERVER_KIND_INVALID', { kind: odd.kind });
+      const missing = distinct.find((s) => (s.kind === 'local' ? !this.server.localServers.has(s.id) : this.server.tools.get(s.id)?.provider !== 'mcp'));
+      if (missing) throw new Refusal('CODING_MCP_SERVER_NOT_FOUND', { id: missing.id });
+      this.server.preferences.set(`${scope}#${id}`, { scope, id, level, mcpServers: distinct, setAt: updatedAt, updatedAt });
+    });
+  }
+
+  /** A tombstone of a settings table: a row that doesn't exist is ignored. */
+  tombstone(table: string, id: string): void {
+    if (table === 'connectors') {
+      this.server.removeConnector(id);
+    } else if (table === 'localMcpServers') {
+      this.server.removeLocalServer(id);
+    } else {
+      const at = id.indexOf('#');
+      const scope = at > 0 ? id.slice(0, at) : '';
+      const target = at >= 0 ? id.slice(at + 1) : '';
+      if (!SCOPES.includes(scope) || !target) return void this.reject('tombstones', id, 'SYNC_BAD_ROW', { table: 'tombstones', field: 'id' });
+      this.server.preferences.delete(`${scope}#${this.target(scope, target)}`);
+    }
+  }
+}
+
+/** LocalMcpServerService.validated: the route's checks, in its order. */
+function validatedServer(rawName: string, rawCommand: string, args: string[], rawSecretNames: string[]): { name: string; command: string; args: string[]; secretNames: string[] } {
+  const name = rawName.trim();
+  if (name.length < 1 || name.length > 64) throw new Refusal('LOCAL_MCP_SERVER_NAME_INVALID');
+  const command = rawCommand.trim();
+  if (command.length < 1 || command.length > 1_000) throw new Refusal('LOCAL_MCP_SERVER_COMMAND_INVALID');
+  if (args.length > 64 || args.some((a) => a.length > 1_000)) throw new Refusal('LOCAL_MCP_SERVER_ARGS_INVALID');
+  if (args.some((a) => holdsPlainSecret('', a))) throw new Refusal('LOCAL_MCP_SERVER_ARG_SECRET');
+  const secretNames = [...new Set(rawSecretNames.map((n) => n.trim()))];
+  if (secretNames.length > 32 || secretNames.some((n) => !SECRET_NAME.test(n))) throw new Refusal('LOCAL_MCP_SERVER_SECRET_NAME_INVALID');
+  return { name, command, args, secretNames };
 }

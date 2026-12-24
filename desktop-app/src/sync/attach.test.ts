@@ -25,10 +25,10 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     h.identity.set(SIGNED_IN);
     await synced(h);
 
-    const expected = { account: USER, conversations: 2, agents: 1, jobs: 1, instructions: 0, parts: 0 };
+    const expected = { account: USER, conversations: 2, agents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 0 };
     expect(offers).toEqual([expected]);
     expect(h.engine.status().offer).toEqual(expected);
-    expect(h.engine.status().local).toEqual({ conversations: 2, agents: 1, jobs: 1, instructions: 0, parts: 0 });
+    expect(h.engine.status().local).toEqual({ conversations: 2, agents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 0 });
     expect(h.server.conversations.size).toBe(0);
   });
 
@@ -45,7 +45,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     h.engine.start();
     h.identity.set(SIGNED_IN);
     await synced(h);
-    expect(offers).toEqual([{ account: USER, conversations: 0, agents: 0, jobs: 0, instructions: 2, parts: 1 }]);
+    expect(offers).toEqual([{ account: USER, conversations: 0, agents: 0, jobs: 0, instructions: 2, parts: 1, connectors: 0 }]);
     await h.engine.attachLocalData();
     await synced(h);
     expect(h.server.parts.size).toBe(1);

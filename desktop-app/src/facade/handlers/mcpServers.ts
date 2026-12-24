@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { holdsPlainSecret } from '../../connectors/credentialHeaders';
 import type { BuildStore, LocalMcpServer, LocalMcpTool, NewLocalMcpServer } from '../../store/buildStore';
 import type { Handler } from '../types';
 import { bodyOf, isString, json, noContent, refuse, stringList } from './replies';
@@ -18,6 +19,7 @@ export function serverOf(server: LocalMcpServer) {
     secretNames: server.secretNames,
     tools: server.tools,
     toolsReportedAt: server.toolsReportedAt,
+    macs: server.macs,
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
   };
@@ -39,6 +41,8 @@ function validated(body: Record<string, unknown>): { server: Omit<NewLocalMcpSer
   if (command.length < 1 || command.length > MAX_TEXT) return { refusal: refuse(400, 'LOCAL_MCP_SERVER_COMMAND_INVALID') };
   const args = body.args === undefined ? [] : stringList(body.args);
   if (!args || args.length > 64 || args.some((a) => a.length > MAX_TEXT)) return { refusal: refuse(400, 'LOCAL_MCP_SERVER_ARGS_INVALID') };
+  // A key typed as an argument would be kept in the clear and show in the process list, where commands read it (UA-571).
+  if (args.some((a) => holdsPlainSecret('', a))) return { refusal: refuse(400, 'LOCAL_MCP_SERVER_ARG_SECRET') };
   const names = body.secretNames === undefined ? [] : stringList(body.secretNames);
   if (!names) return { refusal: refuse(400, 'LOCAL_MCP_SERVER_SECRET_NAME_INVALID') };
   const secretNames = [...new Set(names.map((n) => n.trim()))];

@@ -38,7 +38,11 @@ export interface CheckResult {
 export interface McpStdioServer {
   /** The server's name as the CLI shows its tools: mcp__<name>__<tool>. */
   name: string;
-  /** A connector's calls are recorded by our server, so the adapter doesn't report them again; `app` is our own server (the ask tool). */
+  /**
+   * A connector called through our server has its calls recorded there, so the adapter doesn't report
+   * them again; a connector this Mac calls itself is given as `local`, like a server started here, so
+   * they are. `app` is our own server (the ask tool).
+   */
   kind: 'connector' | 'local' | 'app';
   command: string;
   args: string[];
@@ -111,7 +115,8 @@ export interface Usage {
 
 /** One thing the coding agent did, in our terms. */
 export type AgentEvent =
-  | { type: 'message'; text: string }
+  /** A line about the run; a coded one carries the code and params the apps translate it by. */
+  | { type: 'message'; text: string; code?: string; params?: Record<string, string> }
   | { type: 'command'; status: 'started'; id: string; command: string }
   | { type: 'command'; status: 'finished'; id: string; command: string; exitCode: number; output: string }
   /** The CLI wouldn't run it: the level doesn't allow commands, or the CLI blocked it. */

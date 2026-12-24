@@ -46,6 +46,7 @@ import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -319,6 +320,37 @@ class LocalMcpServerRoutesTest {
         assertEquals(HttpStatusCode.OK, client.delete("/api/v1/connectors/$id") { bearerAuth("CU-A") }.status)
         assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/local-mcp-servers/$id") { bearerAuth("CU-A") }.status)
         assertEquals(emptyList(), serversOf("chat", "C1"))
+    }
+
+    @Test
+    fun `an argument that looks like a key is refused, on add and on change, and never echoed`() = testApplication {
+        setUp()
+        val token = "ghp_" + ('a'..'z').joinToString("") + "0123456789"
+        val keys = listOf(
+            "--api-key=$token",
+            token,
+            "Authorization: Bearer abcdefghij",
+            "https://mcp.example.com/sse?token=abcdefghij",
+            "--token=" + "Ab1".repeat(12),
+        )
+        for (arg in keys) {
+            val response = addServer("CU-A", """{"name":"GitHub","command":"npx","args":["-y",${Json.encodeToString(String.serializer(), arg)}]}""")
+            assertEquals(HttpStatusCode.BadRequest, response.status, arg)
+            assertEquals("LOCAL_MCP_SERVER_ARG_SECRET", response.json().code(), arg)
+            assertFalse(arg in response.bodyAsText(), arg)
+        }
+        val plain = """["-y","@modelcontextprotocol/server-github","--port=8080","/Users/me/work","--profile","6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"]"""
+        val ok = addServer("CU-A", """{"name":"GitHub","command":"npx","args":$plain,"secretNames":["GITHUB_TOKEN"]}""")
+        assertEquals(HttpStatusCode.Created, ok.status)
+        val id = ok.json()["id"].text()!!
+        val changed = client.put("/api/v1/local-mcp-servers/$id") {
+            bearerAuth("CU-A")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"GitHub","command":"npx","args":["--api-key=$token"]}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, changed.status)
+        assertEquals("LOCAL_MCP_SERVER_ARG_SECRET", changed.json().code())
+        assertFalse(token in dynamo.scan { it.tableName(LOCAL_MCP_SERVERS_TABLE) }.items().toString())
     }
 
     @Test

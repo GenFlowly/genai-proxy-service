@@ -11,7 +11,7 @@ const AUTH_TYPE = 'api_key'
 
 export function StepTavilyApiKey({ onBack, onNext, isLastStep, finishing }: OnboardingStepProps): React.ReactElement {
     const { t } = useTranslation()
-    const { isAuthenticated, getAccessTokenSilently } = useAuth()
+    const { customerId, isAuthenticated, getAccessTokenSilently } = useAuth()
 
     const [keyInput, setKeyInput] = useState('')
     const [alreadyConfigured, setAlreadyConfigured] = useState(false)
@@ -52,7 +52,7 @@ export function StepTavilyApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
                 toolType: WEB_SEARCH_TOOL_TYPE,
                 authType: AUTH_TYPE,
                 credentials: { api_key: key },
-            })
+            }, customerId)
             onNext()
         } catch (err) {
             setMessage(err instanceof Error ? err.message : t('onboarding.genericSaveError'))

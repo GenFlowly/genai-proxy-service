@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { after, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault } from './secrets';
+import { after, connectorKeys, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault } from './secrets';
 import { plant, scan } from '../../test/helpers/secretScan';
 
 /**
@@ -361,6 +361,34 @@ describe('the in-memory stores', () => {
     expect(await secrets.has('b', 'TOKEN')).toBe(false);
     await secrets.delete('a', 'TOKEN');
     expect(await secrets.get('a', 'TOKEN')).toBeNull();
+  });
+
+  it("the connector namespace keeps a remote connector's credential map by its credentialRef, locked, and reads back only a map of strings (P-UA-41)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secrets-connector-'));
+    try {
+      const file = path.join(dir, SECRETS_FILE);
+      const vault = new SecretVault(file, fakeEncryptor().encryptor);
+      const keys = connectorKeys(vault);
+      const decoys = plant('connector');
+      await keys.set('GITHUB', { token: decoys.token });
+      expect(keys.has('GITHUB')).toBe(true);
+      expect(keys.refs()).toEqual(['GITHUB']);
+      expect(await keys.get('GITHUB')).toEqual({ token: decoys.token });
+      expect(vault.names('mcp')).toEqual([]);
+      expect(scan(decoys, { files: [file] })).toEqual([]);
+      await vault.set('connector', 'BROKEN', 'not json');
+      await vault.set('connector', 'LIST', '["a"]');
+      await vault.set('connector', 'MIXED', '{"token":"a","n":1}');
+      expect(await keys.get('BROKEN')).toBeNull();
+      expect(await keys.get('LIST')).toBeNull();
+      expect(await keys.get('MIXED')).toEqual({ token: 'a' });
+      expect(await keys.get('NONE')).toBeNull();
+      await keys.delete('GITHUB');
+      expect(keys.has('GITHUB')).toBe(false);
+      expect(new SecretVault(file, fakeEncryptor().encryptor).migrated).toEqual({ mcp: 0, app: 0 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('MemoryVault keeps secrets per namespace', async () => {

@@ -59,16 +59,26 @@ export async function forward(request: { method: string; url: URL; headers: Head
 /** A GET the Mac makes to our API itself, by the path below /api, with the account's token; null when there is no token or the server can't be reached. */
 export type ServerGet = (pathAndQuery: string) => Promise<Response | null>;
 
-/** The Mac's own GETs to our API, sent as a forward is (upstreamRequest): the account's token, the app's User-Agent. */
-export function serverGet(options: ForwardOptions & { token: () => Promise<string | null> }): ServerGet {
-  return async (pathAndQuery) => {
+/** A call the Mac makes to our API itself, by the path below /api, with a JSON body when given; null when there is no token or the server can't be reached. */
+export type ServerCall = (method: string, pathAndQuery: string, body?: unknown) => Promise<Response | null>;
+
+/** The Mac's own calls to our API, sent as a forward is (upstreamRequest): the account's token, the app's User-Agent. */
+export function serverCall(options: ForwardOptions & { token: () => Promise<string | null> }): ServerCall {
+  return async (method, pathAndQuery, body) => {
     const token = await options.token();
     if (!token) return null;
     const url = new URL(`unbiase-app://app/api${pathAndQuery}`);
+    const headers = new Headers(body === undefined ? {} : { 'content-type': 'application/json' });
     try {
-      return await forward({ method: 'GET', url, headers: new Headers() }, null, token, options);
+      return await forward({ method, url, headers }, body === undefined ? null : JSON.stringify(body), token, options);
     } catch {
       return null;
     }
   };
+}
+
+/** The Mac's own GETs to our API (serverCall). */
+export function serverGet(options: ForwardOptions & { token: () => Promise<string | null> }): ServerGet {
+  const call = serverCall(options);
+  return (pathAndQuery) => call('GET', pathAndQuery);
 }

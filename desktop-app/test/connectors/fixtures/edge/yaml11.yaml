@@ -1,0 +1,41 @@
+# YAML 1.1 readings a JSON-minded reader would get wrong.
+openapi: 3.0.0
+info:
+  title: Flags & dates
+  version: 2020-01-01
+servers:
+  - url: https://flags.example.com
+paths:
+  /toggle:
+    get:
+      operationId: toggle
+      summary: >
+        Turn the switch
+        on or off.
+      parameters:
+        - name: state
+          in: query
+          required: yes
+          schema:
+            type: string
+            enum: [on, off, yes, no, 0777, 1_000, 1.5, ~, 'quoted']
+        - &shared
+          name: verbose
+          in: query
+          schema: {type: boolean}
+    post:
+      operationId: toggle_post
+      summary: |
+        Literal summary
+        on two lines
+      parameters:
+        - *shared
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [n]
+              properties:
+                n: {type: integer, description: "A count\tof things"}
+                <<: {m: {type: number}}

@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import AI_Wrapper
+
+/// The connector list as `GET /api/v1/connectors` sends it, and where each one works.
+@MainActor
+struct ConnectorListTests {
+    private func decode(_ json: String) throws -> [Connector] {
+        try JSONDecoder().decode(ListConnectorsResponse.self, from: Data(json.utf8)).connectors
+    }
+
+    private static let list = """
+    {"connectors":[
+    {"id":"linear","kind":"mcp","label":"Linear","ref":"https://mcp.linear.app/mcp","toolCount":22,"credentialRef":"LINEAR",\
+    "connectedAt":"2026-12-01T10:00:00Z","local":null,"cloud":true,"macs":[]},
+    {"id":"lp-playwright","kind":"local","label":"Playwright","ref":"npx -y @playwright/mcp@latest","toolCount":21,"credentialRef":"",\
+    "connectedAt":"2026-12-20T18:00:00Z","cloud":false,"macs":[{"id":"runner-1","name":"mbp-pro"},{"id":"runner-2","name":"mac-mini"}],\
+    "local":{"id":"lp-playwright","name":"Playwright","command":"npx","args":["-y","@playwright/mcp@latest"],"secretNames":["PW_TOKEN"],\
+    "tools":[{"name":"browser_navigate","description":"Go to a page."}],"toolsReportedAt":"2026-12-20T18:05:00Z"}}
+    ]}
+    """
+
+    @Test func theCloudAndTheMacsAreRead() throws {
+        let connectors = try decode(Self.list)
+        #expect(connectors.count == 2)
+        #expect(connectors[0].cloud == true)
+        #expect(connectors[0].macs.isEmpty)
+        #expect(connectors[0].local == nil)
+        #expect(!connectors[0].runsOnMac)
+
+        let local = connectors[1]
+        #expect(local.runsOnMac)
+        #expect(local.cloud == false)
+        #expect(local.macs == [ConnectorMac(id: "runner-1", name: "mbp-pro"), ConnectorMac(id: "runner-2", name: "mac-mini")])
+        #expect(local.local == LocalMcpServer(id: "lp-playwright", name: "Playwright", command: "npx", args: ["-y", "@playwright/mcp@latest"],
+                                              secretNames: ["PW_TOKEN"], toolsReportedAt: "2026-12-20T18:05:00Z"))
+    }
+
+    @Test func aServerThatDoesNotSayYetIsStillRead() throws {
+        let connectors = try decode("""
+        {"connectors":[{"id":"stripe","kind":"openapi","label":"Stripe","ref":"https://example.com/spec3.json","toolCount":8},
+        {"id":"lp-x","kind":"local","label":"X","ref":"x","toolCount":0,"credentialRef":"","local":{"id":"lp-x","name":"X","command":"x"}}]}
+        """)
+        #expect(connectors[0].cloud == nil)
+        #expect(connectors[0].macs.isEmpty)
+        #expect(connectors[0].credentialRef == nil)
+        #expect(connectors[1].local?.args == [])
+        #expect(connectors[1].local?.secretNames == [])
+        #expect(connectors[1].local?.toolsReportedAt == nil)
+    }
+
+    @Test func aRemoteConnectorIsInTheCloudWhenItsKeyIsThereOrItNeedsNone() {
+        let stored = [ToolCredentialStatus(toolType: "LINEAR", connected: true), ToolCredentialStatus(toolType: "GONE", connected: false)]
+        let keyed = Connector(id: "linear", kind: "mcp", label: "Linear", ref: "https://mcp.linear.app/mcp", toolCount: 22, credentialRef: "LINEAR")
+        let keyless = Connector(id: "deepwiki", kind: "mcp", label: "DeepWiki", ref: "https://mcp.deepwiki.com/mcp", toolCount: 3, credentialRef: "")
+        let missing = Connector(id: "gone", kind: "openapi", label: "Gone", ref: "https://example.com/spec.json", toolCount: 2, credentialRef: "GONE")
+
+        #expect(keyed.isInCloud(stored))
+        #expect(keyless.isInCloud([]))
+        #expect(!missing.isInCloud(stored))
+        #expect(missing.needsKey(stored))
+        #expect(!keyed.needsKey(stored))
+    }
+
+    @Test func whatTheServerSaysWins() {
+        var connector = Connector(id: "linear", kind: "mcp", label: "Linear", ref: "https://mcp.linear.app/mcp", toolCount: 22, credentialRef: "LINEAR", cloud: false)
+        #expect(!connector.isInCloud([ToolCredentialStatus(toolType: "LINEAR", connected: true)]))
+        #expect(connector.needsKey([]))
+        connector.macs = [ConnectorMac(id: "runner-1", name: "mbp-pro")]
+        #expect(!connector.needsKey([]))
+    }
+
+    @Test func aServerOnAMacIsNeverInTheCloudAndNeverAsksForAKeyHere() {
+        let local = Connector(id: "lp-x", kind: "local", label: "X", ref: "x", toolCount: 1, credentialRef: "")
+        #expect(!local.isInCloud([]))
+        #expect(!local.needsKey([]))
+    }
+
+    /// Connected nowhere is what lets the phone remove a connector nothing else can reach.
+    @Test func onlyAConnectorWithNoCloudAndNoMacIsConnectedNowhere() {
+        var local = Connector(id: "lp-x", kind: "local", label: "X", ref: "x", toolCount: 1, credentialRef: "", cloud: false)
+        #expect(local.isConnectedNowhere([]))
+        local.macs = [ConnectorMac(id: "runner-1", name: "mbp-pro")]
+        #expect(!local.isConnectedNowhere([]))
+
+        var remote = Connector(id: "stripe", kind: "openapi", label: "Stripe", ref: "https://example.com/spec3.json", toolCount: 8, credentialRef: "STRIPE", cloud: false)
+        #expect(remote.isConnectedNowhere([]))
+        remote.cloud = true
+        #expect(!remote.isConnectedNowhere([]))
+    }
+}

@@ -21,7 +21,7 @@ enum MenuLayer { case l1, l2 }
 /// the MobileHeader and the full-screen menu overlay.
 @MainActor
 final class AppRouter: ObservableObject {
-    /// A Settings page (settingsNav.ts). Tools and Connectors keep their pages but aren't in the menu.
+    /// A Settings page (settingsNav.ts). Tools keeps its page but isn't in the menu.
     enum SettingsSection: Hashable {
         case account, privacy, blocked, deleteData
         case llmKeys, embeddingKeys, vectorDb, webSearchKey

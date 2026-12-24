@@ -1,6 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.BUILT_IN_TOOL_TYPES
 import com.genflowly.messages.ConnectorMessage
+import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.errorResponse
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
@@ -75,15 +77,23 @@ class ConnectorsService(
     private val retrievalServerUrl: String,
     private val localServers: LocalMcpServerService? = null,
     private val codingPreferences: CodingPreferenceRepository? = null,
+    private val credentials: CustomerCredentialsService? = null,
 ) {
 
     // ── Listing: connectors derived from the rows that already exist ──────────
 
     suspend fun listConnectors(customerId: String): ListConnectorsResponse {
         val local = localServers?.list(customerId).orEmpty().map { localConnector(it) }
-        val connectors = deriveConnectors(customerToolsRepository.listCustomerTools(customerId)) + local
-        return ListConnectorsResponse(connectors = connectors.sortedWith(compareBy({ it.label.lowercase() }, { it.id })))
+        val keys = storedKeys(customerId)
+        val remote = deriveConnectors(customerToolsRepository.listCustomerTools(customerId))
+            .map { it.copy(cloud = it.credentialRef.isBlank() || it.credentialRef in keys) }
+        return ListConnectorsResponse(connectors = (remote + local).sortedWith(compareBy({ it.label.lowercase() }, { it.id })))
     }
+
+    /** The credential refs the customer stored a key under, sealed or not; never the keys. */
+    private suspend fun storedKeys(customerId: String): Set<String> =
+        credentials?.listToolCredentialStatuses(customerId)?.toolCredentialStatuses.orEmpty()
+            .filter { it.connected }.map { it.toolType }.toSet()
 
     // ── OpenAPI: preview (writes nothing) then import ─────────────────────────
 
@@ -139,18 +149,34 @@ class ConnectorsService(
         request: ImportOpenApiConnectorRequest,
     ): ImportConnectorResponse {
         val specUrl = request.specUrl.trim()
+        val drafts = openApiDrafts(specUrl, request.credentialRef.trim(), request.operations)
+
+        val saved = drafts.map { draft -> persist(customerId, draft) }
+        logger.info { "Imported ${saved.size} draft tools from $specUrl for customer $customerId" }
+
+        return ImportConnectorResponse(
+            connector = specConnector(specUrl, saved),
+            tools = saved,
+        )
+    }
+
+    /**
+     * The ticked operations as validated drafts, all or nothing: every one goes through
+     * [CustomerToolValidator], and when any fails none is returned and the message names each.
+     */
+    private fun openApiDrafts(specUrl: String, credentialRef: String, operations: List<ConnectorOperation>): List<UpsertCustomerToolRequest> {
         requireInput(specUrl.isNotBlank(), ConnectorMessage.CONNECTOR_IMPORT_SPEC_URL_MISSING)
-        requireInput(request.operations.isNotEmpty(), ConnectorMessage.CONNECTOR_IMPORT_NOTHING_SELECTED)
+        requireInput(operations.isNotEmpty(), ConnectorMessage.CONNECTOR_IMPORT_NOTHING_SELECTED)
         requireInput(
-            request.operations.size <= MAX_IMPORTED_OPERATIONS,
+            operations.size <= MAX_IMPORTED_OPERATIONS,
             ConnectorMessage.CONNECTOR_IMPORT_TOO_MANY_OPERATIONS,
-            "count" to request.operations.size,
+            "count" to operations.size,
             "max" to MAX_IMPORTED_OPERATIONS
         )
 
         // The name is the sort key, so two operations sharing one would
         // silently overwrite each other instead of importing.
-        val duplicates = request.operations
+        val duplicates = operations
             .groupBy { it.name.trim() }
             .filterValues { it.size > 1 }
             .keys
@@ -160,8 +186,7 @@ class ConnectorsService(
             "names" to duplicates.sorted().joinToString(", ")
         )
 
-        val credentialRef = request.credentialRef.trim()
-        val drafts = request.operations.map { operation -> operation to operation.toDraft(specUrl, credentialRef) }
+        val drafts = operations.map { operation -> operation to operation.toDraft(specUrl, credentialRef) }
 
         val failures = drafts.mapNotNull { (operation, draft) ->
             try {
@@ -180,14 +205,7 @@ class ConnectorsService(
                 "failures" to failures.joinToString(" ") { (name, reason) -> "$name — $reason" }
             )
         }
-
-        val saved = drafts.map { (_, draft) -> persist(customerId, draft) }
-        logger.info { "Imported ${saved.size} draft tools from $specUrl for customer $customerId" }
-
-        return ImportConnectorResponse(
-            connector = specConnector(specUrl, saved),
-            tools = saved,
-        )
+        return drafts.map { it.second }
     }
 
     // ── MCP: discover (writes nothing) then connect ───────────────────────────
@@ -250,25 +268,15 @@ class ConnectorsService(
         // somebody else's connector: two labels can slug to the same thing, and
         // the fallback chain ends at a constant, so a collision is not exotic.
         val explicitName = request.name.trim()
-        val draft = UpsertCustomerToolRequest(
+        val draft = mcpDraft(
             name = explicitName.ifBlank {
                 availableName(customerId, toolNameFrom(label, serverUrl), serverUrl)
             },
             description = request.description.trim().ifBlank { describedBy(label, serverUrl, request.tools.size) },
-            // An mcp record describes a server; each discovered tool carries its
-            // own argument schema, so there is no shared `parameters` here.
-            parameters = "",
-            provider = "mcp",
-            request = mcpRequestTemplate(serverUrl, request.headers),
+            serverUrl = serverUrl,
             credentialRef = request.credentialRef.trim(),
-            responseTransform = "",
-            discoveredTools = manifestOf(request.tools),
-            status = "draft",
-            // `origin` only distinguishes hand-written from spec-generated rows;
-            // an MCP server came from neither a spec nor a generator, so it
-            // keeps the default. `originRef` still records where it came from.
-            origin = "manual",
-            originRef = serverUrl,
+            headers = request.headers,
+            tools = request.tools,
         )
         CustomerToolValidator.validate(draft)
 
@@ -284,6 +292,27 @@ class ConnectorsService(
         )
     }
 
+
+    private fun mcpDraft(
+        name: String, description: String, serverUrl: String, credentialRef: String, headers: Map<String, String>, tools: List<McpConnectorTool>,
+    ) = UpsertCustomerToolRequest(
+        name = name,
+        description = description,
+        // An mcp record describes a server; each discovered tool carries its
+        // own argument schema, so there is no shared `parameters` here.
+        parameters = "",
+        provider = "mcp",
+        request = mcpRequestTemplate(serverUrl, headers),
+        credentialRef = credentialRef,
+        responseTransform = "",
+        discoveredTools = manifestOf(tools),
+        status = "draft",
+        // `origin` only distinguishes hand-written from spec-generated rows;
+        // an MCP server came from neither a spec nor a generator, so it
+        // keeps the default. `originRef` still records where it came from.
+        origin = "manual",
+        originRef = serverUrl,
+    )
 
     /**
      * The derived name, or the first free variant of it.
@@ -340,7 +369,9 @@ class ConnectorsService(
     // ── Disconnect ────────────────────────────────────────────────────────────
 
     /**
-     * Remove every tool the connector produced.
+     * Remove every tool the connector produced, and the key it used when nothing
+     * else of the customer's uses that key and it isn't a built-in tool's
+     * ([BUILT_IN_TOOL_TYPES]).
      *
      * [DeleteConnectorResponse.removed] counts the tools the customer was shown
      * — manifest entries for an MCP server, rows for a spec — so the number in
@@ -356,6 +387,11 @@ class ConnectorsService(
                 return DeleteConnectorResponse(id = id, removed = server.tools.size, rowsDeleted = 1)
             }
         }
+        return deleteRemoteConnector(customerId, id)
+    }
+
+    /** [deleteConnector] for an mcp or openapi connector only. */
+    suspend fun deleteRemoteConnector(customerId: String, id: String): DeleteConnectorResponse {
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val connector = deriveConnectors(rows).firstOrNull { it.id == id }
             ?: notFound(ConnectorMessage.CONNECTOR_NOT_FOUND, "id" to id)
@@ -363,6 +399,10 @@ class ConnectorsService(
         val doomed = rowsOf(rows, connector)
         doomed.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
         codingPreferences?.removeServer(customerId, McpServerRef(LocalMcpServerService.CONNECTOR, id))
+        val kept = (rows - doomed.toSet()).map { it.credentialRef.trim() }.toSet()
+        doomed.map { it.credentialRef.trim() }
+            .filter { it.isNotEmpty() && it !in kept && it !in BUILT_IN_TOOL_TYPES }.toSet()
+            .forEach { ref -> credentials?.removeToolCredentials(customerId, ref) }
         logger.info {
             "Disconnected ${connector.kind} connector '$id' for customer $customerId: " +
                 "${doomed.size} row(s), ${connector.toolCount} tool(s)"
@@ -373,6 +413,149 @@ class ConnectorsService(
             removed = connector.toolCount,
             rowsDeleted = doomed.size,
         )
+    }
+
+    // ── Build sync: the Mac app's connectors ──────────────────────────────────
+
+    /**
+     * An MCP connector the Mac app pushed in a Build sync, with [connectMcp]'s checks. Its id
+     * names the row when that row is free or is the same server; a row of another server or tool
+     * keeps its name, and this one takes the first free variant ([availableName]), which a push
+     * again after a lost reply finds by its url. The row is written when [updatedAt] is later
+     * than the row's (the last writer wins) and something in it changed. Answers the row's name.
+     */
+    suspend fun syncMcp(
+        customerId: String,
+        id: String,
+        label: String,
+        serverUrl: String,
+        credentialRef: String,
+        headers: Map<String, String>,
+        tools: List<McpConnectorTool>,
+        updatedAt: String,
+    ): String {
+        val url = serverUrl.trim()
+        requireInput(url.isNotBlank(), ConnectorMessage.CONNECTOR_MCP_CONNECT_URL_MISSING)
+        requireNoCredentialValues(headers)
+        requireInput(tools.isNotEmpty(), ConnectorMessage.CONNECTOR_MCP_NO_TOOLS_APPROVED)
+        val shown = label.trim().ifBlank { labelFor(url) }
+        val name = availableName(customerId, id.takeIf { NAME_SHAPE.matches(it) } ?: toolNameFrom(shown, url), url)
+        val draft = mcpDraft(name, describedBy(shown, url, tools.size), url, credentialRef.trim(), headers, tools)
+        CustomerToolValidator.validate(draft)
+        val existing = customerToolsRepository.getCustomerTool(customerId, name)
+        if (existing == null || wins(updatedAt, existing.updatedAt)) persistSynced(customerId, draft, existing, label.trim(), updatedAt)
+        return name
+    }
+
+    /**
+     * An OpenAPI connector the Mac app pushed in a Build sync, with [importOpenApi]'s checks. Its
+     * id is always [slugFor] its spec url. When [updatedAt] is later than the connector's last
+     * change, its rows become the pushed operations: changed ones written, ones no longer pushed
+     * removed. An operation named like a tool that isn't this connector's refuses the connector
+     * (SYNC_TOOL_NAME_TAKEN). Answers the connector's id.
+     */
+    suspend fun syncOpenApi(
+        customerId: String,
+        id: String,
+        specUrl: String,
+        credentialRef: String,
+        operations: List<ConnectorOperation>,
+        updatedAt: String,
+    ): String {
+        val url = specUrl.trim()
+        val drafts = openApiDrafts(url, credentialRef.trim(), operations)
+        val rows = customerToolsRepository.listCustomerTools(customerId)
+        val group = rows.filter { it.isSpecGenerated() && it.originRef.trim() == url }
+        val serverId = slugFor(url)
+        if (group.isNotEmpty() && !wins(updatedAt, lastChange(group))) return serverId
+        val others = (rows - group.toSet()).map { it.name }.toSet()
+        drafts.firstOrNull { it.name in others }?.let { invalidInput(SyncMessage.SYNC_TOOL_NAME_TAKEN, "id" to id, "name" to it.name) }
+        drafts.forEach { draft -> persistSynced(customerId, draft, group.firstOrNull { it.name == draft.name }, "", updatedAt) }
+        val pushed = drafts.map { it.name }.toSet()
+        group.filter { it.name !in pushed }.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
+        return serverId
+    }
+
+    /**
+     * Every mcp and openapi connector as the Build sync's pull carries it, by id: what a push
+     * takes, plus `cloud`.
+     */
+    suspend fun synced(customerId: String): List<JsonObject> {
+        val rows = customerToolsRepository.listCustomerTools(customerId)
+        val keys = storedKeys(customerId)
+        val mcp = rows.filter { it.isMcp() }.map { row ->
+            val connector = mcpConnector(row)
+            buildJsonObject {
+                put("id", connector.id)
+                put("kind", connector.kind)
+                put("label", connector.label)
+                put("ref", connector.ref)
+                put("credentialRef", connector.credentialRef)
+                put("headers", (parsed(row.request) as? JsonObject)?.get("headers") as? JsonObject ?: JsonObject(emptyMap()))
+                put("tools", parsed(row.discoveredTools) as? JsonArray ?: JsonArray(emptyList()))
+                put("updatedAt", row.updatedAt ?: row.createdAt)
+                put("cloud", connector.credentialRef.isBlank() || connector.credentialRef in keys)
+            }
+        }
+        val specs = rows.filter { it.isSpecGenerated() }.groupBy { it.originRef.trim() }.map { (ref, group) ->
+            val connector = specConnector(ref, group)
+            buildJsonObject {
+                put("id", connector.id)
+                put("kind", connector.kind)
+                put("label", connector.label)
+                put("ref", connector.ref)
+                put("credentialRef", connector.credentialRef)
+                put("operations", JsonArray(group.sortedBy { it.name }.map { row ->
+                    buildJsonObject {
+                        put("name", row.name)
+                        put("description", row.description)
+                        put("parameters", parsed(row.parameters))
+                        put("request", parsed(row.request))
+                        put("responseTransform", parsed(row.responseTransform))
+                    }
+                }))
+                put("updatedAt", lastChange(group))
+                put("cloud", connector.credentialRef.isBlank() || connector.credentialRef in keys)
+            }
+        }
+        return (mcp + specs).sortedBy { (it["id"] as JsonPrimitive).content }
+    }
+
+    private fun parsed(text: String): kotlinx.serialization.json.JsonElement =
+        text.takeIf { it.isNotBlank() }?.let { runCatching { parser.parseToJsonElement(it) }.getOrNull() } ?: kotlinx.serialization.json.JsonNull
+
+    /** When the latest of [rows] changed, by time rather than by text: "…00.5Z" is later than "…00Z". */
+    private fun lastChange(rows: List<CustomerTool>): String? =
+        rows.mapNotNull { it.updatedAt }.maxByOrNull { runCatching { Instant.parse(it) }.getOrDefault(Instant.EPOCH) }
+
+    /** Whether a change made at [pushedAt] is later than the server's, made at [serverAt]. */
+    private fun wins(pushedAt: String, serverAt: String?): Boolean {
+        val server = serverAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return true
+        return Instant.parse(pushedAt).isAfter(server)
+    }
+
+    /**
+     * Writes a synced row stamped [updatedAt]. A new row starts as a draft, as [persist] makes
+     * it. A row that exists ([existing]) is changed in place: it keeps its status, its dry run
+     * and its birth date, and its version goes up only when its definition changed; one whose
+     * definition, label and description are already these is left as it is.
+     */
+    private suspend fun persistSynced(
+        customerId: String, draft: UpsertCustomerToolRequest, existing: CustomerTool?, label: String, updatedAt: String,
+    ) {
+        if (existing == null) {
+            persist(customerId, draft, label = label, updatedAt = updatedAt)
+            return
+        }
+        val changed = existing.copy(
+            description = draft.description, parameters = draft.parameters, provider = draft.provider, request = draft.request,
+            credentialRef = draft.credentialRef, responseTransform = draft.responseTransform, discoveredTools = draft.discoveredTools,
+            origin = draft.origin, originRef = draft.originRef, label = label,
+        )
+        val redefined = changed.definitionFingerprint() != existing.definitionFingerprint()
+        if (!redefined && changed.label == existing.label && changed.description == existing.description) return
+        val tool = if (redefined) changed.copy(version = existing.version + 1) else changed
+        customerToolsRepository.saveCustomerTool(customerId, tool, updatedAt = updatedAt)
     }
 
     // ── Deriving connectors from rows ─────────────────────────────────────────
@@ -415,6 +598,7 @@ class ConnectorsService(
         toolCount = server.tools.size,
         connectedAt = server.createdAt,
         local = server,
+        macs = server.macs,
     )
 
     private fun specConnector(ref: String, group: List<CustomerTool>) = Connector(
@@ -451,6 +635,7 @@ class ConnectorsService(
         customerId: String,
         draft: UpsertCustomerToolRequest,
         label: String = "",
+        updatedAt: String? = null,
     ): CustomerTool {
         val existing = customerToolsRepository.getCustomerTool(customerId, draft.name)
         val tool = CustomerTool(
@@ -468,9 +653,9 @@ class ConnectorsService(
             originRef = draft.originRef,
             lastDryRunAt = draft.lastDryRunAt,
             label = label,
-            createdAt = existing?.createdAt ?: Instant.now().toString(),
+            createdAt = existing?.createdAt ?: updatedAt ?: Instant.now().toString(),
         )
-        customerToolsRepository.saveCustomerTool(customerId, tool)
+        customerToolsRepository.saveCustomerTool(customerId, tool, updatedAt = updatedAt)
         return tool
     }
 

@@ -2,6 +2,7 @@ import {
     deleteCustomerTool,
     deleteToolCredentials,
     dryRunCustomerTool,
+    forgetSealingKey,
     DryRunResolvedRequest,
     errorFrom,
     getCustomerTool,
@@ -20,6 +21,13 @@ import {
 } from '../../services/customerToolsService';
 import { endpoints } from '../../config/endpoints';
 import * as apiUtils from '../../utils/apiUtils';
+import { webcrypto } from 'crypto';
+import { fromBase64, SEALING_ALGORITHM, sealingAad, toBase64 } from '../../utils/credentialSealing';
+
+// jsdom has no WebCrypto; Node's is the same API
+if (!globalThis.crypto?.subtle) {
+    Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+}
 
 jest.mock('../../utils/apiUtils', () => ({
     fetchWithRetry: jest.fn(),
@@ -258,10 +266,11 @@ describe('customerToolsService API calls', () => {
         await expect(getToolCredentialStatuses(token)).rejects.toThrow('Get tool credentials failed: 401 Unauthorized');
     });
 
-    test('storeToolCredentials sends a settings-only payload untouched', async () => {
+    test('storeToolCredentials sends a settings-only payload untouched, without asking for the sealing key', async () => {
         const payload = { toolType: 'WEB_SEARCH', authType: 'api_key', settings: { max_searches_per_turn: '3' } };
         ok({ toolCredentialStatus: { toolType: 'WEB_SEARCH', authType: 'api_key', connected: false } });
-        await storeToolCredentials(token, payload);
+        await storeToolCredentials(token, payload, 'cust-1');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(fetchMock).toHaveBeenCalledWith(endpoints.toolCredentials, expect.objectContaining({
             method: 'POST',
             body: JSON.stringify(payload),
@@ -273,8 +282,126 @@ describe('customerToolsService API calls', () => {
             ok: false, status: 400, statusText: 'Bad Request',
             text: async () => 'max_searches_per_turn must be an integer between 1 and 20',
         });
-        await expect(storeToolCredentials(token, { toolType: 'WEB_SEARCH', authType: 'api_key' }))
+        await expect(storeToolCredentials(token, { toolType: 'WEB_SEARCH', authType: 'api_key' }, 'cust-1'))
             .rejects.toThrow('max_searches_per_turn must be an integer between 1 and 20');
+    });
+
+    describe('storeToolCredentials sealing', () => {
+        const SECRET = 'tvly-not-a-real-key';
+        const payload = { toolType: 'WEB_SEARCH', authType: 'api_key', credentials: { api_key: SECRET }, settings: { max_searches_per_turn: '3' } };
+        const stored = { toolCredentialStatus: { toolType: 'WEB_SEARCH', authType: 'api_key', connected: true } };
+
+        const keyPair = async () => {
+            const pair = await globalThis.crypto.subtle.generateKey(
+                { name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+                true,
+                ['encrypt', 'decrypt']
+            );
+            const spki = new Uint8Array(await globalThis.crypto.subtle.exportKey('spki', pair.publicKey));
+            return { privateKey: pair.privateKey, sealingKey: { keyId: 'key-7', algorithm: SEALING_ALGORITHM, publicKey: toBase64(spki) } };
+        };
+
+        const postedBody = () => {
+            const call = fetchMock.mock.calls.find(([url, options]) => url === endpoints.toolCredentials && options.method === 'POST');
+            return JSON.parse(call[1].body);
+        };
+
+        const open = async (sealed: { wrappedKey: string; iv: string; ciphertext: string }, privateKey: CryptoKey) => {
+            const subtle = globalThis.crypto.subtle;
+            const rawKey = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, fromBase64(sealed.wrappedKey));
+            const key = await subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt']);
+            const plaintext = await subtle.decrypt(
+                { name: 'AES-GCM', iv: fromBase64(sealed.iv), additionalData: sealingAad('cust-1', 'WEB_SEARCH') },
+                key,
+                fromBase64(sealed.ciphertext)
+            );
+            return JSON.parse(new TextDecoder().decode(plaintext));
+        };
+
+        beforeEach(() => forgetSealingKey());
+
+        test('seals the map to the cloud key, bound to the account and the tool, and never sends it plain', async () => {
+            const { privateKey, sealingKey } = await keyPair();
+            ok(sealingKey);
+            ok(stored);
+
+            await expect(storeToolCredentials(token, payload, 'cust-1')).resolves.toEqual(stored);
+
+            expect(fetchMock).toHaveBeenNthCalledWith(1, endpoints.toolCredentialSealingKey, {
+                method: 'GET',
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            const body = postedBody();
+            expect(fetchMock.mock.calls[1][1].body).not.toContain(SECRET);
+            expect(body.credentials).toBeUndefined();
+            expect(body).toEqual({
+                toolType: 'WEB_SEARCH',
+                authType: 'api_key',
+                settings: { max_searches_per_turn: '3' },
+                sealed: { v: 1, keyId: 'key-7', wrappedKey: expect.any(String), iv: expect.any(String), ciphertext: expect.any(String) },
+            });
+            await expect(open(body.sealed, privateKey)).resolves.toEqual({ api_key: SECRET });
+        });
+
+        test('asks for the sealing key once per page load', async () => {
+            const { sealingKey } = await keyPair();
+            ok(sealingKey);
+            ok(stored);
+            ok(stored);
+
+            await storeToolCredentials(token, payload, 'cust-1');
+            await storeToolCredentials(token, payload, 'cust-1');
+
+            expect(fetchMock.mock.calls.filter(([url]) => url === endpoints.toolCredentialSealingKey)).toHaveLength(1);
+        });
+
+        test('after a failed save it asks for the key again, in case it was rotated', async () => {
+            const { sealingKey } = await keyPair();
+            ok(sealingKey);
+            fail(400, 'Bad Request');
+            ok(sealingKey);
+            ok(stored);
+
+            await expect(storeToolCredentials(token, payload, 'cust-1')).rejects.toThrow();
+            await storeToolCredentials(token, payload, 'cust-1');
+
+            expect(fetchMock.mock.calls.filter(([url]) => url === endpoints.toolCredentialSealingKey)).toHaveLength(2);
+        });
+
+        test('in the Mac app the plain map goes to the Mac app, which seals it itself', async () => {
+            ok({ local: true });
+            ok(stored);
+
+            await storeToolCredentials(token, payload, 'local');
+
+            expect(postedBody()).toEqual(payload);
+        });
+
+        test('a cloud that predates sealing still takes the plain map', async () => {
+            fail(404, 'Not Found');
+            ok(stored);
+
+            await storeToolCredentials(token, payload, 'cust-1');
+
+            expect(postedBody()).toEqual(payload);
+        });
+
+        test('sends nothing when the sealing key cannot be read', async () => {
+            fail(500, 'Internal Server Error');
+
+            await expect(storeToolCredentials(token, payload, 'cust-1')).rejects.toThrow('Get sealing key failed: 500 Internal Server Error');
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        test('sends nothing without the account to bind the key to', async () => {
+            const { sealingKey } = await keyPair();
+            ok(sealingKey);
+
+            await expect(storeToolCredentials(token, payload, null)).rejects.toThrow();
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
     });
 
     test('deleteToolCredentials DELETEs the tool type and resolves on ok', async () => {

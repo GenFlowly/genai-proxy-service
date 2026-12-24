@@ -106,6 +106,7 @@ export const endpoints = {
     customerTool: (name: string) => `${BASE}${API_PREFIX}/tools/${encodeURIComponent(name)}`,
     customerToolDryRun: (name: string) => `${BASE}${API_PREFIX}/tools/${encodeURIComponent(name)}/dry-run`,
     toolCredentials: `${BASE}${API_PREFIX}/tool-credentials`,
+    toolCredentialSealingKey: `${BASE}${API_PREFIX}/tool-credentials/sealing-key`,
     toolCredential: (toolType: string) => `${BASE}${API_PREFIX}/tool-credentials/${encodeURIComponent(toolType)}`,
     connectors: `${BASE}${API_PREFIX}/connectors`,
     connector: (id: string) => `${BASE}${API_PREFIX}/connectors/${encodeURIComponent(id)}`,

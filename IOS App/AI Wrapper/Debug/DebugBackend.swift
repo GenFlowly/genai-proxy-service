@@ -153,8 +153,14 @@ final class DebugBackend: URLProtocol {
                                  settings: ["max_searches_per_turn": "5"]),
         ]))
         case "connectors": return encode(ListConnectorsResponse(connectors: [
-            Connector(id: "mock-connector", kind: "mcp", label: "Linear", ref: "https://mcp.linear.app/sse", toolCount: 12,
-                      credentialRef: "linear", connectedAt: "2026-11-21T15:00:00Z"),
+            Connector(id: "mock-connector", kind: "mcp", label: "Linear", ref: "https://mcp.linear.app/mcp", toolCount: 22,
+                      credentialRef: "LINEAR", connectedAt: "2026-11-21T15:00:00Z", cloud: true),
+            Connector(id: "mock-connector-spec", kind: "openapi", label: "Stripe", ref: "https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json",
+                      toolCount: 8, credentialRef: "STRIPE", connectedAt: "2026-12-02T09:00:00Z", cloud: false),
+            Connector(id: "mock-local", kind: "local", label: "Playwright", ref: "npx -y @playwright/mcp@latest", toolCount: 21,
+                      credentialRef: "", connectedAt: "2026-12-20T18:00:00Z", cloud: false, macs: [ConnectorMac(id: "mock-mac", name: "mbp-pro")],
+                      local: LocalMcpServer(id: "mock-local", name: "Playwright", command: "npx", args: ["-y", "@playwright/mcp@latest"],
+                                            toolsReportedAt: "2026-12-20T18:05:00Z")),
         ]))
         case "developer/api-keys": return encode(ListDeveloperApiKeysResponse(
             keys: [DeveloperApiKeySummary(keyId: "mock-key", name: "Build script", prefix: "ua_live_3f9c", createdAt: "2026-11-12T08:00:00Z",

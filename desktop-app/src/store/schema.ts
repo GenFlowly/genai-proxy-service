@@ -339,6 +339,50 @@ export const MIGRATIONS: Migration[] = [
       ...releasableAppendOnlyGuard('build_job_diffs', ['job_id', 'chunk', 'text', 'created_at']),
     ],
   },
+  {
+    // Remote connectors without an account (P-UA-41): an MCP server by its address, or an OpenAPI
+    // spec's operations; their keys are the vault's. And the calls a local job made to them itself.
+    version: 4,
+    statements: [
+      `create table build_connectors (
+        id text not null,
+        account_id text not null,
+        kind text not null,
+        label text not null,
+        ref text not null,
+        credential_ref text not null default '',
+        headers_json text not null default '{}',
+        tools_json text not null default '[]',
+        operations_json text not null default '[]',
+        created_at text not null,
+        updated_at text not null,
+        deleted_at text,
+        pending_sync integer not null default 1,
+        in_cloud integer not null default 0,
+        primary key (account_id, id)
+      )`,
+      `create index build_connectors_account on build_connectors(account_id, updated_at desc)`,
+      `create table build_job_mcp_calls (
+        job_id text not null,
+        call integer not null,
+        account_id text not null,
+        record_json text not null,
+        created_at text not null,
+        primary key (account_id, job_id, call)
+      )`,
+    ],
+  },
+  {
+    // Connectors, Mac-run servers and coding preferences sync (UA-573): the snapshot the last pull
+    // applied, the Macs holding a server's secrets as the account knows them, and the refusal of a
+    // row the server won't take, which keeps it on this Mac when a snapshot doesn't name it.
+    version: 5,
+    statements: [
+      `alter table build_sync_state add column settings_hash text`,
+      `alter table build_local_mcp_servers add column macs_json text not null default '[]'`,
+      ...['build_connectors', 'build_local_mcp_servers', 'build_coding_preferences'].map((table) => `alter table ${table} add column sync_refused text`),
+    ],
+  },
 ];
 
 export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -356,6 +400,7 @@ export const SYNCED_TABLES = {
   build_job_diffs: ['job_id', 'chunk'],
   build_coding_preferences: ['scope', 'id'],
   build_local_mcp_servers: ['id'],
+  build_connectors: ['id'],
 } as const;
 
 export type SyncedTable = keyof typeof SYNCED_TABLES;
@@ -371,6 +416,8 @@ export const PARTITIONED_TABLES = [
   'build_job_questions',
   'build_coding_preferences',
   'build_local_mcp_servers',
+  'build_connectors',
+  'build_job_mcp_calls',
   'build_agents',
   'build_agent_drafts',
   'build_agent_versions',

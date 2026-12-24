@@ -57,7 +57,8 @@ export function jobRecord(job: Job): Record<string, unknown> {
 
 /**
  * A coding job's record and diff from the Build store (UA-455), in the proxy's shapes
- * (CodingJobRecordActivity.kt): the job, a page of its events after `?after`, and its diff as text.
+ * (CodingJobRecordActivity.kt): the job, a page of its events after `?after`, the connector calls the
+ * app made for it (UA-570), and its diff as text.
  * 404 unless the job is the partition's.
  */
 export function jobHandlers(store: BuildStore): Record<string, Handler> {
@@ -75,7 +76,7 @@ export function jobHandlers(store: BuildStore): Record<string, Handler> {
         job: jobRecord(job),
         events: events.map((e) => e.event),
         nextAfter: page.length > limit ? events[events.length - 1].seq : null,
-        mcpCalls: [],
+        mcpCalls: store.jobMcpCalls(request.partition, jobId),
       });
     },
 

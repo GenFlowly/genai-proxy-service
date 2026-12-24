@@ -176,3 +176,42 @@ export class RunnerApi {
     return reply;
   }
 }
+
+/** One of the page's API calls answered on this Mac by the facade, in-process, as a reply: the path below the origin, a JSON body. */
+export type LocalCall = (method: string, path: string, body?: object) => Promise<ApiReply>;
+
+/** The runner's calls about connectors and local servers (P-UA-41). */
+export type ServerLists = Pick<RunnerApi, 'listConnectors' | 'listLocalServers' | 'reportLocalTools'>;
+
+/** The account while signed in: its own lists, and whether the Build store has (or had) a Mac-run server. */
+export interface AccountLists {
+  api: ServerLists;
+  signedIn(): boolean;
+  knows(serverId: string): boolean;
+}
+
+/**
+ * Those calls as the page's own are answered, through the facade, in every mode: the Mac-run
+ * servers and their tool reports are the Build store's, which sync carries to the account, so the
+ * run dialog, Test and a secret's dialog read what the page wrote; the connectors are the store's
+ * as This Mac, and signed in the cloud's with this Mac's laid over them. Signed in, a server the
+ * account has that the store has never had (a pull hasn't brought it yet) is listed too, and its
+ * tool report goes to the account.
+ */
+export function onThisMac(local: LocalCall, account?: AccountLists): ServerLists {
+  const fromAccount = () => !!account && account.signedIn();
+  return {
+    listConnectors: () => local('GET', '/api/v1/connectors'),
+    listLocalServers: async () => {
+      const mine = await local('GET', '/api/v1/local-mcp-servers');
+      if (!fromAccount() || mine.status !== 200) return mine;
+      const theirs = await account!.api.listLocalServers().catch(() => null);
+      const servers = (reply: ApiReply | null) => (reply?.status === 200 ? ((reply.body as { servers?: { id?: unknown }[] } | null)?.servers ?? []) : []);
+      const missing = servers(theirs).filter((s) => typeof s?.id === 'string' && !account!.knows(s.id));
+      return missing.length ? { status: 200, body: { ...(mine.body as object), servers: [...servers(mine), ...missing] } } : mine;
+    },
+    reportLocalTools: (serverId, tools) => (fromAccount() && !account!.knows(serverId)
+      ? account!.api.reportLocalTools(serverId, tools)
+      : local('PUT', `/api/v1/local-mcp-servers/${encodeURIComponent(serverId)}/tools`, { tools })),
+  };
+}

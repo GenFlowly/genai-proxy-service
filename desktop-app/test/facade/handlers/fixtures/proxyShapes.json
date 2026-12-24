@@ -187,7 +187,13 @@
     ],
     "toolsReportedAt": "string|null",
     "createdAt": "string",
-    "updatedAt": "string"
+    "updatedAt": "string",
+    "macs": [
+      {
+        "id": "string",
+        "name": "string"
+      }
+    ]
   },
   "mcpServers": {
     "$source": "models/api/LocalMcpServerModels.kt GetLocalMcpServersResponse; runner/api.ts listLocalServers",
@@ -210,7 +216,13 @@
         ],
         "toolsReportedAt": "string|null",
         "createdAt": "string",
-        "updatedAt": "string"
+        "updatedAt": "string",
+        "macs": [
+          {
+            "id": "string",
+            "name": "string"
+          }
+        ]
       }
     ]
   },

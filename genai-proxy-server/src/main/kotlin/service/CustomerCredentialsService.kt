@@ -4,20 +4,26 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.toProviderString
 import com.genflowly.di.AppScope
 import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.conflict
 import com.genflowly.messages.requireInput
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
+import com.genflowly.models.api.SealedCredential
 import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SealingKey
+import com.genflowly.providers.SealingKeyProvider
+import com.genflowly.providers.SealingUnavailableException
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
+import java.util.Base64
 
 private val logger = KotlinLogging.logger {}
 
@@ -41,7 +47,8 @@ class CustomerCredentialsService(
     private val vendorAllowlistService: VendorAllowlistService,
     private val appScope: AppScope,
     private val embeddingModelCatalogService: EmbeddingModelCatalogService,
-    private val customerEntitlementService: CustomerEntitlementService
+    private val customerEntitlementService: CustomerEntitlementService,
+    private val sealingKeys: SealingKeyProvider? = null,
 ) {
 
     // ─── AI vendor API keys ───────────────────────────────────────────────────
@@ -441,17 +448,31 @@ class CustomerCredentialsService(
 
     // ─── Tool credentials ─────────────────────────────────────────────────────
 
+    /** The public key the apps seal connector keys with. @throws SealingUnavailableException */
+    suspend fun sealingKey(): SealingKey = (sealingKeys ?: throw SealingUnavailableException()).current()
+
+    /**
+     * Stores [credentials] KMS-encrypted, or a key [sealed] on the device as it came ([sealedValue]).
+     * @throws com.genflowly.messages.InvalidInputException KEY_SEALED_INVALID for a sealed key of the wrong shape.
+     * @throws com.genflowly.messages.ConflictException KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one.
+     * @throws SealingUnavailableException when the current sealing key can't be read.
+     */
     suspend fun storeToolCredentials(
         customerId: String,
         toolType: String,
         authType: String,
         credentials: Map<String, String>?,
         settings: Map<String, String>? = null,
+        sealed: SealedCredential? = null,
     ): StoreToolCredentialsResponse {
-        requireInput(!credentials.isNullOrEmpty() || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
+        requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
+        requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
         settings?.let { validateToolSettings(it) }
-        val encrypted = credentials?.takeIf { it.isNotEmpty() }
-            ?.let { kmsProvider.encrypt(Json.encodeToString(it)) }
+        val encrypted = when {
+            sealed != null -> sealedValue(sealed)
+            !credentials.isNullOrEmpty() -> kmsProvider.encrypt(Json.encodeToString(credentials))
+            else -> null
+        }
         val settingsJson = settings?.let { Json.encodeToString(it) }
         customerCredentialsRepository.saveCustomerToolCredentials(
             customerId, toolType, authType, encrypted, settingsJson
@@ -469,6 +490,26 @@ class CustomerCredentialsService(
                 settings = parseToolSettings(item?.get(com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY)?.s()),
             )
         )
+    }
+
+    /**
+     * What a sealed key is stored as: [SealedCredential.STORED_PREFIX] and base64 of its JSON,
+     * after its version, sizes and key are checked. Nothing here can or does decrypt it.
+     */
+    private suspend fun sealedValue(sealed: SealedCredential): String {
+        requireInput(sealed.v == SealedCredential.VERSION, KeyMessage.KEY_SEALED_INVALID, "field" to "v")
+        requireSize(sealed.wrappedKey, "wrappedKey", SealedCredential.WRAPPED_KEY_BYTES..SealedCredential.WRAPPED_KEY_BYTES)
+        requireSize(sealed.iv, "iv", SealedCredential.IV_BYTES..SealedCredential.IV_BYTES)
+        requireSize(sealed.ciphertext, "ciphertext", SealedCredential.CIPHERTEXT_BYTES)
+        if (sealed.keyId != sealingKey().keyId) conflict(KeyMessage.KEY_SEALING_KEY_CHANGED)
+        return SealedCredential.STORED_PREFIX + Base64.getEncoder().encodeToString(Json.encodeToString(sealed).toByteArray())
+    }
+
+    /** [value] is standard base64 of [bytes] bytes; the text is measured first, so a huge one is never decoded. */
+    private fun requireSize(value: String, field: String, bytes: IntRange) {
+        val decoded = value.takeIf { it.length <= (bytes.last + 2) / 3 * 4 }
+            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
+        requireInput(decoded != null && decoded.size in bytes, KeyMessage.KEY_SEALED_INVALID, "field" to field)
     }
 
     /**

@@ -192,6 +192,12 @@ export interface LocalMcpTool {
   description?: string | null;
 }
 
+/** A Mac, as the account names the ones that hold a Mac-run server's secrets. */
+export interface MacRef {
+  id: string;
+  name: string;
+}
+
 /** A local MCP server: how to start it and the names of its secrets. Never a value (design rule 33). */
 export interface LocalMcpServer {
   id: string;
@@ -202,6 +208,8 @@ export interface LocalMcpServer {
   secretNames: string[];
   tools: LocalMcpTool[];
   toolsReportedAt: string | null;
+  /** The Macs the account says hold all its secrets, as the last pull had them. */
+  macs: MacRef[];
   createdAt: string;
   updatedAt: string;
 }
@@ -212,6 +220,50 @@ export interface NewLocalMcpServer {
   command: string;
   args: string[];
   secretNames: string[];
+}
+
+/** A tool an MCP connector offers, as the person approved it: what a run is told, whatever the server says later. */
+export interface ConnectorTool {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export type ConnectorKind = 'mcp' | 'openapi';
+
+/**
+ * A remote connector this Mac keeps (P-UA-41): an MCP server by its address, or the operations of an
+ * OpenAPI spec. Never a key: that is the vault's, under `credentialRef`.
+ */
+export interface StoredConnector {
+  id: string;
+  accountId: Partition;
+  kind: ConnectorKind;
+  label: string;
+  /** The MCP server's address, or the spec's. */
+  ref: string;
+  /** The name the vault keeps its key under; empty when it needs none. */
+  credentialRef: string;
+  /** The MCP server's request headers: each a literal, or a `{{credential.x}}` filled in at call time. */
+  headers: Record<string, string>;
+  tools: ConnectorTool[];
+  /** The OpenAPI operations, each a tool record as the cloud's import keeps it. */
+  operations: unknown[];
+  /** Whether the cloud has it. */
+  inCloud: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewConnector {
+  id: string;
+  kind: ConnectorKind;
+  label: string;
+  ref: string;
+  credentialRef: string;
+  headers?: Record<string, string>;
+  tools?: ConnectorTool[];
+  operations?: unknown[];
 }
 
 export interface StoredAgent {
@@ -296,6 +348,8 @@ export interface SyncState {
   lastPushAt: string | null;
   lastPullAt: string | null;
   lastError: string | null;
+  /** The hash of the settings snapshot the last pull applied, sent with every pull. */
+  settingsHash: string | null;
   updatedAt: string;
 }
 
@@ -308,12 +362,18 @@ export interface PartitionCounts {
   jobs: number;
   instructions: number;
   parts: number;
+  /** Remote connectors and Mac-run servers. */
+  connectors: number;
 }
 
-/** The tables the server's sync routes take, in push order; preferences and local servers stay on this Mac. */
+/** The tables the server's sync routes take, in push order: the settings (connectors, Mac-run servers, coding preferences) after the rest. */
 export const PUSHED_TABLES: readonly SyncedTable[] = [
   'build_parts', 'build_instructions', 'build_agents', 'build_projects', 'build_conversations', 'build_messages', 'build_jobs', 'build_job_events', 'build_job_diffs',
+  'build_connectors', 'build_local_mcp_servers', 'build_coding_preferences',
 ];
+
+/** The tables a pull answers as one snapshot; a row the server refused stays on this Mac, kept apart by `sync_refused`. */
+export const SETTINGS_TABLES = ['build_connectors', 'build_local_mcp_servers', 'build_coding_preferences'] as const satisfies readonly SyncedTable[];
 
 /** The server's table names in a push reply, mapped to the store's. Read it through `syncTableOf`: the names come from the server. */
 export const SYNC_TABLE_NAMES: Readonly<Record<string, SyncedTable>> = {
@@ -325,11 +385,25 @@ export const SYNC_TABLE_NAMES: Readonly<Record<string, SyncedTable>> = {
   pins: 'build_conversations',
   messages: 'build_messages',
   jobs: 'build_jobs',
+  connectors: 'build_connectors',
+  localMcpServers: 'build_local_mcp_servers',
+  codingPreferences: 'build_coding_preferences',
 };
 
 /** The store's table for a table name the server sent, or null: only the map's own names count, never one of an object's built-in keys. */
 export function syncTableOf(name: unknown): SyncedTable | null {
   return typeof name === 'string' && Object.prototype.hasOwnProperty.call(SYNC_TABLE_NAMES, name) ? SYNC_TABLE_NAMES[name] : null;
+}
+
+/** A coding preference's id in a push, its tombstones and the server's refusals: `{scope}#{id}`. */
+export const preferenceKey = (preference: { scope: string; id: string }): string => `${preference.scope}#${preference.id}`;
+
+/** The row key of a row the server named by its sync id: a coding preference's `{scope}#{id}` split, else the id. Null when it can't be one. */
+export function syncKeyOf(table: SyncedTable, id: unknown): Record<string, string> | null {
+  if (typeof id !== 'string' || !id) return null;
+  if (table !== 'build_coding_preferences') return { id };
+  const at = id.indexOf('#');
+  return at > 0 && at < id.length - 1 ? { scope: id.slice(0, at), id: id.slice(at + 1) } : null;
 }
 
 /** The conversation `client` this Mac writes; a pulled conversation from any other client was run on the server. */
@@ -345,6 +419,61 @@ export interface PullBatch {
   agents?: { id: string; updatedAt: string; spec: unknown }[];
   parts?: PulledItem[];
   instructions?: PulledItem[];
+}
+
+/**
+ * The pull's settings snapshot (BuildSyncService.settings): every connector, Mac-run server and
+ * coding preference of the account. A row missing from it was removed.
+ */
+export interface PulledSettings {
+  hash: string;
+  connectors?: PulledConnector[];
+  localMcpServers?: PulledLocalServer[];
+  codingPreferences?: PulledPreference[];
+}
+
+/** A connector as the snapshot carries it: an mcp one's headers and tools, or an openapi one's operations; `cloud` when the cloud holds its key or it needs none. */
+export interface PulledConnector {
+  id: string;
+  kind: ConnectorKind;
+  label?: string;
+  ref: string;
+  credentialRef?: string;
+  headers?: Record<string, unknown>;
+  tools?: unknown[];
+  operations?: { name?: unknown; description?: unknown; parameters?: unknown; request?: unknown; responseTransform?: unknown }[];
+  updatedAt: string;
+  cloud?: boolean;
+}
+
+export interface PulledLocalServer {
+  id: string;
+  name: string;
+  command: string;
+  args?: unknown[];
+  secretNames?: unknown[];
+  tools?: { name?: unknown; description?: unknown }[];
+  toolsReportedAt?: string | null;
+  updatedAt: string;
+  macs?: { id?: unknown; name?: unknown }[];
+}
+
+export interface PulledPreference {
+  scope: string;
+  id: string;
+  level: string;
+  mcpServers?: { kind?: unknown; id?: unknown }[];
+  updatedAt: string;
+}
+
+/** What a settings snapshot changed, and the keys its removals leave no connector for. */
+export interface SettingsApplied {
+  written: number;
+  removed: number;
+  /** The credentialRefs of the connectors it removed. */
+  removedRefs: string[];
+  /** The Mac-run servers it removed, with the names of their secrets. */
+  removedServers: { id: string; secretNames: string[] }[];
 }
 
 /** An account's instruction or part, latest version (design rule 34). Name, role and version default to the snapshot's. */
@@ -685,6 +814,25 @@ function serverFrom(row: Row): LocalMcpServer {
     secretNames: jsonList<string>(row.secret_names_json),
     tools: jsonList<LocalMcpTool>(row.tools_json),
     toolsReportedAt: str(row.tools_reported_at),
+    macs: jsonList<MacRef>(row.macs_json),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function connectorFrom(row: Row): StoredConnector {
+  const headers = json(row.headers_json);
+  return {
+    id: String(row.id),
+    accountId: String(row.account_id),
+    kind: String(row.kind) as ConnectorKind,
+    label: String(row.label),
+    ref: String(row.ref),
+    credentialRef: String(row.credential_ref),
+    headers: headers && typeof headers === 'object' && !Array.isArray(headers) ? (headers as Record<string, string>) : {},
+    tools: jsonList<ConnectorTool>(row.tools_json),
+    operations: jsonList<unknown>(row.operations_json),
+    inCloud: Number(row.in_cloud) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -729,6 +877,15 @@ const ITEM_TABLES = {
 const TOMBSTONE_TABLES = new Map<string, SyncedTable>([
   ['conversations', 'build_conversations'], ['projects', 'build_projects'], ['agents', 'build_agents'], ['instructions', 'build_instructions'], ['parts', 'build_parts'],
 ]);
+
+/** An MCP connector's id: a tool name, as the cloud's validator has it (ConnectorsService NAME_SHAPE). */
+const CONNECTOR_ID = /^[a-z][a-z0-9_]{2,63}$/;
+
+/** The coding preferences' scopes. */
+const PREFERENCE_SCOPES = ['chat', 'project', 'agent'];
+
+/** A preference for one of the agents bundled with the app: this Mac's alone, since no account has the agent. */
+export const isBundledPreference = (preference: { scope: string; id: string }): boolean => preference.scope === 'agent' && preference.id.startsWith('bundled:');
 
 /** Who may edit an item the server sent without saying: nobody (design rule 34: referenced Library parts are read-only). */
 const PULLED_ROLE_DEFAULT = 'VIEW';
@@ -845,6 +1002,7 @@ function syncStateFrom(row: Row): SyncState {
     lastPushAt: str(row.last_push_at),
     lastPullAt: str(row.last_pull_at),
     lastError: str(row.last_error),
+    settingsHash: str(row.settings_hash),
     updatedAt: String(row.updated_at),
   };
 }
@@ -1030,13 +1188,18 @@ export class BuildStore {
    * Attaches the `from` partition to the `to` account (design rule 2): every row's `account_id`
    * is rewritten in one transaction, nothing else changes, and the rows are marked for sync.
    * Row ids stay what they were. Preferences, drafts and sync state that `to` already has win over
-   * `from`'s. An instruction or a part with no version yet stays unmarked: it is never pushed.
+   * `from`'s. An instruction or a part with no version yet stays unmarked: it is never pushed. A
+   * removed connector, Mac-run server or preference of `from` goes: nothing ever heard of it. A
+   * connector `to` has under the same id is the same one when it has the same address (the later
+   * of the two stays), else `from`'s takes a free id (connectorIds then names it as the server does).
    */
   attachPartition(from: Partition, to: Partition): { rows: number } {
     if (from === to) return { rows: 0 };
     return this.transaction(() => {
       const now = this.stamp();
       let rows = 0;
+      for (const table of SETTINGS_TABLES) this.db.prepare(`delete from ${table} where account_id = ? and deleted_at is not null`).run(from);
+      this.settleConnectorIds(from, to);
       this.db.prepare(`delete from build_coding_preferences where account_id = ? and (scope, id) in (select scope, id from build_coding_preferences where account_id = ?)`).run(from, to);
       this.db.prepare('delete from build_agent_drafts where account_id = ? and agent_id in (select agent_id from build_agent_drafts where account_id = ?)').run(from, to);
       for (const { drafts, idColumn } of Object.values(ITEM_TABLES)) {
@@ -1045,7 +1208,8 @@ export class BuildStore {
       this.db.prepare('delete from build_sync_state where account_id = ? and exists (select 1 from build_sync_state where account_id = ?)').run(from, to);
       const itemTables: string[] = Object.values(ITEM_TABLES).map((t) => t.items);
       for (const table of PARTITIONED_TABLES) {
-        const mark = !(table in SYNCED_TABLES) ? '' : itemTables.includes(table) ? ', pending_sync = (version > 0)' : ', pending_sync = 1';
+        const settings = (SETTINGS_TABLES as readonly string[]).includes(table) ? ', sync_refused = null' : '';
+        const mark = !(table in SYNCED_TABLES) ? '' : itemTables.includes(table) ? ', pending_sync = (version > 0)' : `, pending_sync = 1${settings}`;
         const result = this.db.prepare(`update ${table} set account_id = ?${mark} where account_id = ?`).run(to, from);
         rows += Number(result.changes);
       }
@@ -1486,6 +1650,11 @@ export class BuildStore {
     return row ? serverFrom(row) : null;
   }
 
+  /** Whether the partition has the Mac-run server, or had it: a removed one is this Mac's to say about until sync carries the removal. */
+  knowsLocalServer(partition: Partition, id: string): boolean {
+    return !!this.db.prepare('select 1 from build_local_mcp_servers where account_id = ? and id = ?').get(partition, id);
+  }
+
   localServers(partition: Partition): LocalMcpServer[] {
     return this.db.prepare('select * from build_local_mcp_servers where account_id = ? and deleted_at is null order by created_at, id').all(partition).map(serverFrom);
   }
@@ -1520,6 +1689,178 @@ export class BuildStore {
       .run(JSON.stringify(tools), now, now, partition, id);
     if (Number(result.changes) > 0) this.touched(partition);
     return Number(result.changes) > 0 ? this.localServer(partition, id) : null;
+  }
+
+  // Connectors
+
+  /** Puts a connector in, replacing the partition's one with that id whole: a reconnect, or one removed before. */
+  putConnector(partition: Partition, input: NewConnector): StoredConnector {
+    const now = this.stamp();
+    this.db.prepare(`insert into build_connectors (id, account_id, kind, label, ref, credential_ref, headers_json, tools_json, operations_json, created_at, updated_at, deleted_at, pending_sync)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, 1)
+      on conflict(account_id, id) do update set kind = excluded.kind, label = excluded.label, ref = excluded.ref, credential_ref = excluded.credential_ref,
+        headers_json = excluded.headers_json, tools_json = excluded.tools_json, operations_json = excluded.operations_json,
+        created_at = case when build_connectors.deleted_at is null then build_connectors.created_at else excluded.created_at end,
+        updated_at = excluded.updated_at, deleted_at = null, pending_sync = 1`)
+      .run(input.id, partition, input.kind, input.label, input.ref, input.credentialRef, JSON.stringify(input.headers ?? {}), JSON.stringify(input.tools ?? []),
+        JSON.stringify(input.operations ?? []), now, now);
+    this.touched(partition);
+    return this.connector(partition, input.id)!;
+  }
+
+  connector(partition: Partition, id: string): StoredConnector | null {
+    const row = this.db.prepare('select * from build_connectors where account_id = ? and id = ? and deleted_at is null').get(partition, id);
+    return row ? connectorFrom(row) : null;
+  }
+
+  connectors(partition: Partition): StoredConnector[] {
+    return this.db.prepare('select * from build_connectors where account_id = ? and deleted_at is null order by created_at, id').all(partition).map(connectorFrom);
+  }
+
+  /** The address of the partition's connector by that id, a removed one included, or null when the id is free. */
+  connectorRefOf(partition: Partition, id: string): string | null {
+    const row = this.db.prepare('select ref from build_connectors where account_id = ? and id = ?').get(partition, id);
+    return row ? String(row.ref) : null;
+  }
+
+  /** Whether a live connector of any partition uses the key: the vault keeps one per credentialRef for them all. */
+  credentialRefInUse(credentialRef: string): boolean {
+    return !!this.db.prepare('select 1 from build_connectors where credential_ref = ? and deleted_at is null limit 1').get(credentialRef);
+  }
+
+  /** The partition's connectors the server has and whose key it hasn't: live, pushed, not refused, needing a key. */
+  connectorsWithoutCloudKey(partition: Partition): StoredConnector[] {
+    return this.db.prepare(`select * from build_connectors where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null and in_cloud = 0 and credential_ref != ''
+      order by credential_ref, id`).all(partition).map(connectorFrom);
+  }
+
+  /** The cloud holds the key now, for every connector of the partition that uses it. */
+  markKeyInCloud(partition: Partition, credentialRef: string): void {
+    this.db.prepare('update build_connectors set in_cloud = 1 where account_id = ? and credential_ref = ?').run(partition, credentialRef);
+  }
+
+  /** A free id for a connector of these partitions, from the one taken: `_2`…`_99` for an MCP server's name, `-2`… for a spec's slug. */
+  private freeConnectorId(partitions: Partition[], id: string, kind: string): string {
+    const separator = kind === 'mcp' ? '_' : '-';
+    const marks = partitions.map(() => '?').join(', ');
+    const taken = this.db.prepare(`select 1 from build_connectors where account_id in (${marks}) and id = ?`);
+    for (let suffix = 2; suffix <= 99; suffix++) {
+      const candidate = `${id.slice(0, 60)}${separator}${suffix}`;
+      if (kind === 'mcp' && !CONNECTOR_ID.test(candidate)) continue;
+      if (!taken.get(...partitions, candidate)) return candidate;
+    }
+    return `${id.slice(0, 56)}${separator}${crypto.randomBytes(3).toString('hex')}`;
+  }
+
+  /** Every preference of the partition that allows a renamed connector names it by its new id; a preference's pending mark stays as it was. */
+  private renameConnectorRefs(partition: Partition, map: Record<string, string>): void {
+    if (!Object.keys(map).length) return;
+    const update = this.db.prepare('update build_coding_preferences set mcp_servers_json = ? where account_id = ? and scope = ? and id = ?');
+    for (const row of this.db.prepare('select scope, id, mcp_servers_json from build_coding_preferences where account_id = ?').all(partition)) {
+      const servers = jsonList<McpServerRef>(row.mcp_servers_json);
+      if (!servers.some((s) => s.kind === 'connector' && Object.prototype.hasOwnProperty.call(map, s.id))) continue;
+      const renamed: McpServerRef[] = [];
+      for (const server of servers) {
+        const next = server.kind === 'connector' && Object.prototype.hasOwnProperty.call(map, server.id) ? { kind: server.kind, id: map[server.id] } : server;
+        if (!renamed.some((s) => s.kind === next.kind && s.id === next.id)) renamed.push(next);
+      }
+      update.run(JSON.stringify(renamed), partition, row.scope as SQLInputValue, row.id as SQLInputValue);
+    }
+  }
+
+  /**
+   * The connectors `from` brings to `to` on an attach, settled before the rows move: one `to` has
+   * under the same id with the same address is that connector, and the later change of the two
+   * stays (in `to`'s row, which keeps whether the cloud has its key); one `to` removed and pushed
+   * gives its id up; any other takes a free id, and `from`'s preferences follow it.
+   */
+  private settleConnectorIds(from: Partition, to: Partition): void {
+    const renamed: Record<string, string> = {};
+    for (const row of this.db.prepare('select * from build_connectors where account_id = ?').all(from)) {
+      const id = String(row.id);
+      const theirs = this.db.prepare('select * from build_connectors where account_id = ? and id = ?').get(to, id);
+      if (!theirs) continue;
+      if (theirs.deleted_at === null && String(theirs.ref).trim() === String(row.ref).trim()) {
+        if (isAfter(String(row.updated_at), String(theirs.updated_at))) {
+          const inCloud = String(theirs.credential_ref) === String(row.credential_ref) ? Number(theirs.in_cloud) : 0;
+          this.db.prepare(`update build_connectors set kind = ?, label = ?, ref = ?, credential_ref = ?, headers_json = ?, tools_json = ?, operations_json = ?, updated_at = ?,
+            pending_sync = 1, sync_refused = null, in_cloud = ? where account_id = ? and id = ?`)
+            .run(row.kind, row.label, row.ref, row.credential_ref, row.headers_json, row.tools_json, row.operations_json, row.updated_at, inCloud, to, id);
+        }
+        this.db.prepare('delete from build_connectors where account_id = ? and id = ?').run(from, id);
+        continue;
+      }
+      if (theirs.deleted_at !== null && Number(theirs.pending_sync) === 0) {
+        this.db.prepare('delete from build_connectors where account_id = ? and id = ?').run(to, id);
+        continue;
+      }
+      const free = this.freeConnectorId([from, to], id, String(row.kind));
+      this.db.prepare('update build_connectors set id = ? where account_id = ? and id = ?').run(free, from, id);
+      renamed[id] = free;
+    }
+    this.renameConnectorRefs(from, renamed);
+  }
+
+  /**
+   * The server named these connectors otherwise (the push reply's connectorIds), all at once: each
+   * row takes the server's id and every preference allowing it follows. A row the server's id names
+   * here already is the same connector when it has the same address, and the pushed copy goes; one
+   * with another address that hasn't gone up yet takes a free id and stays pending; any other is
+   * what the server's id named before, and goes.
+   */
+  renameConnectors(partition: Partition, map: Record<string, string>): void {
+    const entries = Object.entries(map).filter(([from, to]) => !!from && !!to && from !== to
+      && !!this.db.prepare('select 1 from build_connectors where account_id = ? and id = ?').get(partition, from));
+    if (!entries.length) return;
+    const aside = (id: string) => `\u0000${id}`;
+    const move = this.db.prepare('update build_connectors set id = ? where account_id = ? and id = ?');
+    const drop = this.db.prepare('delete from build_connectors where account_id = ? and id = ?');
+    for (const [from] of entries) move.run(aside(from), partition, from);
+    const displaced: Record<string, string> = {};
+    for (const [from, to] of entries) {
+      const moving = this.db.prepare('select ref from build_connectors where account_id = ? and id = ?').get(partition, aside(from))!;
+      const there = this.db.prepare('select ref, kind, deleted_at, pending_sync from build_connectors where account_id = ? and id = ?').get(partition, to);
+      if (there && there.deleted_at === null && String(there.ref).trim() === String(moving.ref).trim()) {
+        drop.run(partition, aside(from));
+        continue;
+      }
+      if (there && there.deleted_at === null && Number(there.pending_sync) === 1) {
+        displaced[to] = this.freeConnectorId([partition], to, String(there.kind));
+        move.run(displaced[to], partition, to);
+      } else if (there) {
+        drop.run(partition, to);
+      }
+      move.run(to, partition, aside(from));
+    }
+    this.renameConnectorRefs(partition, { ...displaced, ...Object.fromEntries(entries) });
+  }
+
+  /** Tombstones a connector and takes it out of every preference that allowed it. */
+  deleteConnector(partition: Partition, id: string): boolean {
+    return this.transaction(() => {
+      const now = this.stamp();
+      const result = this.db.prepare('update build_connectors set deleted_at = ?, updated_at = ?, pending_sync = 1 where account_id = ? and id = ? and deleted_at is null').run(now, now, partition, id);
+      if (Number(result.changes) === 0) return false;
+      this.removeServerFromPreferences(partition, { kind: 'connector', id });
+      this.touched(partition);
+      return true;
+    });
+  }
+
+  /** Keeps a call a job made to a connector from this Mac (the job record's mcpCalls), numbered from 1; null when the partition has no such job. */
+  addJobMcpCall(partition: Partition, jobId: string, record: Record<string, unknown>): number | null {
+    if (!this.job(partition, jobId)) return null;
+    return this.transaction(() => {
+      const last = this.db.prepare('select max(call) as n from build_job_mcp_calls where account_id = ? and job_id = ?').get(partition, jobId);
+      const call = Number(last?.n ?? 0) + 1;
+      this.db.prepare('insert into build_job_mcp_calls (job_id, call, account_id, record_json, created_at) values (?, ?, ?, ?, ?)')
+        .run(jobId, call, partition, JSON.stringify({ ...record, call }), this.stamp());
+      return call;
+    });
+  }
+
+  jobMcpCalls(partition: Partition, jobId: string): unknown[] {
+    return this.db.prepare('select record_json from build_job_mcp_calls where account_id = ? and job_id = ? order by call').all(partition, jobId).map((row) => json(row.record_json));
   }
 
   // Code agents
@@ -1861,12 +2202,13 @@ export class BuildStore {
     return row ? syncStateFrom(row) : null;
   }
 
-  setSyncState(partition: Partition, patch: Partial<Pick<SyncState, 'cursor' | 'lastPushAt' | 'lastPullAt' | 'lastError'>>): SyncState {
+  setSyncState(partition: Partition, patch: Partial<Pick<SyncState, 'cursor' | 'lastPushAt' | 'lastPullAt' | 'lastError' | 'settingsHash'>>): SyncState {
     const current = this.syncState(partition);
-    const next = { cursor: null, lastPushAt: null, lastPullAt: null, lastError: null, ...current, ...patch };
-    this.db.prepare(`insert into build_sync_state (account_id, cursor, last_push_at, last_pull_at, last_error, updated_at) values (?, ?, ?, ?, ?, ?)
-      on conflict(account_id) do update set cursor = excluded.cursor, last_push_at = excluded.last_push_at, last_pull_at = excluded.last_pull_at, last_error = excluded.last_error, updated_at = excluded.updated_at`)
-      .run(partition, next.cursor, next.lastPushAt, next.lastPullAt, next.lastError, this.stamp());
+    const next = { cursor: null, lastPushAt: null, lastPullAt: null, lastError: null, settingsHash: null, ...current, ...patch };
+    this.db.prepare(`insert into build_sync_state (account_id, cursor, last_push_at, last_pull_at, last_error, settings_hash, updated_at) values (?, ?, ?, ?, ?, ?, ?)
+      on conflict(account_id) do update set cursor = excluded.cursor, last_push_at = excluded.last_push_at, last_pull_at = excluded.last_pull_at, last_error = excluded.last_error,
+        settings_hash = excluded.settings_hash, updated_at = excluded.updated_at`)
+      .run(partition, next.cursor, next.lastPushAt, next.lastPullAt, next.lastError, next.settingsHash, this.stamp());
     return this.syncState(partition)!;
   }
 
@@ -1899,6 +2241,8 @@ export class BuildStore {
       jobs: count('select count(*) as n from build_jobs where account_id = ?'),
       instructions: count('select count(*) as n from build_instructions where account_id = ? and deleted_at is null'),
       parts: count('select count(*) as n from build_parts where account_id = ? and deleted_at is null'),
+      connectors: count('select count(*) as n from build_connectors where account_id = ? and deleted_at is null')
+        + count('select count(*) as n from build_local_mcp_servers where account_id = ? and deleted_at is null'),
     };
   }
 
@@ -1926,6 +2270,24 @@ export class BuildStore {
   /** Pending conversations, tombstoned ones included. */
   pendingConversations(partition: Partition): Conversation[] {
     return this.db.prepare('select * from build_conversations where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition).map(conversationFrom);
+  }
+
+  /** Pending remote connectors, removed ones included. */
+  pendingConnectors(partition: Partition): (StoredConnector & { deletedAt: string | null })[] {
+    return this.db.prepare('select * from build_connectors where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition)
+      .map((row) => ({ ...connectorFrom(row), deletedAt: str(row.deleted_at) }));
+  }
+
+  /** Pending Mac-run servers, removed ones included. */
+  pendingLocalServers(partition: Partition): (LocalMcpServer & { deletedAt: string | null })[] {
+    return this.db.prepare('select * from build_local_mcp_servers where account_id = ? and pending_sync = 1 order by updated_at, id').all(partition)
+      .map((row) => ({ ...serverFrom(row), deletedAt: str(row.deleted_at) }));
+  }
+
+  /** Pending coding preferences, cleared ones included. */
+  pendingPreferences(partition: Partition): (CodingPreference & { deletedAt: string | null })[] {
+    return this.db.prepare('select * from build_coding_preferences where account_id = ? and pending_sync = 1 order by updated_at, scope, id').all(partition)
+      .map((row) => ({ ...preferenceFrom(row), deletedAt: str(row.deleted_at) }));
   }
 
   /** Pending messages, each conversation's in sequence so a message follows the one it answers. */
@@ -1957,20 +2319,32 @@ export class BuildStore {
   }
 
   /**
-   * The server took a push: in one transaction the pushed rows' marks are cleared, the parts,
-   * instructions and agents it gave server ids are rewritten everywhere they are named (in that
-   * order), the timestamps it clamped are taken, and the sync state records the push and its cursor.
+   * The server took a push: in one transaction the pushed rows' marks are cleared, the settings rows
+   * it refused are kept here as refused, the parts, instructions and agents it gave server ids are
+   * rewritten everywhere they are named (in that order), then the connectors it named otherwise,
+   * the timestamps it clamped are taken, and the sync state records the push and its cursor.
    */
-  markPushed(partition: Partition, pushed: PushedKey[], reply: IdMaps & { clamped?: { table: string; id: string; updatedAt: string; snapshot?: unknown }[]; cursor?: string | null }): void {
+  markPushed(partition: Partition, pushed: PushedKey[], reply: IdMaps & {
+    connectorIds?: Record<string, string>;
+    refused?: (PushedKey & { code: string })[];
+    clamped?: { table: string; id: string; updatedAt: string; snapshot?: unknown }[];
+    cursor?: string | null;
+  }): void {
     this.transaction(() => {
       const byTable = new Map<SyncedTable, Record<string, string | number>[]>();
       for (const { table, key } of pushed) byTable.set(table, [...(byTable.get(table) ?? []), key]);
       for (const [table, keys] of byTable) this.clearPending(partition, table, keys);
+      for (const { table, key, code } of reply.refused ?? []) {
+        if (!(SETTINGS_TABLES as readonly string[]).includes(table)) continue;
+        const columns = SYNCED_TABLES[table];
+        this.db.prepare(`update ${table} set pending_sync = 0, sync_refused = ? where account_id = ? and ${columns.map((c) => `${c} = ?`).join(' and ')}`).run(code, partition, ...columns.map((c) => key[c]));
+      }
       for (const kind of ID_MAPPED_KINDS) {
         const map = reply[ID_MAP_REPLY_KEYS[kind]];
         if (map) this.rewriteIds(partition, kind, map);
       }
-      const maps: Record<string, Record<string, string> | undefined> = { parts: reply.partIds, instructions: reply.instructionIds, agents: reply.agentIds };
+      if (reply.connectorIds) this.renameConnectors(partition, reply.connectorIds);
+      const maps: Record<string, Record<string, string> | undefined> = { parts: reply.partIds, instructions: reply.instructionIds, agents: reply.agentIds, connectors: reply.connectorIds };
       for (const clamp of reply.clamped ?? []) {
         const map = Object.prototype.hasOwnProperty.call(maps, clamp.table) ? maps[clamp.table] : undefined;
         const id = map && Object.prototype.hasOwnProperty.call(map, clamp.id) ? map[clamp.id] : clamp.id;
@@ -2037,6 +2411,11 @@ export class BuildStore {
   applyClamped(partition: Partition, table: string, id: string, updatedAt: string, snapshot?: unknown): void {
     const target = syncTableOf(table);
     if (!target || target === 'build_messages') return;
+    if (target === 'build_coding_preferences') {
+      const key = syncKeyOf(target, id);
+      if (key) this.db.prepare('update build_coding_preferences set updated_at = ? where account_id = ? and scope = ? and id = ?').run(updatedAt, partition, key.scope, key.id);
+      return;
+    }
     const kind = target === 'build_parts' ? 'part' : target === 'build_instructions' ? 'instruction' : null;
     if (kind && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
       // The server kept a value of its own, as the version it made in this push (in the same millisecond at the earliest): the next pull must win.
@@ -2155,10 +2534,108 @@ export class BuildStore {
     });
   }
 
-  /** The rows were pushed: they are no longer pending. */
+  /**
+   * The pull's settings snapshot, in one transaction: every connector, Mac-run server and coding
+   * preference the account has is written, unless this Mac changed it later and hasn't pushed that
+   * yet (or removed it and hasn't pushed the removal). A row of the partition the snapshot doesn't
+   * name was removed, unless it is pending, the server refused it, or it is this Mac's own (a
+   * bundled agent's preference). Nothing written is pending. A connector keeps whether the cloud
+   * holds its key (`cloud`); a server, the Macs the account names. The removals come back, for
+   * the keys and secrets this Mac kept for them.
+   */
+  applySettings(partition: Partition, settings: PulledSettings): SettingsApplied {
+    return this.transaction(() => {
+      const out: SettingsApplied = { written: 0, removed: 0, removedRefs: [], removedServers: [] };
+      const now = this.stamp();
+      const keeps = (local: Row | undefined, updatedAt: string) => !!local && Number(local.pending_sync) === 1 && (local.deleted_at !== null || !isAfter(updatedAt, String(local.updated_at)));
+
+      const connectors = new Set<string>();
+      for (const c of listOf<PulledConnector>(settings.connectors)) {
+        if (!c || !isText(c.id) || (c.kind !== 'mcp' && c.kind !== 'openapi') || typeof c.ref !== 'string' || !isText(c.updatedAt)) continue;
+        connectors.add(c.id);
+        const local = this.db.prepare('select * from build_connectors where account_id = ? and id = ?').get(partition, c.id);
+        const credentialRef = typeof c.credentialRef === 'string' ? c.credentialRef : '';
+        const inCloud = c.cloud === true ? 1 : 0;
+        if (keeps(local, c.updatedAt)) {
+          if (local!.deleted_at === null && String(local!.credential_ref) === credentialRef) this.db.prepare('update build_connectors set in_cloud = ? where account_id = ? and id = ?').run(inCloud, partition, c.id);
+          continue;
+        }
+        const createdAt = local && local.deleted_at === null ? String(local.created_at) : c.updatedAt;
+        this.db.prepare(`insert into build_connectors (id, account_id, kind, label, ref, credential_ref, headers_json, tools_json, operations_json, created_at, updated_at, deleted_at, pending_sync, in_cloud, sync_refused)
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, 0, ?, null)
+          on conflict(account_id, id) do update set kind = excluded.kind, label = excluded.label, ref = excluded.ref, credential_ref = excluded.credential_ref, headers_json = excluded.headers_json,
+            tools_json = excluded.tools_json, operations_json = excluded.operations_json, created_at = excluded.created_at, updated_at = excluded.updated_at, deleted_at = null,
+            pending_sync = 0, in_cloud = excluded.in_cloud, sync_refused = null`)
+          .run(c.id, partition, c.kind, typeof c.label === 'string' && c.label ? c.label : c.ref, c.ref, credentialRef,
+            JSON.stringify(c.kind === 'mcp' ? stringsOf(c.headers) : {}), JSON.stringify(c.kind === 'mcp' ? connectorToolsOf(c.tools) : []),
+            JSON.stringify(c.kind === 'openapi' ? operationRowsOf(c.operations, c.ref, credentialRef) : []), createdAt, c.updatedAt, inCloud);
+        out.written++;
+      }
+      for (const row of this.db.prepare('select id, credential_ref from build_connectors where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null').all(partition)) {
+        if (connectors.has(String(row.id))) continue;
+        this.db.prepare('update build_connectors set deleted_at = ?, updated_at = ? where account_id = ? and id = ?').run(now, now, partition, row.id as SQLInputValue);
+        if (row.credential_ref) out.removedRefs.push(String(row.credential_ref));
+        out.removed++;
+      }
+
+      const servers = new Set<string>();
+      for (const server of listOf<PulledLocalServer>(settings.localMcpServers)) {
+        if (!server || !isText(server.id) || typeof server.name !== 'string' || typeof server.command !== 'string' || !isText(server.updatedAt)) continue;
+        servers.add(server.id);
+        const local = this.db.prepare('select * from build_local_mcp_servers where id = ?').get(server.id);
+        if (local && String(local.account_id) !== partition) continue;
+        const macs = JSON.stringify(listOf<{ id?: unknown; name?: unknown }>(server.macs).filter((m) => m && isText(m.id) && typeof m.name === 'string').map((m) => ({ id: m.id, name: m.name })));
+        if (keeps(local, server.updatedAt)) {
+          this.db.prepare('update build_local_mcp_servers set macs_json = ? where id = ?').run(macs, server.id);
+          continue;
+        }
+        const tools = listOf<{ name?: unknown; description?: unknown }>(server.tools).filter((t) => t && isText(t.name)).map((t) => ({ name: t.name, description: typeof t.description === 'string' ? t.description : null }));
+        const createdAt = local && local.deleted_at === null ? String(local.created_at) : server.updatedAt;
+        this.db.prepare(`insert into build_local_mcp_servers (id, account_id, name, command, args_json, secret_names_json, tools_json, tools_reported_at, macs_json, created_at, updated_at, deleted_at, pending_sync, sync_refused)
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, 0, null)
+          on conflict(id) do update set name = excluded.name, command = excluded.command, args_json = excluded.args_json, secret_names_json = excluded.secret_names_json,
+            tools_json = excluded.tools_json, tools_reported_at = excluded.tools_reported_at, macs_json = excluded.macs_json, created_at = excluded.created_at,
+            updated_at = excluded.updated_at, deleted_at = null, pending_sync = 0, sync_refused = null`)
+          .run(server.id, partition, server.name, server.command, JSON.stringify(textsOf(server.args)), JSON.stringify(textsOf(server.secretNames)), JSON.stringify(tools),
+            typeof server.toolsReportedAt === 'string' ? server.toolsReportedAt : null, macs, createdAt, server.updatedAt);
+        out.written++;
+      }
+      for (const row of this.db.prepare('select id, secret_names_json from build_local_mcp_servers where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null').all(partition)) {
+        if (servers.has(String(row.id))) continue;
+        this.db.prepare('update build_local_mcp_servers set deleted_at = ?, updated_at = ? where id = ?').run(now, now, row.id as SQLInputValue);
+        out.removedServers.push({ id: String(row.id), secretNames: jsonList<string>(row.secret_names_json) });
+        out.removed++;
+      }
+
+      const preferences = new Set<string>();
+      for (const p of listOf<PulledPreference>(settings.codingPreferences)) {
+        if (!p || !PREFERENCE_SCOPES.includes(p.scope) || !isText(p.id) || !isText(p.level) || !isText(p.updatedAt)) continue;
+        preferences.add(preferenceKey(p));
+        const local = this.db.prepare('select * from build_coding_preferences where account_id = ? and scope = ? and id = ?').get(partition, p.scope, p.id);
+        if (keeps(local, p.updatedAt)) continue;
+        const refs = listOf<{ kind?: unknown; id?: unknown }>(p.mcpServers).filter((r) => r && (r.kind === 'connector' || r.kind === 'local') && isText(r.id)).map((r) => ({ kind: r.kind, id: r.id }));
+        this.db.prepare(`insert into build_coding_preferences (account_id, scope, id, level, mcp_servers_json, set_by, set_at, updated_at, deleted_at, pending_sync, sync_refused)
+          values (?, ?, ?, ?, ?, ?, ?, ?, null, 0, null)
+          on conflict(account_id, scope, id) do update set level = excluded.level, mcp_servers_json = excluded.mcp_servers_json, set_at = excluded.set_at, updated_at = excluded.updated_at,
+            deleted_at = null, pending_sync = 0, sync_refused = null`)
+          .run(partition, p.scope, p.id, p.level, JSON.stringify(refs), partition, p.updatedAt, p.updatedAt);
+        out.written++;
+      }
+      for (const row of this.db.prepare('select scope, id from build_coding_preferences where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null').all(partition)) {
+        const key = { scope: String(row.scope), id: String(row.id) };
+        if (preferences.has(preferenceKey(key)) || isBundledPreference(key)) continue;
+        this.db.prepare('update build_coding_preferences set deleted_at = ?, updated_at = ? where account_id = ? and scope = ? and id = ?').run(now, now, partition, key.scope, key.id);
+        out.removed++;
+      }
+      return out;
+    });
+  }
+
+  /** The rows were pushed: they are no longer pending, nor refused. */
   clearPending(partition: Partition, table: SyncedTable, keys: Record<string, string | number>[]): void {
     const columns = SYNCED_TABLES[table];
-    const update = this.db.prepare(`update ${table} set pending_sync = 0 where account_id = ? and ${columns.map((c) => `${c} = ?`).join(' and ')}`);
+    const refused = (SETTINGS_TABLES as readonly string[]).includes(table) ? ', sync_refused = null' : '';
+    const update = this.db.prepare(`update ${table} set pending_sync = 0${refused} where account_id = ? and ${columns.map((c) => `${c} = ?`).join(' and ')}`);
     this.transaction(() => {
       for (const key of keys) update.run(partition, ...columns.map((c) => key[c]));
     });
@@ -2178,6 +2655,45 @@ export function isAfter(a: string, b: string): boolean {
   const left = Date.parse(a);
   const right = Date.parse(b);
   return Number.isFinite(left) && Number.isFinite(right) ? left > right : a > b;
+}
+
+const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const listOf = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const textsOf = (value: unknown): string[] => listOf<unknown>(value).filter((v): v is string => typeof v === 'string');
+
+/** A snapshot's header map, its string values only. */
+function stringsOf(value: unknown): Record<string, string> {
+  if (!isObject(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((e): e is [string, string] => typeof e[1] === 'string'));
+}
+
+/** A snapshot's MCP manifest as the connector keeps it. */
+function connectorToolsOf(value: unknown): ConnectorTool[] {
+  return listOf<{ name?: unknown; description?: unknown; inputSchema?: unknown }>(value).filter((t) => t && isText(t.name)).map((t) => ({
+    name: t.name as string,
+    description: typeof t.description === 'string' ? t.description : '',
+    ...(isObject(t.inputSchema) && { inputSchema: t.inputSchema }),
+  }));
+}
+
+/** A spec connector's operations from the snapshot, as the tool rows an import keeps (its JSON fields as JSON text), usable at once. */
+function operationRowsOf(value: unknown, ref: string, credentialRef: string): Record<string, unknown>[] {
+  const text = (field: unknown) => (field === null || field === undefined ? '' : JSON.stringify(field));
+  return listOf<Record<string, unknown>>(value).filter((op) => op && isText(op.name)).map((op) => ({
+    name: op.name,
+    description: typeof op.description === 'string' ? op.description : '',
+    parameters: text(op.parameters),
+    provider: 'http',
+    request: text(op.request),
+    credentialRef,
+    responseTransform: text(op.responseTransform),
+    discoveredTools: '',
+    status: 'active',
+    origin: 'openapi',
+    originRef: ref,
+    lastDryRunAt: '',
+  }));
 }
 
 function pageSize(value: number | undefined): number {

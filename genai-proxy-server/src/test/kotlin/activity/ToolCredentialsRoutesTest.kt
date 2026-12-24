@@ -1,0 +1,123 @@
+package com.genflowly.activity
+
+import com.genflowly.activity.customer.registerToolCredentialsRoutes
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.KeyMessage
+import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.api.SealedCredential
+import com.genflowly.models.api.StoreToolCredentialsResponse
+import com.genflowly.models.api.ToolCredentialStatus
+import com.genflowly.providers.SealingKey
+import com.genflowly.providers.SealingUnavailableException
+import com.genflowly.service.CustomerCredentialsService
+import com.genflowly.service.CustomerProfileService
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** The sealing key route, and the store route's answers for a sealed key. */
+class ToolCredentialsRoutesTest {
+
+    private val service = mockk<CustomerCredentialsService>()
+    private val sealed = SealedCredential(1, "key-1", "d3JhcA==", "aXY=", "Y3Q=")
+    private val sealedBody = """{"toolType":"LINEAR","authType":"api_key","sealed":{"v":1,"keyId":"key-1","wrappedKey":"d3JhcA==","iv":"aXY=","ciphertext":"Y3Q="}}"""
+
+    private fun call(get: Boolean, path: String, body: String = ""): Pair<HttpStatusCode, String> {
+        var result: Pair<HttpStatusCode, String>? = null
+        testApplication {
+            install(ContentNegotiation) { json() }
+            install(Authentication) {
+                bearer("apiKey") { authenticate { ApiKeyPrincipal(CUSTOMER) } }
+                bearer("auth0") { authenticate { null } }
+            }
+            routing { registerToolCredentialsRoutes(service, mockk<CustomerProfileService>()) }
+            val response = if (get) {
+                client.get(path) { bearerAuth("gfy_test") }
+            } else {
+                client.post(path) {
+                    bearerAuth("gfy_test")
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+            }
+            result = response.status to response.bodyAsText()
+        }
+        return result!!
+    }
+
+    private fun field(body: String, name: String) = Json.parseToJsonElement(body).jsonObject[name]?.jsonPrimitive?.content
+
+    @Test
+    fun `the sealing key comes back as its id, algorithm and public key`() {
+        coEvery { service.sealingKey() } returns SealingKey("arn:key", "RSAES_OAEP_SHA_256", "TUlJ")
+
+        val (status, body) = call(get = true, path = "/api/v1/tool-credentials/sealing-key")
+
+        assertEquals(HttpStatusCode.OK, status)
+        assertEquals("arn:key", field(body, "keyId"))
+        assertEquals("RSAES_OAEP_SHA_256", field(body, "algorithm"))
+        assertEquals("TUlJ", field(body, "publicKey"))
+    }
+
+    @Test
+    fun `without a sealing key the route answers 503 KEY_SEALING_UNAVAILABLE`() {
+        coEvery { service.sealingKey() } throws SealingUnavailableException()
+
+        val (status, body) = call(get = true, path = "/api/v1/tool-credentials/sealing-key")
+
+        assertEquals(HttpStatusCode.ServiceUnavailable, status)
+        assertEquals("KEY_SEALING_UNAVAILABLE", field(body, "code"))
+    }
+
+    @Test
+    fun `a sealed key reaches the service as it was sent`() {
+        coEvery { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed) } returns
+            StoreToolCredentialsResponse(ToolCredentialStatus(toolType = "LINEAR", authType = "api_key", connected = true))
+
+        val (status, _) = call(get = false, path = "/api/v1/tool-credentials", body = sealedBody)
+
+        assertEquals(HttpStatusCode.OK, status)
+        coVerify { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed) }
+    }
+
+    @Test
+    fun `a refused sealed key answers 400, 409 or 503 with its code`() {
+        val answers = listOf(
+            InvalidInputException(KeyMessage.KEY_SEALED_INVALID, mapOf("field" to "iv")) to HttpStatusCode.BadRequest,
+            ConflictException(KeyMessage.KEY_SEALING_KEY_CHANGED) to HttpStatusCode.Conflict,
+            SealingUnavailableException() to HttpStatusCode.ServiceUnavailable,
+        )
+        for ((failure, expected) in answers) {
+            coEvery { service.storeToolCredentials(any(), any(), any(), any(), any(), any()) } throws failure
+
+            val (status, body) = call(get = false, path = "/api/v1/tool-credentials", body = sealedBody)
+
+            assertEquals(expected, status)
+            assertEquals((failure as com.genflowly.messages.HasServerMessage).serverMessage.name, field(body, "code"))
+        }
+    }
+
+    private companion object {
+        const val CUSTOMER = "CU-tools"
+    }
+}

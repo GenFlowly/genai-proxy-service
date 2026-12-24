@@ -1190,7 +1190,6 @@
 "settingsPage.settingsSidebar.title" = "Settings";
 "settingsPage.settingsSidebar.defaults" = "Defaults";
 "settingsPage.settingsSidebar.tools" = "Tools";
-"settingsPage.settingsSidebar.connectors" = "Connectors";
 "settingsPage.settingsSidebar.usage" = "Cost and Usage";
 "settingsPage.settingsSidebar.usageLlmModels" = "LLM Models";
 "settingsPage.settingsSidebar.usageEmbeddingModels" = "Embedding Models";
@@ -1407,6 +1406,9 @@
 "settingsPage.toolsSettings.valueColumn" = "Value";
 "settingsPage.toolsSettings.yourTools" = "Your tools";
 "settingsPage.connectorsSettings.addConnector" = "Add a connector";
+"settingsPage.connectorsSettings.addKey" = "Add key";
+"settingsPage.connectorsSettings.addKeyHereTitle" = "Add the key to use {{name}} on this Mac";
+"settingsPage.connectorsSettings.addKeyTitle" = "Add the key to use {{name}}";
 "settingsPage.connectorsSettings.approvalLabelHelp" = "Only you see this. It is what names the connection in the list above.";
 "settingsPage.connectorsSettings.approvalLabelHint" = "What to call this connection";
 "settingsPage.connectorsSettings.approvalLead_one" = "{{server}} offers 1 tool. If you approve, your assistants are told about it: they see the name and description below, and may call it.";
@@ -1418,23 +1420,20 @@
 "settingsPage.connectorsSettings.approve_other" = "Approve these {{count}} tools";
 "settingsPage.connectorsSettings.approvingLabel" = "Connecting...";
 "settingsPage.connectorsSettings.cancel" = "Cancel";
+"settingsPage.connectorsSettings.changeKey" = "Change key";
 "settingsPage.connectorsSettings.chooseMcp" = "An MCP server";
 "settingsPage.connectorsSettings.chooseMcpHelp" = "Give us the address, then approve the tools the server offers.";
 "settingsPage.connectorsSettings.chooseSpec" = "An API you have the description for";
 "settingsPage.connectorsSettings.chooseSpecHelp" = "Give us the address of its OpenAPI or Swagger description, then pick the operations you want as tools.";
 "settingsPage.connectorsSettings.chooseTitle" = "What are you connecting?";
 "settingsPage.connectorsSettings.connectErrorToast" = "Error saving the connection.";
+"settingsPage.connectorsSettings.connectedOn" = "Connected on {{mac}}";
 "settingsPage.connectorsSettings.connectedToast_one" = "Connected. 1 tool approved.";
 "settingsPage.connectorsSettings.connectedToast_other" = "Connected. {{count}} tools approved.";
 "settingsPage.connectorsSettings.credentialNameHelp" = "The name the key is stored under. Anything else that uses the same key can share it.";
 "settingsPage.connectorsSettings.credentialNameHint" = "Saved under";
 "settingsPage.connectorsSettings.credentialNamePlaceholder" = "e.g. EXAMPLE";
-"settingsPage.connectorsSettings.disconnect" = "Disconnect";
-"settingsPage.connectorsSettings.disconnectConfirm_one" = "Disconnect \"{{label}}\"? This deletes the one tool it added, and assistants using it will stop being able to call it.";
-"settingsPage.connectorsSettings.disconnectConfirm_other" = "Disconnect \"{{label}}\"? This deletes all {{count}} tools it added, and assistants using them will stop being able to call them.";
 "settingsPage.connectorsSettings.disconnectErrorToast" = "Error disconnecting.";
-"settingsPage.connectorsSettings.disconnectedToast" = "Disconnected.";
-"settingsPage.connectorsSettings.disconnectingLabel" = "Disconnecting...";
 "settingsPage.connectorsSettings.discover" = "Ask what it offers";
 "settingsPage.connectorsSettings.discoverErrorTitle" = "The server could not be asked";
 "settingsPage.connectorsSettings.discoverErrorToast" = "Error asking the server what it offers.";
@@ -1451,10 +1450,12 @@
 "settingsPage.connectorsSettings.importingLabel" = "Importing...";
 "settingsPage.connectorsSettings.keyHint" = "Key";
 "settingsPage.connectorsSettings.keyPlaceholder" = "Paste the key";
-"settingsPage.connectorsSettings.kind_mcp" = "MCP server";
-"settingsPage.connectorsSettings.kind_openapi" = "API";
+"settingsPage.connectorsSettings.keySave" = "Save";
+"settingsPage.connectorsSettings.keySavedToast" = "Key saved.";
+"settingsPage.connectorsSettings.keyStaysOnMac" = "The key was added on {{mac}} and stays there, to keep it safe.";
 "settingsPage.connectorsSettings.loadErrorToast" = "Error loading your connectors.";
 "settingsPage.connectorsSettings.loading" = "Loading…";
+"settingsPage.connectorsSettings.localCommandHint" = "Command";
 "settingsPage.connectorsSettings.loginFirstToast" = "Please log in first.";
 "settingsPage.connectorsSettings.mcpKeyHelp" = "The key we identify ourselves to the server with. It is encrypted and stored before the server is asked anything, and never travels in a request that describes this connector.";
 "settingsPage.connectorsSettings.mcpTitle" = "Connect an MCP server";
@@ -1467,6 +1468,11 @@
 "settingsPage.connectorsSettings.previewFound_one" = "1 operation, at {{server}}";
 "settingsPage.connectorsSettings.previewFound_other" = "{{count}} operations, at {{server}}";
 "settingsPage.connectorsSettings.previewingLabel" = "Reading...";
+"settingsPage.connectorsSettings.remove" = "Remove";
+"settingsPage.connectorsSettings.removeConfirm" = "Remove {{name}} everywhere?";
+"settingsPage.connectorsSettings.removedToast" = "Removed {{name}}.";
+"settingsPage.connectorsSettings.removingLabel" = "Removing...";
+"settingsPage.connectorsSettings.savingLabel" = "Saving...";
 "settingsPage.connectorsSettings.selectionCount" = "{{selected}} of {{max}} selected";
 "settingsPage.connectorsSettings.selectionFull" = "That is as many as one import can bring in. Untick one to pick another.";
 "settingsPage.connectorsSettings.selectionHelp" = "Pick up to {{max}}. Every tool you bring in is described to your assistants on every request, so a long list costs you on each one and makes the choice harder for them.";
@@ -1480,6 +1486,7 @@
 "settingsPage.connectorsSettings.specUrlHelp" = "Paste the link to the API's OpenAPI or Swagger description. We read it and show you what it offers — nothing is created until you say so.";
 "settingsPage.connectorsSettings.specUrlHint" = "Address of the API description";
 "settingsPage.connectorsSettings.specUrlPlaceholder" = "https://api.example.com/openapi.json";
+"settingsPage.connectorsSettings.syncedWithCloud" = "Synced with cloud";
 "settingsPage.connectorsSettings.toolCount_one" = "1 tool";
 "settingsPage.connectorsSettings.toolCount_other" = "{{count}} tools";
 "settingsPage.connectorsSettings.yourConnectors" = "What you have connected";
@@ -2174,6 +2181,7 @@
 "settingsPage.nav.agents" = "Agents";
 "settingsPage.nav.blockedUsers" = "Blocked users";
 "settingsPage.nav.byok" = "BYOK Settings";
+"settingsPage.nav.connectors" = "Connectors";
 "settingsPage.nav.context" = "Context";
 "settingsPage.nav.defaults" = "Defaults";
 "settingsPage.nav.deleteData" = "Delete your data";
@@ -2687,6 +2695,7 @@
 "serverMessages.LOCAL_MCP_SERVER_NAME_INVALID" = "A local MCP server's name is 1 to 64 characters.";
 "serverMessages.LOCAL_MCP_SERVER_COMMAND_INVALID" = "A local MCP server needs the command that starts it, up to 1,000 characters.";
 "serverMessages.LOCAL_MCP_SERVER_ARGS_INVALID" = "A local MCP server takes up to 64 arguments, each up to 1,000 characters.";
+"serverMessages.LOCAL_MCP_SERVER_ARG_SECRET" = "That argument looks like a key. Add a secret name for it instead.";
 "serverMessages.LOCAL_MCP_SERVER_SECRET_NAME_INVALID" = "A secret is listed by its name, like GITHUB_TOKEN: capital letters, digits and _. Its value stays on your Mac.";
 "serverMessages.CODING_MCP_CALL_INVALID" = "A connector call names its connector and its tool, and its arguments are an object.";
 "serverMessages.CODING_MCP_ARGUMENTS_TOO_LARGE" = "A connector call's arguments can be at most {{max}} characters.";
@@ -2731,6 +2740,7 @@
 "serverMessages.SYNC_AGENT_INVALID" = "Agent '{{id}}' can't be imported: {{detail}}";
 "serverMessages.SYNC_UNKNOWN_PART" = "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.";
 "serverMessages.SYNC_FORBIDDEN" = "'{{id}}' in {{table}} isn't yours to change or delete.";
+"serverMessages.SYNC_TOOL_NAME_TAKEN" = "Connector '{{id}}' has a tool named '{{name}}', and another tool of yours already has that name.";
 
 "serverMessages.INTERNAL_ERROR" = "Internal server error";
 "serverMessages.INVALID_REQUEST" = "Invalid request";
@@ -2816,6 +2826,9 @@
 "serverMessages.KEY_EMBEDDING_MODEL_UNSUPPORTED" = "Embedding model '{{model}}' is not supported by your {{vendor}} key. Supported: {{supported}}";
 "serverMessages.KEY_TOOL_CREDENTIALS_EMPTY" = "Provide credentials and/or settings";
 "serverMessages.KEY_TOOL_SETTING_OUT_OF_RANGE" = "{{setting}} must be an integer between 1 and 20";
+"serverMessages.KEY_SEALED_INVALID" = "The key wasn't encrypted in a form we can store ({{field}}). Save it again.";
+"serverMessages.KEY_SEALING_KEY_CHANGED" = "This key was encrypted with an older setup. Save it again.";
+"serverMessages.KEY_SEALING_UNAVAILABLE" = "Keys can't be saved right now. Try again shortly.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
 "serverMessages.KEY_REJECTED" = "The provider rejected this key. Check the key and your account with the provider, then try again.";

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.WEB_SEARCH_TOOL_TYPE
 import com.genflowly.config.AppConfig
 import com.genflowly.di.AppScope
 import com.genflowly.models.AccountClass
@@ -130,8 +131,4 @@ class CustomerClassBackfill(
         credentials.hasStoredVendorKey(customerId) ||
             credentials.hasVectorDBConfig(customerId) ||
             credentials.hasToolCredentials(customerId, WEB_SEARCH_TOOL_TYPE)
-
-    private companion object {
-        const val WEB_SEARCH_TOOL_TYPE = "WEB_SEARCH"
-    }
 }

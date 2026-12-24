@@ -20,6 +20,7 @@ enum class CodingMessage(
     LOCAL_MCP_SERVER_NAME_INVALID("A local MCP server's name is 1 to 64 characters."),
     LOCAL_MCP_SERVER_COMMAND_INVALID("A local MCP server needs the command that starts it, up to 1,000 characters."),
     LOCAL_MCP_SERVER_ARGS_INVALID("A local MCP server takes up to 64 arguments, each up to 1,000 characters."),
+    LOCAL_MCP_SERVER_ARG_SECRET("That argument looks like a key. Add a secret name for it instead."),
     LOCAL_MCP_SERVER_SECRET_NAME_INVALID("A secret is listed by its name, like GITHUB_TOKEN: capital letters, digits and _. Its value stays on your Mac."),
     CODING_MCP_CALL_INVALID("A connector call names its connector and its tool, and its arguments are an object."),
     CODING_MCP_ARGUMENTS_TOO_LARGE("A connector call's arguments can be at most {max} characters."),

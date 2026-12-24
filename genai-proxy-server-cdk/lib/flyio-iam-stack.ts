@@ -14,6 +14,7 @@ export interface FlyioIamStackProps extends cdk.StackProps {
     stage: STAGES;
     dynamoDbTableList: ITable[];
     kmsKey: IKey;
+    sealingKey: IKey;
     attachmentsBucket: IBucket;
     desktopReleasesBucket: IBucket;
 }
@@ -189,6 +190,12 @@ export class FlyioIamStack extends cdk.Stack {
         // Grant access to KMS key
         props.kmsKey.grantEncryptDecrypt(flyioUser);
         props.kmsKey.grantEncryptDecrypt(retrievalServerUser);
+
+        // Sealed connector keys: the proxy reads the public key, the retrieval server
+        // opens them. Both Fly apps still run as the proxy's user, so it gets Decrypt
+        // too until the deploy workflows hand the retrieval app its own keys.
+        props.sealingKey.grant(flyioUser, 'kms:GetPublicKey', 'kms:Decrypt');
+        props.sealingKey.grant(retrievalServerUser, 'kms:Decrypt');
 
         // Grant access to invoke Lambda functions
         flyioUser.addToPrincipalPolicy(new iam.PolicyStatement({

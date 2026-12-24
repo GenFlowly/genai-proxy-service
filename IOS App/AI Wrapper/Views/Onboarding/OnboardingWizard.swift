@@ -531,7 +531,7 @@ private struct StepTavilyApiKey: View {
         defer { busy = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            try await ToolsService.storeCredentials(token: token, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]))
+            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]))
             onNext()
         } catch {
             message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription

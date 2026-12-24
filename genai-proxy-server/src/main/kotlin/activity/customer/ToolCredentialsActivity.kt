@@ -1,13 +1,17 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.ConflictException
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
+import com.genflowly.models.api.SealingKeyResponse
 import com.genflowly.models.api.StoreToolCredentialsRequest
 import com.genflowly.models.api.StoreToolCredentialsResponse
+import com.genflowly.providers.SealingUnavailableException
 import com.genflowly.service.CustomerCredentialsService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -32,6 +36,11 @@ fun Route.registerToolCredentialsRoutes(
         post(Routes.TOOL_CREDENTIALS, {
             tags("Tool Credentials")
             summary = "Store credentials for an external tool"
+            description = "Takes the credential values as they are (credentials), or sealed on the device (sealed: " +
+                "{v: 1, keyId, wrappedKey, iv, ciphertext}, see GET sealing-key), never both. A sealed key is stored as it " +
+                "came and never decrypted here: 400 KEY_SEALED_INVALID for one of the wrong shape or size, 409 " +
+                "KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one (read it again), 503 " +
+                "KEY_SEALING_UNAVAILABLE when the current key can't be read."
             request {
                 body<StoreToolCredentialsRequest> {
                     description = "Tool type, auth type and the credential values"
@@ -55,11 +64,41 @@ fun Route.registerToolCredentialsRoutes(
                     authType = request.authType,
                     credentials = request.credentials,
                     settings = request.settings,
+                    sealed = request.sealed,
                 )
             } catch (e: IllegalArgumentException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            } catch (e: ConflictException) {
+                return@post call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_SEALING_KEY_CHANGED)
+            } catch (e: SealingUnavailableException) {
+                return@post call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
             }
             call.respond(response)
+        }
+
+        get(Routes.TOOL_CREDENTIALS_SEALING_KEY, {
+            tags("Tool Credentials")
+            summary = "The public key that seals tool credentials on the device"
+            description = "An app seals a key with it before it leaves the device: AES-256-GCM over the credential " +
+                "map, the AES key wrapped with RSAES_OAEP_SHA_256 by this key. Only the retrieval server can open it."
+            response {
+                code(HttpStatusCode.OK) {
+                    description = "The key id, its algorithm and the base64 SPKI DER of its public key"
+                    body<SealingKeyResponse>()
+                }
+                code(HttpStatusCode.ServiceUnavailable) {
+                    description = "KEY_SEALING_UNAVAILABLE: no sealing key is configured, or it can't be read"
+                    body<ErrorResponse>()
+                }
+            }
+        }) {
+            call.requireAuthenticatedCustomerId(customerProfileService)
+            val key = try {
+                customerCredentialsService.sealingKey()
+            } catch (e: SealingUnavailableException) {
+                return@get call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
+            }
+            call.respond(SealingKeyResponse(keyId = key.keyId, algorithm = key.algorithm, publicKey = key.publicKey))
         }
 
         get(Routes.TOOL_CREDENTIALS, {

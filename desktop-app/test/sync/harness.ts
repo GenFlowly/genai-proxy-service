@@ -2,15 +2,18 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { HostIdentity, HostUser } from '../../src/facade/types';
+import { connectorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
 import { SyncClient } from '../../src/sync/syncClient';
-import { SyncEngine, SyncEngineDeps, SyncStatus } from '../../src/sync/syncEngine';
+import { SyncEngine, SyncEngineDeps, SyncStatus, ThisMac } from '../../src/sync/syncEngine';
 import { FakeSyncServer } from './fakeSyncServer';
 
 export const NOW = Date.parse('2026-12-22T10:00:00.000Z');
 export const USER: HostUser = { id: '11111111-1111-4111-8111-111111111111', name: 'Neel K', email: 'n@example.com' };
 export const OTHER: HostUser = { id: '22222222-2222-4222-8222-222222222222', name: 'Someone Else' };
 export const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
+/** This Mac, as the runner and the bridge name it. */
+export const DEVICE = { id: '00000000-0000-4000-8000-000000000000', name: 'Neel’s MacBook Pro' };
 
 /** A coding agent as the proxy serves it, the one shape the server takes. */
 export function codingAgentSpec(graphId: string, name = 'Fixer'): Record<string, unknown> {
@@ -117,10 +120,25 @@ export interface Harness {
   statuses: SyncStatus[];
   online: { value: boolean };
   clock: { now: number };
+  /** The vault this Mac's part reads (with `mac`): connectors' keys and Mac-run servers' secrets. */
+  vault: MemoryVault;
   cleanup(): void;
 }
 
-export async function harness(options: { identity?: HostIdentity; version?: string; deps?: Partial<SyncEngineDeps>; storeNow?: () => Date } = {}): Promise<Harness> {
+/** This Mac's part of the settings sync over a vault in memory. */
+export function thisMac(vault: MemoryVault, device = DEVICE): ThisMac {
+  const secrets = mcpSecrets(vault);
+  return {
+    device: () => device,
+    holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
+    forgetSecrets: async (serverId, names) => {
+      for (const name of names) await secrets.delete(serverId, name);
+    },
+    keys: connectorKeys(vault),
+  };
+}
+
+export async function harness(options: { identity?: HostIdentity; version?: string; deps?: Partial<SyncEngineDeps>; storeNow?: () => Date; mac?: boolean } = {}): Promise<Harness> {
   const server = await new FakeSyncServer().start();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-'));
   const clock = { now: NOW };
@@ -130,6 +148,7 @@ export async function harness(options: { identity?: HostIdentity; version?: stri
   const timers = new FakeTimers();
   const log = jest.fn();
   const online = { value: true };
+  const vault = new MemoryVault();
   const client = new SyncClient({
     apiOrigin: server.url,
     token: () => identity.token(),
@@ -145,12 +164,13 @@ export async function harness(options: { identity?: HostIdentity; version?: stri
     timers,
     now: () => clock.now,
     yieldTurn: async () => undefined,
+    ...(options.mac && { mac: thisMac(vault) }),
     ...options.deps,
   });
   const statuses: SyncStatus[] = [];
   engine.onStatus((status) => statuses.push(status));
   return {
-    server, store, identity, timers, engine, client, log, statuses, online, clock,
+    server, store, identity, timers, engine, client, log, statuses, online, clock, vault,
     cleanup: () => {
       engine.stop();
       server.stop();

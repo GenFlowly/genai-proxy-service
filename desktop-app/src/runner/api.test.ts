@@ -1,6 +1,6 @@
 import { version as VERSION } from '../../package.json';
 import { desktopMarker, parseMarker } from '../main/userAgent';
-import { RunnerApi, Unreachable, updateRequired, UpdateRequiredError } from './api';
+import { ApiReply, onThisMac, RunnerApi, Unreachable, updateRequired, UpdateRequiredError } from './api';
 
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 
@@ -89,5 +89,38 @@ describe('updateRequired', () => {
   it('a 426 that is not one is an ordinary reply', async () => {
     const api = new RunnerApi('http://x', () => 't', { fetch: fakeFetch({ status: 426, text: '{"code":"OTHER"}' }) });
     expect(await api.heartbeat('r', { adapters: [] })).toEqual({ status: 426, body: { code: 'OTHER' } });
+  });
+});
+
+describe('onThisMac (P-UA-41, UA-573)', () => {
+  it("answers through the page's own API on this Mac in every mode, the facade choosing what our API adds", async () => {
+    const local = jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: { from: 'mac' } }));
+    const lists = onThisMac(local);
+    expect(await lists.listConnectors()).toEqual({ status: 200, body: { from: 'mac' } });
+    await lists.listLocalServers();
+    await lists.reportLocalTools('lms 1', [{ name: 'a' }]);
+    expect(local.mock.calls).toEqual([['GET', '/api/v1/connectors'], ['GET', '/api/v1/local-mcp-servers'], ['PUT', '/api/v1/local-mcp-servers/lms%201/tools', { tools: [{ name: 'a' }] }]]);
+  });
+
+  it("signed in, also lists the account's servers the store has never had, and sends their tool reports to the account", async () => {
+    let signedIn = true;
+    const local = jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: { servers: [{ id: 'lms_mine', name: 'Mine' }] } }));
+    const api = {
+      listConnectors: jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: {} })),
+      listLocalServers: jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: { servers: [{ id: 'lms_mine', name: 'Old name' }, { id: 'lms_gone', name: 'Removed here' }, { id: 'lms_new', name: 'Not pulled' }] } })),
+      reportLocalTools: jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: {} })),
+    };
+    const known = new Set(['lms_mine', 'lms_gone']);
+    const lists = onThisMac(local, { api, signedIn: () => signedIn, knows: (id) => known.has(id) });
+    expect((await lists.listLocalServers()).body).toEqual({ servers: [{ id: 'lms_mine', name: 'Mine' }, { id: 'lms_new', name: 'Not pulled' }] });
+    await lists.reportLocalTools('lms_new', [{ name: 'a' }]);
+    await lists.reportLocalTools('lms_mine', [{ name: 'b' }]);
+    expect(api.reportLocalTools.mock.calls).toEqual([['lms_new', [{ name: 'a' }]]]);
+    expect(api.listConnectors).not.toHaveBeenCalled();
+    signedIn = false;
+    expect((await lists.listLocalServers()).body).toEqual({ servers: [{ id: 'lms_mine', name: 'Mine' }] });
+    await lists.reportLocalTools('lms_new', []);
+    expect(api.reportLocalTools).toHaveBeenCalledTimes(1);
+    expect(api.listLocalServers).toHaveBeenCalledTimes(1);
   });
 });

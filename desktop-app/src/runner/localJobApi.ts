@@ -1,3 +1,4 @@
+import type { HeldConnectors } from '../connectors/held';
 import type { BuildStore, Job as JobRecord, JobQuestion, McpServerRef, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { ApiReply, RunnerApi } from './api';
@@ -69,6 +70,8 @@ export interface LocalJobApiOptions {
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   log?: (event: string, fields?: Record<string, string | number | boolean | null | undefined>) => void;
+  /** The connectors this Mac holds (P-UA-41): ticked in the run dialog, they are the run's, called from the app. */
+  connectors?: HeldConnectors;
 }
 
 /** A reply the server would give, by code. */
@@ -102,11 +105,13 @@ export class LocalJobApi implements JobApi {
   private readonly now: () => Date;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly log: NonNullable<LocalJobApiOptions['log']>;
+  private readonly connectors: HeldConnectors | undefined;
 
   constructor(private readonly store: BuildStore, options: LocalJobApiOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()));
     this.log = options.log ?? (() => undefined);
+    this.connectors = options.connectors;
   }
 
   // The orchestrator's side
@@ -334,6 +339,22 @@ export class LocalJobApi implements JobApi {
     return { status: 200, body: { scope: saved.scope, id: saved.id, level: saved.level, mcpServers: saved.mcpServers, setBy: saved.setBy, setAt: saved.setAt } };
   }
 
+  /** The partition a local job's record is in; null for a job that isn't this Mac's own. */
+  partitionFor(jobId: string): Partition | null {
+    return this.partitionOf(jobId);
+  }
+
+  /**
+   * A call the app made to a connector itself for a local job (UA-570), kept in the job's record as
+   * the MCP bridge keeps the server's: numbered, after the last event the job sent. False when the job isn't a local one.
+   */
+  recordMcpCall(jobId: string, record: Record<string, unknown>): boolean {
+    const partition = this.partitionOf(jobId);
+    if (!partition) return false;
+    const count = this.store.jobMcpCalls(partition, jobId).length;
+    return this.store.addJobMcpCall(partition, jobId, { ...record, seq: this.lastSeqOf(partition, jobId) + (count + 1) / 1000 }) !== null;
+  }
+
   /** The coding agent asked the person something: kept open on the job, handed to the orchestrator; 200 {questionId, requestId}. */
   async askQuestion(_runnerId: string, jobId: string, request: object): Promise<ApiReply> {
     const found = this.running(jobId);
@@ -442,10 +463,18 @@ export class LocalJobApi implements JobApi {
     return last;
   }
 
-  /** The servers ticked in the run dialog as the job carries them: local servers in full; a connector is dropped, it needs the account. */
+  /**
+   * The servers ticked in the run dialog as the job carries them: local servers in full, and the
+   * connectors this Mac holds; any other connector is dropped, it needs the account.
+   */
   private serversFor(partition: Partition, ticked: McpServerRef[]): JobMcpServer[] {
     const servers: JobMcpServer[] = [];
     for (const ref of ticked) {
+      if (ref.kind === 'connector') {
+        const held = this.connectors?.held(partition, ref.id);
+        if (held) servers.push({ kind: 'connector', id: held.id, name: held.label });
+        continue;
+      }
       if (ref.kind !== 'local') continue;
       const server = this.store.localServer(partition, ref.id);
       if (server) servers.push({ kind: 'local', id: server.id, name: server.name, command: server.command, args: server.args, secretNames: server.secretNames });

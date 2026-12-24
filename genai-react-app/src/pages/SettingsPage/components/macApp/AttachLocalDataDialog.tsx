@@ -6,9 +6,9 @@ import { MacAttachOffer, syncBridge } from '../../../../utils/macBridge'
 import styles from './MacAppPages.module.scss'
 
 type T = ReturnType<typeof useTranslation>['t']
-const KINDS = ['conversations', 'agents', 'instructions', 'parts'] as const
+const KINDS = ['conversations', 'agents', 'instructions', 'parts', 'connectors'] as const
 
-/** "3 conversations, 1 agent and 2 instructions": what the offer holds, leaving out what it has none of. */
+/** "3 conversations, 1 agent and 2 connectors": what the offer holds, leaving out what it has none of. */
 export function attachItems(t: T, offer: Pick<MacAttachOffer, typeof KINDS[number]>): string {
     const kinds = KINDS.filter(kind => (offer[kind] ?? 0) > 0)
     const named = (kinds.length > 0 ? kinds : [KINDS[0]]).map(kind => t(`settingsPage.macAccount.attachDialog.${kind}`, { count: offer[kind] ?? 0 }))
@@ -17,11 +17,11 @@ export function attachItems(t: T, offer: Pick<MacAttachOffer, typeof KINDS[numbe
 }
 
 /**
- * After the first sign-in on a Mac with Build data of its own (UA-459): "Attach the N
- * conversations and M agents on this Mac to <account>?" Driven by the Mac app's bridge alone: the
- * offer it sends after the sign-in, or the one its status still carries when this mounts later.
- * Attach moves the data to the account; Keep apart leaves it, and the question returns on the
- * next sign-in. Renders nothing outside the Mac app.
+ * After the first sign-in on a Mac with Build data of its own (UA-459): "Sync this Mac?", with
+ * what would sync, its connectors among it. Driven by the Mac app's bridge alone: the offer it
+ * sends after the sign-in, or the one its status still carries when this mounts later. Sync moves
+ * the data to the account; Not now leaves it, and the question returns on the next sign-in.
+ * Renders nothing outside the Mac app.
  */
 export function AttachLocalDataDialog(): React.ReactElement | null {
     const { t } = useTranslation()
@@ -80,6 +80,7 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
                 <p className={styles.dialogText}>
                     {t('settingsPage.macAccount.attachDialog.text', { items: attachItems(t, offer), account: offer.account.name })}
                 </p>
+                <p className={styles.dialogText}>{t('settingsPage.macAccount.attachDialog.keys')}</p>
                 <p className={styles.dialogText}>{t('settingsPage.macAccount.attachDialog.detail')}</p>
                 <div className={styles.dialogActions}>
                     <PillButton label={t('settingsPage.macAccount.attachDialog.keepApart')} variant="secondary" disabled={busy} onClick={() => void keepApart()} data-testid="attach-local-data-keep" />

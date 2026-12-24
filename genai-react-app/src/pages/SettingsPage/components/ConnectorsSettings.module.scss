@@ -37,118 +37,18 @@
 .connectorList {
     display: flex;
     flex-direction: column;
+    gap: 0.75rem;
 }
 
-.connectorRow {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 1rem;
-    padding: 1rem 0;
-    border-bottom: 1px solid $color-border;
-
-    &:last-child {
-        border-bottom: none;
-    }
-
-    @media (max-width: 600px) {
-        flex-direction: column;
-        align-items: flex-start;
-    }
-}
-
-.connectorInfo {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    flex: 1;
-    min-width: 0;
-    // Stacked on a phone, so a long command line ends in an ellipsis instead of running off
-    max-width: 100%;
-
-    .connectorLabel {
-        font-weight: 600;
-        color: $color-text-primary;
-    }
-
-    .connectorRef {
-        font-family: monospace;
-        font-size: 0.8rem;
-        color: $color-text-muted;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .connectorTools {
-        font-size: 0.8125rem;
-        color: $color-text-muted;
-        overflow-wrap: anywhere;
-    }
-}
-
-// In the Mac app, a local server's secrets on this Mac and its last Test, under the whole row
-.macDetails {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    flex-basis: 100%;
-    min-width: 0;
-
-    &:empty {
-        display: none;
-    }
-}
-
-.secretList {
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-
-.secretRow {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-}
-
-.secretName {
+// The address or command line a connector came from; a long one ends in an ellipsis
+.connectorRef {
+    display: block;
     font-family: monospace;
     font-size: 0.8rem;
-    color: $color-text-primary;
-    overflow-wrap: anywhere;
-}
-
-.testFound {
-    font-size: 0.8125rem;
+    font-weight: 400;
     color: $color-text-muted;
-    overflow-wrap: anywhere;
-}
-
-.testError {
-    font-size: 0.8125rem;
-    color: $color-danger;
-    overflow-wrap: anywhere;
-}
-
-.connectorPills {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-shrink: 0;
-}
-
-.pill {
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: $color-text-muted;
-    background: $color-surface-inset;
-    border-radius: 999px;
-    padding: 0.15rem 0.6rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
@@ -158,9 +58,25 @@
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(120px, max-content);
-    align-items: center;
     gap: 0.5rem;
-    flex-shrink: 0;
+
+    // A narrow card puts these under the address, full width: they share it, wrapping when they don't fit
+    @container (max-width: 480px) {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    }
+}
+
+.keyDialog {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.dialogActions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
 }
 
 .form {
