@@ -187,6 +187,8 @@ test('POST /encode-parts reaches the ingest handler that takes instructions, beh
 // Stored vendor keys (UA-510): the lambdas that read one may decrypt with the
 // proxy's vendor-key KMS key alone, and no lambda may use KMS on every key.
 const VENDOR_KEY = { 'Fn::ImportValue': 'KMSKeyArn' };
+// A key sealed on a device (UA-635) opens with the sealing key, so the readers hold both.
+const SEALING_KEY = { 'Fn::ImportValue': 'SealingKMSKeyArn' };
 const VENDOR_KEY_READERS = [
   'parse-and-chunk',
   'create-and-store',
@@ -201,10 +203,10 @@ const kmsStatements = (statements: Statement[]) =>
   statements.filter((s) => list(s.Action).some((a) => a.startsWith('kms:')));
 
 for (const name of VENDOR_KEY_READERS) {
-  test(`${name} decrypts with the vendor-key KMS key and no other`, () => {
+  test(`${name} decrypts with the vendor-key and sealing KMS keys and no other`, () => {
     assert.deepEqual(
       kmsStatements(roleStatements(name)).map((s) => ({ Effect: s.Effect, Action: s.Action, Resource: s.Resource })),
-      [{ Effect: 'Allow', Action: 'kms:Decrypt', Resource: VENDOR_KEY }]
+      [{ Effect: 'Allow', Action: 'kms:Decrypt', Resource: [VENDOR_KEY, SEALING_KEY] }]
     );
   });
 }
