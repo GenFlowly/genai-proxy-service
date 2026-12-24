@@ -338,11 +338,11 @@ class CustomerCredentialsRepository(
                 UpdateItemRequest.builder()
                     .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
                     .key(key)
-                    .updateExpression("REMOVE #endpoint, #token, #vendor, #valid")
+                    .updateExpression("REMOVE #endpoint, #token, #vendor, #valid, #setOn")
                     .conditionExpression("attribute_exists(#cid)")
                     .expressionAttributeNames(mapOf(
                         "#endpoint" to VECTOR_DB_ENDPOINT, "#token" to VECTOR_DB_TOKEN,
-                        "#vendor" to VENDOR_KEY, "#valid" to VECTOR_DB_CONFIG_VALID, "#cid" to CUSTOMER_ID_KEY,
+                        "#vendor" to VENDOR_KEY, "#valid" to VECTOR_DB_CONFIG_VALID, "#setOn" to KEY_SET_ON, "#cid" to CUSTOMER_ID_KEY,
                     ))
                     .returnValues(ReturnValue.UPDATED_OLD)
                     .build()
