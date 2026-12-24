@@ -134,7 +134,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   });
   const host = new EngineHost({
     gateway,
-    coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, stopJob: deps.stopJob }),
+    coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, connectors: deps.connectors, stopJob: deps.stopJob }),
     mcp: localMcpPort({
       store: deps.store,
       secrets: deps.mcpSecrets,

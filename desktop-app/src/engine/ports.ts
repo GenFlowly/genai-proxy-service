@@ -1,32 +1,110 @@
 import crypto from 'crypto';
-import type { Job } from '../runner/job';
+import type { HeldConnectors } from '../connectors/held';
+import { cappedPreference, DEFAULT_TIME_LIMIT_MINUTES, MAX_TIME_LIMIT_MINUTES } from '../facade/orchestrator/orchestrator';
+import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
+import type { Job, JobMcpServer } from '../runner/job';
 import type { LocalJobApi } from '../runner/localJobApi';
 import type { LocalServer } from '../runner/mcpServers';
 import type { SecretStore } from '../runner/secrets';
-import type { BuildStore } from '../store/buildStore';
+import type { BuildStore, McpServerRef } from '../store/buildStore';
 import type { CodingPort, McpPort, McpServerManifest, PortJobEnd } from './hostServer';
 
 const ENDED = new Set(['finished', 'failed', 'stopped']);
 const AGENTS = new Set(['claude-code', 'codex', 'opencode']);
 
-/** A job the sidecar asks for, checked: the server's Job shape, its id given here unless the sidecar set one. */
-export function jobFrom(body: unknown, newId: () => string = () => crypto.randomUUID()): Job | null {
+const MAX_PROMPT = 200_000;
+const MAX_NAME = 200;
+
+function text(value: unknown, max = MAX_NAME): string | null {
+  return typeof value === 'string' && value.trim() && value.length <= max ? value : null;
+}
+
+/** Where a job's level and servers are looked up: the Build store, and the connectors this Mac holds. */
+export interface JobSources {
+  store: BuildStore;
+  connectors?: Pick<HeldConnectors, 'held'>;
+}
+
+/**
+ * The servers a preference names, as a job carries them: a Mac-run server in full from the Build
+ * store, a connector only while this Mac holds it (the orchestrator's serversFor).
+ */
+function serversFrom(sources: JobSources, partition: string, refs: McpServerRef[]): JobMcpServer[] {
+  const servers: JobMcpServer[] = [];
+  for (const ref of refs) {
+    if (ref.kind === 'connector') {
+      const held = sources.connectors?.held(partition, ref.id);
+      if (held) servers.push({ kind: 'connector', id: held.id, name: held.label });
+      continue;
+    }
+    const server = sources.store.localServer(partition, ref.id);
+    if (server) servers.push({ kind: 'local', id: server.id, name: server.name, command: server.command, args: server.args, secretNames: server.secretNames });
+  }
+  return servers;
+}
+
+/**
+ * A job the sidecar asks for (the coding port). Only what describes the step is taken from the
+ * body: the run, node, prompt, CLI, model, workspace, time limit and names, and the step's
+ * maxLevel, which can only narrow the levels on offer (allowedLevels). Nothing in the body decides
+ * a permission or what is started: the level and the MCP servers come from the person's saved
+ * preference in the Build store, for the conversation, project or agent the body names (the way
+ * the local orchestrator resolves them, capped by the step's maximum), and with none saved the run
+ * dialog asks. A body's own preferences, servers and instructions are ignored.
+ */
+export function jobFrom(body: unknown, partition: string, sources: JobSources, newId: () => string = () => crypto.randomUUID()): Job | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const given = body as Partial<Job> & { settings?: Partial<Job['settings']> };
-  const settings = given.settings;
-  if (typeof given.prompt !== 'string' || !given.prompt.trim() || !settings || typeof settings.agent !== 'string' || !AGENTS.has(settings.agent) || typeof settings.workspace !== 'string' || !settings.workspace) return null;
-  if (typeof given.runId !== 'string' || typeof given.nodeId !== 'string') return null;
+  const given = body as Record<string, unknown>;
+  const settings = (given.settings && typeof given.settings === 'object' ? given.settings : {}) as Record<string, unknown>;
+  const prompt = text(given.prompt, MAX_PROMPT);
+  const agent = typeof settings.agent === 'string' && AGENTS.has(settings.agent) ? settings.agent : null;
+  const workspace = text(settings.workspace);
+  const runId = text(given.runId);
+  const nodeId = text(given.nodeId);
+  if (!prompt || !agent || !workspace || !runId || !nodeId) return null;
+  const maxLevel = typeof settings.maxLevel === 'string' && PERMISSION_LEVELS.includes(settings.maxLevel as PermissionLevel) ? (settings.maxLevel as PermissionLevel) : null;
+  const minutes = typeof settings.timeLimitMinutes === 'number' && Number.isFinite(settings.timeLimitMinutes) ? Math.max(1, Math.min(MAX_TIME_LIMIT_MINUTES, Math.trunc(settings.timeLimitMinutes))) : DEFAULT_TIME_LIMIT_MINUTES;
+  const context = (given.context && typeof given.context === 'object' ? given.context : {}) as Record<string, unknown>;
+  const conversationId = text(context.conversationId);
+  const projectId = text(context.projectId);
+  const agentId = text(context.agentId);
+  const { store } = sources;
+  const saved = conversationId && store.conversation(partition, conversationId)
+    ? store.resolvePreference(partition, { conversationId })
+    : projectId && store.preference(partition, 'project', projectId)
+      ? (() => {
+        const project = store.preference(partition, 'project', projectId)!;
+        return { level: project.level, source: 'project' as const, conversationId: null, projectId, agentId: null, mcpServers: project.mcpServers };
+      })()
+      : store.resolvePreference(partition, { conversationId: null, agentId });
   const jobId = typeof given.jobId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(given.jobId) ? given.jobId : newId();
-  return { ...(given as Job), jobId, status: 'queued', settings: settings as Job['settings'] };
+  return {
+    jobId,
+    runId,
+    nodeId,
+    status: 'queued',
+    settings: {
+      agent,
+      model: text(settings.model),
+      workspace,
+      maxLevel,
+      timeLimitMinutes: minutes,
+      ...(text(settings.outputKey) && { outputKey: text(settings.outputKey)! }),
+      stepName: text(settings.stepName),
+      agentName: text(settings.agentName),
+    },
+    prompt,
+    preferences: cappedPreference(saved, maxLevel, serversFrom(sources, partition, saved.mcpServers)),
+  };
 }
 
 /** The coding port over the Mac's own job queue: the job loop takes what is queued here, as it takes the local orchestrator's. */
-export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; stopJob(jobId: string): void; newId?: () => string }): CodingPort {
+export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; connectors?: Pick<HeldConnectors, 'held'>; stopJob(jobId: string): void; newId?: () => string }): CodingPort {
   const { jobs, store } = deps;
   const owned = (partition: string, jobId: string) => !!store.job(partition, jobId);
   return {
     start(partition, body) {
-      const job = jobFrom(body, deps.newId);
+      const job = jobFrom(body, partition, { store, connectors: deps.connectors }, deps.newId);
       if (!job) return { status: 400, code: 'INVALID_INPUT' };
       if (jobs.knows(job.jobId)) return { status: 409, code: 'CODING_JOB_EXISTS' };
       jobs.enqueue(partition, job);
