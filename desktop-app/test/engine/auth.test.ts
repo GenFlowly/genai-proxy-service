@@ -64,16 +64,26 @@ describe('the token handshake (UA-606), contract v2', () => {
     expect(verify(token, nonces, 'GET', '/engine/health', {}, now)).toEqual({ ok: false, reason: 'malformed' });
   });
 
-  it('keeps the nonces for the window, and refuses once full rather than forgetting one', () => {
-    let clock = 0;
-    const nonces = new NonceCache(2, 600_000, () => clock);
-    expect(nonces.add('a')).toBe(true);
-    expect(nonces.add('a')).toBe(false);
-    expect(nonces.add('b')).toBe(true);
-    expect(nonces.add('c')).toBe(false);
-    clock = 600_001;
-    expect(nonces.add('c')).toBe(true);
-    expect(nonces.add('a')).toBe(true);
+  it('keeps each nonce until its signed time plus 300 s, and refuses once full rather than forgetting one', () => {
+    let clock = 1_000_000_000_000;
+    const nonces = new NonceCache(2, () => clock);
+    const signed = clock / 1000;
+    expect(nonces.add('a', signed)).toBe(true);
+    expect(nonces.add('a', signed)).toBe(false);
+    expect(nonces.add('b', signed - 200)).toBe(true);
+    expect(nonces.add('c', signed)).toBe(false);
+    clock += 101_000;
+    expect(nonces.size).toBe(1);
+    expect(nonces.add('c', signed)).toBe(true);
+    clock += 200_000;
+    expect(nonces.add('a', signed)).toBe(true);
+  });
+
+  it('holds 200,000 nonces by default: a sustained 17 calls a second is far inside it', () => {
+    const nonces = new NonceCache();
+    const now = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 17 * 600; i++) expect(nonces.add(`n${i}`, now)).toBe(true);
+    expect(nonces.size).toBe(17 * 600);
   });
 });
 
