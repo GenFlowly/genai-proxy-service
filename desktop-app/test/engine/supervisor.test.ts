@@ -149,6 +149,17 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(waits).toEqual([40, 80, 120, 120, 120]);
   });
 
+  it.each([[65, 'ENGINE_VERSION_MISMATCH'], [66, 'ENGINE_SCHEMA_TOO_NEW']])('a sidecar that exits %i is failed with %s at once, never restarted', async (exitCode, code) => {
+    setKnobs(dataDir, { crashOnStart: true, exitCode });
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'failed');
+    expect(engine.state).toEqual({ kind: 'failed', code });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fakeStarts(dataDir)).toHaveLength(1);
+    expect(lines.filter((line) => line.startsWith('engine restarting'))).toHaveLength(0);
+  });
+
   it('kills a sidecar that ignores SIGTERM after the grace, on stop', async () => {
     setKnobs(dataDir, { ignoreSigterm: true });
     const engine = make();

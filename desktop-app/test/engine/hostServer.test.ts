@@ -36,7 +36,7 @@ describe('the coding and MCP ports on the host socket', () => {
     temp.store.setLocalServerTools(LOCAL_PARTITION, server.id, [{ name: 'read', description: 'Reads a file' }]);
     await secrets.set('files', 'FILES_TOKEN', 'files-secret-123456');
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, partition: () => partition, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
       coding: localCodingPort({ jobs, store: temp.store, stopJob: (jobId) => stopped.push(jobId), newId: () => 'job_from_port_1' }),
       mcp: localMcpPort({
         store: temp.store,
@@ -48,7 +48,6 @@ describe('the coding and MCP ports on the host socket', () => {
         },
       }),
       runActive: (value) => active.push(value),
-      partition: () => partition,
       log: () => undefined,
     });
     await host.start(socket, token);
@@ -62,7 +61,7 @@ describe('the coding and MCP ports on the host socket', () => {
   });
 
   const call = async (method: string, urlPath: string, body?: unknown) => {
-    const reply = await engineRequest(socket, token, { method, path: urlPath, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
+    const reply = await engineRequest(socket, token, { method, path: urlPath, partition, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
     return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
   };
 
@@ -91,7 +90,7 @@ describe('the coding and MCP ports on the host socket', () => {
     await jobs.nextJob('runner', 0);
     await jobs.sendEvents('runner', 'job_from_port_1', [{ seq: 1, type: 'message', text: 'one' }, { seq: 2, type: 'message', text: 'two' }] as object[]);
     const text = await new Promise<string>((resolve, reject) => {
-      const req = openRequest(socket, token, { method: 'GET', path: '/coding/jobs/job_from_port_1/events?from=2' }, (res) => {
+      const req = openRequest(socket, token, { method: 'GET', path: '/coding/jobs/job_from_port_1/events?from=2', partition: LOCAL_PARTITION }, (res) => {
         expect(res.headers['content-type']).toBe('text/event-stream');
         let out = '';
         res.setEncoding('utf8');
@@ -135,10 +134,12 @@ describe('the coding and MCP ports on the host socket', () => {
     expect(active).toEqual([true, false]);
   });
 
-  it('refuses the ports with no identity', async () => {
+  it('refuses the ports on a call that names no partition, and answers another partition from its own rows', async () => {
     partition = null;
-    expect((await call('GET', '/mcp/servers')).body.code).toBe('NO_IDENTITY');
-    expect((await call('POST', '/coding/jobs', JOB)).body.code).toBe('NO_IDENTITY');
+    expect((await call('GET', '/mcp/servers')).body.code).toBe('PARTITION_REQUIRED');
+    expect((await call('POST', '/coding/jobs', JOB)).body.code).toBe('PARTITION_REQUIRED');
+    partition = 'cus_other';
+    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [] });
   });
 
   it('never answers an unsigned call', async () => {

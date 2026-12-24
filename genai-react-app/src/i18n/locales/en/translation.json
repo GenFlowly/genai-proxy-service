@@ -4271,6 +4271,7 @@
             "installingPercent": "Getting Unbiase Code ready… {{percent}}%",
             "starting": "Starting the engine…",
             "failed": "The engine couldn't start.",
+            "tooNew": "This Mac's data is from a newer Unbiase Code. Update the app to open it.",
             "exportDiagnostics": "Export diagnostics",
             "diagnosticsSaved": "Diagnostics saved. Finder shows the file."
         }

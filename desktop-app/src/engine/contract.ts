@@ -24,6 +24,10 @@ export interface LaunchMessage {
 export const HOST_MODULE = 'hosts.mac';
 export const PYTHON = 'bin/python3.11';
 
+/** The sidecar's exit codes that mean restarting won't help: its version isn't the paired one, or its database is a newer engine's. */
+export const EXIT_VERSION_MISMATCH = 65;
+export const EXIT_SCHEMA_TOO_NEW = 66;
+
 /** `X-Identity` on every api request: the mode, the partition the request reads and writes, and the user. */
 export interface IdentityHeader {
   mode: 'local' | 'cached' | 'signedIn';
@@ -70,5 +74,6 @@ export const GATEWAY_CODES = {
   VENDOR_NOT_ALLOWED: 'VENDOR_NOT_ALLOWED',
   VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
   VENDOR_TLS: 'VENDOR_TLS',
-  NO_IDENTITY: 'NO_IDENTITY',
+  /** A vendor, coding or MCP call that names no partition (X-Engine-Partition). */
+  PARTITION_REQUIRED: 'PARTITION_REQUIRED',
 } as const;

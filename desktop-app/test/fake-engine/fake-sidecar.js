@@ -44,33 +44,40 @@ function knobs(dataDir) {
   }
 }
 
-function hmac(token, method, urlPath, nonce) {
-  return crypto.createHmac('sha256', Buffer.from(token, 'utf8')).update(`${method}\n${urlPath}\n${nonce}`).digest('hex');
+/** Contract v2: hex(HMAC-SHA256(token, METHOD \n TARGET \n NONCE \n TIME \n PARTITION)), TARGET the path and query as sent. */
+function hmac(token, method, target, nonce, time, partition) {
+  return crypto.createHmac('sha256', Buffer.from(token, 'utf8')).update(`${method}\n${target}\n${nonce}\n${time}\n${partition}`).digest('hex');
 }
 
 const seen = new Map();
+/** The request's partition ('' without the header) when it authenticates, else null. */
 function authentic(token, req) {
   const nonce = String(req.headers['x-engine-nonce'] || '');
+  const time = String(req.headers['x-engine-time'] || '');
   const given = String(req.headers['x-engine-auth'] || '');
-  if (!/^[0-9a-f]{32}$/.test(nonce) || !/^[0-9a-f]{64}$/.test(given)) return false;
-  const urlPath = (req.url || '').split('?')[0];
-  const want = Buffer.from(hmac(token, req.method, urlPath, nonce), 'hex');
-  if (!crypto.timingSafeEqual(want, Buffer.from(given, 'hex'))) return false;
+  const partition = req.headers['x-engine-partition'] === undefined ? '' : String(req.headers['x-engine-partition']);
+  if (!/^[0-9a-f]{32}$/.test(nonce) || !/^[0-9]{1,12}$/.test(time) || !/^[0-9a-f]{64}$/.test(given)) return null;
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(time)) > 300) return null;
+  const want = Buffer.from(hmac(token, req.method, req.url || '', nonce, time, partition), 'hex');
+  if (!crypto.timingSafeEqual(want, Buffer.from(given, 'hex'))) return null;
   const now = Date.now();
   for (const [key, at] of seen) {
-    if (now - at < 600_000 && seen.size < 10_000) break;
+    if (now - at <= 600_000) break;
     seen.delete(key);
   }
-  if (seen.has(nonce)) return false;
+  if (seen.has(nonce) || seen.size >= 10_000) return null;
   seen.set(nonce, now);
-  return true;
+  return partition;
 }
 
-/** A signed request to Electron's host socket. */
-function hostCall(launch, method, urlPath, { body, headers = {}, sign = true } = {}) {
+/** A signed request to Electron's host socket, for `partition` (none when null). */
+function hostCall(launch, method, urlPath, { body, headers = {}, sign = true, partition = null } = {}) {
   return new Promise((resolve, reject) => {
     const nonce = crypto.randomBytes(16).toString('hex');
-    const auth = sign ? { 'x-engine-nonce': nonce, 'x-engine-auth': hmac(launch.token, method, urlPath.split('?')[0], nonce) } : {};
+    const time = String(Math.floor(Date.now() / 1000));
+    const auth = sign
+      ? { 'x-engine-nonce': nonce, 'x-engine-time': time, ...(partition !== null && { 'x-engine-partition': partition }), 'x-engine-auth': hmac(launch.token, method, urlPath, nonce, time, partition ?? '') }
+      : {};
     const req = http.request({ socketPath: launch.hostSocket, method, path: urlPath, headers: { ...headers, ...auth } }, resolve);
     req.on('error', reject);
     req.end(body);
@@ -109,7 +116,10 @@ async function main() {
   let runActive = false;
 
   const server = http.createServer(async (req, res) => {
-    if (!authentic(launch.token, req)) {
+    const named = authentic(launch.token, req);
+    const identity = JSON.parse(String(req.headers['x-identity'] || 'null'));
+    // Electron's X-Engine-Partition is optional, and when given must be the X-Identity partition.
+    if (named === null || (named !== '' && identity && named !== identity.partition)) {
       res.writeHead(401, { 'content-type': 'application/json', connection: 'close' });
       res.end(JSON.stringify({ code: 'ENGINE_UNAUTHORIZED' }), () => req.socket.destroy());
       return;
@@ -121,12 +131,13 @@ async function main() {
     if (url.pathname === '/engine/health') return json(res, 200, { version, ready, modelLoaded: false, pendingRuns: settings.pendingRuns ?? 0 });
     if (url.pathname === '/engine/version') return json(res, 200, { version });
     if (!ready) return json(res, 503, { error: 'The engine is starting.', code: 'ENGINE_STARTING', retryAfterMs: 500 }, { 'retry-after': '1' });
-    if (url.pathname === '/api/v1/test/identity') return json(res, 200, { identity: JSON.parse(String(req.headers['x-identity'] || 'null')) });
+    if (url.pathname === '/api/v1/test/identity') return json(res, 200, { identity, partitionHeader: named });
+    const partition = identity ? identity.partition : null;
     if (url.pathname === '/api/v1/test/turn') {
       // A turn: marks a run live, streams a chat completion through the gateway, ends the run.
       await hostCall(launch, 'POST', '/host/run-active', { body: JSON.stringify({ active: true }), headers: { 'content-type': 'application/json' } }).then(readAll);
       runActive = true;
-      const upstream = await hostCall(launch, 'POST', '/vendor/openai/v1/chat/completions', { body: await readAll(req), headers: { 'content-type': 'application/json' } });
+      const upstream = await hostCall(launch, 'POST', '/vendor/openai/v1/chat/completions', { body: await readAll(req), headers: { 'content-type': 'application/json' }, partition });
       res.writeHead(upstream.statusCode, { 'content-type': upstream.headers['content-type'] || 'text/plain' });
       upstream.pipe(res);
       upstream.on('end', () => {
@@ -137,9 +148,13 @@ async function main() {
     }
     if (url.pathname === '/api/v1/test/host') {
       // Any call to the host socket, signed or not, its status and body returned: the tests' probe of the ports.
-      const { method, path: hostPath, body, sign } = JSON.parse(await readAll(req));
+      const given = JSON.parse(await readAll(req));
+      const { method, path: hostPath, body, sign } = given;
       try {
-        const reply = await hostCall(launch, method, hostPath, { body: body === undefined ? undefined : JSON.stringify(body), headers: { 'content-type': 'application/json' }, sign: sign !== false });
+        const reply = await hostCall(launch, method, hostPath, {
+          body: body === undefined ? undefined : JSON.stringify(body), headers: { 'content-type': 'application/json' }, sign: sign !== false,
+          partition: 'partition' in given ? given.partition : partition,
+        });
         return json(res, 200, { status: reply.statusCode, headers: reply.headers, body: await readAll(reply) });
       } catch (error) {
         return json(res, 200, { status: 0, error: error.code || String(error.message) });

@@ -38,8 +38,6 @@ export interface EngineAppDeps {
   stopJob(jobId: string): void;
   mcpSecrets: SecretStore;
   connectors: HeldConnectors;
-  /** The partition of who the app is now. */
-  partition(): string | null;
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
   powerSave: PowerSave;
@@ -130,7 +128,6 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const gateway = new VendorGateway({
     key: (namespace, partition, vendor) => keys.get(namespace, partition, vendor),
     connector: (partition, id) => connectorTarget(deps.connectors, partition, id),
-    partition: deps.partition,
     log: deps.log,
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
@@ -152,7 +149,6 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     runActive: (active) => holder.supervisor?.runActive(active),
-    partition: deps.partition,
     log: deps.log,
   });
   const sandboxOff = !deps.isPackaged && deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0';

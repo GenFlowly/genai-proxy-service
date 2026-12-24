@@ -650,7 +650,6 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
     connectors: heldConnectors,
-    partition: () => partitionOf(identityService.state),
     serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
     log: (event, fields) => log.write(event, fields),
@@ -897,7 +896,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         if (!engine) throw new Error('This build runs no engine.');
         const who = identityHeader(identityService.state);
         const reply = await engine.supervisor.request({
-          method, path: apiPath, headers: { 'content-type': 'application/json', ...(who && { [IDENTITY_HEADER]: JSON.stringify(who) }) },
+          method, path: apiPath, partition: who?.partition ?? null, headers: { 'content-type': 'application/json', ...(who && { [IDENTITY_HEADER]: JSON.stringify(who) }) },
           ...(body !== undefined && { body: JSON.stringify(body) }),
         });
         return { status: reply.status, body: reply.body.toString('utf8') };

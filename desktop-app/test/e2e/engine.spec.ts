@@ -82,7 +82,7 @@ test.describe('the engine sidecar in the app (UA-605, UA-606, UA-607), CI mode, 
     expect(start.tokenLeaked).toBe(false);
 
     const identity = JSON.parse((await engineCall(app, 'GET', '/api/v1/test/identity')).body);
-    expect(identity).toMatchObject({ identity: { mode: 'signedIn', partition: 'test', user: { id: 'test', name: 'Test account' } } });
+    expect(identity).toMatchObject({ identity: { mode: 'signedIn', partition: 'test', user: { id: 'test', name: 'Test account' } }, partitionHeader: 'test' });
 
     const turn = await engineCall(app, 'POST', '/api/v1/test/turn', { model: 'gpt-5.4-nano', stream: true });
     expect(turn.status).toBe(200);
@@ -93,6 +93,8 @@ test.describe('the engine sidecar in the app (UA-605, UA-606, UA-607), CI mode, 
     // Under the profile the sidecar reaches its host socket but nothing on TCP.
     const unsigned = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/mcp/servers', sign: false })).body);
     expect(unsigned.status).toBe(401);
+    const noPartition = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/mcp/servers', partition: null })).body);
+    expect(noPartition.status).toBe(400);
     const signed = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/mcp/servers' })).body);
     expect(signed).toMatchObject({ status: 200 });
     expect(JSON.parse(signed.body)).toEqual({ servers: [] });

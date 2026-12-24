@@ -4,56 +4,76 @@ import http from 'http';
 import net from 'net';
 import os from 'os';
 import path from 'path';
-import { AUTH_HEADER, authHeaders, mac, NONCE_HEADER, NonceCache, newToken, signedPath, verify } from '../../src/engine/auth';
+import { AUTH_HEADER, authHeaders, mac, NONCE_HEADER, NonceCache, newToken, PARTITION_HEADER, TIME_HEADER, verify } from '../../src/engine/auth';
 import { authedServer, closeServer, engineRequest, listenOn } from '../../src/engine/unixHttp';
 
-describe('the token handshake (UA-606)', () => {
+describe('the token handshake (UA-606), contract v2', () => {
   const token = newToken();
+  const NOW = 1_800_000_000_000;
+  const now = () => NOW;
 
   it('is a fresh 32-byte token per launch, base64', () => {
     expect(Buffer.from(token, 'base64')).toHaveLength(32);
     expect(newToken()).not.toBe(token);
   });
 
-  it('signs method, path without the query, and nonce with HMAC-SHA256 under the token', () => {
+  it('signs METHOD, the target with its query, nonce, time and partition with HMAC-SHA256 under the token', () => {
     const nonce = 'ab'.repeat(16);
-    const expected = crypto.createHmac('sha256', Buffer.from(token, 'utf8')).update(`GET\n/coding/jobs/j1/events\n${nonce}`).digest('hex');
-    expect(mac(token, 'get', '/coding/jobs/j1/events', nonce)).toBe(expected);
-    expect(authHeaders(token, 'GET', '/coding/jobs/j1/events?from=3', nonce)).toEqual({ [NONCE_HEADER]: nonce, [AUTH_HEADER]: expected });
-    expect(signedPath('/a/b?c=d')).toBe('/a/b');
+    const expected = crypto.createHmac('sha256', Buffer.from(token, 'utf8')).update(`GET\n/coding/jobs/j1/events?from=3\n${nonce}\n1800000000\ncus_1`).digest('hex');
+    expect(mac(token, 'get', '/coding/jobs/j1/events?from=3', nonce, '1800000000', 'cus_1')).toBe(expected);
+    expect(authHeaders(token, 'GET', '/coding/jobs/j1/events?from=3', 'cus_1', now, nonce)).toEqual({
+      [NONCE_HEADER]: nonce, [TIME_HEADER]: '1800000000', [PARTITION_HEADER]: 'cus_1', [AUTH_HEADER]: expected,
+    });
+    const none = authHeaders(token, 'GET', '/engine/health', null, now, nonce);
+    expect(none[PARTITION_HEADER]).toBeUndefined();
+    expect(none[AUTH_HEADER]).toBe(mac(token, 'GET', '/engine/health', nonce, '1800000000', ''));
   });
 
-  it('takes a good request once: the same nonce again is a replay', () => {
+  it('takes a good request once, with its partition: the same nonce again is a replay', () => {
     const nonces = new NonceCache();
-    const headers = authHeaders(token, 'POST', '/host/run-active');
-    expect(verify(token, nonces, 'POST', '/host/run-active', headers)).toBe(true);
-    expect(verify(token, nonces, 'POST', '/host/run-active', headers)).toBe(false);
+    const headers = authHeaders(token, 'POST', '/vendor/openai/v1/x', 'local', now);
+    expect(verify(token, nonces, 'POST', '/vendor/openai/v1/x', headers, now)).toEqual({ ok: true, partition: 'local' });
+    expect(verify(token, nonces, 'POST', '/vendor/openai/v1/x', headers, now)).toEqual({ ok: false, reason: 'replay' });
+    expect(verify(token, nonces, 'GET', '/engine/health', authHeaders(token, 'GET', '/engine/health', null, now), now)).toEqual({ ok: true, partition: null });
   });
 
-  it('refuses another token, another method or path, and malformed headers, and records none of them', () => {
+  it('refuses another token, method, query or partition, and records none of them', () => {
     const nonces = new NonceCache();
-    const headers = authHeaders(token, 'GET', '/engine/health');
-    expect(verify(newToken(), nonces, 'GET', '/engine/health', headers)).toBe(false);
-    expect(verify(token, nonces, 'POST', '/engine/health', headers)).toBe(false);
-    expect(verify(token, nonces, 'GET', '/engine/version', headers)).toBe(false);
-    expect(verify(token, nonces, 'GET', '/engine/health', { [NONCE_HEADER]: 'short', [AUTH_HEADER]: headers[AUTH_HEADER] })).toBe(false);
-    expect(verify(token, nonces, 'GET', '/engine/health', {})).toBe(false);
+    const headers = authHeaders(token, 'GET', '/mcp/servers?x=1', 'cus_1', now);
+    expect(verify(newToken(), nonces, 'GET', '/mcp/servers?x=1', headers, now).ok).toBe(false);
+    expect(verify(token, nonces, 'POST', '/mcp/servers?x=1', headers, now).ok).toBe(false);
+    expect(verify(token, nonces, 'GET', '/mcp/servers?x=2', headers, now).ok).toBe(false);
+    expect(verify(token, nonces, 'GET', '/mcp/servers', headers, now).ok).toBe(false);
+    expect(verify(token, nonces, 'GET', '/mcp/servers?x=1', { ...headers, [PARTITION_HEADER]: 'cus_2' }, now).ok).toBe(false);
+    const withoutPartition = Object.fromEntries(Object.entries(headers).filter(([name]) => name !== PARTITION_HEADER));
+    expect(verify(token, nonces, 'GET', '/mcp/servers?x=1', withoutPartition, now).ok).toBe(false);
     expect(nonces.size).toBe(0);
-    expect(verify(token, nonces, 'GET', '/engine/health', headers)).toBe(true);
+    expect(verify(token, nonces, 'GET', '/mcp/servers?x=1', headers, now).ok).toBe(true);
   });
 
-  it('keeps the last 10,000 nonces for ten minutes', () => {
-    let now = 0;
-    const nonces = new NonceCache(3, 600_000, () => now);
+  it('refuses a time more than 300 s off either way, and malformed or non-ASCII headers', () => {
+    const nonces = new NonceCache();
+    const at = (ms: number) => authHeaders(token, 'GET', '/engine/health', null, () => ms);
+    expect(verify(token, nonces, 'GET', '/engine/health', at(NOW - 301_000), now)).toEqual({ ok: false, reason: 'time' });
+    expect(verify(token, nonces, 'GET', '/engine/health', at(NOW + 301_000), now)).toEqual({ ok: false, reason: 'time' });
+    expect(verify(token, nonces, 'GET', '/engine/health', at(NOW - 299_000), now).ok).toBe(true);
+    const good = authHeaders(token, 'GET', '/engine/health', 'caf\u00e9', now);
+    expect(verify(token, nonces, 'GET', '/engine/health', good, now)).toEqual({ ok: false, reason: 'malformed' });
+    expect(verify(token, nonces, 'GET', '/engine/health', { ...at(NOW), [TIME_HEADER]: '12.5' }, now)).toEqual({ ok: false, reason: 'malformed' });
+    expect(verify(token, nonces, 'GET', '/engine/health', { ...at(NOW), [NONCE_HEADER]: 'short' }, now)).toEqual({ ok: false, reason: 'malformed' });
+    expect(verify(token, nonces, 'GET', '/engine/health', {}, now)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('keeps the nonces for the window, and refuses once full rather than forgetting one', () => {
+    let clock = 0;
+    const nonces = new NonceCache(2, 600_000, () => clock);
     expect(nonces.add('a')).toBe(true);
     expect(nonces.add('a')).toBe(false);
-    now = 600_001;
-    expect(nonces.add('a')).toBe(true);
-    nonces.add('b');
-    nonces.add('c');
-    nonces.add('d');
-    expect(nonces.size).toBe(3);
     expect(nonces.add('b')).toBe(true);
+    expect(nonces.add('c')).toBe(false);
+    clock = 600_001;
+    expect(nonces.add('c')).toBe(true);
+    expect(nonces.add('a')).toBe(true);
   });
 });
 
@@ -109,7 +129,7 @@ describe('an engine socket', () => {
     expect(JSON.parse(answer.body).code).toBe('ENGINE_UNAUTHORIZED');
     expect(answer.closed).toBe(true);
     expect(reached.length).toBe(before);
-    expect(refused).toContain('unauthenticated');
+    expect(refused).toContain('malformed');
   });
 
   it("refuses a request signed with another launch's token, and a replay", async () => {

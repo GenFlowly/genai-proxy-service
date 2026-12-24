@@ -88,8 +88,6 @@ export interface GatewayOptions {
   key(namespace: KeyNamespace, partition: string, vendor: string): Promise<string | null>;
   /** A connector the partition holds, ready to call; null when it has none by that id or no key for it. */
   connector(partition: string, id: string): Promise<ConnectorTarget | null>;
-  /** The partition of who the app is now; null with no identity. */
-  partition(): string | null;
   log(event: string, fields?: LogFields): void;
   bases?: Record<string, URL>;
   /** Extra roots of trust, for tests' own certificates; never set in a release. */
@@ -150,7 +148,7 @@ interface Routed {
 /**
  * The vendor gateway (UA-607, I-9 rule 3): the sidecar's vendor calls arrive on the host socket as
  * `ANY /vendor/{vendor}/<path>`, where vendor is one of VENDORS or `connector:<id>`. The gateway adds
- * the current partition's key from the vault, sends the call over verified TLS to the vendor's own
+ * key of the partition the request names (X-Engine-Partition) from the vault, sends the call over verified TLS to the vendor's own
  * host and nowhere else, and streams both bodies through unchanged, SSE included; OpenAI Realtime and
  * Gemini Live upgrade to a WebSocket and are piped both ways. The log has the vendor, the method, the
  * status, the time and the byte counts, never a path, a query, a header or a body; an error answer has
@@ -176,11 +174,11 @@ export class VendorGateway {
   }
 
   /** `/vendor/...` on the host socket. */
-  async handle(req: http.IncomingMessage, res: http.ServerResponse, vendor: string, rest: string, query: string): Promise<void> {
+  async handle(req: http.IncomingMessage, res: http.ServerResponse, partition: string, vendor: string, rest: string, query: string): Promise<void> {
     const started = Date.now();
     let routed: Routed;
     try {
-      routed = await this.route(req, vendor, rest, query);
+      routed = await this.route(req, partition, vendor, rest, query);
     } catch (error) {
       this.refuse(res, vendor, req.method ?? '', error, started);
       req.resume();
@@ -243,13 +241,13 @@ export class VendorGateway {
   }
 
   /** A WebSocket upgrade on `/vendor/...`: only the vendor's realtime paths, piped both ways once the vendor answers 101. */
-  async upgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer, vendor: string, rest: string, query: string): Promise<void> {
+  async upgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer, partition: string, vendor: string, rest: string, query: string): Promise<void> {
     const started = Date.now();
     const spec = VENDORS[vendor];
     let routed: Routed;
     try {
       if (!spec?.websocket || !spec.websocket.test(`/${rest}`)) throw new GatewayError(403, GATEWAY_CODES.VENDOR_NOT_ALLOWED);
-      routed = await this.route(req, vendor, rest, query);
+      routed = await this.route(req, partition, vendor, rest, query);
     } catch (error) {
       const status = error instanceof GatewayError ? error.status : 502;
       this.options.log('gateway refused', { vendor: this.vendorLabel(vendor), method: 'GET', status, code: error instanceof GatewayError ? error.code : GATEWAY_CODES.VENDOR_UNREACHABLE, upgrade: true });
@@ -296,9 +294,8 @@ export class VendorGateway {
     upstream.end();
   }
 
-  private async route(req: http.IncomingMessage, vendor: string, rest: string, query: string): Promise<Routed> {
-    const partition = this.options.partition();
-    if (!partition) throw new GatewayError(409, GATEWAY_CODES.NO_IDENTITY);
+  /** The call for `partition`, the one the sidecar's request names (X-Engine-Partition), never whoever the app is now. */
+  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string): Promise<Routed> {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();

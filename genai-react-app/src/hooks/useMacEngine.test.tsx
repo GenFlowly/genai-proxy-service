@@ -60,6 +60,12 @@ describe('useMacEngine', () => {
         expect(screen.getByRole('status')).toHaveTextContent('Starting the engine…')
     })
 
+    it('asks for an update when the data on this Mac is from a newer version', async () => {
+        installEngine({ kind: 'failed', code: 'ENGINE_SCHEMA_TOO_NEW' })
+        await renderHook()
+        expect(screen.getByRole('status')).toHaveTextContent("This Mac's data is from a newer Unbiase Code. Update the app to open it.")
+    })
+
     it('offers Export diagnostics once it cannot run, and says the file is saved', async () => {
         const { bridge } = installEngine({ kind: 'failed', code: 'ENGINE_CRASHED' })
         await renderHook()

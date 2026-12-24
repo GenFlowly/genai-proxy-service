@@ -79,7 +79,7 @@ describe('the vendor gateway (UA-607)', () => {
   let port: number;
   let host: EngineHost;
   let gateway: VendorGateway;
-  let partition: string | null;
+  let partition: string | null = 'local';
   const token = newToken();
   const seen: Seen[] = [];
   const lines: string[] = [];
@@ -95,12 +95,11 @@ describe('the vendor gateway (UA-607)', () => {
     gateway = new VendorGateway({
       key: async (namespace, part, name) => keys.get(`${namespace}:${part}/${name}`) ?? null,
       connector: async (_part, id) => (id === 'notion' ? connector : null),
-      partition: () => partition,
       log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
       bases: { ...vendorBases({}, false), openai: base, voyage: base, anthropic: base },
       allowLoopbackHttp: true,
     });
-    host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, partition: () => partition, log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`) });
+    host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`) });
     await host.start(socket, token);
   });
 
@@ -125,7 +124,7 @@ describe('the vendor gateway (UA-607)', () => {
   });
 
   const call = (method: string, urlPath: string, body?: string, headers: Record<string, string> = {}) =>
-    engineRequest(socket, token, { method, path: urlPath, body, headers: { 'content-type': 'application/json', ...headers } });
+    engineRequest(socket, token, { method, path: urlPath, body, partition, headers: { 'content-type': 'application/json', ...headers } });
 
   it('lists every vendor of the contract, each on its own https host', () => {
     expect(Object.keys(VENDORS).sort()).toEqual(['anthropic', 'cohere', 'deepseek', 'fireworks_ai', 'google', 'groq', 'mistral', 'nvidia_nim', 'openai', 'perplexity', 'tavily', 'together_ai', 'voyage', 'xai']);
@@ -148,6 +147,18 @@ describe('the vendor gateway (UA-607)', () => {
     expect(seen[1].headers.authorization).toBe(`Bearer ${OTHER_KEY}`);
   });
 
+  it("takes the key of the partition the call names, never whoever the app is now: a run of account A parked and answered after a switch to B still goes out on A's key", async () => {
+    partition = 'local';
+    await call('GET', '/vendor/openai/v1/models');
+    partition = 'acct-2';
+    await call('GET', '/vendor/openai/v1/models');
+    partition = 'acct-3';
+    const none = await call('GET', '/vendor/openai/v1/models');
+    expect(seen.map((s) => s.headers.authorization)).toEqual([`Bearer ${KEY}`, `Bearer ${OTHER_KEY}`]);
+    expect(none.status).toBe(401);
+    expect(JSON.parse(none.body.toString()).code).toBe('VENDOR_KEY_MISSING');
+  });
+
   it("puts a vendor's key in its own header", async () => {
     await call('POST', '/vendor/anthropic/v1/messages', '{}');
     expect(seen[0].headers['x-api-key']).toBe(KEY);
@@ -167,13 +178,13 @@ describe('the vendor gateway (UA-607)', () => {
     expect(seen[1].headers.authorization).toBe(`Bearer sk-embedding-${'d'.repeat(20)}`);
   });
 
-  it('refuses a vendor without a key, an unknown vendor and a call with no identity, with codes', async () => {
+  it('refuses a vendor without a key, an unknown vendor and a call that names no partition, with codes', async () => {
     const missing = await call('POST', '/vendor/voyage/v1/embeddings', '{}');
     expect(missing.status).toBe(401);
     expect(JSON.parse(missing.body.toString()).code).toBe('VENDOR_KEY_MISSING');
     expect(JSON.parse((await call('GET', '/vendor/evil/x')).body.toString()).code).toBe('VENDOR_UNKNOWN');
     partition = null;
-    expect(JSON.parse((await call('GET', '/vendor/openai/v1/models')).body.toString()).code).toBe('NO_IDENTITY');
+    expect(JSON.parse((await call('GET', '/vendor/openai/v1/models')).body.toString()).code).toBe('PARTITION_REQUIRED');
     expect(seen).toHaveLength(0);
   });
 
@@ -189,7 +200,7 @@ describe('the vendor gateway (UA-607)', () => {
   it('streams SSE through as it comes, without the vendor\'s cookies', async () => {
     const times: number[] = [];
     const text = await new Promise<string>((resolve, reject) => {
-      const req = openRequest(socket, token, { method: 'POST', path: '/vendor/openai/v1/chat/completions', headers: { 'content-type': 'application/json' } }, (res) => {
+      const req = openRequest(socket, token, { method: 'POST', path: '/vendor/openai/v1/chat/completions', partition: 'local', headers: { 'content-type': 'application/json' } }, (res) => {
         expect(res.headers['content-type']).toBe('text/event-stream');
         expect(res.headers['set-cookie']).toBeUndefined();
         let out = '';
@@ -246,7 +257,7 @@ describe('the vendor gateway (UA-607)', () => {
   it('upgrades the realtime path to a WebSocket, the key added, and pipes both ways', async () => {
     const echoed = await new Promise<string>((resolve, reject) => {
       const conn = net.connect(socket);
-      const headers = authHeaders(token, 'GET', '/vendor/openai/v1/realtime?model=gpt-realtime');
+      const headers = authHeaders(token, 'GET', '/vendor/openai/v1/realtime?model=gpt-realtime', 'local');
       conn.write(`GET /vendor/openai/v1/realtime?model=gpt-realtime HTTP/1.1\r\nhost: engine\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-key: abc\r\nsec-websocket-version: 13\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
       let text = '';
       conn.on('data', (chunk) => {
@@ -269,7 +280,7 @@ describe('the vendor gateway (UA-607)', () => {
   it('refuses an upgrade anywhere but a realtime path', async () => {
     const text = await new Promise<string>((resolve) => {
       const conn = net.connect(socket);
-      const headers = authHeaders(token, 'GET', '/vendor/openai/v1/models');
+      const headers = authHeaders(token, 'GET', '/vendor/openai/v1/models', 'local');
       conn.write(`GET /vendor/openai/v1/models HTTP/1.1\r\nhost: engine\r\nconnection: Upgrade\r\nupgrade: websocket\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
       let out = '';
       conn.on('data', (chunk) => { out += chunk; });
@@ -311,13 +322,13 @@ describe("the vendor gateway's TLS", () => {
     const socket = path.join(dir, `h-${Math.random().toString(16).slice(2, 8)}.sock`);
     const token = newToken();
     const gateway = new VendorGateway({
-      key: async () => KEY, connector: async () => null, partition: () => 'local', log: () => undefined,
+      key: async () => KEY, connector: async () => null, log: () => undefined,
       bases: { ...vendorBases({}, false), openai: new URL(`https://127.0.0.1:${port}`) }, ...(ca && { ca }),
     });
-    const host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, partition: () => 'local', log: () => undefined });
+    const host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, log: () => undefined });
     await host.start(socket, token);
     try {
-      const reply = await engineRequest(socket, token, { method: 'GET', path: '/vendor/openai/v1/models' });
+      const reply = await engineRequest(socket, token, { method: 'GET', path: '/vendor/openai/v1/models', partition: 'local' });
       return { status: reply.status, body: reply.body.toString() };
     } finally {
       await host.stop();

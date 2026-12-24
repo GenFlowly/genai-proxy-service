@@ -1,9 +1,10 @@
 import type http from 'http';
 import type net from 'net';
 import type { LogFields } from '../runner/log';
+import { GATEWAY_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
-import { authedServer, closeServer, listenOn } from './unixHttp';
+import { authedServer, closeServer, listenOn, requestPartition } from './unixHttp';
 
 /** One event of a coding job's record, numbered from 1. */
 export interface PortJobEvent {
@@ -52,7 +53,6 @@ export interface EngineHostOptions {
   mcp: McpPort;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
-  partition(): string | null;
   log(event: string, fields?: LogFields): void;
 }
 
@@ -137,18 +137,22 @@ export class EngineHost implements HostSocket {
   private async request(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://host');
     const method = req.method ?? 'GET';
+    // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
+    // account, whoever the app is by the time the call is made (contract v2).
+    const partition = requestPartition(req);
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/');
+    if (scoped && !partition) {
+      req.resume();
+      return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
+    }
     const vendor = vendorRoute(url.pathname);
-    if (vendor) return this.options.gateway.handle(req, res, vendor.vendor, vendor.rest, url.search);
+    if (vendor) return this.options.gateway.handle(req, res, partition!, vendor.vendor, vendor.rest, url.search);
     if (url.pathname === '/host/run-active' && method === 'POST') {
       const body = await readJson(req).catch(() => undefined);
       const active = (body as { active?: unknown } | null)?.active;
       if (typeof active !== 'boolean') return refuse(res, 400, 'INVALID_INPUT');
       this.options.runActive(active);
       return send(res, 200, { active });
-    }
-    const partition = this.options.partition();
-    if (url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/')) {
-      if (!partition) return refuse(res, 409, 'NO_IDENTITY');
     }
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);
@@ -159,11 +163,12 @@ export class EngineHost implements HostSocket {
   private async upgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://host');
     const vendor = vendorRoute(url.pathname);
-    if (!vendor) {
-      socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+    const partition = requestPartition(req);
+    if (!vendor || !partition) {
+      socket.end(`HTTP/1.1 ${vendor ? 400 : 404} Refused\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
       return;
     }
-    await this.options.gateway.upgrade(req, socket, head, vendor.vendor, vendor.rest, url.search);
+    await this.options.gateway.upgrade(req, socket, head, partition, vendor.vendor, vendor.rest, url.search);
   }
 
   private async coding(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {

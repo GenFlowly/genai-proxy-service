@@ -23,7 +23,7 @@ export function engineToast(state: MacEngineState, t: TFunction, bridge: MacEngi
             return { message: t('macApp.engine.starting'), options: { sticky: true } }
         case 'failed':
             return {
-                message: t('macApp.engine.failed'),
+                message: t(state.code === 'ENGINE_SCHEMA_TOO_NEW' ? 'macApp.engine.tooNew' : 'macApp.engine.failed'),
                 options: {
                     sticky: true,
                     actions: [{

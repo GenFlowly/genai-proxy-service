@@ -13,6 +13,8 @@ export interface EngineRequest {
   path: string;
   headers?: Record<string, string>;
   body?: string | Buffer;
+  /** The partition the request acts for (X-Engine-Partition); left out, none is sent. */
+  partition?: string | null;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -46,12 +48,20 @@ export function openRequest(socketPath: string, token: string, request: EngineRe
     socketPath,
     method: request.method,
     path: request.path,
-    headers: { ...request.headers, ...authHeaders(token, request.method, request.path), host: 'engine' },
+    headers: { ...request.headers, ...authHeaders(token, request.method, request.path, request.partition ?? null), host: 'engine' },
     ...(request.timeoutMs && { timeout: request.timeoutMs }),
     ...(request.signal && { signal: request.signal }),
   }, onResponse);
   if (request.timeoutMs) req.on('timeout', () => req.destroy(new Error('the engine socket timed out')));
   return req;
+}
+
+/** The partition each authenticated request acts for, as its X-Engine-Partition said; null without one. */
+const partitions = new WeakMap<http.IncomingMessage, string | null>();
+
+/** The partition an authenticated request acts for (X-Engine-Partition); null when it named none. */
+export function requestPartition(req: http.IncomingMessage): string | null {
+  return partitions.get(req) ?? null;
 }
 
 /** Every connection of each server, upgraded ones included, which http's own close no longer tracks. */
@@ -65,14 +75,15 @@ export interface AuthedServerOptions {
   onRequest: RequestHandler;
   onUpgrade?: UpgradeHandler;
   /** Each refusal, with what was refused; never a header's value. */
-  onRefused?: (what: { method: string; reason: 'unauthenticated' | 'idle' }) => void;
+  onRefused?: (what: { method: string; reason: 'malformed' | 'mac' | 'time' | 'replay' | 'idle' }) => void;
   nonces?: NonceCache;
   firstRequestMs?: number;
 }
 
 /**
- * An HTTP server that answers only authenticated requests (UA-606): a request without a valid
- * nonce and MAC gets `401 ENGINE_UNAUTHORIZED` and its connection is closed before any route runs;
+ * An HTTP server that answers only authenticated requests (UA-606, contract v2): a request without
+ * a valid nonce, time and MAC, or a replay, gets `401 ENGINE_UNAUTHORIZED` and its connection is
+ * closed before any route runs;
  * a connection that sends nothing that authenticates within FIRST_REQUEST_MS is dropped; an
  * upgrade (WebSocket) is held to the same rule.
  */
@@ -95,28 +106,32 @@ export function authedServer(options: AuthedServerOptions): http.Server {
     socket.once('close', () => clearTimeout(timer));
   });
   server.on('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
-    if (!verify(options.token, nonces, req.method ?? '', req.url ?? '', req.headers)) {
-      options.onRefused?.({ method: req.method ?? '', reason: 'unauthenticated' });
+    const checked = verify(options.token, nonces, req.method ?? '', req.url ?? '', req.headers);
+    if (!checked.ok) {
+      options.onRefused?.({ method: req.method ?? '', reason: checked.reason });
       const body = JSON.stringify({ error: 'Not authenticated.', code: ENGINE_CODES.ENGINE_UNAUTHORIZED });
       res.writeHead(401, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'close' });
       res.end(body, () => req.socket.destroy());
       return;
     }
     trusted.add(req.socket);
+    partitions.set(req, checked.partition);
     void Promise.resolve(options.onRequest(req, res)).catch(() => {
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
       res.end();
     });
   });
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
-    if (!options.onUpgrade || !verify(options.token, nonces, req.method ?? '', req.url ?? '', req.headers)) {
-      options.onRefused?.({ method: req.method ?? '', reason: 'unauthenticated' });
+    const checked = options.onUpgrade ? verify(options.token, nonces, req.method ?? '', req.url ?? '', req.headers) : ({ ok: false, reason: 'malformed' } as const);
+    if (!checked.ok) {
+      options.onRefused?.({ method: req.method ?? '', reason: checked.reason });
       socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
       socket.destroy();
       return;
     }
     trusted.add(socket);
-    void Promise.resolve(options.onUpgrade(req, socket, head)).catch(() => socket.destroy());
+    partitions.set(req, checked.partition);
+    void Promise.resolve(options.onUpgrade!(req, socket, head)).catch(() => socket.destroy());
   });
   return server;
 }

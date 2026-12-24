@@ -4,7 +4,7 @@ import path from 'path';
 import type { LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
-import { EngineHealth, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
+import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
 import { engineRequest, EngineReply, EngineRequest } from './unixHttp';
 
@@ -30,6 +30,8 @@ export type EngineFailure =
   | 'ENGINE_CORRUPT'
   | 'ENGINE_DOWNLOAD_FAILED'
   | 'ENGINE_VERSION_MISMATCH'
+  /** The engine's database was written by a newer engine (exit 66): the app must be updated. */
+  | 'ENGINE_SCHEMA_TOO_NEW'
   | 'ENGINE_CRASHED'
   | 'ENGINE_START_TIMEOUT';
 
@@ -554,6 +556,12 @@ export class EngineSupervisor {
     this.options.log('engine exited', { code, signal });
     this.clearTimers();
     if (this.stopping) return;
+    // Exit 65 and 66 say a restart can't help: the version isn't the paired one, or the database is a newer engine's.
+    const final: EngineFailure | null = code === EXIT_VERSION_MISMATCH ? 'ENGINE_VERSION_MISMATCH' : code === EXIT_SCHEMA_TOO_NEW ? 'ENGINE_SCHEMA_TOO_NEW' : null;
+    if (final) {
+      this.failNow(final);
+      return;
+    }
     const planned = this.plannedRestart;
     const failure = this.restartFailed ?? 'ENGINE_CRASHED';
     void this.teardown().then(() => {
