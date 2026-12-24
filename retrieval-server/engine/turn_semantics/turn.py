@@ -399,6 +399,9 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
                            context.budget(max_in, max_tokens, "", 0, _budget_cap()),
                            by_id.get, lambda reply_id: None) if not test_run else context.Window([user_message])
     response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
+    if existing_user is not None and response_message_id in by_id:
+        # A regenerate forks a sibling reply: insert-only, the earlier reply kept under its own id.
+        response_message_id = str(uuid.uuid4())
     run_id = run_id or f"run_{uuid.uuid4().hex}"
     images, files = _images_and_files(attachments)
     memory_on = bool(memory_gate is not None and not test_run
