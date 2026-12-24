@@ -1,7 +1,9 @@
 """
 Per-customer embedding-provider API keys, read from the proxy's
 CustomerVendorApiKeys table (PK customerId, SK aiVendor) and KMS-decrypted
-through the process-wide secrets cache (utils.secrets_cache).
+through the process-wide secrets cache (utils.secrets_cache), or, for a key
+sealed on the device that typed it ("sealed:v1:…"), opened under the row's
+AAD by utils.sealed_keys (UA-635).
 
 Embedding providers map to the vendor names the Kotlin proxy stores (its
 EmbeddingVendor enum): openai -> OPENAI (one row shared with the
@@ -34,7 +36,7 @@ from typing import Optional, Tuple
 
 import boto3
 
-from encoding_library.utils import paygo
+from encoding_library.utils import paygo, sealed_keys
 from encoding_library.utils.secrets_cache import customer_key_context, kms_decrypt
 
 logger = logging.getLogger(__name__)
@@ -83,7 +85,17 @@ def _get_decrypted_key(customer_id: str, vendor: str) -> Optional[str]:
     encrypted = (response.get("Item") or {}).get("apiKey")
     if not encrypted:
         return None
-    return kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, vendor)) or None
+    return decrypt_vendor_key(encrypted, customer_id, vendor, kms) or None
+
+
+def decrypt_vendor_key(stored: str, customer_id: str, vendor: str, kms_client=None) -> str:
+    """The plaintext of a CustomerVendorApiKeys.apiKey value: a key sealed on the
+    device (UA-635) opens under the row's AAD, a KMS ciphertext under the row's
+    context (UA-510); both read through the process-wide secrets cache."""
+    context = customer_key_context(customer_id, vendor)
+    if sealed_keys.is_sealed(stored):
+        return sealed_keys.open_sealed(stored, sealed_keys.vendor_key_aad(customer_id, vendor), kms_client, context)
+    return kms_decrypt(stored, kms_client, context=context)
 
 
 def get_customer_embedding_key(customer_id: str, model_type: Optional[str]) -> Optional[str]:

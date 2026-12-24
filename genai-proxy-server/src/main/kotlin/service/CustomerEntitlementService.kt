@@ -71,17 +71,16 @@ class CustomerEntitlementService(
     }
 
     /**
-     * Throws [SearchNotConfiguredException] when semantic search can't run for
-     * the customer: the answer the retrieval-server would give, without the
-     * round trip. Flags that can't be read let the search run.
+     * Throws [SearchNotConfiguredException] when search can't run for the
+     * customer: the answer the retrieval-server would give, without the round
+     * trip. Only a vector DB is needed: the engine's search is hybrid (UA-637)
+     * and answers by words alone without an embedding key. Flags that can't
+     * be read let the search run.
      */
     suspend fun requireSearchable(customerId: String) {
         val entitlements = getOrNull(customerId) ?: return
         if (!entitlements.isVectorDbStoringEnabled) {
             throw SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "Connect a vector database to search.")
-        }
-        if (!entitlements.isEmbeddingCreationEnabled) {
-            throw SearchNotConfiguredException(SearchSetupReason.EMBEDDING_KEY, "Add an embedding provider key to search.")
         }
     }
 

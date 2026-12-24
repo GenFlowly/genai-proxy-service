@@ -385,7 +385,7 @@ struct AISettingsView: View {
 
     private func saveKey(_ vendor: String, _ apiKey: String) async throws -> VendorKeySaveResult {
         let token = try await auth.getAccessTokenSilently()
-        let response = try await StoreConfigService.storeVendorApiKey(token: token, aiVendor: vendor, apiKey: apiKey)
+        let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
         let success = response.apiKeyStatus.updateSuccessful == true
         if success {
             auth.updateVendorApiKeyStatus(response.apiKeyStatus)
@@ -500,7 +500,7 @@ struct EmbeddingKeysSettingsView: View {
         if vendor == EmbeddingVendor.openAI {
             // One OpenAI key for both pages. The embedding verdict lands asynchronously
             // (the server probes on save), so reflect the save result optimistically.
-            let response = try await StoreConfigService.storeVendorApiKey(token: token, aiVendor: vendor, apiKey: apiKey)
+            let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: apiKey)
             let success = response.apiKeyStatus.updateSuccessful == true
             if success {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
@@ -510,7 +510,7 @@ struct EmbeddingKeysSettingsView: View {
                 success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
             )
         }
-        let status = try await EmbeddingService.storeKey(token: token, vendor: vendor, apiKey: apiKey)
+        let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: vendor, apiKey: apiKey)
         let success = status.updateSuccessful == true
         if success { setStatus(status) }
         return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
@@ -609,6 +609,7 @@ struct VectorDBSettingsView: View {
             let accessToken = try await auth.getAccessTokenSilently()
             let response = try await StoreConfigService.storeVectorDBConfig(
                 token: accessToken,
+                customerId: auth.customerId,
                 request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpoint, token: token)
             )
             if response.configStatus.updateSuccessful == true {

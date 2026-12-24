@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Modal, PillButton, SettingsCard, SettingsRow, StatusPill } from '@genflowly/component-library'
 import i18n from '../../../../i18n'
 import { useToast } from '../../../../context/ToastContext'
-import { localTime, serverMessageText } from '../../../../utils/serverMessage'
+import { bridgeErrorCode, localTime, serverMessageText } from '../../../../utils/serverMessage'
 import {
     HostIdentity,
     MacPartition,
@@ -22,6 +22,13 @@ import styles from './MacAppPages.module.scss'
 export function syncErrorText(code: string): string {
     const key = `settingsPage.macAccount.errors.${code}`
     return i18n.exists(key) ? i18n.t(key) : serverMessageText({ code }, code)
+}
+
+/** The toast for a refused bridge call: its code's wording (PARTITION_BUSY, say) when the page knows it, else the generic one. */
+export function refusalText(error: unknown, fallback: string): string {
+    const code = bridgeErrorCode(error)
+    const known = !!code && (i18n.exists(`settingsPage.macAccount.errors.${code}`) || i18n.exists(`serverMessages.${code}`))
+    return known ? syncErrorText(code) : fallback
 }
 
 /**
@@ -106,7 +113,7 @@ export function MacAccountSettings(): React.ReactElement {
             await call(bridge)
         } catch (error) {
             console.error(error)
-            showToast(t('settingsPage.macAccount.errorToast'))
+            showToast(refusalText(error, t('settingsPage.macAccount.errorToast')))
         } finally {
             setBusy(null)
         }
@@ -114,7 +121,10 @@ export function MacAccountSettings(): React.ReactElement {
     }
 
     const signIn = () => run('sign-in', mac => mac.signIn())
-    const signOut = () => run('sign-out', mac => mac.signOut())
+    const signOut = () => run('sign-out', async mac => {
+        const result = await mac.signOut()
+        if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }))
+    })
     const attach = () => run('attach', async mac => {
         await mac.attachLocalData()
         showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }))

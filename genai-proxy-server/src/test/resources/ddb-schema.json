@@ -639,6 +639,30 @@
       ]
     },
     {
+      "TableName": "CustomerDevices",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "deviceId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "deviceId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
       "TableName": "CustomerEmbeddingModels",
       "AttributeDefinitions": [
         {

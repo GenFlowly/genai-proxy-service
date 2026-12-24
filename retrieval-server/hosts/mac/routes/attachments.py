@@ -26,21 +26,18 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from hosts.mac.blobs import DEFAULT_MEDIA_TYPE, PDF_MEDIA_TYPE, sniff
 from hosts.mac.identity import identity_of
+from hosts.mac.sync import blobs as blob_sync
 
 router = APIRouter(prefix="/api/v1")
 
-DEFAULT_MEDIA_TYPE = "application/octet-stream"
-PDF_MEDIA_TYPE = "application/pdf"
 MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 10
 MAX_PDFS_PER_MESSAGE = 5
 UPLOAD_TTL_SEC = 15 * 60
 _RESTRICTED = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$")
 _ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-# Magic numbers of what the Mac serves back: a PDF and the image formats a person attaches.
-_SNIFF = ((b"%PDF-", PDF_MEDIA_TYPE), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
-          (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
 
 # Presigned uploads not yet made: (partition, attachment id) -> (media type, expiry).
 _pending: dict[tuple[str, str], tuple[str, float]] = {}
@@ -86,24 +83,21 @@ def _blobs():
     return ports.installed("blobs")
 
 
-def _sniff(head: bytes) -> str:
-    for magic, media_type in _SNIFF:
-        if head.startswith(magic):
-            return media_type
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "image/webp"
-    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heif"):
-        return "image/heic"
-    return DEFAULT_MEDIA_TYPE
-
-
 def _head(key: str) -> Optional[tuple[int, str]]:
     """The stored blob's size and the type its bytes say, as S3's HEAD gives them; None when it isn't there."""
     blobs = _blobs()
     size = blobs.size(key)
     if size is None:
         return None
-    return size, _sniff(blobs.read(key, 0, 15) if size else b"")
+    return size, sniff(blobs.read(key, 0, 15) if size else b"")
+
+
+async def _head_or_fetch(partition: str, key: str) -> Optional[tuple[int, str]]:
+    """The blob here, or brought down first when a pull named it and this Mac lacks it (sync/blobs.py)."""
+    head = await asyncio.to_thread(_head, key)
+    if head is None and await blob_sync.fetch(partition, key):
+        head = await asyncio.to_thread(_head, key)
+    return head
 
 
 def _forget_expired(now: float) -> None:
@@ -160,7 +154,7 @@ async def view_url(request: Request, attachmentId: Optional[str] = None):
     ident = identity_of(request)
     if not attachmentId or not _ID.match(attachmentId):
         return message(404, "ATTACHMENT_NOT_FOUND")
-    if await asyncio.to_thread(_head, attachment_key(ident.partition, attachmentId)) is None:
+    if await _head_or_fetch(ident.partition, attachment_key(ident.partition, attachmentId)) is None:
         return message(404, "ATTACHMENT_NOT_FOUND")
     return {"attachmentId": attachmentId, "url": f"/api/v1/attachments/{attachmentId}/content"}
 
@@ -171,7 +165,7 @@ async def content(attachment_id: str, request: Request):
     if not _ID.match(attachment_id):
         return message(404, "ATTACHMENT_NOT_FOUND")
     key = attachment_key(ident.partition, attachment_id)
-    head = await asyncio.to_thread(_head, key)
+    head = await _head_or_fetch(ident.partition, key)
     if head is None:
         return message(404, "ATTACHMENT_NOT_FOUND")
     data = await asyncio.to_thread(_blobs().read, key)
@@ -182,6 +176,20 @@ async def content(attachment_id: str, request: Request):
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600",
         "Content-Security-Policy": "default-src 'none'; sandbox",
     })
+
+
+def owned_key(partition: str, key) -> bool:
+    """Whether key is one of the partition's own attachment keys, as the proxy's validator checks."""
+    return isinstance(key, str) and key.startswith(f"customers/{partition}/") and ".." not in key.split("/")
+
+
+async def fetch_for_turn(prompt: dict, partition: str) -> None:
+    """Before check_turn: an attachment of the turn's this Mac lacks but a pull named comes down
+    first (sync/blobs.py), so a turn on a pulled conversation finds its files here."""
+    for ref in prompt.get("attachments") or []:
+        key = ref.get("s3Key") if isinstance(ref, dict) else None
+        if owned_key(partition, key) and await asyncio.to_thread(_blobs().size, key) is None:
+            await blob_sync.fetch(partition, key)
 
 
 def check_turn(prompt: dict, partition: str) -> None:
@@ -197,11 +205,10 @@ def check_turn(prompt: dict, partition: str) -> None:
         raise TurnRefused(400, "GENERATION_TOO_MANY_ATTACHMENTS", max=MAX_ATTACHMENTS_PER_MESSAGE)
     if sum(1 for ref in refs if kind_of(ref.get("mediaType")) == "pdf") > MAX_PDFS_PER_MESSAGE:
         raise TurnRefused(400, "GENERATION_TOO_MANY_PDFS", max=MAX_PDFS_PER_MESSAGE)
-    owned = f"customers/{partition}/"
     for ref in refs:
         attachment_id = str(ref.get("attachmentId") or "")
         key = ref.get("s3Key")
-        if not isinstance(key, str) or not key.startswith(owned) or ".." in key.split("/"):
+        if not owned_key(partition, key):
             raise TurnRefused(400, "GENERATION_ATTACHMENT_NOT_OWNED", attachmentId=attachment_id)
         kind = kind_of(ref.get("mediaType"))
         if kind == "unknown":

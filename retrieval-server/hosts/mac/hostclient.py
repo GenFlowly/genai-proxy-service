@@ -2,20 +2,50 @@
 the partition it is made for (auth contract v2, auth.py).
 
 The only way out of the sidecar: vendor calls (/vendor/<v>/...), the coding
-runner (/coding/...) and the MCP host (/mcp/...). The partition is the
-context's (ports.partition: the run's own account); a call without one is
-refused here rather than sent on someone's key.
+runner (/coding/...), the MCP host (/mcp/...) and the account's session
+(/host/account, UA-630). The partition is the context's (ports.partition: the
+run's own account); a call without one is refused here rather than sent on
+someone's key.
 """
+from dataclasses import dataclass
+
 import httpx
 
 from hosts.mac import auth
 from ports import partition as engine_partition
 
 BASE_URL = "http://engine-host"
+ACCOUNT_PATH = "/host/account"
+ACCOUNT_NOT_SIGNED_IN = "ACCOUNT_NOT_SIGNED_IN"
 
 
 class NoPartition(RuntimeError):
     """A host call outside any account's context."""
+
+
+class AccountRefused(RuntimeError):
+    """Electron has no bearer for the partition: `code` is its answer
+    (ACCOUNT_NOT_SIGNED_IN for This Mac, a cached or signed-out account;
+    PARTITION_UNKNOWN for one this Mac doesn't have)."""
+
+    def __init__(self, code: str, status: int):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+@dataclass(frozen=True)
+class AccountSession:
+    """The account's access token for our API, held in memory only and never
+    logged; `expires_at` in milliseconds since the epoch; `user_agent` the
+    desktop marker the cloud's update gate reads."""
+
+    token: str
+    expires_at: int
+    user_agent: str
+
+    def __repr__(self) -> str:
+        return f"AccountSession(expires_at={self.expires_at}, user_agent={self.user_agent!r})"
 
 
 class EngineAuth(httpx.Auth):
@@ -78,6 +108,32 @@ class HostSocket:
         if self._async is not None:
             await self._async.aclose()
             self._async = None
+
+
+def _session_of(response) -> AccountSession:
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    if response.status_code != 200:
+        raise AccountRefused(body.get("code") or f"HTTP_{response.status_code}", response.status_code)
+    token, expires_at, user_agent = body.get("token"), body.get("expiresAt"), body.get("userAgent")
+    if not isinstance(token, str) or not token or not isinstance(expires_at, int) or not isinstance(user_agent, str):
+        raise AccountRefused("INVALID_BODY", response.status_code)
+    return AccountSession(token, expires_at, user_agent)
+
+
+def account_session(partition: str, *, timeout: float = 10.0) -> AccountSession:
+    """The partition's session from Electron, fresh (it refreshes a token about
+    to expire). Raises AccountRefused when there is none to be had."""
+    with host().client(timeout=timeout, partition=partition) as client:
+        return _session_of(client.get(ACCOUNT_PATH))
+
+
+async def account_session_async(partition: str, *, timeout: float = 10.0) -> AccountSession:
+    async with host().async_client(timeout=timeout, partition=partition) as client:
+        return _session_of(await client.get(ACCOUNT_PATH))
 
 
 _host: HostSocket | None = None

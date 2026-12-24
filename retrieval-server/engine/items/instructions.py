@@ -523,7 +523,8 @@ def _unpublished_response(storage, account_id: str, instruction_id: str, draft: 
 
 
 def new_id() -> str:
-    return f"{ID_PREFIX}{uuid.uuid4()}"
+    # A bare UUIDv4: the Mac's id until sync maps it (design rule 33); the server's own ids carry ID_PREFIX.
+    return str(uuid.uuid4())
 
 
 # --- the API ------------------------------------------------------------------
@@ -626,11 +627,13 @@ def delete(storage, account_id: str, instruction_id: Optional[str]) -> dict:
     if role_of(row, account_id) != OWNER:
         raise Refused(403, "INSTRUCTION_DELETE_FORBIDDEN")
     with versions._LOCK:
+        kept = {"row": row, "followers": [f for f in storage.query(account_id, parts.FOLLOWERS)
+                                          if f.get("instructionId") == instruction_id]}
         for r in rows_of(storage, account_id, instruction_id):
             storage.delete_item(account_id, TABLE, {"instructionKey": r["instructionKey"]})
         versions.delete_all(storage, account_id, TYPE, instruction_id)
         parts.forget_instruction(storage, account_id, instruction_id)
-        common.tombstone(storage, account_id, TABLE, instruction_id)
+        common.tombstone(storage, account_id, TABLE, instruction_id, kept=kept)
     return common.STATUS_SUCCESS
 
 

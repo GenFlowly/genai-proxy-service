@@ -150,6 +150,12 @@ data class Message(
      * provider always stamps its own value).
      */
     val createdAt: String? = null,
+    /**
+     * When the row was written, server time, whoever wrote it (the proxy or the engine);
+     * [createdAt] on every row but a sync push's, which keeps the Mac's time. Read-only, as
+     * [createdAt] is. The sync pull reads Chat changes by it.
+     */
+    val updatedAt: String? = null,
     /** The build sync sequence number this row took (BuildSyncSequenceRepository); null outside the build space. */
     val syncSeq: Long? = null
 ) {

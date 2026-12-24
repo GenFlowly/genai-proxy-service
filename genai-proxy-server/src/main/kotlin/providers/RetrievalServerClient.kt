@@ -1242,7 +1242,8 @@ class RetrievalServerClient(
                 score = it.score,
                 snippet = it.snippet,
                 matchedChunks = it.matched_chunks,
-                createdAt = it.created_at
+                createdAt = it.created_at,
+                match = it.match
             )
         }
     }
@@ -1499,7 +1500,8 @@ private data class SearchWireHit(
     val title: String = "",
     val created_at: String = "",
     val client: String = "",
-    val matched_chunks: Int = 1
+    val matched_chunks: Int = 1,
+    val match: String = "semantic"
 )
 
 @Serializable
@@ -1586,7 +1588,11 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
     }
 }
 
-/** An item-level semantic search hit (one per conversation/note/...), decoupled from the wire format. */
+/**
+ * An item-level search hit (one per conversation/note/...), decoupled from the wire format. The engine's
+ * search is hybrid (UA-637): [match] is "semantic" for an item its vectors found (then [score] is the cosine)
+ * and "keyword" for one only its words found.
+ */
 data class SearchVectorHit(
     val type: String,
     val key: String,
@@ -1594,5 +1600,6 @@ data class SearchVectorHit(
     val score: Double,
     val snippet: String,
     val matchedChunks: Int,
-    val createdAt: String
+    val createdAt: String,
+    val match: String = "semantic"
 )

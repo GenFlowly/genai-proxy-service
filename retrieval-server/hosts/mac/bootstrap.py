@@ -32,9 +32,24 @@ def prepare(launch, version: str):
     vectors = SqliteVectors(database)
     store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
     ports.install("storage", store)
+    from hosts.mac import sync
+    from hosts.mac.sync import blobs as blob_sync
+    from hosts.mac.sync.engine import SyncClient
+    from hosts.mac.sync.session import HostSession, HostStatus
+    from hosts.mac.sync.state import SyncState
+
+    sync.install(SyncClient(storage=store, state=SyncState(database), session=HostSession(), status_sink=HostStatus()))
+    store.add_listener(sync.client().changed)
+    from hosts.mac.sync import keys as cloud_keys
+
+    cloud_keys.register(sync.client())
+    blob_sync.install(sync.client())
     from hosts.mac import search
 
     ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
+    from hosts.mac.sync import vectors as cloud_vectors
+
+    cloud_vectors.register(sync.client())
     from hosts.mac import memory
 
     memory.install(store)
@@ -83,6 +98,7 @@ def prepare(launch, version: str):
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)
         await search.stop()
+        await sync.stop()
         # Before DBOS goes: its shutdown takes the loop's thread executor with it, so a to_thread after it is refused.
         await asyncio.to_thread(crash_reports.flush)
         await durable_runtime.shutdown()

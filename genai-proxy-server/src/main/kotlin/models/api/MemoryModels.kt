@@ -59,11 +59,12 @@ enum class MemorySourceType { CONVERSATION, NOTE, USER }
  * What happened to a memory. LEARNED, UPDATED, ADDED_BY_YOU and EDITED_BY_YOU
  * create a version; MOVED, COPIED and REMOVED_FROM_PROJECT only change where
  * it applies. LEGACY is the starting point of a memory stored before changes
- * were recorded.
+ * were recorded. REMOVED_BY_YOU is the person deleting it: the cause of a
+ * DELETE in the sync feed, never a version.
  */
 @Serializable
 enum class MemoryChangeType {
-    LEARNED, UPDATED, ADDED_BY_YOU, EDITED_BY_YOU, MOVED, COPIED, REMOVED_FROM_PROJECT, LEGACY
+    LEARNED, UPDATED, ADDED_BY_YOU, EDITED_BY_YOU, MOVED, COPIED, REMOVED_FROM_PROJECT, LEGACY, REMOVED_BY_YOU
 }
 
 /**

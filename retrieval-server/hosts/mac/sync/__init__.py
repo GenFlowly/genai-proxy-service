@@ -1,0 +1,55 @@
+"""The Mac half of Build sync (UA-630): the Kotlin proxy's `/api/v1/sync/build`
+route stays the server; this package is its client, in the sidecar instead of
+the TypeScript SyncEngine Electron ran.
+
+engine.py   the client: scheduling, one run at a time, phases and the status
+            posted to Electron
+rows.py     the item rows as the wire carries them, both ways
+state.py    the pending marks and the account's cursor in engine.sqlite
+wire.py     HTTP to the proxy, and the session (bearer) Electron lends
+session.py  the real session: Electron's /host/account over the host socket
+routes.py   /engine/sync/* for Electron
+blobs.py    the attachments' bytes both ways, through presigned URLs (UA-638)
+"""
+import logging
+
+logger = logging.getLogger(__name__)
+
+_client = None
+
+
+def install(client) -> None:
+    global _client
+    _client = client
+
+
+def client():
+    return _client
+
+
+async def stop() -> None:
+    if _client is not None:
+        await _client.stop()
+
+
+async def pull_before_turn(partition: str, conversation_id: str) -> None:
+    """One sync before a turn on a conversation the cloud wrote (engine.SyncClient.pull_before_turn);
+    a failure is the sync's, never the turn's."""
+    if _client is None:
+        return
+    try:
+        await _client.pull_before_turn(partition, conversation_id)
+    except Exception:
+        logger.warning("The pull before the turn failed; the turn goes on", exc_info=True)
+
+
+def changed(account_id: str, table: str, pk: str) -> None:
+    """A row written outside the storage port (a coding job's tables): the client marks it."""
+    if _client is not None:
+        _client.changed(account_id, table, pk)
+
+
+def after_attach(account_id: str) -> None:
+    """Rows attached to the account are pending: they go up now rather than at the next trigger."""
+    if _client is not None:
+        _client.attached(account_id)

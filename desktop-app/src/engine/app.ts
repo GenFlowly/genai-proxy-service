@@ -13,7 +13,9 @@ import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
-import { EngineHost } from './hostServer';
+import { wrappedKeysPort } from './deviceKeys';
+import { AccountSession, EngineHost } from './hostServer';
+import { EnginePartitions, enginePartitions } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
 import { EngineItems, ItemSource } from './items';
@@ -41,6 +43,22 @@ export interface EngineAppDeps {
   store: BuildStore;
   /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
   agents?: Pick<AgentCatalog, 'get'>;
+  /** The account's session for the sidecar's own calls to our API (UA-630): a fresh token while signed in to that partition, else null. */
+  account?(partition: string): Promise<AccountSession | null>;
+  /** Our API refused the partition's bearer (the sync client's 401): the identity drops it. */
+  tokenRejected?(partition: string): Promise<void> | void;
+  /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
+  syncStatus?(status: Record<string, unknown>): void;
+  /** This Mac's runner id, the device id the cloud binds pulled keys to (UA-634). */
+  runnerId?: string;
+  /** The device key's private half, PEM, for the keys the cloud encrypts for this Mac; null before the first sign-in. */
+  deviceKey?(): Promise<string | null>;
+  /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
+  notice?(code: string, params: Record<string, string>): void;
+  /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
+  syncKeys?(body: Record<string, unknown>): void;
+  /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
+  macKeys?(partition: string, servers: { id: string; secretNames: string[] }[]): Promise<string[]>;
   localJobs: LocalJobApi;
   /** Ends a job's CLI, as the job loop does on Stop. */
   stopJob(jobId: string): void;
@@ -69,6 +87,8 @@ export interface EngineApp {
   link: EngineLink;
   /** Its item layer as the runs on this Mac read it (UA-613, UA-614): Mac-run servers, connectors, saved levels. */
   items: EngineItems;
+  /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
+  partitions: EnginePartitions;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -223,7 +243,22 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
+    ...(deps.deviceKey && deps.runnerId && {
+      wrappedKeys: wrappedKeysPort({
+        vault,
+        deviceId: deps.runnerId,
+        privateKey: deps.deviceKey,
+        notice: (code, params) => deps.notice?.(code, params),
+        kept: (value) => gateway.scrubAlso(value),
+        log: deps.log,
+      }),
+    }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
+    ...(deps.account && { account: deps.account }),
+    ...(deps.tokenRejected && { tokenRejected: deps.tokenRejected }),
+    ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
+    ...(deps.syncKeys && { syncKeys: deps.syncKeys }),
+    ...(deps.macKeys && { macKeys: deps.macKeys }),
     runActive: (active) => holder.supervisor?.runActive(active),
     crashReport: (envelope) => deps.crashReports?.forward(envelope),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
@@ -257,18 +292,20 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     onCrash: (code, signal) => deps.crashReports?.engineExited(code, signal),
   });
   holder.supervisor = supervisor;
+  const link: EngineLink = {
+    gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
+    ready: (ms) => supervisor.whenReady(ms),
+    open: (request, onResponse) => supervisor.open(request, onResponse),
+  };
   return {
     pin,
     supervisor,
     packages,
     gateway,
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
-    link: {
-      gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
-      ready: (ms) => supervisor.whenReady(ms),
-      open: (request, onResponse) => supervisor.open(request, onResponse),
-    },
+    link,
     items,
+    partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,

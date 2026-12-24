@@ -257,15 +257,36 @@ class SqliteStorage:
     # a run's input, checkpoints and finalizer name its partition.
     def attach_partition(self, from_account: str, to_account: str) -> dict:
         """This Mac's rows become the account's, in one transaction. A row the
-        account already has under the same key is replaced by this Mac's."""
+        account already has under the same key is replaced by this Mac's. The
+        blobs follow once the rows are the account's: a message's attachment
+        keys and the files under them take the account's prefix, so the same
+        key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py)."""
+        from hosts.mac.sync.blobs import BlobMarks
+        from hosts.mac.sync.state import SyncState
+
         def attach(conn):
             out = {}
             for table in _account_tables(conn):
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
                                  " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
+                    # Every row moved is pending for the account (hosts/mac/sync): marked before it changes hands.
+                    out["sync_marks"] = SyncState.mark_moved(conn, from_account, to_account)
+                    out["attachments"] = _rekey_attachments(conn, from_account, to_account)
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
                                        " WHERE account_id = ?", (to_account, to_account, from_account))
+                    # What This Mac made is the account's own now: the author fields that named the old partition follow.
+                    for field in ("creator", "ownerId", "authorId", "setBy"):
+                        conn.execute(f"UPDATE items SET body = json_set(body, '$.{field}', ?) WHERE account_id = ?"
+                                     f" AND json_extract(body, '$.{field}') = ?", (to_account, to_account, from_account))
+                elif table == "blob_sync":
+                    out[table] = BlobMarks.move(conn, from_account, to_account)
+                    continue
+                elif table in ("sync_marks", "sync_state"):
+                    # This Mac's partition is never synced: whatever it holds here is dropped, the account's kept.
+                    cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))
+                    if table == "sync_marks":
+                        continue
                 elif table.startswith("vec_") or table in KEYED_ACCOUNT_TABLES:
                     key = KEYED_ACCOUNT_TABLES.get(table, "id")
                     conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
@@ -279,9 +300,12 @@ class SqliteStorage:
             return out
 
         try:
-            return self.db.write(attach)
+            out = self.db.write(attach)
         finally:
             self._forget_vectors()
+        if self.blobs is not None:
+            out["blobs"] = self.blobs.move_prefix(f"customers/{from_account}", f"customers/{to_account}")
+        return out
 
     def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
         """Every row and file of one account: our tables, its runs' DBOS rows
@@ -341,6 +365,26 @@ def _dbos_delete_workflows(ids: list[str]) -> None:
 
     for start in range(0, len(ids), 500):
         DBOS.delete_workflows(ids[start:start + 500], delete_children=True)
+
+
+def _rekey_attachments(conn, from_account: str, to_account: str) -> int:
+    """The moved messages' attachment keys take the account's prefix, as their blobs are about to."""
+    source, target = f"customers/{from_account}/", f"customers/{to_account}/"
+    rows = conn.execute("SELECT pk, body FROM items WHERE account_id = ? AND tbl = 'Message' AND instr(body, ?) > 0",
+                        (from_account, source)).fetchall()
+    changed = 0
+    for pk, body in rows:
+        message = json.loads(body)
+        refs = [a for a in message.get("attachments") or [] if isinstance(a, dict)]
+        if not any(isinstance(a.get("s3Key"), str) and a["s3Key"].startswith(source) for a in refs):
+            continue
+        for ref in refs:
+            if isinstance(ref.get("s3Key"), str) and ref["s3Key"].startswith(source):
+                ref["s3Key"] = target + ref["s3Key"][len(source):]
+        conn.execute("UPDATE items SET body = ? WHERE account_id = ? AND tbl = 'Message' AND pk = ?",
+                     (json.dumps(message, separators=(",", ":")), from_account, pk))
+        changed += 1
+    return changed
 
 
 def _has_table(conn, name: str) -> bool:

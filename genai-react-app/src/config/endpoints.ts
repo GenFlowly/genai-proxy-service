@@ -134,6 +134,9 @@ export const endpoints = {
     memoryUsage: (memoryId: string) => `${BASE}${API_PREFIX}/memories/${encodeURIComponent(memoryId)}/usage`,
     memoryInference: (memoryId: string, runId: string) =>
         `${BASE}${API_PREFIX}/memories/${encodeURIComponent(memoryId)}/inference/${encodeURIComponent(runId)}`,
+    // The Macs signed in to the account (UA-633): listed and revoked from Settings › Account.
+    devices: `${BASE}${API_PREFIX}/devices`,
+    revokeDevice: (deviceId: string) => `${BASE}${API_PREFIX}/devices/${encodeURIComponent(deviceId)}/revoke`,
     deleteAccount: `${BASE}${API_PREFIX}/account`,
     deleteAllCredentials: `${BASE}${API_PREFIX}/credentials`,
     indexedChats: `${BASE}${API_PREFIX}/indexing/chats`,

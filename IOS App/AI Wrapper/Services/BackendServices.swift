@@ -705,16 +705,27 @@ enum ChatIndexingService {
 // MARK: - Vendor API key / config storage
 
 enum StoreConfigService {
-    static func storeVendorApiKey(token: String, aiVendor: String, apiKey: String) async throws -> StoreCustomerVendorApiKeyResponse {
+    /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.
+    static func storeVendorApiKey(token: String, customerId: String?, aiVendor: String, apiKey: String) async throws -> StoreCustomerVendorApiKeyResponse {
         do {
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyRequest(aiVendor: aiVendor, apiKey: apiKey), as: StoreCustomerVendorApiKeyResponse.self)
+            let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), as: StoreCustomerVendorApiKeyResponse.self)
         } catch let error as APIError {
+            ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
         }
     }
 
-    static func storeVectorDBConfig(token: String, request: StoreCustomerVectorDBConfigRequest) async throws -> StoreCustomerVectorDBConfigResponse {
-        try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: request, as: StoreCustomerVectorDBConfigResponse.self)
+    /// The endpoint and token are sealed on this device as one document for the account and vendor (UA-635).
+    static func storeVectorDBConfig(token: String, customerId: String?, request: StoreCustomerVectorDBConfigRequest) async throws -> StoreCustomerVectorDBConfigResponse {
+        let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
+        let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
+        do {
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), as: StoreCustomerVectorDBConfigResponse.self)
+        } catch {
+            ToolsService.forgetSealingKey()
+            throw error
+        }
     }
 
     /// Model + failover priority (1 = primary) internal generations use for a vendor.

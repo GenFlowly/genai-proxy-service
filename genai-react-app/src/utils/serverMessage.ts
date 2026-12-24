@@ -30,6 +30,23 @@ export function serverMessageText(message: ServerMessage | null | undefined, fal
 }
 
 /**
+ * The message code a refused Mac app bridge call carries, when it does: Electron relays the
+ * main process's error as "Error invoking remote method '…': Error: PARTITION_BUSY", the code
+ * last. Null for an error without one.
+ */
+export function bridgeErrorCode(error: unknown): string | null {
+    const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+    const match = /([A-Z][A-Z0-9_]{2,})\s*$/.exec(text.trim())
+    return match ? match[1] : null
+}
+
+/** The toast for a Mac app refusal: the app's wording of the code it carries, else `fallback`. */
+export function bridgeErrorText(error: unknown, fallback: string): string {
+    const code = bridgeErrorCode(error)
+    return code && i18n.exists(`serverMessages.${code}`) ? serverMessageText({ code }, fallback) : fallback
+}
+
+/**
  * The text for a key's save or status: the app's wording of the code the
  * server sent (a rejected key, a provider that couldn't be reached, a key
  * that can't embed), else the key's status. The server never sends the

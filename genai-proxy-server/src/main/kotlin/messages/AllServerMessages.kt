@@ -11,6 +11,7 @@ val ALL_SERVER_MESSAGES: List<ServerMessage> =
     ConversationMessage.entries +
     CodingMessage.entries +
     DesktopMessage.entries +
+    DeviceMessage.entries +
     GeneralMessage.entries +
     GenerationMessage.entries +
     HelperMessage.entries +

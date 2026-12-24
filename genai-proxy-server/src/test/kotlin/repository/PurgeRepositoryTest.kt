@@ -423,6 +423,18 @@ class PurgeRepositoryTest {
     }
 
     @Test
+    fun `the account purge takes the applied memory operations with the memories`() = runTest {
+        pages["${DynamoDBConstants.CUSTOMER_MEMORY_TABLE}/"] = listOf(listOf(
+            mapOf("customerId" to s("CU1"), "memoryId" to s("MEM#1")),
+            mapOf("customerId" to s("CU1"), "memoryId" to s("MEMOP#1766570400000#ab")),
+        ))
+
+        repo.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_MEMORY_TABLE, DynamoDBConstants.MEMORY_ID_KEY)
+
+        assertEquals(listOf("MEM#1", "MEMOP#1766570400000#ab"), deletedKeys(DynamoDBConstants.CUSTOMER_MEMORY_TABLE).map { it.getValue("memoryId").s() })
+    }
+
+    @Test
     fun `a memory's history is its change and usage rows`() = runTest {
         pages["${DynamoDBConstants.CUSTOMER_MEMORY_TABLE}/"] = listOf(listOf(
             mapOf("customerId" to s("CU1"), "memoryId" to s("MEMCHG#u1#t1#ab")),

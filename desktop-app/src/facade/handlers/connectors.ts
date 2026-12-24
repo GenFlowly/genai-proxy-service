@@ -6,7 +6,7 @@ import { ConnectorError } from '../../connectors/messages';
 import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
 import { importOperations, labelFor, previewSpec } from '../../connectors/openapi';
 import type { FetchDeps } from '../../connectors/safeClient';
-import { isSealingKey, seal, type SealingKey } from '../../connectors/sealing';
+import { isSealingKey, seal, sealText, type SealingKey, vectorDbAad, vendorKeyAad } from '../../connectors/sealing';
 import { connectorKeys, MemoryVault, type ConnectorKeys, type CredentialMap, type SecretStore } from '../../runner/secrets';
 import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
 import type { ServerCall } from '../forward';
@@ -279,6 +279,34 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     return isSealingKey(body) ? body : null;
   };
 
+  /**
+   * The page's plain key save, signed in, as the cloud takes it (UA-635): `text` sealed under
+   * `aad(account, vendor)` with the cloud's key, next to the vendor, and nothing else of the body.
+   * A body the page sealed itself isn't the page's to send. Without the account the table's forward
+   * answers (login required, offline).
+   */
+  const sealedToCloud = async (
+    request: FacadeRequest, path: string, body: Record<string, unknown>, vendorField: string, text: string,
+    aad: (customerId: string, vendor: string) => Buffer,
+  ): Promise<Response> => {
+    if (body.sealed !== undefined) return refuse(400, 'INVALID_REQUEST');
+    const vendor = isString(body[vendorField]) ? body[vendorField].trim() : '';
+    if (!vendor) return refuse(400, 'MISSING_PARAMETER', { name: vendorField });
+    if (hostOnly(request)) return forward();
+    const key = await sealingKey();
+    if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
+    const cloud = await deps.server?.('POST', path, { [vendorField]: vendor, sealed: sealText(text, key, aad(request.partition, vendor)) });
+    return cloud ?? offline('account');
+  };
+
+  /** POST /store-api-key and /store-embedding-key: `{<vendorField>, apiKey}` from the page, the key sealed for the cloud. */
+  const sealedKeySave = (path: string, vendorField: string): Handler => async (request) => {
+    const body = await bodyOf(request);
+    if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+    if (!isString(body.apiKey) || !body.apiKey) return refuse(400, 'MISSING_PARAMETER', { name: 'apiKey' });
+    return sealedToCloud(request, path, body, vendorField, body.apiKey, vendorKeyAad);
+  };
+
   const mcpConnect = async (request: FacadeRequest): Promise<Response> => {
     const body = await bodyOf(request);
     if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
@@ -437,6 +465,25 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
 
     /** GET /tool-credentials/sealing-key, in every mode: the page hands the plain key to this Mac, which seals it itself. */
     'credentials.sealingKey': async () => json({ local: true }),
+
+    /**
+     * POST /store-api-key {aiVendor, apiKey}, signed in: the key is sealed here for the account and vendor
+     * and only the sealed one reaches the cloud (UA-635). Without the account the table's forward answers
+     * (login required, offline); with the engine on, the sidecar's vault takes the route before this.
+     */
+    'credentials.vendorKey': sealedKeySave('/v1/store-api-key', 'aiVendor'),
+
+    /** POST /store-embedding-key {vendor, apiKey}, signed in: sealed here as an LLM key is. */
+    'credentials.embeddingKey': sealedKeySave('/v1/store-embedding-key', 'vendor'),
+
+    /** POST /store-vector-db-config {vendor, endpoint, token}, signed in: one sealed `{endpoint, token}` document. */
+    'credentials.vectorDb': async (request) => {
+      const body = await bodyOf(request);
+      if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');
+      if (!isString(body.endpoint) || !body.endpoint) return refuse(400, 'MISSING_PARAMETER', { name: 'endpoint' });
+      if (!isString(body.token) || !body.token) return refuse(400, 'MISSING_PARAMETER', { name: 'token' });
+      return sealedToCloud(request, '/v1/store-vector-db-config', body, 'vendor', JSON.stringify({ endpoint: body.endpoint, token: body.token }), vectorDbAad);
+    },
 
     /** GET /tool-credentials, as This Mac: which keys the vault holds, never a value. */
     'credentials.list': async () =>

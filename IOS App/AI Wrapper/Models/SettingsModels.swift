@@ -296,6 +296,8 @@ struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {
 struct GetEmbeddingKeysResponse: Codable { var statuses: [EmbeddingKeyStatus] }
 
 struct StoreEmbeddingKeyRequest: Codable { var vendor: String; var apiKey: String }
+/// `POST /store-embedding-key` as sent: the key sealed on this device in place of `apiKey` (UA-635).
+struct StoreEmbeddingKeyBody: Encodable { var vendor: String; var sealed: SealedCredential }
 struct StoreEmbeddingKeyResponse: Codable { var keyStatus: EmbeddingKeyStatus }
 
 struct EmbeddingVendorModels: Codable, Equatable { var vendor: String; var models: [String] }

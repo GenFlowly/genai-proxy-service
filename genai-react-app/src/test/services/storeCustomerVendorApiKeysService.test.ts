@@ -5,6 +5,8 @@ import { queryClient } from '../../queryClient';
 import { TEXT_GEN_MODELS_QUERY_KEY } from '../../hooks/queries/queryKeys';
 
 jest.mock('../../utils/apiUtils');
+// These tests cover the plain request as the Mac app sends it (the key route answers local there); the sealed body is covered in keySealing.test.ts.
+jest.mock('../../services/keySealing', () => ({ sealForAccount: jest.fn().mockResolvedValue(null), forgetSealingKey: jest.fn() }));
 
 describe('storeCustomerVendorApiKeysService', () => {
     const mockToken = 'test-token';

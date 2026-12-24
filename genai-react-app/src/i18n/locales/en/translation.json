@@ -1821,10 +1821,8 @@
         },
         "embeddingDefaults": {
             "title": "Default embedding models",
-            "subtitle": "Used to index and search your data. Pick a provider, then one of its models — only providers with an embedding API key saved on the Embedding Model API Keys page are listed. Unset categories use the platform default (voyage-4-large).",
+            "subtitle": "Used to index and search your data on every device. Pick a provider, then one of its models — only providers with an embedding API key saved on the Embedding Model API Keys page are listed. Until you choose, the model follows your embedding key.",
             "voyageLabel": "Voyage AI",
-            "category_conversations": "Conversations",
-            "category_notes": "Notes",
             "vendorHint": "Provider",
             "vendorPlaceholder": "Select provider",
             "modelHint": "Model",
@@ -2266,6 +2264,27 @@
             "updateUsername": "Update username",
             "saving": "Saving…"
         },
+        "devices": {
+            "card": "Devices",
+            "knowledgeTitle": "What a device is",
+            "knowledgeText": "Each Mac signed in to this account. Revoking one stops new keys reaching it.",
+            "name": "Name",
+            "appVersion": "App version",
+            "registered": "Registered",
+            "lastSeen": "Last seen",
+            "thisMac": "This Mac",
+            "revoked": "Revoked",
+            "revoke": "Revoke",
+            "revoking": "Revoking…",
+            "cancel": "Cancel",
+            "confirmTitle": "Revoke {{name}}?",
+            "confirmText": "Revoking stops new keys reaching it and removes its keys the next time it connects. If the Mac is lost, also change your keys with each provider.",
+            "revokedToast": "{{name}} was revoked.",
+            "empty": "No Mac is signed in to this account.",
+            "loading": "Loading…",
+            "loadError": "Couldn't load your devices.",
+            "retry": "Try again"
+        },
         "plan": {
             "card": "Plan",
             "byok": "Your own keys",
@@ -2434,7 +2453,7 @@
             "setUp": "Set up",
             "modelRow": "Embedding model",
             "modelDetails": "Details",
-            "platformDefault": "{{model}} · platform default",
+            "followsKey": "Follows your embedding key",
             "modelChange": "Change"
         },
         "contextDefaults": {
@@ -2475,7 +2494,7 @@
             "notChosen": "Not chosen",
             "locked": "Locked",
             "unavailable": "Can't be used",
-            "inUse": "{{model}} in use",
+            "followsKey": "Follows your embedding key until you choose one",
             "chosenOn": "Chosen {{date}}",
             "unavailableHint": "{{model}} can't be used anymore",
             "doesTitle": "What it does",
@@ -2687,6 +2706,7 @@
             "removing": "Removing…",
             "cancel": "Cancel",
             "removedToast": "Removed from this Mac.",
+            "keysRemovedToast": "Your keys for {{account}} were removed from this Mac.",
             "errors": {
                 "SYNC_UNREACHABLE": "Unbiase AI couldn't be reached.",
                 "SYNC_SERVER_ERROR": "Unbiase AI had a problem. Trying again later.",
@@ -3543,8 +3563,15 @@
         "DESKTOP_ENGINE_UNAVAILABLE": "The engine {{version}} isn't available for download.",
         "DESKTOP_UPDATE_REQUIRED": "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.",
 
+        "DEVICE_REVOKED": "This Mac was removed from {{account}}. Its keys for that account were deleted.",
+        "DEVICE_NOT_FOUND": "No Mac '{{deviceId}}' is registered on this account.",
+        "DEVICE_INVALID": "A Mac registers with its name (at most {{maxName}} characters), its P-256 public key and the app's version.",
+
         "SYNC_BAD_ID": "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).",
         "SYNC_TOO_LARGE": "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.",
+        "SYNC_EMBEDDING_MODEL_MISMATCH": "These vectors were made with {{model}}, but the account embeds with {{expected}}. The Mac re-embeds and pushes again.",
+        "SYNC_VECTORS_TOO_MANY": "A vectors push can carry at most {{maxRows}} rows.",
+        "VECTORS_COLLECTION_STALE": "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.",
         "SYNC_CURSOR_INVALID": "The sync cursor isn't one of this account's. Start the pull again.",
         "SYNC_BAD_ROW": "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.",
         "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",
@@ -3554,6 +3581,7 @@
         "SYNC_UNKNOWN_PART": "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.",
         "SYNC_FORBIDDEN": "'{{id}}' in {{table}} isn't yours to change or delete.",
         "SYNC_TOOL_NAME_TAKEN": "Connector '{{id}}' has a tool named '{{name}}', and another tool of yours already has that name.",
+        "SYNC_KIND_INVALID": "Unknown sync kind {{kind}}. Use memoryOps or usage.",
 
         "INTERNAL_ERROR": "Internal server error",
         "INVALID_REQUEST": "Invalid request",
@@ -3642,6 +3670,7 @@
         "KEY_SEALED_INVALID": "The key wasn't encrypted in a form we can store ({{field}}). Save it again.",
         "KEY_SEALING_KEY_CHANGED": "This key was encrypted with an older setup. Save it again.",
         "KEY_SEALING_UNAVAILABLE": "Keys can't be saved right now. Try again shortly.",
+        "KEY_STORE_UNAVAILABLE": "Keys can't be read right now. Try again shortly.",
         "KEY_PLAINTEXT_REFUSED": "This version of the app can't save keys any more. Update the app, then save the key again.",
         "KEY_DEVELOPER_NAME_LENGTH_INVALID": "Key name must be between 1 and 100 characters",
         "KEY_DEVELOPER_NOT_FOUND": "API key not found",
@@ -3942,8 +3971,9 @@
         "ENGINE_FAILED": "The engine couldn't start.",
         "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
         "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
-        "KEY_REPLACED_ELSEWHERE": "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.",
+        "KEY_REPLACED_ELSEWHERE": "Your {{vendor}} key was replaced on {{setOn}} ({{replacedAt}}). The newer key is the one in use.",
         "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+        "ACCOUNT_NOT_SIGNED_IN": "This Mac isn't signed in to that account.",
         "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
         "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
         "MEMORY_NEEDS_KEY": "Memory needs an API key on this Mac to learn from your chats. Add one in Settings."

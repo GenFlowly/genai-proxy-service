@@ -20,10 +20,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 
 /**
- * The picker's part search: a blank query lists the scope; otherwise parts
- * not yet in the vector index are keyword-matched and listed first, then the
- * vector hits over the scope's allow-list in their order; a search that
- * couldn't run is passed on; blocked creators' parts are in no scope.
+ * The picker's part search: a blank query lists the scope; otherwise the
+ * index's hybrid hits over the scope's allow-list, in their order; a search
+ * that couldn't run is passed on; blocked creators' parts are in no scope.
  */
 class PartSearchTest {
 
@@ -148,31 +147,12 @@ class PartSearchTest {
     }
 
     @Test
-    fun `a part not yet indexed is found by keyword, ahead of the vector hits`() = runTest {
+    fun `the index answers in its fused order and a hit outside the scope is dropped`() = runTest {
         part("PRT-new", me, "Visa rules", "Explains H1B visa timelines", "2026-12-22T00:00:00Z", synced = false)
         part("PRT-indexed", me, "Visa expert", "visa", "2026-12-21T00:00:00Z")
-        part("PRT-other", me, "H1B planner", "visa dates", "2026-12-20T00:00:00Z", synced = false)
-        part("PRT-unrelated", me, "Tone", "Be warm", "2026-12-19T00:00:00Z", synced = false)
-        vectorHits("PRT-indexed")
+        vectorHits("PRT-new", "PRT-indexed", "PRT-gone", "PRT-someone-elses")
 
-        assertEquals(listOf("PRT-new", "PRT-other", "PRT-indexed"), ids(PartScope.MINE, "h1b visa"))
-    }
-
-    @Test
-    fun `a part found both ways is listed once, as its vector hit`() = runTest {
-        part("PRT-1", me, "Visa rules", "h1b visa", "2026-12-22T00:00:00Z", synced = false)
-        part("PRT-2", me, "Visa expert", "visa", "2026-12-21T00:00:00Z")
-        vectorHits("PRT-2", "PRT-1")
-
-        assertEquals(listOf("PRT-2", "PRT-1"), ids(PartScope.MINE, "h1b visa"))
-    }
-
-    @Test
-    fun `an indexed part is never keyword-matched, and hits outside the scope are dropped`() = runTest {
-        part("PRT-1", me, "Visa expert", "h1b visa", "2026-12-21T00:00:00Z")
-        vectorHits("PRT-gone", "PRT-someone-elses")
-
-        assertEquals(emptyList<String>(), ids(PartScope.MINE, "h1b visa"))
+        assertEquals(listOf("PRT-new", "PRT-indexed"), ids(PartScope.MINE, "h1b visa"))
     }
 
     @Test
@@ -205,16 +185,17 @@ class PartSearchTest {
     }
 
     @Test
-    fun `a customer without a vector DB or an embedding key is told before anything is searched`() = runTest {
+    fun `a customer without a vector DB is told before anything is searched, and one without an embedding key searches by words`() = runTest {
         part("PRT-1", me, "Visa rules", "h1b visa", "2026-12-22T00:00:00Z", synced = false)
 
         entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = false)
         assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { ids(PartScope.MINE, "visa") }.reason)
-        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, assertThrows<SearchNotConfiguredException> { ids(PartScope.MINE, "visa") }.reason)
-
         coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any(), any()) }
         assertEquals(listOf("PRT-1"), ids(PartScope.MINE, ""))
+
+        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
+        vectorHits("PRT-1")
+        assertEquals(listOf("PRT-1"), ids(PartScope.MINE, "visa"))
     }
 
     @Test
@@ -232,7 +213,9 @@ class PartSearchTest {
     @Test
     fun `the limit bounds the answer and the vector search`() = runTest {
         (1..5).forEach { part("PRT-$it", me, "Visa $it", "visa", "2026-12-0${it}T00:00:00Z", synced = false) }
-        coEvery { retrieval.search(me, "visa", 3, any(), any()) } returns emptyList()
+        coEvery { retrieval.search(me, "visa", 3, any(), any()) } returns (5 downTo 1).map {
+            SearchVectorHit(type = "parts", key = "PRT-$it", title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
+        }
 
         assertEquals(listOf("PRT-5", "PRT-4", "PRT-3"), ids(PartScope.MINE, "visa", limit = 3))
         assertEquals(1, ids(PartScope.MINE, "", limit = 0).size)

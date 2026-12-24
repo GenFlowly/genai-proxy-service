@@ -27,17 +27,20 @@ class S3Provider(
     private val bucket: String
 ) {
 
-    /** Presigned URL the browser PUTs the image bytes to. Content type is part of the signature. */
+    /**
+     * Presigned URL the browser PUTs the image bytes to. A content type given is part of the
+     * signature; without one the uploader's own Content-Type header is stored as it comes.
+     */
     suspend fun presignPut(
         key: String,
-        mediaType: String,
+        mediaType: String?,
         expiry: Duration = Duration.ofMinutes(15)
     ): String = withContext(Dispatchers.IO) {
         requireBucket()
         val objectRequest = PutObjectRequest.builder()
             .bucket(bucket)
             .key(key)
-            .contentType(mediaType)
+            .apply { mediaType?.let { contentType(it) } }
             .build()
         val presignRequest = PutObjectPresignRequest.builder()
             .signatureDuration(expiry)

@@ -882,6 +882,24 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The Macs signed in to an account (UA-633). PK=customerId, SK=deviceId
+        // (the Mac app's runner id): the Mac's name, its P-256 public key, when
+        // it registered, was last seen and was revoked. The keys delivered to a
+        // Mac are audit rows in the same partition, SK "AUDIT#<deviceId>#<time>#<rand>".
+        // No GSI: every access carries the account, and the account purge
+        // deletes the partition.
+        const customerDevicesTableProps: CreateTableProps = {
+            tableName: 'CustomerDevices',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'deviceId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // The audit record of each coding job (a Coding agent step's work on the
         // person's Mac): what ran, where (the local folder), at which level, the
         // git state before and after, and how it ended. PK=customerId, so the
@@ -1218,6 +1236,7 @@ export class DynamoDBStack extends cdk.Stack {
         const contextSnapshotsTable = createDefaultDynamoDbTable(this, contextSnapshotsTableProps);
         const partsTable = createDefaultDynamoDbTable(this, partsTableProps);
         const partFollowersTable = createDefaultDynamoDbTable(this, partFollowersTableProps);
+        const customerDevicesTable = createDefaultDynamoDbTable(this, customerDevicesTableProps);
         (adminAuditLogTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
             attributeName: 'expiresAt',
             enabled: true,
@@ -1240,7 +1259,7 @@ export class DynamoDBStack extends cdk.Stack {
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
             codingJobsTable, codingJobEventsTable, localMcpServersTable,
             systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable, contextSnapshotsTable,
-            partsTable, partFollowersTable
+            partsTable, partFollowersTable, customerDevicesTable
         );
     }
 }

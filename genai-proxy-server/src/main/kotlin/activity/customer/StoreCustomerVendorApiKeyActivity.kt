@@ -28,7 +28,9 @@ fun Route.registerStoreApiKeyRoutes(
             summary = "Store an AI vendor API key"
             description = "Validates the API key against the vendor (by listing models) and stores " +
                     "it encrypted if valid. Invalid keys are not stored; the response reports the " +
-                    "validation status either way."
+                    "validation status either way. Takes the key as typed (apiKey) or sealed on the " +
+                    "device (sealed: {v: 1, keyId, wrappedKey, iv, ciphertext}, see GET " +
+                    "tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{aiVendor}), never both."
             request {
                 body<StoreCustomerVendorApiKeyRequest> {
                     description = "AI vendor name and the API key to store"
@@ -58,7 +60,8 @@ fun Route.registerStoreApiKeyRoutes(
             val apiKeyStatus = customerCredentialsService.validateAndStoreVendorKey(
                 customerId = customerId,
                 vendor = aiVendor,
-                apiKey = request.apiKey
+                apiKey = request.apiKey,
+                sealed = request.sealed,
             )
 
             call.respond(StoreCustomerVendorApiKeyResponse(apiKeyStatus = apiKeyStatus))

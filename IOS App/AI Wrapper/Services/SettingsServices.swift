@@ -109,6 +109,18 @@ enum ToolsService {
         return key
     }
 
+    /// A refused save may mean a rotated key: the next save asks for the current one.
+    static func forgetSealingKey() {
+        sealingKey = nil
+    }
+
+    /// `text` sealed for the account under `aad(customerId)` (UA-635: an LLM key, an embedding key or
+    /// the vector database document). Without a signed-in account nothing can be sealed.
+    static func sealForAccount(text: String, customerId: String?, token: String, aad: (String) -> Data) async throws -> SealedCredential {
+        guard let customerId, !customerId.isEmpty else { throw UserFacingError(message: L("settingsPage.connectorsSettings.loginFirstToast")) }
+        return try CredentialSealing.seal(text: text, aad: aad(customerId), with: try await getSealingKey(token: token))
+    }
+
     /// The credentials are sealed here for this account and tool, and only the sealed value is
     /// sent. A settings-only request sends no credentials at all.
     @discardableResult
@@ -222,10 +234,13 @@ enum EmbeddingService {
         try await APIClient.requestJSON(Endpoints.getEmbeddingKeys, token: token, as: GetEmbeddingKeysResponse.self).statuses
     }
 
-    static func storeKey(token: String, vendor: String, apiKey: String) async throws -> EmbeddingKeyStatus {
+    /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.
+    static func storeKey(token: String, customerId: String?, vendor: String, apiKey: String) async throws -> EmbeddingKeyStatus {
         do {
-            return try await APIClient.requestJSON(Endpoints.storeEmbeddingKey, method: .post, token: token, body: StoreEmbeddingKeyRequest(vendor: vendor, apiKey: apiKey), as: StoreEmbeddingKeyResponse.self).keyStatus
+            let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: vendor) }
+            return try await APIClient.requestJSON(Endpoints.storeEmbeddingKey, method: .post, token: token, body: StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), as: StoreEmbeddingKeyResponse.self).keyStatus
         } catch let error as APIError {
+            ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText]))
         }
     }

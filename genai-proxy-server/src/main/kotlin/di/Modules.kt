@@ -164,6 +164,11 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
     single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
+    single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }
+    single { com.genflowly.providers.EngineKeysClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.providers.EngineVectorsClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.service.AccountEmbeddingModelService(get(), get(), get<AppConfig>().embeddingDefaultModels) }
+    single { com.genflowly.service.DeviceKeyDeliveryService(get(), get(), get(), get()) }
     single { com.genflowly.service.LocalMcpServerService(get(), get()) }
     single {
         com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get(), connectors = get(), localServers = get())
@@ -197,7 +202,9 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
-    single { com.genflowly.repository.MemoryRepository(get(), get(), get()) }
+    single { com.genflowly.repository.MemoryOpLog(get(), get(), get()) }
+    single { com.genflowly.repository.MemoryRepository(get(), get(), get(), ops = get()) }
+    single { com.genflowly.repository.UsageSyncRepository(get()) }
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
@@ -217,7 +224,13 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.providers.SealingKeyProvider(get(), get<AppConfig>().sealingKmsKeyId) }
-    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(), refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials) }
+    single {
+        CustomerCredentialsService(
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
+            refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
+            accountEmbeddingModel = get(), engineVectors = get(),
+        )
+    }
     single {
         com.genflowly.service.CustomerToolsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl
@@ -260,7 +273,7 @@ fun appModule(): Module = module {
             listOf(
                 com.genflowly.service.AgentVersionAdapter(get(), get()),
                 com.genflowly.service.InstructionVersionAdapter(get()),
-                com.genflowly.service.MemoryVersionAdapter(get(), get()),
+                com.genflowly.service.MemoryVersionAdapter(get(), get(), ops = get()),
                 com.genflowly.service.PartVersionAdapter(get(), cascade = { get<com.genflowly.service.PartRenderCascade>() }),
             ),
         )
@@ -303,9 +316,11 @@ fun appModule(): Module = module {
         com.genflowly.service.BuildSyncService(
             get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get(),
             parts = get(), instructions = get(), versioning = get(), syncChanges = get(),
-            connectors = get(), localServers = get(), codingPreferences = get(),
+            connectors = get(), localServers = get(), codingPreferences = get(), cacheVersions = get(),
+            memorySync = get(), usageSync = get(),
         )
     }
+    single { com.genflowly.service.MemorySyncService(get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }
@@ -349,7 +364,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
-    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }

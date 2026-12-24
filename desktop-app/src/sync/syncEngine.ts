@@ -1,8 +1,8 @@
 import type { Device } from '../connectors/device';
+import type { EnginePartitions } from '../engine/partitions';
 import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
-import { isSealingKey, seal, type SealingKey } from '../connectors/sealing';
 import type { HostIdentity, HostUser } from '../facade/types';
-import { ApiReply, Unreachable, UpdateRequiredError } from '../runner/api';
+import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
 import type { ConnectorKeys } from '../runner/secrets';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
@@ -16,6 +16,10 @@ import {
   Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushConnector, PushJob, PushLocalServer, PushMacKeys, PushPreference, PushReply, PushTombstone, Rejection,
   SyncClient,
 } from './syncClient';
+import { KeyUploader } from './keyUpload';
+import { SYNC_CODES, SyncError } from './syncError';
+
+export { SYNC_CODES, SyncError };
 
 /** A local write starts a sync this long after the last one. */
 export const DEBOUNCE_MS = 10_000;
@@ -27,15 +31,6 @@ export const PROBE_MS = 30_000;
 export const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000];
 /** How many pushes one run makes at most: a large backlog continues on the next trigger. */
 export const MAX_PUSHES_PER_RUN = 200;
-
-/** The engine's own message codes; the apps translate them like every server message. */
-export const SYNC_CODES = {
-  UNREACHABLE: 'SYNC_UNREACHABLE',
-  SERVER_ERROR: 'SYNC_SERVER_ERROR',
-  UNAUTHORIZED: 'SYNC_UNAUTHORIZED',
-  REFUSED: 'SYNC_REFUSED',
-  UPDATE_REQUIRED: 'DESKTOP_UPDATE_REQUIRED',
-} as const;
 
 export type SyncPhase = 'signedOut' | 'idle' | 'syncing' | 'offline' | 'backoff' | 'halted';
 
@@ -107,6 +102,8 @@ export interface SyncEngineDeps {
   store: BuildStore;
   client: Pick<SyncClient, 'push' | 'pull' | 'probe' | 'sealingKey' | 'storeSealed'>;
   mac?: ThisMac;
+  /** The engine sidecar's side of attach, removal and the offer's counts while it runs (UA-630); `useEngine` sets it later. */
+  engine?: EnginePartitions;
   identity: {
     state(): HostIdentity;
     onChange(listener: (identity: HostIdentity) => void): () => void;
@@ -128,13 +125,6 @@ export interface SyncEngineDeps {
   pushBytes?: number;
 }
 
-/** A failed run: the code the status shows, and whether a later try may work. */
-export class SyncError extends Error {
-  constructor(readonly code: string, readonly retry = true) {
-    super(code);
-  }
-}
-
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 /** A part's or an instruction's id once the server has mapped it: its own prefix on a UUIDv4. */
 const SERVER_ITEM_ID = /^(PRT|INS)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -146,10 +136,6 @@ const REQUEUE_CODES = new Set(['SYNC_UNKNOWN_PARENT', 'SYNC_UNKNOWN_PART']);
 const DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The longest Mac name the server keeps. */
 const MAX_DEVICE_NAME = 128;
-/** The auth type a connector's key goes up as, the one the pages save it with. */
-const KEY_AUTH_TYPE = 'api_key';
-/** The cloud's answer to a key sealed with a sealing key that isn't the current one: seal it again with the new one. */
-const KEY_SEALING_KEY_CHANGED = 'KEY_SEALING_KEY_CHANGED';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
@@ -241,6 +227,7 @@ export class SyncEngine {
   private running: Promise<void> | null = null;
   private again = false;
   private offer: AttachOffer | null = null;
+  private engine: EnginePartitions | null;
   private previousMode: HostIdentity['mode'] = 'none';
   private debounceTimer: unknown = null;
   private periodicTimer: unknown = null;
@@ -250,8 +237,8 @@ export class SyncEngine {
   private pushBytes: number;
   /** Per partition, the macKeys the server last took from this Mac in this session. */
   private readonly macKeysSaid = new Map<Partition, string>();
-  /** The keys the cloud refused (KEY_SEALED_INVALID, or any other 4xx): not sent again this session. */
-  private readonly refusedKeys = new Set<string>();
+  /** The connector keys' way to the cloud, over the store's connectors; null without a Mac to hold keys. */
+  private readonly keyUploader: KeyUploader | null;
   private readonly statusListeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly timers: Timers;
@@ -263,6 +250,21 @@ export class SyncEngine {
     this.now = deps.now ?? Date.now;
     this.yieldTurn = deps.yieldTurn ?? (() => new Promise((resolve) => setImmediate(resolve)));
     this.pushBytes = deps.pushBytes ?? MAX_PUSH_BYTES;
+    this.engine = deps.engine ?? null;
+    const keys = deps.mac?.keys;
+    this.keyUploader = keys ? new KeyUploader({
+      client: deps.client,
+      keys,
+      connectors: async (partition) => deps.store.connectorsWithoutCloudKey(partition).map((c) => ({ credentialRef: c.credentialRef, inCloud: false })),
+      uploaded: (partition, ref) => deps.store.markKeyInCloud(partition, ref),
+      tokenRejected: () => deps.identity.tokenRejected(),
+      log: deps.log,
+    }) : null;
+  }
+
+  /** The engine sidecar runs: its rows move and go with the store's, and the offer counts what it holds. */
+  useEngine(engine: EnginePartitions): void {
+    this.engine = engine;
   }
 
   /** Follows the identity and the store, and starts the periodic timer. */
@@ -348,10 +350,14 @@ export class SyncEngine {
     await this.run('turn');
   }
 
-  /** Attaches the `local` partition to the account (design rule 2); everything moved is pending, agents first. */
+  /**
+   * Attaches the `local` partition to the account (design rule 2); everything moved is pending, agents
+   * first. With the engine running, its rows go first: a refusal (PARTITION_BUSY) leaves everything as it was.
+   */
   async attachLocalData(): Promise<{ rows: number }> {
     const partition = this.accountPartition();
     if (!partition) throw new Error('Not signed in.');
+    if (this.engine) await this.engine.attach(LOCAL_PARTITION, partition);
     this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
     const moved = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
     this.offer = null;
@@ -383,11 +389,13 @@ export class SyncEngine {
 
   /**
    * Removes an account's partition from this Mac (design rule 3): that partition alone, never the
-   * agent data folder. Removing the account in use signs it out first.
+   * agent data folder. With the engine running, its rows go first (a refusal leaves everything as it
+   * was); removing the account in use signs it out before the store's rows go.
    */
   async removeAccountData(accountId: string): Promise<void> {
     const account = this.deps.store.account(accountId);
     if (!account || account.kind !== 'customer') throw new Error('Not an account on this Mac.');
+    if (this.engine) await this.engine.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.identity.signOut();
     this.deps.store.removePartition(accountId);
     this.deps.log('account data removed', { account: accountId });
@@ -400,7 +408,7 @@ export class SyncEngine {
     if (identity.mode === 'signedIn') {
       this.clear(this.probeTimer);
       this.probeTimer = null;
-      if (previous === 'local' && !starting) this.raiseOffer(identity.user);
+      if (previous === 'local' && !starting) void this.raiseOffer(identity.user);
       if (this.phase === 'signedOut' || this.phase === 'offline') this.setPhase('idle');
       this.attempt = 0;
       void this.run('sign-in');
@@ -417,11 +425,23 @@ export class SyncEngine {
     this.setPhase('signedOut');
   }
 
-  private raiseOffer(user: HostUser): void {
-    const counts = this.deps.store.counts(LOCAL_PARTITION);
-    if (counts.conversations + counts.jobs + counts.localAgents + counts.instructions + counts.parts + counts.connectors === 0) return;
-    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors, keys: this.keysToAttach() };
-    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors });
+  /**
+   * What the first sign-in offers to attach: the local partition's counts, the engine's while it runs
+   * (its rows are the Build data then; the store's when it can't say), jobs and keys always this side's.
+   */
+  private async raiseOffer(user: HostUser): Promise<void> {
+    const store = this.deps.store.counts(LOCAL_PARTITION);
+    const engine = this.engine ? await this.engine.counts(LOCAL_PARTITION).catch((error: Error) => {
+      this.deps.log('attach counts from the store', { reason: error.message });
+      return null;
+    }) : null;
+    const identity = this.deps.identity.state();
+    if (identity.mode !== 'signedIn' || identity.user.id !== user.id) return;
+    const { conversations, agents, instructions, parts, connectors } = engine ?? { ...store, agents: store.localAgents };
+    const counts = { conversations, agents, jobs: store.jobs, instructions, parts, connectors };
+    if (conversations + store.jobs + agents + instructions + parts + connectors === 0) return;
+    this.offer = { account: user, ...counts, keys: this.keysToAttach() };
+    this.deps.log('attach offered', { ...counts, from: engine ? 'engine' : 'store' });
     for (const listener of this.offerListeners) listener(this.offer);
   }
 
@@ -524,11 +544,11 @@ export class SyncEngine {
       const identity = this.deps.identity.state();
       if (identity.mode === 'signedIn') this.deps.store.upsertAccount({ id: partition, kind: 'customer', displayName: identity.user.name });
       const requeued = await this.push(partition);
-      await this.uploadKeys(partition);
+      await this.keyUploader?.upload(partition);
       await this.pull(partition);
       if (requeued) {
         await this.push(partition);
-        await this.uploadKeys(partition);
+        await this.keyUploader?.upload(partition);
       }
       this.attempt = 0;
       this.lastError = null;
@@ -909,6 +929,7 @@ export class SyncEngine {
   private async applySettings(partition: Partition, settings: PulledSettings): Promise<number> {
     const applied = this.deps.store.applySettings(partition, settings);
     this.deps.store.setSyncState(partition, { settingsHash: settings.hash });
+    this.keyUploader?.forget(partition);
     const mac = this.deps.mac;
     if (mac) {
       for (const ref of new Set(applied.removedRefs)) {
@@ -918,67 +939,6 @@ export class SyncEngine {
     }
     if (applied.written || applied.removed) this.deps.log('settings pulled', { written: applied.written, removed: applied.removed });
     return applied.written + applied.removed;
-  }
-
-  // Keys
-
-  /**
-   * After a push, this Mac's keys of the connectors the cloud has without one go up, sealed here
-   * with the cloud's sealing key and bound to the account and the key's name; this Mac keeps its
-   * copy. Only the synced account's own connectors are looked at, so nothing of a partition kept
-   * apart ("Not now") leaves. A key sealed with a key that changed is sealed again once; one the
-   * cloud can't store isn't tried again this session; one the cloud can't take now waits for the
-   * next run.
-   */
-  private async uploadKeys(partition: Partition): Promise<void> {
-    const keys = this.deps.mac?.keys;
-    if (!keys) return;
-    const due = [...new Set(this.deps.store.connectorsWithoutCloudKey(partition).map((c: StoredConnector) => c.credentialRef))]
-      .filter((ref) => !BUILT_IN_TOOL_TYPES.has(ref) && keys.has(ref) && !this.refusedKeys.has(`${partition}\n${ref}`));
-    if (!due.length) return;
-    let sealing = await this.sealingKey();
-    if (!sealing) return;
-    let uploaded = 0;
-    for (const ref of due) {
-      const credentials = await keys.get(ref);
-      if (!credentials || !Object.keys(credentials).length) continue;
-      const send = (key: SealingKey) => this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref) });
-      let reply = await send(sealing);
-      if (reply.status === 409 && codeOf(reply) === KEY_SEALING_KEY_CHANGED) {
-        const fresh = await this.sealingKey();
-        if (!fresh) return;
-        sealing = fresh;
-        reply = await send(sealing);
-      }
-      if (reply.status === 200) {
-        this.deps.store.markKeyInCloud(partition, ref);
-        uploaded++;
-        continue;
-      }
-      if (reply.status === 401) {
-        await this.deps.identity.tokenRejected();
-        throw new SyncError(SYNC_CODES.UNAUTHORIZED);
-      }
-      this.deps.log('connector key waits', { status: reply.status, code: codeOf(reply) ?? '' });
-      if (reply.status >= 400 && reply.status < 500) {
-        this.refusedKeys.add(`${partition}\n${ref}`);
-        continue;
-      }
-      break;
-    }
-    if (uploaded) this.deps.log('connector keys sealed to the cloud', { keys: uploaded });
-  }
-
-  /** The cloud's sealing key, or null (logged) when the cloud can't give one now. */
-  private async sealingKey(): Promise<SealingKey | null> {
-    const reply = await this.deps.client.sealingKey();
-    if (reply.status === 200 && isSealingKey(reply.body)) return reply.body;
-    if (reply.status === 401) {
-      await this.deps.identity.tokenRejected();
-      throw new SyncError(SYNC_CODES.UNAUTHORIZED);
-    }
-    this.deps.log('connector keys wait: no sealing key', { status: reply.status, code: codeOf(reply) ?? '' });
-    return null;
   }
 
   // Timers and state
@@ -1084,8 +1044,6 @@ function localServerRow(server: LocalMcpServer): PushLocalServer {
 function preferenceRow(preference: CodingPreference): PushPreference {
   return { scope: preference.scope, id: preference.id, level: preference.level, mcpServers: preference.mcpServers.map((s) => ({ kind: s.kind, id: s.id })), updatedAt: preference.updatedAt };
 }
-
-const codeOf = (reply: ApiReply): string | null => (isRecord(reply.body) && typeof reply.body.code === 'string' ? reply.body.code : null);
 
 function latest(a: string | null, b: string | null): string | null {
   if (!a) return b;

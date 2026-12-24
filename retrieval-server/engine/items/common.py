@@ -98,12 +98,18 @@ def page(rows: list[dict], keys: tuple[str, ...], size: int, cursor, *, descendi
     return chunk, (encode_cursor(chunk[-1], keys) if more and chunk else None)
 
 
-def tombstone(storage, account_id: str, table: str, item_id: str, deleted_at: Optional[str] = None) -> str:
+def tombstone(storage, account_id: str, table: str, item_id: str, deleted_at: Optional[str] = None,
+              kept: Optional[dict] = None, space: Optional[str] = None) -> str:
     """Records that the partition's `table` row `item_id` was deleted, for sync
-    to carry to the account's other devices. The row itself is gone."""
+    to carry to the account's other devices. The row itself is gone; `kept` is
+    what sync restores when the account's other side refuses the delete (a
+    part another person's instruction places): the latest row and its followers."""
     stamp = deleted_at or now_iso()
-    storage.put_item(account_id, TOMBSTONES, {"tombstoneKey": f"{table}#{item_id}", "table": table,
-                                              "itemId": item_id, "deletedAt": stamp, "updatedAt": stamp})
+    row = {"tombstoneKey": f"{table}#{item_id}", "table": table, "itemId": item_id, "deletedAt": stamp, "updatedAt": stamp}
+    if kept:
+        row["kept"] = kept
+    row.update(space_fields(space or SPACE_CHAT))
+    storage.put_item(account_id, TOMBSTONES, row)
     return stamp
 
 

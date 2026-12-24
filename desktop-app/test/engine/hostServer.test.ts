@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
-import { EngineHost } from '../../src/engine/hostServer';
+import { AccountSession, EngineHost } from '../../src/engine/hostServer';
 import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 import { LocalJobApi } from '../../src/runner/localJobApi';
@@ -333,5 +333,79 @@ describe('the keys port on the host socket (UA-615)', () => {
     partition = null;
     expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_REQUIRED');
     expect(vault.values.size).toBe(0);
+  });
+});
+
+describe('the account session on the host socket (UA-630)', () => {
+  const TOKEN = ['at', 'secret', 'x'.repeat(32)].join('-');
+  const UA = 'GenflowlyDesktop/0.4.3 runner/00000000-0000-4000-8000-000000000000';
+  let dir: string;
+  let socket: string;
+  let host: EngineHost;
+  const token = newToken();
+  const lines: string[] = [];
+  const asked: string[] = [];
+  let partition: string | null = 'cus_other';
+  let session: AccountSession | null = { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA };
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-account-'));
+    socket = path.join(dir, 'host.sock');
+    lines.length = 0;
+    asked.length = 0;
+    partition = 'cus_other';
+    const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
+    host = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: noCoding,
+      mcp: { servers: async () => [], call: async () => null },
+      account: async (p) => {
+        asked.push(p);
+        return session;
+      },
+      runActive: () => undefined,
+      knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
+      log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
+    });
+    await host.start(socket, token);
+  });
+
+  afterEach(async () => {
+    await host.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const call = async (method = 'GET') => {
+    const reply = await engineRequest(socket, token, { method, path: '/host/account', partition });
+    return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  it("hands the sidecar the signed-in account's token, its expiry and the desktop user agent, and logs none of it", async () => {
+    expect(await call()).toEqual({ status: 200, body: { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA } });
+    expect(asked).toEqual(['cus_other']);
+    expect(lines).toEqual(['engine account session {"partition":"cus_other","handed":true}']);
+    expect(lines.join('\n')).not.toContain(TOKEN);
+  });
+
+  it('refuses This Mac without asking, and an account the app is not signed in to (cached, signed out), with the code', async () => {
+    partition = LOCAL_PARTITION;
+    expect(await call()).toEqual({ status: 401, body: { error: 'ACCOUNT_NOT_SIGNED_IN', code: 'ACCOUNT_NOT_SIGNED_IN' } });
+    expect(asked).toEqual([]);
+    partition = 'cus_other';
+    session = null;
+    expect((await call()).body.code).toBe('ACCOUNT_NOT_SIGNED_IN');
+    expect(asked).toEqual(['cus_other']);
+    expect(lines.join('\n')).not.toContain(TOKEN);
+    session = { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA };
+  });
+
+  it('wants a known partition, as every scoped route does, and answers only GET', async () => {
+    partition = 'cus_stranger';
+    expect((await call()).body.code).toBe('PARTITION_UNKNOWN');
+    partition = null;
+    expect((await call()).body.code).toBe('PARTITION_REQUIRED');
+    partition = 'cus_other';
+    expect((await call('POST')).status).toBe(404);
+    expect(asked).toEqual([]);
   });
 });

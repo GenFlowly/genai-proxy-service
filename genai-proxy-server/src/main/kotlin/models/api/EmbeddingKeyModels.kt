@@ -32,7 +32,10 @@ enum class EmbeddingVendor {
 @Serializable
 data class StoreCustomerEmbeddingKeyRequest(
     val vendor: EmbeddingVendor,
-    val apiKey: String
+    /** The key as typed; older clients send it. Never both this and [sealed]. */
+    val apiKey: String? = null,
+    /** The key sealed on the device (UA-635), AAD `gfy-vendor-key:v1\n{customerId}\n{vendor}` over the key text. */
+    val sealed: com.genflowly.models.api.SealedCredential? = null,
 )
 
 @Serializable

@@ -15,9 +15,7 @@ export interface SaveAIConfigPreferencesRequest {
         /** Legacy single default embedding model name (e.g. voyage-4-large). */
         embeddingModel?: string
         /** Default embedding model for conversation indexing. */
-        embeddingModelConversations?: string
         /** Default embedding model for notes. */
-        embeddingModelNotes?: string
         /** Memory switches; omitted ones keep their stored value. */
         memoryLearnFromChats?: boolean
         memoryLearnFromNotes?: boolean

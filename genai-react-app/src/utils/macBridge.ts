@@ -486,7 +486,25 @@ export interface HostIdentityBridge {
     onIdentityChange(handler: (identity: HostIdentity) => void): () => void
     /** Starts the host's sign-in; the identity change says when it finished. */
     signIn(): Promise<void>
-    signOut(): Promise<void>
+    /** Signs out; a Mac app with UA-636 says how many of the account's keys left this Mac with it. */
+    signOut(): Promise<void | MacSignOutResult>
+}
+
+/** What a sign-out did on the Mac besides forgetting the account. */
+export interface MacSignOutResult {
+    keysRemoved: number
+}
+
+/** Something the Mac app has to tell the person: a server message code (`serverMessages.<code>`) and its params. */
+export interface MacNotice {
+    code: string
+    params?: Record<string, string>
+}
+
+/** The Mac app's notices (UA-633), or null outside the Mac app and in one older than notices. */
+export function macNotices(): ((handler: (notice: MacNotice) => void) => () => void) | null {
+    const bridge = (window as { unbiaseCode?: Partial<HostIdentityBridge> & { onNotice?: (handler: (notice: MacNotice) => void) => () => void } }).unbiaseCode
+    return typeof bridge?.version === 'number' && bridge.version >= 3 && typeof bridge.onNotice === 'function' ? handler => bridge.onNotice!(handler) : null
 }
 
 /** The Mac app's bridge with the identity calls (version 3). */

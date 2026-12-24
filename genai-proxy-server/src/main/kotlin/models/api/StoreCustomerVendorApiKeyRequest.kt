@@ -1,11 +1,15 @@
 package com.genflowly.models
 
+import com.genflowly.models.api.SealedCredential
 import kotlinx.serialization.Serializable
 
 @Serializable
 data class StoreCustomerVendorApiKeyRequest(
     val aiVendor: String,
-    val apiKey: String
+    /** The key as typed; older clients send it. Never both this and [sealed]. */
+    val apiKey: String? = null,
+    /** The key sealed on the device (UA-635), AAD `gfy-vendor-key:v1\n{customerId}\n{aiVendor}` over the key text. */
+    val sealed: SealedCredential? = null,
 )
 
 /**

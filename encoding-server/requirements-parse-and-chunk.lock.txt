@@ -39,12 +39,16 @@ certifi==2026.10.23
     #   langchain-core
     #   langchain-openai
     #   requests
+cffi==2.1.1
+    # via cryptography
 charset-normalizer==3.5.2
     # via requests
 click==8.5.0
     # via huggingface-hub
 cloudpickle==3.1.2
     # via joblib
+cryptography==50.0.2
+    # via genflowly-encoding-library
 cuda-bindings==13.5.0
     # via torch
 cuda-pathfinder==1.9.0
@@ -67,7 +71,7 @@ fsspec==2026.9.0
     # via
     #   huggingface-hub
     #   torch
-genflowly-encoding-library==0.1.52
+genflowly-encoding-library==0.1.53
     # via
     #   -r requirements-parse-and-chunk.txt
     #   -r requirements.txt
@@ -251,6 +255,8 @@ protobuf==7.36.2
     #   onnxruntime
     #   pymilvus
     #   pymilvus-model
+pycparser==3.12
+    # via cffi
 pydantic==2.14.2
     # via
     #   -r requirements.txt

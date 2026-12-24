@@ -204,12 +204,12 @@ class VectorsTest(_Folder):
         self.assertIn(("m", "local"), self.vectors._loaded)
 
     def test_an_index_keeps_one_revision_and_one_set_of_chunk_parameters(self):
-        self.vectors.upsert("g", [self._row("A", 0, [1.0, 0.0])], revision="r1", chunk_params={"chunk_chars": 2000})
-        self.vectors.upsert("g", [self._row("B", 0, [1.0, 0.0])], revision="r1", chunk_params={"chunk_chars": 2000})
+        self.vectors.upsert("g", [self._row("A", 0, [1.0, 0.0])], model_revision="r1", chunk_params={"chunk_chars": 2000})
+        self.vectors.upsert("g", [self._row("B", 0, [1.0, 0.0])], model_revision="r1", chunk_params={"chunk_chars": 2000})
         with self.assertRaises(ValueError):
-            self.vectors.upsert("g", [self._row("C", 0, [1.0, 0.0])], revision="r2", chunk_params={"chunk_chars": 2000})
+            self.vectors.upsert("g", [self._row("C", 0, [1.0, 0.0])], model_revision="r2", chunk_params={"chunk_chars": 2000})
         with self.assertRaises(ValueError):
-            self.vectors.upsert("g", [self._row("C", 0, [1.0, 0.0])], revision="r1", chunk_params={"chunk_chars": 1000})
+            self.vectors.upsert("g", [self._row("C", 0, [1.0, 0.0])], model_revision="r1", chunk_params={"chunk_chars": 1000})
 
     def test_fp16_storage_and_reindex(self):
         self.vectors.upsert("m", [self._row("A", 0, [0.6, 0.8])])

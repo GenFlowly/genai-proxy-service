@@ -1,7 +1,5 @@
 package com.genflowly.service
 
-import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
-import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.models.EmbeddingVendor
@@ -14,7 +12,6 @@ import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mu.KotlinLogging
 
@@ -29,9 +26,10 @@ private val logger = KotlinLogging.logger {}
  * makes a one-token embed per candidate against the same vendor endpoint the
  * encoder uses), cached per (customer, vendor) in DDB, and refreshed:
  *   - on key add (fire-and-forget from CustomerCredentialsService),
- *   - lazily when read and stale (stale-while-revalidate),
- *   - and by a weekly sweep ([startWeeklyRefresh]) that catches a vendor
- *     deprecating a model a customer already selected.
+ *   - lazily when read and stale (stale-while-revalidate).
+ * The weekly sweep over every customer's key went with UA-637: the account's
+ * model follows its key, so a verdict is only ever needed when a key is saved
+ * or a picker opens.
  *
  * Callers get the probed list, never the raw LiteLLM catalog — that catalog is
  * only the candidate universe fed to the probe.
@@ -57,11 +55,6 @@ class EmbeddingModelCatalogService(
 ) {
     companion object {
         private val STALE_AFTER: Duration = Duration.ofDays(7)
-        private const val REFRESH_INTERVAL_MS = 7L * 24 * 60 * 60 * 1000
-        // Short mutual-exclusion lease during a run; self-heals if the holder crashes.
-        private const val SWEEP_LEASE_MS = 60L * 60 * 1000
-        // After a successful sweep, block the next one for ~a week.
-        private const val SWEEP_COOLDOWN_MS = REFRESH_INTERVAL_MS
         // Vendor-level error string the retrieval server's probe returns when the
         // key fails auth (routes/probe_models.py) — the one failure that means
         // "this key can't embed at all" rather than "the probe infra is down".
@@ -91,11 +84,7 @@ class EmbeddingModelCatalogService(
     private fun isLegacy(fingerprint: String?): Boolean = fingerprint?.startsWith(KEY_VERSION_PREFIX) == false
 
     /** voyage-* -> VOYAGE, text-embedding-* -> OPENAI, else null (bogus name). */
-    fun vendorForModel(modelName: String): EmbeddingVendor? = when {
-        modelName.startsWith("voyage") -> EmbeddingVendor.VOYAGE
-        modelName.startsWith("text-embedding") -> EmbeddingVendor.OPENAI
-        else -> null
-    }
+    fun vendorForModel(modelName: String): EmbeddingVendor? = com.genflowly.EmbeddingConstants.vendorFor(modelName)
 
     /**
      * What [vendor]'s key can embed for this customer; [storedKey] is the
@@ -279,61 +268,6 @@ class EmbeddingModelCatalogService(
         return when (val catalog = getCatalog(customerId, vendor, key)) {
             is EmbeddingCatalog.Models -> modelName !in catalog.models
             EmbeddingCatalog.KeyCannotEmbed, EmbeddingCatalog.Undetermined -> false
-        }
-    }
-
-    /**
-     * Re-probe every customer/vendor that has an embedding key. Lease-guarded so
-     * only one proxy instance sweeps, and rate-limited to ~weekly via the lease
-     * cooldown. Best-effort per row — one failure never aborts the rest.
-     */
-    suspend fun refreshAll() {
-        if (!embeddingModelCatalogRepository.tryAcquireSweepLease(SWEEP_LEASE_MS)) {
-            logger.info { "Embedding model sweep skipped: lease held (another instance, or <1 week since last sweep)" }
-            return
-        }
-        var completed = false
-        try {
-            val vendorNames = EmbeddingVendor.entries.filter { it.embeds }.map { it.name }.toSet()
-            val items = customerCredentialsRepository.scanEmbeddingKeyItems(vendorNames)
-            logger.info { "Embedding model sweep starting: ${items.size} key row(s) to probe" }
-
-            var probed = 0
-            var skipped = 0
-            for (item in items) {
-                val customerId = item[CUSTOMER_ID_KEY]?.s()
-                val vendorName = item[AI_VENDOR_KEY]?.s()
-                val encrypted = item["apiKey"]?.s()
-                val vendor = vendorName?.let { name -> EmbeddingVendor.entries.firstOrNull { it.name == name } }
-                if (customerId == null || vendor == null || encrypted.isNullOrBlank()) {
-                    skipped++; continue
-                }
-                val existing = runCatching { embeddingModelCatalogRepository.getProbed(customerId, vendor.name) }.getOrNull()
-                val res = runCatching { probeAndStore(customerId, vendor, encrypted, existing) }.getOrNull()
-                if (res != null) probed++ else skipped++
-            }
-            logger.info { "Embedding model sweep complete: $probed probed, $skipped skipped/failed" }
-            completed = true
-        } finally {
-            // Only start the weekly cooldown when the sweep actually finished; a
-            // crash leaves the short lease to expire so another instance retries.
-            if (completed) embeddingModelCatalogRepository.markSweepComplete(SWEEP_COOLDOWN_MS)
-        }
-    }
-
-    /** Sweep once at startup (if due), then weekly. Call from Application.module. */
-    fun startWeeklyRefresh() {
-        appScope.launch {
-            while (true) {
-                try {
-                    refreshAll()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.error(e) { "Embedding model sweep failed — retrying at next interval" }
-                }
-                delay(REFRESH_INTERVAL_MS)
-            }
         }
     }
 

@@ -1,0 +1,142 @@
+package com.genflowly.activity
+
+import com.genflowly.activity.sync.registerVectorSyncRoutes
+import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.EmbeddingVendor
+import com.genflowly.providers.EngineReply
+import com.genflowly.providers.EngineVectorsClient
+import com.genflowly.service.AccountEmbeddingModel
+import com.genflowly.service.AccountEmbeddingModelService
+import com.genflowly.service.CustomerProfileService
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import io.mockk.slot
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/**
+ * UA-637: a Mac asks which model the account embeds with and pushes the vectors it made on it; the
+ * proxy caps the push, refuses another model's vectors, and relays the engine's own answers.
+ */
+class VectorSyncRoutesTest {
+
+    private val engine = mockk<EngineVectorsClient>()
+    private val accountModel = mockk<AccountEmbeddingModelService>()
+    private val voyage = AccountEmbeddingModel(EmbeddingVendor.VOYAGE, "voyage-4-large")
+
+    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200) {
+        install(ContentNegotiation) { json() }
+        install(Authentication) {
+            bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
+            bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
+        }
+        routing { registerVectorSyncRoutes(engine, accountModel, mockk<CustomerProfileService>(relaxed = true), maxRows) }
+    }
+
+    private suspend fun HttpResponse.json() = Json.parseToJsonElement(bodyAsText()).jsonObject
+    private suspend fun HttpResponse.code() = json()["code"]?.jsonPrimitive?.content
+
+    private suspend fun ApplicationTestBuilder.post(path: String, body: String) = client.post(path) {
+        bearerAuth("CU-A")
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+    private fun push(rows: Int, model: String = "voyage/voyage-4-large") =
+        """{"model":"$model","modelRevision":null,"chunkParams":{"chunker":"paragraph-pack/v1"},"rows":[""" +
+            (1..rows).joinToString(",") { """{"id":"message:M$it#0","itemId":"M$it","chunk":0,"dataType":"conversation","text":"t","metadata":{},"vector":[0.1]}""" } +
+            "]}"
+
+    @Test
+    fun `the account's model is answered, null fields without an embedding key`() = testApplication {
+        setUp()
+        coEvery { accountModel.resolve("CU-A") } returns voyage andThen null
+
+        val with = client.get("/api/v1/sync/embedding-model") { bearerAuth("CU-A") }.json()
+        assertEquals(listOf("voyage/voyage-4-large", "VOYAGE", "voyage-4-large"),
+            listOf("model", "vendor", "modelName").map { with[it]?.jsonPrimitive?.content })
+
+        val without = client.get("/api/v1/sync/embedding-model") { bearerAuth("CU-A") }.json()
+        assertEquals(listOf(null, null, null), listOf("model", "vendor", "modelName").map { without[it]?.jsonPrimitive?.contentOrNullable() })
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/sync/embedding-model").status)
+    }
+
+    @Test
+    fun `a push on the account's model is relayed as it is, the engine's answer too`() = testApplication {
+        setUp()
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        val body = slot<String>()
+        coEvery { engine.upsert("CU-A", capture(body)) } returns EngineReply(200, """{"upserted":2}""")
+
+        val response = post("/api/v1/sync/vectors", push(2))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("""{"upserted":2}""", response.bodyAsText())
+        assertEquals(push(2), body.captured)
+    }
+
+    @Test
+    fun `another model's vectors are refused and nothing reaches the engine`() = testApplication {
+        setUp()
+        coEvery { accountModel.resolve("CU-A") } returns voyage andThen null
+
+        val other = post("/api/v1/sync/vectors", push(1, model = "openai/text-embedding-3-small"))
+        assertEquals(HttpStatusCode.Conflict, other.status)
+        assertEquals("SYNC_EMBEDDING_MODEL_MISMATCH", other.code())
+        assertEquals("voyage/voyage-4-large", other.json()["params"]!!.jsonObject["expected"]!!.jsonPrimitive.content)
+
+        val keyless = post("/api/v1/sync/vectors/delete", """{"model":"voyage/voyage-4-large","itemIds":["M1"]}""")
+        assertEquals("SYNC_EMBEDDING_MODEL_MISMATCH", keyless.code())
+        coVerify(exactly = 0) { engine.upsert(any(), any()); engine.delete(any(), any()) }
+    }
+
+    @Test
+    fun `too many rows and a body that isn't one are refused before the model is looked up`() = testApplication {
+        setUp(maxRows = 2)
+        val tooMany = post("/api/v1/sync/vectors", push(3))
+        assertEquals(HttpStatusCode.PayloadTooLarge, tooMany.status)
+        assertEquals("SYNC_VECTORS_TOO_MANY", tooMany.code())
+        assertEquals("2", tooMany.json()["params"]!!.jsonObject["maxRows"]!!.jsonPrimitive.content)
+        assertEquals(HttpStatusCode.BadRequest, post("/api/v1/sync/vectors", "[]").status)
+        assertEquals(HttpStatusCode.BadRequest, post("/api/v1/sync/vectors", """{"model":"voyage/voyage-4-large"}""").status)
+        coVerify(exactly = 0) { accountModel.resolve(any()) }
+    }
+
+    @Test
+    fun `the engine's refusals pass through and an unreachable engine is 503`() = testApplication {
+        setUp()
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        coEvery { engine.upsert("CU-A", any()) } returns EngineReply(409, """{"code":"VECTORS_COLLECTION_STALE"}""") andThen EngineReply(503, "")
+        coEvery { engine.delete("CU-A", any()) } returns EngineReply(200, """{"deleted":1}""")
+
+        val stale = post("/api/v1/sync/vectors", push(1))
+        assertEquals(HttpStatusCode.Conflict, stale.status)
+        assertEquals("VECTORS_COLLECTION_STALE", stale.code())
+        assertEquals(HttpStatusCode.ServiceUnavailable, post("/api/v1/sync/vectors", push(1)).status)
+
+        val deleted = post("/api/v1/sync/vectors/delete", """{"model":"voyage/voyage-4-large","itemIds":["M1"]}""")
+        assertEquals("""{"deleted":1}""", deleted.bodyAsText())
+    }
+
+    private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullable(): String? = if (this is kotlinx.serialization.json.JsonNull) null else content
+}

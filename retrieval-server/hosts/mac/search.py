@@ -19,8 +19,16 @@ A document is cut by the engine's one chunker (graph/chunker.py) into
 (unicode61, `_` a token character) and an FTS5 trigram index over the
 identifiers in each chunk, as desktop-app/src/search/chunks.ts did. The
 chunks' vectors are in the vectors port's table for the embedding model; a
-background pass makes them one chunk at a time, newest first, and stands
-still while Electron says the Mac is on battery or a coding job runs.
+background pass makes them, newest first, and stands still while Electron
+says the Mac is on battery or a coding job runs.
+
+The model follows the account (I-9 rule 30): granite, the Mac's own model,
+for every partition, until the sidecar sets an account's vendor model
+(`set_account_embedder`, hosts/mac/sync/vectors.py) because the account has
+an embedding key; the agent-data partition and This Mac's stay on granite.
+A chunk remembers the model it was embedded with, so a partition whose model
+changed is simply pending again and re-embedded in the background, resumable
+at any point; its rows in the old model's table go at the switch.
 
 Keyword search works as soon as a document is chunked; vectors join as they
 are made. Every search says which it was ('semantic' or 'keyword').
@@ -35,16 +43,21 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
+from graph.fusion import reciprocal_rank_fusion  # noqa: F401  (the Mac's fusion is the engine's)
+from hosts.mac.config import env_int
+
 logger = logging.getLogger(__name__)
 
 AGENT_DATA = "agent-data"
 KINDS = ("message", "instruction", "part", "memory", "turn", "note")
 AGENT_DATA_KINDS = ("turn", "note")
-RRF_K = 60
 CANDIDATES = 50
 MAX_HITS = 200
 SNIPPET_CHARS = 160
 EMBED_WRITE_BATCH = 16
+# Chunks one background pass embeds before the loop looks around again, and how many of them a vendor model may take.
+EMBED_PASS_CHUNKS = env_int("ENGINE_EMBED_PASS_CHUNKS", 256)
+VENDOR_EMBED_PASS_CHUNKS = env_int("ENGINE_VENDOR_EMBED_PASS_CHUNKS", 64)
 PAUSE_REASONS = ("battery", "job", "user")
 _SCHEMA_KEY = "search_schema"
 _SCHEMA_VERSION = 1
@@ -168,17 +181,6 @@ def snippet(text: str, query: str, window: int = SNIPPET_CHARS) -> str:
     start = max(0, at - window // 3)
     end = min(len(flat), start + window)
     return ("…" if start > 0 else "") + flat[start:end].strip() + ("…" if end < len(flat) else "")
-
-
-def reciprocal_rank_fusion(lists: list[list], k: int = RRF_K) -> list[tuple]:
-    """(id, score, ranks) best first: each id scores the sum of 1 / (k + rank)."""
-    scores: dict = {}
-    for which, ids in enumerate(lists):
-        for index, item in enumerate(ids):
-            entry = scores.setdefault(item, [0.0, [None] * len(lists)])
-            entry[0] += 1.0 / (k + index + 1)
-            entry[1][which] = index + 1
-    return sorted(((item, s, ranks) for item, (s, ranks) in scores.items()), key=lambda e: (-e[1], str(e[0])))
 
 
 # --- documents from the store's rows ------------------------------------------
@@ -312,18 +314,49 @@ class SearchIndex:
     def __init__(self, database, vectors):
         self.db = database
         self.vectors = vectors
+        # Granite, the Mac's own model: every partition's unless the account's model is set for it.
         self.embedder = None
+        self.account_embedders: dict[str, object] = {}
+        # fn(account_id, doc_ids) after documents leave the index (the sidecar tells the cloud).
+        self.removed_listeners: list[Callable[[str, list[str]], None]] = []
         self._lock = threading.Lock()
 
-    # The model the vectors are made with: granite while no account model is set.
+    # The Mac's own model, granite: what the status page shows as the model.
     @property
     def model(self) -> Optional[str]:
         return getattr(self.embedder, "model_id", None)
 
-    def _vector_params(self):
+    def embedder_for(self, account_id: str):
+        return self.account_embedders.get(account_id) or self.embedder
+
+    def model_for(self, account_id: str) -> Optional[str]:
+        return getattr(self.embedder_for(account_id), "model_id", None)
+
+    def set_account_embedder(self, account_id: str, embedder) -> bool:
+        """The account's model from now on (None: back to granite). True when it
+        changed: the partition's rows in the old model's table go, and its
+        chunks are pending again until they are embedded on the new one."""
+        old = self.model_for(account_id)
+        if embedder is None:
+            self.account_embedders.pop(account_id, None)
+        else:
+            self.account_embedders[account_id] = embedder
+        new = self.model_for(account_id)
+        if old == new:
+            return False
+        if old is not None:
+            self.vectors.delete(old, account_id=account_id)
+        logger.info("Search index: %s embeds on %s from now; %d chunks to re-embed", account_id, new,
+                    self.pending_count(account_id))
+        return True
+
+    def _vector_params(self, embedder):
         from graph import chunker
 
-        return {"revision": getattr(self.embedder, "revision", None), "chunk_params": chunker.PARAMS}
+        return {"model_revision": getattr(embedder, "model_revision", None), "chunk_params": chunker.PARAMS}
+
+    def _accounts(self) -> list[str]:
+        return [r[0] for r in self.db.conn().execute("SELECT DISTINCT account_id FROM search_chunks").fetchall()]
 
     # --- writes --------------------------------------------------------------
     def put(self, account_id: str, doc: Doc) -> Optional[int]:
@@ -379,6 +412,11 @@ class SearchIndex:
 
         removed = self.db.write(delete)
         self._drop_vectors(account_id, ids)
+        for listener in self.removed_listeners:
+            try:
+                listener(account_id, ids)
+            except Exception:
+                logger.warning("A search index listener failed", exc_info=True)
         return removed
 
     def _drop_vectors(self, account_id: str, doc_ids: list[str]) -> None:
@@ -397,47 +435,58 @@ class SearchIndex:
         return self.remove(account_id, gone)
 
     # --- vectors -------------------------------------------------------------
-    def pending(self, limit: int) -> list[tuple]:
-        """Chunks without a vector of the current model, newest first."""
-        model = self.model
-        if model is None:
-            return []
-        return self.db.conn().execute(
-            "SELECT rid, account_id, id, doc_id, kind, chunk, scope, parent, text, created_at FROM search_chunks"
-            " WHERE embedded IS NULL OR embedded != ? ORDER BY created_at DESC, rid DESC LIMIT ?",
-            (model, limit)).fetchall()
+    def pending(self, limit: int, account_id: Optional[str] = None) -> list[tuple]:
+        """Chunks without a vector of their partition's model, newest first."""
+        out: list[tuple] = []
+        for account in ([account_id] if account_id is not None else self._accounts()):
+            model = self.model_for(account)
+            if model is None:
+                continue
+            out += self.db.conn().execute(
+                "SELECT rid, account_id, id, doc_id, kind, chunk, scope, parent, text, created_at FROM search_chunks"
+                " WHERE account_id = ? AND (embedded IS NULL OR embedded != ?) ORDER BY created_at DESC, rid DESC LIMIT ?",
+                (account, model, limit)).fetchall()
+        out.sort(key=lambda r: (r[9] or "", r[0]), reverse=True)
+        return out[:limit]
 
-    def pending_count(self) -> int:
-        model = self.model
-        if model is None:
-            return 0
-        return self.db.conn().execute("SELECT COUNT(*) FROM search_chunks WHERE embedded IS NULL OR embedded != ?",
-                                      (model,)).fetchone()[0]
+    def pending_count(self, account_id: Optional[str] = None) -> int:
+        total = 0
+        for account in ([account_id] if account_id is not None else self._accounts()):
+            model = self.model_for(account)
+            if model is None:
+                continue
+            total += self.db.conn().execute(
+                "SELECT COUNT(*) FROM search_chunks WHERE account_id = ? AND (embedded IS NULL OR embedded != ?)",
+                (account, model)).fetchone()[0]
+        return total
 
     def store_vectors(self, rows: list[tuple], vectors: list[list[float]]) -> int:
-        """Stores the vectors of chunks read by `pending`; a chunk replaced meanwhile is skipped."""
-        model = self.model
-        if not rows or model is None:
-            return 0
+        """Stores the vectors of chunks read by `pending`, each in its partition's
+        model; a chunk replaced meanwhile is skipped."""
         conn = self.db.conn()
-        live = []
+        by_account: dict[str, list] = {}
         for row, vector in zip(rows, vectors):
             current = conn.execute("SELECT text FROM search_chunks WHERE rid = ?", (row[0],)).fetchone()
             if current is not None and current[0] == row[8]:
-                live.append((row, vector))
-        if not live:
-            return 0
-        self.vectors.upsert(model, [{
-            "id": row[2], "account_id": row[1], "item_id": row[3], "chunk": row[5], "data_type": row[4],
-            "text": None, "metadata": {"scope": row[6], "parent": row[7]}, "vector": vector,
-        } for row, vector in live], **self._vector_params())
+                by_account.setdefault(row[1], []).append((row, vector))
+        stored = 0
+        for account, live in by_account.items():
+            embedder = self.embedder_for(account)
+            model = getattr(embedder, "model_id", None)
+            if model is None:
+                continue
+            self.vectors.upsert(model, [{
+                "id": row[2], "account_id": row[1], "item_id": row[3], "chunk": row[5], "data_type": row[4],
+                "text": None, "metadata": {"scope": row[6], "parent": row[7]}, "vector": vector,
+            } for row, vector in live], **self._vector_params(embedder))
 
-        def mark(conn):
-            for row, _ in live:
-                conn.execute("UPDATE search_chunks SET embedded = ? WHERE rid = ? AND text = ?", (model, row[0], row[8]))
+            def mark(conn, live=live, model=model):
+                for row, _ in live:
+                    conn.execute("UPDATE search_chunks SET embedded = ? WHERE rid = ? AND text = ?", (model, row[0], row[8]))
 
-        self.db.write(mark)
-        return len(live)
+            self.db.write(mark)
+            stored += len(live)
+        return stored
 
     # --- reads ---------------------------------------------------------------
     def _filters(self, accounts: list[str], kinds: Optional[Iterable[str]], scopes: Optional[Iterable[str]],
@@ -486,14 +535,17 @@ class SearchIndex:
                     break
         return hits
 
-    def semantic(self, vector: list[float], accounts: list[str], *, kinds=None, scopes=None, parents=None,
+    def semantic(self, vectors: dict[str, list[float]], accounts: list[str], *, kinds=None, scopes=None, parents=None,
                  limit: int = CANDIDATES) -> list[Hit]:
-        """Nearest chunks by cosine within the filters, best first."""
-        model = self.model
-        if model is None or vector is None:
-            return []
+        """Nearest chunks by cosine within the filters, best first; `vectors` is
+        the query embedded per model (`query_vectors`), each account searched
+        in its own model's table."""
         found: list[tuple[str, str, float]] = []
         for account in accounts:
+            model = self.model_for(account)
+            vector = vectors.get(model) if model is not None else None
+            if vector is None:
+                continue
             for row in self.vectors.search(model, vector, account_id=account, top_k=limit * 4 if (scopes or parents) else limit,
                                            data_types=list(kinds) if kinds is not None else None):
                 metadata = row.get("metadata") or {}
@@ -517,23 +569,28 @@ class SearchIndex:
                 hits.append(hit)
         return hits
 
-    def embed_query(self, query: str) -> Optional[list[float]]:
-        embedder = self.embedder
-        if embedder is None or not getattr(embedder, "loaded", False):
-            return None
-        try:
-            return embedder.embed_query(query)
-        except Exception:
-            logger.warning("The query could not be embedded; searching by words", exc_info=True)
-            return None
+    def query_vectors(self, query: str, accounts: list[str]) -> dict[str, list[float]]:
+        """The query embedded once per model the accounts search in; a model that
+        can't embed it right now is left out (that account answers by words)."""
+        out: dict[str, list[float]] = {}
+        for account in accounts:
+            embedder = self.embedder_for(account)
+            model = getattr(embedder, "model_id", None)
+            if model is None or model in out or not getattr(embedder, "loaded", False):
+                continue
+            try:
+                out[model] = embedder.embed_query(query)
+            except Exception:
+                logger.warning("The query could not be embedded on %s; searching by words", model, exc_info=True)
+        return out
 
     def hybrid(self, query: str, accounts: list[str], *, kinds=None, scopes=None, parents=None,
                limit: int = CANDIDATES, candidates: int = CANDIDATES) -> tuple[list[Hit], str]:
         """Keyword and vector hits fused by reciprocal rank, and the mode."""
         keyword = self.keyword(query, accounts, kinds=kinds, scopes=scopes, parents=parents, limit=candidates)
-        vector = self.embed_query(query)
-        semantic = self.semantic(vector, accounts, kinds=kinds, scopes=scopes, parents=parents,
-                                 limit=candidates) if vector is not None else []
+        vectors = self.query_vectors(query, accounts)
+        semantic = self.semantic(vectors, accounts, kinds=kinds, scopes=scopes, parents=parents,
+                                 limit=candidates) if vectors else []
         by_rid = {h.rid: h for h in keyword}
         for hit in semantic:
             by_rid.setdefault(hit.rid, hit).cosine = hit.cosine
@@ -543,20 +600,19 @@ class SearchIndex:
             hit = by_rid[rid]
             hit.score, hit.keyword_rank, hit.vector_rank = score, ranks[0], ranks[1]
             hits.append(hit)
-        return hits, ("semantic" if vector is not None and self.has_vectors(accounts) else "keyword")
+        return hits, ("semantic" if vectors and self.has_vectors(accounts) else "keyword")
 
     def has_vectors(self, accounts: list[str]) -> bool:
-        model = self.model
-        return model is not None and any(self.vectors.count(model, account_id=a) for a in accounts)
+        return any(self.model_for(a) is not None and self.vectors.count(self.model_for(a), account_id=a) for a in accounts)
 
     def counts(self) -> dict:
-        conn = self.db.conn()
-        model = self.model or ""
         out = {k: {"indexed": 0, "total": 0} for k in KINDS}
-        for kind, total, indexed in conn.execute(
-                "SELECT kind, COUNT(*), SUM(CASE WHEN embedded = ? THEN 1 ELSE 0 END) FROM search_chunks GROUP BY kind",
-                (model,)).fetchall():
-            out[kind] = {"indexed": int(indexed or 0), "total": int(total)}
+        for account, kind, embedded, total in self.db.conn().execute(
+                "SELECT account_id, kind, embedded, COUNT(*) FROM search_chunks GROUP BY account_id, kind, embedded").fetchall():
+            entry = out.setdefault(kind, {"indexed": 0, "total": 0})
+            entry["total"] += int(total)
+            if embedded is not None and embedded == self.model_for(account):
+                entry["indexed"] += int(total)
         return out
 
     def doc_meta(self, account_id: str, doc_id: str) -> Optional[dict]:
@@ -790,20 +846,46 @@ class Indexer:
         return bool(self.paused) or self._runs_active()
 
     def _embed_some(self, budget: int) -> int:
-        """Embeds up to `budget` chunks, one at a time; stops at a pause, a live run or a queued row."""
-        embedder = self.index.embedder
-        if embedder is None or not getattr(embedder, "loaded", False):
-            return 0
+        """Embeds up to `budget` chunks, each on its partition's model: granite one
+        chunk at a time (its vectors are the same alone on every host), a vendor
+        model a batch per gateway call and at most VENDOR_EMBED_PASS_CHUNKS a
+        pass. Stops at a pause, a live run or a queued row; a vendor call that
+        fails leaves its chunks pending for the next pass."""
         done = 0
+        vendor_done = 0
+        skipped: set[str] = set()
         while done < budget and not self.held() and not self._stopped:
-            rows = self.index.pending(EMBED_WRITE_BATCH)
+            # One partition's batch at a time, so a model that can't embed now never holds the others up.
+            rows: list = []
+            for account in self.index._accounts():
+                if account not in skipped:
+                    rows = self.index.pending(EMBED_WRITE_BATCH, account)
+                    if rows:
+                        break
             if not rows:
                 break
+            account = rows[0][1]
+            embedder = self.index.embedder_for(account)
+            if embedder is None or not getattr(embedder, "loaded", False):
+                skipped.add(account)
+                continue
+            vendor = embedder is not self.index.embedder
+            if vendor and vendor_done >= VENDOR_EMBED_PASS_CHUNKS:
+                skipped.add(account)
+                continue
             started = time.perf_counter()
-            vectors = [embedder.embed([row[8]])[0] for row in rows]
+            try:
+                vectors = embedder.embed([row[8] for row in rows]) if vendor else [embedder.embed([row[8]])[0] for row in rows]
+            except Exception:
+                logger.warning("Chunks of %s could not be embedded on %s; they wait for the next pass", account,
+                               embedder.model_id, exc_info=True)
+                skipped.add(account)
+                continue
             self.embed_seconds += time.perf_counter() - started
             self.index.store_vectors(rows, vectors)
             done += len(rows)
+            if vendor:
+                vendor_done += len(rows)
             self.embedded_total += len(rows)
             if self.progress is not None:
                 self.progress["done"] += len(rows)
@@ -824,13 +906,16 @@ class Indexer:
                 if self._queue:
                     self.phase = "indexing"
                     await asyncio.to_thread(self._apply_queued)
-                pending = await asyncio.to_thread(self.index.pending_count) if self.index.embedder else 0
+                pending = await asyncio.to_thread(self.index.pending_count)
                 if pending and not self.held():
                     self.phase = "embedding"
                     if self.progress is None:
                         self.progress = {"done": 0, "total": pending}
-                    await asyncio.to_thread(self._embed_some, 256)
-                    continue
+                    if await asyncio.to_thread(self._embed_some, EMBED_PASS_CHUNKS) == 0:
+                        # Every pending chunk waits on a model that can't embed right now: look again later.
+                        pending = 0
+                    else:
+                        continue
                 if pending == 0 and self.progress is not None:
                     self.last_indexed_at = _now_iso()
                     self.progress = None
@@ -877,6 +962,7 @@ class Indexer:
             },
             "model": ({"id": embedder.model_id, "dims": getattr(embedder, "dims", None),
                        "ready": bool(getattr(embedder, "loaded", False))} if embedder is not None else None),
+            "accountModels": {account: e.model_id for account, e in self.index.account_embedders.items()},
             "progress": progress,
             "lastIndexedAt": self.last_indexed_at,
             "lastError": self.last_error,
@@ -942,11 +1028,11 @@ class LocalSearchPort:
         return out[:top_n]
 
     def memories(self, account_id, query, *, top_k, min_score, among=None):
-        vector = self.index.embed_query(query)
-        if vector is None:
+        vectors = self.index.query_vectors(query, [account_id])
+        if not vectors:
             return None
         best: dict[str, float] = {}
-        for hit in self.index.semantic(vector, [account_id], kinds=["memory"], limit=max(top_k * 4, 16)):
+        for hit in self.index.semantic(vectors, [account_id], kinds=["memory"], limit=max(top_k * 4, 16)):
             memory_id = hit.doc_id.split(":", 1)[1]
             if hit.cosine is None or hit.cosine < min_score or (among is not None and memory_id not in among):
                 continue
@@ -998,6 +1084,16 @@ def set_embedder(embedder) -> None:
         _index.embedder = embedder
     if _indexer is not None:
         _indexer._poke()
+
+
+def set_account_embedder(account_id: str, embedder) -> bool:
+    """The account's vendor model for its partition (None: granite); True when it changed."""
+    if _index is None:
+        return False
+    changed = _index.set_account_embedder(account_id, embedder)
+    if changed and _indexer is not None:
+        _indexer._poke()
+    return changed
 
 
 async def start(embedder) -> None:

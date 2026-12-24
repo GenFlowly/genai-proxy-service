@@ -16,9 +16,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 
 /**
- * Instruction search: a failed vector search is passed on instead of answering
- * with no instructions (L2-001); latest versions not yet in the vector index
- * are keyword-matched and listed first; a blank query never searches.
+ * Instruction search: a failed search is passed on instead of answering with
+ * no instructions (L2-001); the index's hybrid hits come in their order,
+ * hydrated from the latest accessible versions; a blank query never searches.
  */
 class InstructionSearchErrorTest {
 
@@ -62,14 +62,18 @@ class InstructionSearchErrorTest {
     }
 
     @Test
-    fun `a customer without an embedding key is told before anything is searched`() = runTest {
+    fun `a customer without a vector DB is told before anything is searched, one without an embedding key searches by words`() = runTest {
         owned(instruction("INS-1", 1, "Tax advisor", "taxes", synced = false))
-        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
+        entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = false)
 
         val error = assertThrows<SearchNotConfiguredException> { service.searchInstructions("CU-1", "taxes") }
 
-        assertEquals(SearchSetupReason.EMBEDDING_KEY, error.reason)
+        assertEquals(SearchSetupReason.VECTOR_DB, error.reason)
         coVerify(exactly = 0) { retrievalServerClient.search(any(), any(), any(), any(), any()) }
+
+        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
+        vectorHits("INS-1")
+        assertEquals(listOf("INS-1"), service.searchInstructions("CU-1", "taxes").instructions.map { it.id })
     }
 
     @Test
@@ -81,25 +85,17 @@ class InstructionSearchErrorTest {
     }
 
     @Test
-    fun `a latest version not yet indexed is found by keyword, ahead of vector hits`() = runTest {
+    fun `the index answers in its fused order, hydrated from the latest accessible versions`() = runTest {
         owned(
             instruction("INS-new", 2, "Immigration helper", "Explains H1B visa rules", synced = false),
             instruction("INS-new", 1, "Old draft", "unrelated", synced = true),
             instruction("INS-old", 1, "Visa expert", "visa", synced = true),
-            instruction("INS-other", 1, "H1B planner", "visa timelines", synced = false)
         )
-        vectorHits("INS-old")
+        vectorHits("INS-old", "INS-new", "INS-gone")
 
-        val ids = service.searchInstructions("CU-1", "h1b visa").instructions.map { it.id }
+        val found = service.searchInstructions("CU-1", "h1b visa").instructions
 
-        assertEquals(listOf("INS-new", "INS-other", "INS-old"), ids)
-    }
-
-    @Test
-    fun `an indexed version is never keyword-matched`() = runTest {
-        owned(instruction("INS-1", 1, "Visa expert", "h1b visa", synced = true))
-        vectorHits()
-
-        assertEquals(emptyList<String>(), service.searchInstructions("CU-1", "h1b visa").instructions.map { it.id })
+        assertEquals(listOf("INS-old", "INS-new"), found.map { it.id })
+        assertEquals(2, found.first { it.id == "INS-new" }.version)
     }
 }

@@ -71,6 +71,12 @@ export const ENGINE_CODES = {
   ENGINE_UNAUTHORIZED: 'ENGINE_UNAUTHORIZED',
 } as const;
 
+/** The host socket's own refusals besides the gateway's. */
+export const HOST_CODES = {
+  /** `GET /host/account` for `local`, or for an account this Mac isn't signed in to now (cached, signed out). */
+  ACCOUNT_NOT_SIGNED_IN: 'ACCOUNT_NOT_SIGNED_IN',
+} as const;
+
 /** The vendor gateway's own refusals (`/vendor/*` on the host socket). Never carries a key, a URL or a body. */
 export const GATEWAY_CODES = {
   VENDOR_UNKNOWN: 'VENDOR_UNKNOWN',

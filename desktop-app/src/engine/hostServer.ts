@@ -1,8 +1,11 @@
 import type http from 'http';
 import type net from 'net';
+import { LOCAL_PARTITION } from '../facade/types';
 import type { LogFields } from '../runner/log';
+import type { WrappedKeyItem, WrappedKeysPort } from './deviceKeys';
+import { isWrappedBlob } from './deviceKeys';
 import type { VendorKeyNamespace } from '../runner/secrets';
-import { GATEWAY_CODES } from './contract';
+import { GATEWAY_CODES, HOST_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
 import { authedServer, closeServer, listenOn, requestPartition } from './unixHttp';
@@ -93,13 +96,36 @@ export interface AgentsPort {
   get(partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null;
 }
 
+/**
+ * An account's session for the sidecar's own calls to our API (UA-630): a fresh access token, when
+ * it expires (ms since the epoch) and the desktop User-Agent the cloud's update gate reads. Never
+ * the refresh token.
+ */
+export interface AccountSession {
+  token: string;
+  expiresAt: number;
+  userAgent: string;
+}
+
 export interface EngineHostOptions {
   gateway: VendorGateway;
   coding: CodingPort;
   mcp: McpPort;
   /** `/host/keys…`; without it those routes answer 404. */
   keys?: KeysPort;
+  /** `POST /host/keys/wrapped`: keys the cloud encrypted for this Mac's device key (UA-634); without it the route answers 404. */
+  wrappedKeys?: WrappedKeysPort;
   agents?: AgentsPort;
+  /** `GET /host/account`: the partition's session while the app is signed in to that account; null otherwise. Without it the route answers 404. */
+  account?(partition: string): Promise<AccountSession | null>;
+  /** `POST /host/account/token-rejected`: our API refused the partition's bearer (the sync client's 401); the identity drops it and signs in again. */
+  tokenRejected?(partition: string): Promise<void> | void;
+  /** `POST /host/sync-status`: the sync client's status, whenever it changed (UA-630). */
+  syncStatus?(status: Record<string, unknown>): void;
+  /** `POST /host/sync-keys`: a sync run moved the settings; what it leaves for the vault (`{account, removedKeys, removedServers, snapshot}`), and the connector keys to upload. */
+  syncKeys?(body: Record<string, unknown>): void;
+  /** `POST /host/mac-keys` `{servers: [{id, secretNames}]}`: of those Mac-run servers, the ids this Mac's vault holds every secret of (the sync's `macKeys`). */
+  macKeys?(partition: string, servers: { id: string; secretNames: string[] }[]): Promise<string[]>;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
   /** `POST /host/crash-report`: an envelope the sidecar's crash reporting made, for the app's reporter to send on or drop. */
@@ -114,6 +140,8 @@ const MAX_CRASH_REPORT = 1_000_000;
 const MAX_KEY_LENGTH = 16 * 1024;
 const KEY_NAMESPACES: ReadonlySet<string> = new Set<VendorKeyNamespace>(['llm', 'embedding', 'vectordb', 'search']);
 const KEY_VENDOR = /^[a-z0-9_]{1,40}$/;
+const MAX_WRAPPED_KEYS = 200;
+const CLOUD_VENDOR = /^[A-Za-z0-9_.-]{1,64}$/;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -168,6 +196,17 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
 }
 
 /** `/vendor/<vendor>/<rest>`: the vendor (which may be `connector:<id>`) and the rest, still as sent. */
+/** One key as the sidecar hands it over: a known namespace and vault name, a cloud vendor, a blob of the right shape. */
+function isWrappedKeyItem(value: unknown): value is WrappedKeyItem {
+  const item = value as WrappedKeyItem | null;
+  return !!item && typeof item === 'object' && typeof item.kind === 'string' && !!item.kind && typeof item.vendor === 'string' && CLOUD_VENDOR.test(item.vendor)
+    && KEY_NAMESPACES.has(item.namespace) && KEY_VENDOR.test(item.name) && isWrappedBlob(item.blob)
+    && typeof item.updatedAt === 'string' && typeof item.setOn === 'string'
+    && (item.label === undefined || typeof item.label === 'string')
+    && (item.localUpdatedAt === undefined || item.localUpdatedAt === null || typeof item.localUpdatedAt === 'string')
+    && (item.setHere === undefined || typeof item.setHere === 'boolean');
+}
+
 export function vendorRoute(pathname: string): { vendor: string; rest: string } | null {
   const match = /^\/vendor\/([^/]+)(?:\/(.*))?$/.exec(pathname);
   if (!match) return null;
@@ -184,8 +223,8 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
  * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), the keys port (`/host/keys…`, values in only:
- * a key never leaves this process), the agents Electron holds (`/agents/<id>`), `/host/run-active` and
- * `/host/crash-report`.
+ * a key never leaves this process), the agents Electron holds (`/agents/<id>`), the account's session
+ * (`/host/account`, the one way a bearer reaches the sidecar), `/host/run-active` and `/host/crash-report`.
  */
 export class EngineHost implements HostSocket {
   private server: http.Server | null = null;
@@ -216,7 +255,8 @@ export class EngineHost implements HostSocket {
     // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
-    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/');
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/') || url.pathname === '/host/account'
+      || url.pathname === '/host/account/token-rejected' || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -239,6 +279,34 @@ export class EngineHost implements HostSocket {
       if (envelope === null) return refuse(res, 413, 'INVALID_INPUT');
       this.options.crashReport?.(envelope);
       return send(res, 202, {});
+    }
+    if (partition && url.pathname === '/host/account' && method === 'GET') return this.account(req, res, partition);
+    if (partition && url.pathname === '/host/account/token-rejected' && method === 'POST') {
+      req.resume();
+      this.options.log('engine account token rejected', { partition });
+      await this.options.tokenRejected?.(partition);
+      return send(res, 200, { rejected: true });
+    }
+    if (url.pathname === '/host/sync-status' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(res, 400, 'INVALID_INPUT');
+      this.options.syncStatus?.(body as Record<string, unknown>);
+      return send(res, 200, {});
+    }
+    if (partition && url.pathname === '/host/sync-keys' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(res, 400, 'INVALID_INPUT');
+      this.options.syncKeys?.({ ...(body as Record<string, unknown>), account: partition });
+      return send(res, 200, {});
+    }
+    if (partition && url.pathname === '/host/mac-keys' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined) as { servers?: unknown } | null | undefined;
+      const servers = Array.isArray(body?.servers) ? body!.servers.filter((s): s is { id: string; secretNames: string[] } =>
+        !!s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string' && Array.isArray((s as { secretNames?: unknown }).secretNames)
+        && ((s as { secretNames: unknown[] }).secretNames).every((n) => typeof n === 'string')) : null;
+      if (!servers) return refuse(res, 400, 'INVALID_INPUT');
+      const held = this.options.macKeys ? await this.options.macKeys(partition, servers) : [];
+      return send(res, 200, { held });
     }
     if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
@@ -272,14 +340,31 @@ export class EngineHost implements HostSocket {
   }
 
   /**
+   * `GET /host/account`: `{token, expiresAt, userAgent}` for the account the app is signed in to, the
+   * token fresh; `401 ACCOUNT_NOT_SIGNED_IN` for `local` and for an account not signed in now. The
+   * log says which partition asked and how it was answered, never what it was handed.
+   */
+  private async account(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
+    req.resume();
+    if (!this.options.account) return refuse(res, 404, 'NOT_FOUND');
+    const session = partition === LOCAL_PARTITION ? null : await this.options.account(partition);
+    this.options.log('engine account session', { partition, handed: !!session });
+    if (!session) return refuse(res, 401, HOST_CODES.ACCOUNT_NOT_SIGNED_IN);
+    return send(res, 200, { token: session.token, expiresAt: session.expiresAt, userAgent: session.userAgent });
+  }
+
+  /**
    * The keys port: `GET /host/keys` lists the partition's key names; `PUT /host/keys/{namespace}/{vendor}`
    * with `{"value", "staged"?}` keeps a value; `POST …/promote` makes the staged one the key;
-   * `DELETE …` (with `?staged=1` for the staged one) removes it. No answer ever carries a value, and
-   * the log has the namespace and the vendor only.
+   * `DELETE …` (with `?staged=1` for the staged one) removes it; `POST /host/keys/wrapped` with
+   * `{"keys": [...]}` opens keys the cloud encrypted for this Mac's device key and answers which were
+   * taken (`{accepted, kept}`). No answer ever carries a value, and the log has the namespace and
+   * the vendor only.
    */
   private async keys(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const keys = this.options.keys;
     const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length === 3 && parts[2] === 'wrapped' && method === 'POST') return this.wrappedKeys(req, res, partition);
     if (!keys) {
       req.resume();
       return refuse(res, 404, 'NOT_FOUND');
@@ -322,6 +407,25 @@ export class EngineHost implements HostSocket {
     }
     req.resume();
     refuse(res, 404, 'NOT_FOUND');
+  }
+
+  private async wrappedKeys(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
+    const port = this.options.wrappedKeys;
+    if (!port) {
+      req.resume();
+      return refuse(res, 404, 'NOT_FOUND');
+    }
+    const body = await readJson(req).catch(() => undefined) as { keys?: unknown } | null | undefined;
+    const items = body?.keys;
+    if (!Array.isArray(items) || items.length > MAX_WRAPPED_KEYS || !items.every(isWrappedKeyItem)) return refuse(res, 400, 'INVALID_INPUT');
+    try {
+      const outcome = await port.apply(partition, items);
+      this.options.log('engine wrapped keys', { accepted: outcome.accepted.length, kept: outcome.kept.length });
+      return send(res, 200, outcome);
+    } catch {
+      this.options.log('engine wrapped keys not opened', { count: items.length });
+      return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
+    }
   }
 
   private async coding(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
