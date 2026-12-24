@@ -297,8 +297,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/versioning', 'agents'),
     forward('*', '/v1/versioning/*', 'agents'),
 
-    // Search in the Build space.
-    local('GET', '/v1/search', 'search.unified', buildSpace),
+    // Search: the engine sidecar's, as This Mac and cached, and for the Build space (UA-620).
+    local('GET', '/v1/search', 'engine.relay', async (request) => hostOnly(request) || buildSpaceQuery(request)),
     forward('GET', '/v1/search', 'search'),
 
     // Attachments need the account: refused as This Mac, offline when cached.
@@ -333,6 +333,7 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/instructions', 'instructions.list', hostOnly),
     local('GET', '/v1/instructions/templates', 'instructions.templates', hostOnly),
     local('GET', '/v1/instructions/recent', 'instructions.recent', hostOnly),
+    local('GET', '/v1/instructions/search', 'engine.relay', hostOnly),
     forward('*', '/v1/instructions', 'instructions'),
     forward('*', '/v1/instructions/*', 'instructions'),
     local('POST', '/v1/part/draft', 'parts.draft', hostOnly),
@@ -341,6 +342,7 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/part/*', 'instructions'),
     local('GET', '/v1/parts', 'parts.list', ownParts),
     forward('*', '/v1/parts', 'instructions'),
+    local('GET', '/v1/parts/search', 'engine.relay', hostOnly),
     forward('*', '/v1/parts/search', 'instructions'),
     forward('*', '/v1/parts/share', 'instructions'),
     forward('GET', '/v1/parts/shared', 'instructions'),
