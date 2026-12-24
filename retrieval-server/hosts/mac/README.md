@@ -18,7 +18,9 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
   * 66: `engine.sqlite` was migrated by a newer engine. The app must not start an older engine on it.
   * 75: another sidecar holds `<dataDir>/engine.lock`.
   * 70: startup failed. This covers the data folder or its file, the API socket path (for example, a file that isn't a socket is in the way), and anything after the socket was open; in that last case health shows `"error"` for half a second first.
-* Environment: Electron sets `LITELLM_LOCAL_MODEL_COST_MAP=True` and `PYTHONPYCACHEPREFIX=<dataDir>/pycache`. The sidecar sets the first itself if it is missing. `LOG_LEVEL` is optional.
+* Environment of the packaged engine: `PYTHONDONTWRITEBYTECODE=1` (the hash-checked `.pyc` files ship beside the sources, so there is no `PYTHONPYCACHEPREFIX`), `PYTHONNOUSERSITE=1`, `LITELLM_LOCAL_MODEL_COST_MAP=True` (the sidecar sets it when it is missing) and `TMPDIR=<dataDir>/tmp`. `LOG_LEVEL` is optional.
+* The sidecar writes only under `dataDir`: the SQLite file, the lock, `blobs/`, and temporary files through `TMPDIR`.
+* `import hosts.mac` has no side effects. The host starts only under `__main__`.
 * The sidecar creates the API socket itself with mode 0600 and listens on it. A stale socket file at that path is removed first.
 * SIGTERM stops it gracefully: DBOS is shut down and the files are closed. A SIGKILL is safe as well, because runs recover at the next start.
 
@@ -44,6 +46,8 @@ X-Engine-Auth:      hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE
   * `|now − TIME|` is more than 300 seconds;
   * the nonce was already seen within the window (nonces are kept 600 s);
   * the nonce store is full (10,000 nonces within the window). The receiver refuses rather than forget a nonce early.
+* The HMAC key is the launch token's base64 text as UTF-8 bytes (not the 32 decoded bytes).
+* A WebSocket upgrade with a bad MAC is refused with HTTP 401 before the handshake. Where the server can't answer HTTP there, it closes with 1008.
 * The token lives only in memory on both sides. It is given to the sidecar on stdin only.
 
 ## Identity
@@ -56,6 +60,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 
 * The partition is the `account_id` of every row the request reads or writes.
 * Mode `local` always has partition `local`.
+* Electron also sends `X-Engine-Partition`, equal to this partition, on every turn request.
 * A missing or bad header gets 400 `{"code":"ENGINE_IDENTITY_MISSING"}`.
 
 ## API socket routes

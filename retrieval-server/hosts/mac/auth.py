@@ -12,8 +12,9 @@ Headers:
 TARGET is the path plus "?" and the query exactly as sent; PARTITION is the
 header's value, or "" when the header is absent.
 
-A receiver refuses, with 401 and the connection closed (1008 on a
-WebSocket): a malformed or non-ASCII header, a bad MAC, a time more than 300 s
+The key is the launch token's base64 text as UTF-8 bytes. A receiver
+refuses, with 401 and the connection closed (a WebSocket upgrade with 401
+before the handshake, or close 1008 where the server can't answer HTTP): a malformed or non-ASCII header, a bad MAC, a time more than 300 s
 from its clock, a nonce already seen within the window, and any request while
 its nonce store is full (it refuses rather than forget a nonce early).
 """
@@ -141,7 +142,13 @@ class AuthMiddleware:
         if self._allowed(scope):
             return await self.app(scope, receive, send)
         if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": 1008})
+            if "websocket.http.response" in (scope.get("extensions") or {}):
+                body = b'{"code":"ENGINE_UNAUTHORIZED"}'
+                await send({"type": "websocket.http.response.start", "status": 401, "headers": [
+                    (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+                await send({"type": "websocket.http.response.body", "body": body})
+            else:
+                await send({"type": "websocket.close", "code": 1008})
             return
         body = b'{"code":"ENGINE_UNAUTHORIZED"}'
         await send({"type": "http.response.start", "status": 401, "headers": [

@@ -17,6 +17,7 @@ class LaunchError(ValueError):
 
 @dataclass(frozen=True)
 class LaunchConfig:
+    # The HMAC key: the token's base64 text as UTF-8 bytes, as Electron keys it.
     token: bytes
     api_socket: str
     host_socket: str
@@ -50,11 +51,12 @@ def parse(line: str, own_version: str) -> LaunchConfig:
     if missing:
         raise LaunchError("missing launch field(s): " + ", ".join(missing))
     try:
-        token = base64.b64decode(raw["token"], validate=True)
+        decoded = base64.b64decode(raw["token"], validate=True)
     except ValueError as e:
         raise LaunchError("the token is not base64") from e
-    if len(token) != 32:
+    if len(decoded) != 32:
         raise LaunchError("the token is not 32 bytes")
+    token = raw["token"].encode("utf-8")
     if raw["engineVersion"] != own_version:
         raise LaunchError(f"engine version {own_version} was launched as {raw['engineVersion']}")
     for name in ("apiSocket", "hostSocket"):

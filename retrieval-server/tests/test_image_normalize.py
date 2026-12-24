@@ -1188,6 +1188,7 @@ class CameraRawTests(unittest.TestCase):
                     image_normalize._read_child(proc, 0.5)
                 proc.kill()
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc: Linux only")
     def test_child_caps_its_own_memory_cpu_and_privileges(self):
         script = (
             "import importlib.util, resource, sys; "

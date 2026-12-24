@@ -70,6 +70,12 @@ def main() -> None:
     except config.LaunchError as e:
         _fail(EXIT_VERSION if "was launched as" in str(e) else EXIT_BAD_LAUNCH, str(e))
 
+    tmp = os.path.join(launch.data_dir, "tmp")
+    os.makedirs(tmp, mode=0o700, exist_ok=True)
+    os.environ["TMPDIR"] = os.environ.get("TMPDIR") or tmp
+    import tempfile
+
+    tempfile.tempdir = None
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     os.environ.setdefault("RUN_RESUME_TIMEOUT_SEC", str(TEN_YEARS_SEC))
     os.environ.setdefault("APP_ENV", "mac")

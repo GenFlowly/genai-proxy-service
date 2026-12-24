@@ -251,7 +251,7 @@ class Sidecar:
 
     def __init__(self, base: Path, *, env: dict | None = None, models_dir: str = ""):
         self.base = base
-        self.token = secrets.token_bytes(32)
+        self.token = base64.b64encode(secrets.token_bytes(32))
         self.api_socket = str(base / "api.sock")
         self.host_socket = str(base / "host.sock")
         self.data_dir = str(base / "data")
@@ -265,7 +265,7 @@ class Sidecar:
         self.version = engine_version()
 
     def launch_line(self, **overrides) -> str:
-        line = {"token": base64.b64encode(self.token).decode(), "apiSocket": self.api_socket,
+        line = {"token": self.token.decode(), "apiSocket": self.api_socket,
                 "hostSocket": self.host_socket, "dataDir": self.data_dir, "modelsDir": self.models_dir,
                 "engineVersion": self.version, **overrides}
         return json.dumps(line) + "\n"

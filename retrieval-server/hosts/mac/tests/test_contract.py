@@ -84,6 +84,30 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(sent[0].headers["x-engine-partition"], "cust-9")
 
 
+class WebSocketRefusalTest(unittest.TestCase):
+    def _refuse(self, extensions):
+        import asyncio
+
+        sent = []
+
+        async def app(scope, receive, send):
+            raise AssertionError("an unsigned upgrade reached the app")
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "websocket", "path": "/vendor/openai/v1/realtime", "headers": [], "extensions": extensions}
+        asyncio.run(auth.AuthMiddleware(app, auth.Verifier(b"k"))(scope, None, send))
+        return sent
+
+    def test_an_unsigned_upgrade_gets_401_before_the_handshake(self):
+        sent = self._refuse({"websocket.http.response": {}})
+        self.assertEqual((sent[0]["type"], sent[0]["status"]), ("websocket.http.response.start", 401))
+
+    def test_without_the_extension_it_is_closed_with_1008(self):
+        self.assertEqual(self._refuse({}), [{"type": "websocket.close", "code": 1008}])
+
+
 class LaunchLineTest(unittest.TestCase):
     def line(self, **over):
         raw = {"token": base64.b64encode(os.urandom(32)).decode(), "apiSocket": "/tmp/a.sock",
@@ -92,8 +116,10 @@ class LaunchLineTest(unittest.TestCase):
         return json.dumps(raw)
 
     def test_a_good_line(self):
-        launch = config.parse(self.line(), "1.2.3")
-        self.assertEqual(len(launch.token), 32)
+        line = self.line()
+        launch = config.parse(line, "1.2.3")
+        self.assertEqual(launch.token, json.loads(line)["token"].encode())
+        self.assertEqual(len(base64.b64decode(launch.token)), 32)
         self.assertEqual(launch.db_path, "/tmp/d/engine.sqlite")
         self.assertNotIn("token", repr(launch))
 
