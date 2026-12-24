@@ -149,6 +149,18 @@ describe('MacAccountSettings', () => {
         await waitFor(() => expect(screen.getByTestId('mac-account-local')).toHaveTextContent('Everything on this Mac belongs to an account.'))
     })
 
+    test('a refused Sync says why when the Mac app names a code, else the generic toast', async () => {
+        const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
+        sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: PARTITION_BUSY"))
+            .mockRejectedValueOnce(new Error('Something else'))
+        renderSettingsPage(<MacAccountSettings />)
+
+        await userEvent.click(await screen.findByTestId('mac-account-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.'))
+        await userEvent.click(await screen.findByTestId('mac-account-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+    })
+
     test('a Mac whose only data of its own is connectors lists them, with Sync, and the runs it has with the rest', async () => {
         const onlyConnectors = { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 2 }
         const { sync } = install(SIGNED_IN, { ...IDLE, local: onlyConnectors })
