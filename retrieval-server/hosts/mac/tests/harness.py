@@ -54,6 +54,7 @@ class Script:
         # A key the fake vendors take: one that starts with this.
         self.good_key_prefix = "sk-good"
         self.key_checks: list[dict] = []
+        self.searches: list[dict] = []
 
     def key_names(self, partition: str) -> list[dict]:
         names = set(self.default_keys) | {(ns, v) for (p, ns, v) in self.vault if p == partition and not v.endswith("#staged")}
@@ -205,6 +206,15 @@ def build_fake_host(token: bytes, script: Script):
         if not value.startswith(script.good_key_prefix):
             return JSONResponse({"error": {"message": "Incorrect API key provided"}}, status_code=401)
         return {"object": "list", "data": [{"id": "gpt-test"}]}
+
+    @app.post("/vendor/tavily/search")
+    async def tavily(request: Request):
+        body = await request.json()
+        script.searches.append({"query": body.get("query"), "auth": request.headers.get("authorization"),
+                                "partition": request.headers.get("x-engine-partition")})
+        return {"query": body.get("query"), "results": [
+            {"title": "Porto", "url": "https://example.com/porto", "content": "Porto is a city in Portugal.",
+             "score": 0.9}]}
 
     @app.get("/vendor/openai/v1/models")
     async def openai_models(request: Request):

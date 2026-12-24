@@ -289,6 +289,38 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(engine.runIsActive).toBe(false);
   });
 
+  it('parks a live run for the Mac\'s sleep: the sidecar stops, then starts again on wake to recover it (UA-617)', async () => {
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    const pid = engine.pid!;
+    engine.runActive(true);
+    expect(await engine.sleep()).toBe(true);
+    expect(engine.isParked).toBe(true);
+    expect(engine.pid).toBeNull();
+    expect(engine.state.kind).toBe('starting');
+    expect(blocks).toEqual({ started: 1, stopped: 1 });
+    expect(() => process.kill(pid, 0)).toThrow();
+    await engine.wake();
+    await waitFor(() => engine.state.kind === 'ready');
+    expect(engine.isParked).toBe(false);
+    expect(fakeStarts(dataDir)).toHaveLength(2);
+    expect(lines.join('\n')).toContain('engine parked for sleep');
+    expect(lines.join('\n')).not.toContain('engine restarting');
+  });
+
+  it('leaves the sidecar running through a sleep without a live run, and a wake then changes nothing', async () => {
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    const pid = engine.pid;
+    expect(await engine.sleep()).toBe(false);
+    await engine.wake();
+    expect(engine.pid).toBe(pid);
+    expect(engine.state.kind).toBe('ready');
+    expect(fakeStarts(dataDir)).toHaveLength(1);
+  });
+
   it('a sidecar that stops answering health is killed and restarted', async () => {
     const engine = make();
     await engine.start();

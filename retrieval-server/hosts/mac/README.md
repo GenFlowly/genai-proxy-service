@@ -102,6 +102,11 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 * The turn's own checks are the engine's (`engine/turn_semantics`), the same codes the proxy sends: 400 for a bad request (for example `GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL`), and 403 `CONVERSATION_WRITE_FORBIDDEN` for a conversation that isn't the account's.
 * 400 `INVALID_BODY`.
 * 404 `ATTACHMENT_NOT_FOUND` for an attachment key outside `<partition>/`, `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
+* 400 `MAC_VENDOR_KEY_MISSING` `{vendor}` (the vendor's display name) before anything is written, when the turn's model or one of its agent's LLM steps runs on a vendor this Mac has no key for (`GET /host/keys`). A turn of only Coding agent steps needs no key.
+
+**Titles (UA-617):** with a key, a new conversation's first-prompt title is replaced by the model's once the first reply is in (the primary vendor's configured model, else the turn's), unless it was renamed meanwhile. Without a key the first prompt stays.
+
+**Sleep:** on powerMonitor `suspend` with a run live, Electron SIGKILLs the sidecar (`EngineSupervisor.sleep()`), so the run stops at its last DBOS step and checkpoint instead of failing on a vendor connection that dies while the Mac sleeps. On `resume` it starts the sidecar again (`wake()`); the run is recovered and the page's reattach (`/runs/{id}/stream`) carries the reply on. Without a live run nothing happens.
 
 ## Host socket routes (Electron serves, the sidecar calls)
 
