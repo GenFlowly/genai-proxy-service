@@ -14,6 +14,7 @@ import { fetchWithRetry } from "../utils/apiUtils";
 import { getAiPreferences, mergeAiPreferences } from '../stores/aiPreferencesStore'
 import { queryClient } from '../queryClient'
 import { TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 export async function storeCustomerVendorApiKey(
     token: string,
@@ -29,7 +30,7 @@ export async function storeCustomerVendorApiKey(
     })
 
     if (!response.ok) {
-        throw new Error(`Failed to save key for ${payload.aiVendor}: ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, `Failed to save key for ${payload.aiVendor}`)
     }
 
     const result: StoreCustomerVendorApiKeyResponse = await response.json()
@@ -60,7 +61,7 @@ export async function storeCustomerVendorConfig(
     })
 
     if (!response.ok) {
-        throw new Error(`Failed to save config for ${payload.aiVendor}: ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, `Failed to save config for ${payload.aiVendor}`)
     }
 
     // The server mirrors this config into preferredModels — write through to
