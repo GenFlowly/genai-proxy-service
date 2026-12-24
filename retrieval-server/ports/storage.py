@@ -79,3 +79,13 @@ TABLE_KEYS.update({
     "CustomerProjects": "projectId",
     "ItemTombstones": "tombstoneKey",
 })
+
+
+# --- items: versions, instructions, parts (engine/items/versions.py, instructions.py, parts.py, UA-612) ---
+TABLE_KEYS.update({
+    "EntityVersions": "versionKey",
+    "Parts": "partKey",
+    "PartFollowers": "followerKey",
+    "InstructionUsage": "instructionId",
+    "InstructionUsageSeen": "convInstKey",
+})
