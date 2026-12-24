@@ -8,9 +8,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(_HERE)
 # Run from the source tree (hosts/cloud/app.py), the engine's root sits two
 # levels up; in the image both roots are copied flat into /app.
-_ENGINE_ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", "engine"))
-if os.path.isdir(_ENGINE_ROOT) and _ENGINE_ROOT not in sys.path:
-    sys.path.insert(0, _ENGINE_ROOT)
+_SOURCE_ROOT = os.path.normpath(os.path.join(_HERE, "..", ".."))
+for _root in (_SOURCE_ROOT, os.path.join(_SOURCE_ROOT, "engine")):
+    if os.path.isdir(os.path.join(_root, "ports" if _root == _SOURCE_ROOT else "graph")) and _root not in sys.path:
+        sys.path.insert(0, _root)
 
 os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"
 os.environ["NUMBA_CACHE_DIR"] = "/tmp/numba_cache"
