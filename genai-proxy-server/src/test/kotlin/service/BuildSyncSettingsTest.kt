@@ -165,6 +165,64 @@ class BuildSyncSettingsTest {
     }
 
     @Test
+    fun `a pushed change to a connector that's on keeps it on, with its dry run, birth date and a new version`() = runBlocking {
+        push("connectors" to listOf(mcp("notion", "https://mcp.notion.com/mcp", at(10))))
+        val made = tool("notion")!!
+        val tested = made.copy(status = "active", lastDryRunAt = at(11), dryRunFingerprint = made.definitionFingerprint(), version = 3)
+        tools.saveCustomerTool(cid, tested, updatedAt = at(11))
+
+        push("connectors" to listOf(mcp("notion", "https://mcp.notion.com/mcp", at(20), tools = """[{"name":"search"},{"name":"fetch"}]""")))
+
+        val changed = tool("notion")!!
+        assertTrue("fetch" in changed.discoveredTools)
+        assertEquals("active", changed.status)
+        assertEquals(at(11), changed.lastDryRunAt)
+        assertEquals(tested.dryRunFingerprint, changed.dryRunFingerprint)
+        assertEquals(made.createdAt, changed.createdAt)
+        assertEquals(4, changed.version)
+        assertEquals(at(20), changed.updatedAt)
+    }
+
+    @Test
+    fun `a pushed connector that's already what the server has is not written again`() = runBlocking {
+        push("connectors" to listOf(mcp("notion", "https://mcp.notion.com/mcp", at(10))))
+        val made = tool("notion")!!
+        tools.saveCustomerTool(cid, made.copy(status = "active", lastDryRunAt = at(11), dryRunFingerprint = made.definitionFingerprint()), updatedAt = at(11))
+
+        push("connectors" to listOf(mcp("notion", "https://mcp.notion.com/mcp", at(30))))
+
+        val kept = tool("notion")!!
+        assertEquals("active", kept.status)
+        assertEquals(made.version, kept.version)
+        assertEquals(at(11), kept.updatedAt)
+    }
+
+    @Test
+    fun `an openapi operation that exists keeps its status and dry run, and a new one starts as a draft`() = runBlocking {
+        val url = "https://pets.example.com/openapi.json"
+        push("connectors" to listOf(openapi("pets", url, at(10), "list_pets")))
+        val made = tool("list_pets")!!
+        tools.saveCustomerTool(cid, made.copy(status = "active", lastDryRunAt = at(11), dryRunFingerprint = made.definitionFingerprint()), updatedAt = at(11))
+
+        push("connectors" to listOf(openapi("pets", url, at(20), "list_pets", "add_pet")))
+        val kept = tool("list_pets")!!
+        assertEquals("active", kept.status)
+        assertEquals(at(11), kept.lastDryRunAt)
+        assertEquals(made.version, kept.version)
+        assertEquals(at(11), kept.updatedAt)
+        assertEquals("draft", tool("add_pet")!!.status)
+
+        val redefined = openapi("pets", url, at(30), "list_pets", "add_pet").replace("https://pets.example.com/pets", "https://pets.example.com/v2/pets")
+        push("connectors" to listOf(redefined))
+        val changed = tool("list_pets")!!
+        assertTrue("/v2/pets" in changed.request)
+        assertEquals("active", changed.status)
+        assertEquals(at(11), changed.lastDryRunAt)
+        assertEquals(made.version + 1, changed.version)
+        assertEquals(made.createdAt, changed.createdAt)
+    }
+
+    @Test
     fun `a connector changed ahead of the server's clock is clamped to now`() {
         val result = push("connectors" to listOf(mcp("notion", "https://mcp.notion.com/mcp", Instant.now().plusSeconds(3600).toString())))
 
