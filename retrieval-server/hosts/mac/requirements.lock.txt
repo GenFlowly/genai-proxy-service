@@ -614,7 +614,7 @@ pyjwt==2.15.1
     # via
     #   -c requirements.lock.txt
     #   mcp
-pypdf==6.21.4
+pypdf==7.2.0
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
