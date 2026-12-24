@@ -109,6 +109,6 @@ async def maintain(vacuum_interval_sec: int, *, force_vacuum: bool = False) -> d
     except Exception as e:
         logger.warning("VACUUM skipped: %s", e)
         return out
-    db.set_meta("last_vacuum_at", str(time.time()))
+    await asyncio.to_thread(db.set_meta, "last_vacuum_at", str(time.time()))
     out["vacuumed"] = True
     return out

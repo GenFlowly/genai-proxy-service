@@ -445,23 +445,28 @@ export async function getToolCredentialStatuses(
     return (await response.json()) as GetToolCredentialStatusListResponse
 }
 
+const SEALING_UNAVAILABLE = 'KEY_SEALING_UNAVAILABLE'
+const SEALING_UNAVAILABLE_TEXT = "Keys can't be saved right now. Try again shortly."
+
 // Asked once per page load; a failed save asks again, in case the key was rotated
-let sealingKeyRequest: Promise<SealingKeyResponse | null> | null = null
+let sealingKeyRequest: Promise<SealingKeyResponse> | null = null
 
 /** Forgets the sealing key this page holds, so the next save asks for it again. */
 export function forgetSealingKey(): void {
     sealingKeyRequest = null
 }
 
-/** The key to seal with; null from a cloud that predates sealing, which still takes plain credentials. */
-async function sealingKey(token: string): Promise<SealingKeyResponse | null> {
+/** The key to seal with. Without one nothing is saved: a key never leaves this page in plain text. */
+async function sealingKey(token: string): Promise<SealingKeyResponse> {
     if (!sealingKeyRequest) {
         sealingKeyRequest = (async () => {
             const response = await fetchWithRetry(endpoints.toolCredentialSealingKey, {
                 method: HttpMethod.GET,
                 headers: { Authorization: `Bearer ${token}` },
             })
-            if (response.status === 404) return null
+            if (response.status === 404) {
+                throw new Error(serverMessageText({ error: SEALING_UNAVAILABLE_TEXT, code: SEALING_UNAVAILABLE }, SEALING_UNAVAILABLE_TEXT))
+            }
             if (!response.ok) throw await errorFrom(response, 'Get sealing key failed')
             return (await response.json()) as SealingKeyResponse
         })()
@@ -478,7 +483,7 @@ async function storedBody(
     const { credentials, ...rest } = payload
     if (!credentials) return payload
     const key = await sealingKey(token)
-    if (!key || 'local' in key) return payload
+    if ('local' in key) return payload
     if (!customerId) throw new Error('Please log in first.')
     return { ...rest, sealed: await sealCredentials(credentials, customerId, payload.toolType, key) }
 }

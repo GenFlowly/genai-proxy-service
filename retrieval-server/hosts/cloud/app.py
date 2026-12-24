@@ -13,6 +13,8 @@ for _root in (_SOURCE_ROOT, os.path.join(_SOURCE_ROOT, "engine")):
     if os.path.isdir(os.path.join(_root, "ports" if _root == _SOURCE_ROOT else "graph")) and _root not in sys.path:
         sys.path.insert(0, _root)
 
+import price_map  # noqa: E402  before anything imports litellm
+
 os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"
 os.environ["NUMBA_CACHE_DIR"] = "/tmp/numba_cache"
 os.environ["JOBLIB_TEMP_FOLDER"] = "/tmp/joblib_tmp"
@@ -83,6 +85,11 @@ except Exception:
         "runs router import failed — durable /runs endpoints disabled"
     )
 try:
+    from routes.turns import router as turns_router
+except Exception:
+    turns_router = None
+    logging.getLogger(__name__).exception("turns router import failed — the engine's turn route is disabled")
+try:
     from routes.coding import router as coding_router
 except Exception:
     coding_router = None
@@ -104,6 +111,7 @@ LOG_LEVEL = getattr(
 )
 setup_logging("retrieval-server", level=LOG_LEVEL)
 logger = logging.getLogger(__name__)
+PRICE_MAP = price_map.assert_local()
 
 
 def _purge_expired_caches() -> int:
@@ -164,6 +172,8 @@ if runs_router is not None:
     app.include_router(runs_router)
 if coding_router is not None:
     app.include_router(coding_router)
+if turns_router is not None:
+    app.include_router(turns_router)
 app.include_router(models_router)
 app.include_router(probe_models_router)
 app.include_router(providers_router)
@@ -184,7 +194,7 @@ app.include_router(debug_memory_router)
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy"}
+    return {"status": "healthy", "price_map": PRICE_MAP}
 
 
 if __name__ == "__main__":

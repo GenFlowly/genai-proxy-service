@@ -44,6 +44,8 @@ class Script:
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
         self.partitions: list = []
+        self.run_active: list = []
+        self.run_active_fails = False
         self.fail_answers = 0
 
     def answer_for(self, prompt: str) -> str:
@@ -156,6 +158,14 @@ def build_fake_host(token: bytes, script: Script):
             yield event("message_stop", {})
 
         return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/host/run-active")
+    async def run_active(request: Request):
+        body = await request.json()
+        script.run_active.append((body.get("active"), request.headers.get("x-engine-partition")))
+        if script.run_active_fails:
+            return JSONResponse({"code": "BROKEN"}, status_code=500)
+        return {"active": body.get("active")}
 
     @app.post("/coding/jobs")
     async def start_job(request: Request):

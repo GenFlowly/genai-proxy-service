@@ -145,6 +145,10 @@ In-budget JPEG/PNG pass through in under 30 ms (integrity check included).
 
 The HEIC test fixtures are committed; `tests/fixtures/make_heic_fixtures.py` regenerates them (it needs the full pillow-heif encoder, not a runtime dependency).
 
+## Pricing: the bundled LiteLLM price map
+
+The engine prices from the map bundled with the pinned `litellm` (I-9 rule 15). `LITELLM_LOCAL_MODEL_COST_MAP=True` is set in the Dockerfile and by `price_map.py`, which `app.py` imports before anything that imports litellm; without it, importing litellm fetches the map from GitHub (about 2 s per cold start, and a network call at launch on the Mac). `price_map.assert_local()` runs at start-up and refuses to boot when litellm loaded, or tried to load, a remote map. `/health` reports the map in use (`price_map: {source, litellm, revision}`), so the map's version sits next to the release. A model missing from the bundled map prices as null, never as a guess. A newer price map arrives with a litellm bump in `requirements.lock.txt`. `POST /models/metadata` still reads the live map at request time (cached 6 h, the bundled map as fallback); that is a request, not start-up.
+
 ## Customer-defined tools
 
 A customer's tool is a stored RECORD, not code, so adding one costs a row rather
@@ -333,3 +337,25 @@ opens at most `DBOS_POOL_SIZE` (default 4) connections for DBOS plus `CHECKPOINT
 connection it opens until the process exits; when all are busy, a statement waits in the process
 for one to free up instead of being refused by Supabase. Raise the caps only together with the
 project's pool size.
+
+**Releases, recovery and replay.** DBOS recovers only runs whose `application_version` matches the
+process. Unset, that version is a hash of the workflow source, so a deploy that changed it left
+every run in flight pending until the proxy's 180 s reconnect window ran out. `ENGINE_RELEASE`
+pins it: the release identifier (the git sha in the cloud, set by the deploy; the engine version on
+the Mac, whose frozen build has no source to hash). With it set, each Fly machine uses its
+`FLY_MACHINE_ID` as its DBOS executor id (a machine keeps its id across deploys; before, every
+machine shared `local` and a booting machine re-ran its peer's live runs), and start-up adopts the
+runs a different release left pending on this machine or under `local`
+(`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
+and recover like a crash. A replay that reaches a different step than the old release recorded ends
+in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
+than after the window. Unset, DBOS keeps its defaults, which is how prod runs until its deploy sets
+the variable. Recovered runs wait for DBOS's internal queue, polled every
+`DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+
+After a crash LangGraph runs the graph again from START (agent_run hands it its input again); only
+DBOS steps replay. LLM calls, tool calls (`tool_call:<name>`, at ids reserved in call order),
+child workflows and `DBOS.recv` are steps, so a finished call never repeats; a call cut off by the
+crash runs again. Tool calls inside a For each branch still run plain (branches reach their tool
+rounds in no fixed order). `tests/test_durable_recovery.py` SIGKILLs a run on DBOS over SQLite and
+checks both. See the `runs.py` docstring for why the graph doesn't resume from its checkpoint.

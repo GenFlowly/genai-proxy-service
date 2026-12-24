@@ -752,12 +752,12 @@ class GenerationOrchestrator(
         // Use deterministic ID to prevent duplication in DDB on retries. Attachment IDs
         // and tool results are part of the hash so same-text turns don't collide
         // (tool continuations often carry an empty prompt).
-        val attachmentsFingerprint = attachments.joinToString(",") { it.attachmentId }
-        val toolResultsFingerprint = toolResults.joinToString(",") { it.toolCallId }
-        val uniqueContent = "${activeConversationId}-${userRequestRawPrompt}-${actualPreviousMessageId ?: ""}-${attachmentsFingerprint}-${toolResultsFingerprint}-user"
         val deterministicId = existingUserMessage?.messageId
             ?: if (testRun) java.util.UUID.randomUUID().toString()
-            else java.util.UUID.nameUUIDFromBytes(uniqueContent.toByteArray()).toString()
+            else MessageIds.userMessageId(
+                activeConversationId, userRequestRawPrompt, actualPreviousMessageId,
+                attachments.map { it.attachmentId }, toolResults.map { it.toolCallId },
+            )
 
         val message = Message(
             messageId = deterministicId,
@@ -813,8 +813,7 @@ class GenerationOrchestrator(
         val conversationHistory = turnThread.history
 
         // Pre-calculate the deterministic response ID to send as a response header immediately
-        val responseUniqueContent = "${deterministicId}-response-${config.aiVendor}"
-        val responseMessageId = java.util.UUID.nameUUIDFromBytes(responseUniqueContent.toByteArray()).toString()
+        val responseMessageId = MessageIds.responseMessageId(deterministicId, config.aiVendor)
         // The sibling per-model generations of this turn share the user message
         // id, which lets the retrieval-server fetch shareable tool lookups once
         // per message. A regenerate answers an old message on its own and must
@@ -1220,6 +1219,7 @@ class GenerationOrchestrator(
                         },
                         "vendor" to config.aiVendor.metricVendor(),
                         "model" to turnConfig.model,
+                        "path" to GenerationPath.KOTLIN.label,
                     )
                     runCatching { emit(framer.done(doneStatus, capturedError)) }
                     // Close AFTER persistence so a connected client's stream end

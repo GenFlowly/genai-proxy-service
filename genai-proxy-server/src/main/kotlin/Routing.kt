@@ -374,6 +374,8 @@ fun Application.configureRouting(
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
     partService: com.genflowly.service.PartService? = null,
+    enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
+    engineRelay: com.genflowly.service.EngineTurnRelay? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -403,14 +405,15 @@ fun Application.configureRouting(
         // outside production only, same convention as MemoryExtractionService.
         registerGenerateTextRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = !appConfig.isProduction
+            logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
         )
         registerGenerateTextStreamRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = !appConfig.isProduction
+            logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
+            conversationTitles = conversationManagementService,
         )
-        registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
-        registerRunRoutes(runsClient, customerProfileService, conversationService)
+        registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
+        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }

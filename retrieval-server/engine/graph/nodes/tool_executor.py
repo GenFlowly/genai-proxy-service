@@ -22,8 +22,22 @@ Mixed turns (built-in + caller-defined calls together) execute the built-in
 subset and DROP the caller-defined calls from the recorded assistant turn, so
 no dangling tool-call ids reach the vendors; the model re-issues caller tools
 on the next iteration if it still needs them.
+
+Durable runs (/runs): after a crash DBOS re-invokes the run and LangGraph runs
+the graph again from START; only DBOS steps replay their recorded results. So
+every call that reaches a tool runs as a DBOS step ("tool_call:<name>") at a
+step id reserved in the model's call order before the calls start side by
+side: a recovered run replays a finished call (web search credits, a PDF
+written, a scratch file, a connector call) instead of making it again. A call
+cut off mid-way by the crash has no record and runs again; DBOS steps are
+at-least-once. spawn_agent is not a step: its children are child workflows
+(_ChildWorkflowOrder). Inside a For each branch the calls still run plain:
+branches reach their tool rounds in whatever order their models answer, so
+ids drawn there would not replay in order (graph/for_each.py reserves ids
+for LLM calls only).
 """
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -96,6 +110,27 @@ _MAX_SEARCHES_SETTING = "max_searches_per_turn"
 # Pool outcomes that answered a call without running the tool.
 _POOLED_OUTCOMES = (OUTCOME_SHARED, OUTCOME_DEDUPLICATED)
 
+_SPAWN_TOOL = "spawn_agent"
+
+
+def _tool_step_name(tool_name: str) -> str:
+    """The DBOS step a durable tool call records under; replay checks it, so a
+    recovered run that reaches a different tool at the same id fails at once."""
+    return f"tool_call:{tool_name}"
+
+
+def _reserve_step():
+    from dbos import DBOS
+
+    return DBOS.reserve_step()
+
+
+def _run_namespace() -> str:
+    """The scratch-FS namespace of the durable run this code runs in."""
+    from dbos import DBOS
+
+    return hashlib.sha256(f"agent-fs|{DBOS.workflow_id}".encode()).hexdigest()[:32]
+
 
 def _hard_search_cap(config: dict, web_search_settings: dict | None) -> int:
     raw = (web_search_settings or {}).get(_MAX_SEARCHES_SETTING)
@@ -143,8 +178,6 @@ def _add_usage(total: dict | None, inc: dict | None) -> dict:
     by_model = merge_by_model((total or {}).get("by_model"), (inc or {}).get("by_model"))
     return {**summed, "by_model": by_model} if by_model else summed
 
-
-_SPAWN_TOOL = "spawn_agent"
 
 
 class _ChildWorkflowOrder:
@@ -411,8 +444,17 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # One scratch-FS namespace per request, minted on the first executor round
     # and pinned in scratch so every later round — and every spawned subagent —
     # addresses the same space. Survives durable resume via the checkpoint.
+    try:
+        from graph.nodes.llm_node import _dbos_active
+
+        durable = _dbos_active()
+    except Exception:
+        durable = False
     scratch_state = state.get("scratch") or {}
-    fs_namespace = scratch_state.get("fs_namespace") or uuid.uuid4().hex
+    # A durable run replays from START after a crash, so its namespace comes
+    # from the run's id: the files its replayed calls wrote are where the new
+    # calls look.
+    fs_namespace = scratch_state.get("fs_namespace") or (_run_namespace() if durable else uuid.uuid4().hex)
     fs_prefix = _FS_PREFIX_TEMPLATE.format(customer_id=customer_id, namespace=fs_namespace)
     agent_depth = int(state.get("agent_depth") or 0)
     # The user message this run answers; its sibling per-model runs carry the
@@ -501,12 +543,6 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
 
     # Durable /runs path: spawned children run as DBOS child workflows whose
     # starts and results this run records in call order (_ChildWorkflowOrder).
-    try:
-        from graph.nodes.llm_node import _dbos_active
-
-        durable = _dbos_active()
-    except Exception:
-        durable = False
     child_order = (
         _ChildWorkflowOrder(
             seq for seq, call in enumerate(builtin_calls, start=1)
@@ -522,8 +558,11 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
 
         # A helper can't pause to ask, so it never gets a tool this step
         # flags "Ask before using".
+        # The namespace this round uses, which the first round only just minted.
+        parent = {**state, "scratch": {**scratch_state, "fs_namespace": fs_namespace},
+                  "ask_before_tools": sorted(ask_before)}
         return await run_subagent(
-            {**state, "ask_before_tools": sorted(ask_before)}, profile, prompt, agent_depth + 1,
+            parent, profile, prompt, agent_depth + 1,
             child_slot=child_slot,
         )
 
@@ -605,6 +644,16 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
                            "request_id": call.get("id", "")})
         answers[seq] = reply_text(value)
 
+    # Durable /runs path: the step id each call that reaches its tool runs at,
+    # drawn here, in call order, before any of them starts.
+    tool_steps: dict = {}
+    if durable and not state.get("branch_key"):
+        for seq, (call, mode) in enumerate(zip(builtin_calls, call_modes), start=1):
+            name = call.get("name", "")
+            if (seq not in answers and name != _SPAWN_TOOL
+                    and name not in unavailable_tools and mode not in ("exhausted", "skip")):
+                tool_steps[seq] = _reserve_step()
+
     async def _run_one(seq: int, call: dict, mode: str = "run"):
         """Execute one call with per-call error isolation. Returns
         (result | None, error | None, duration_ms) — never raises, so one
@@ -650,7 +699,6 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         if mode == "skip":
             count("tool_execution_total", status="budget_skipped", tool=name)
             return ToolResult(content=_search_budget_skip_message(searches_after_round)), None, 0
-        start = time.perf_counter()
         tool = by_name[name]
         args = call.get("args") or {}
         call_context = context
@@ -659,34 +707,46 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
                 **context.runtime,
                 "spawn": partial(_spawn, child_slot=child_order.slot(seq)),
             })
-        try:
-            if getattr(tool, "shareable", False):
-                result, outcome = await lookup_pool.execute(
-                    turn_id, name, fs_namespace, args, lambda: tool.run(args, call_context)
-                )
-                status = "pooled" if outcome in _POOLED_OUTCOMES else "ok"
-            else:
-                result = await tool.run(args, call_context)
-                status = "ok"
-            count("tool_execution_total", status=status, tool=name)
-            if mode == "note":
-                result.content = (result.content or "") + _search_budget_note(searches_after_round)
-            return result, None, _elapsed_ms(start)
-        except Exception as e:
-            count("tool_execution_total", status="error", tool=name)
-            logger.error("Node tool_executor: %s failed — %s", name, e, exc_info=True)
-            # The text reaches the model, the checkpoint and the activity log;
-            # an upstream refusing a credential tends to quote it (UA-504).
-            return None, redact(str(e)) or type(e).__name__, _elapsed_ms(start)
-        finally:
-            observe("tool_execution_duration_seconds", time.perf_counter() - start, tool=name)
+
+        async def invoke():
+            """Runs the tool; never raises, so a failed call is recorded too
+            and a recovered run replays the failure instead of retrying it."""
+            started = time.perf_counter()
+            try:
+                if getattr(tool, "shareable", False):
+                    result, outcome = await lookup_pool.execute(
+                        turn_id, name, fs_namespace, args, lambda: tool.run(args, call_context)
+                    )
+                    status = "pooled" if outcome in _POOLED_OUTCOMES else "ok"
+                else:
+                    result = await tool.run(args, call_context)
+                    status = "ok"
+                count("tool_execution_total", status=status, tool=name)
+                return result, None, _elapsed_ms(started)
+            except Exception as e:
+                count("tool_execution_total", status="error", tool=name)
+                logger.error("Node tool_executor: %s failed — %s", name, e, exc_info=True)
+                # The text reaches the model, the checkpoint and the activity log;
+                # an upstream refusing a credential tends to quote it (UA-504).
+                return None, redact(str(e)) or type(e).__name__, _elapsed_ms(started)
+            finally:
+                observe("tool_execution_duration_seconds", time.perf_counter() - started, tool=name)
+
+        step = tool_steps.get(seq)
+        if step is not None:
+            result, error, duration_ms = await step.run_async({"name": _tool_step_name(name)}, invoke)
+        else:
+            result, error, duration_ms = await invoke()
+        if result is not None and mode == "note":
+            result.content = (result.content or "") + _search_budget_note(searches_after_round)
+        return result, error, duration_ms
 
     # All of a turn's calls run CONCURRENTLY — three web searches (or three
     # spawned subagents) take one round-trip, not three. Post-processing below
     # stays sequential in the model's call order, which is what keeps citation
     # numbering and loop_messages deterministic. The durable /runs path is no
-    # exception: no tool records anything on the run except spawn_agent, whose
-    # children run as child workflows with ordered bookkeeping. (Running them inline
+    # exception: each call records at the step id reserved for it above, and
+    # spawn_agent's children run as child workflows with ordered bookkeeping. (Running them inline
     # here, one after another, made a 5-way fan-out take 5 children's time
     # before the parent could answer — 7+ minutes in production.)
     outcomes = await asyncio.gather(

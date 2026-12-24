@@ -4,6 +4,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.toProviderString
 import com.genflowly.di.AppScope
 import com.genflowly.messages.KeyMessage
+import com.genflowly.observability.Metrics
 import com.genflowly.messages.conflict
 import com.genflowly.messages.requireInput
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
@@ -49,6 +50,12 @@ class CustomerCredentialsService(
     private val embeddingModelCatalogService: EmbeddingModelCatalogService,
     private val customerEntitlementService: CustomerEntitlementService,
     private val sealingKeys: SealingKeyProvider? = null,
+    /**
+     * REFUSE_PLAINTEXT_TOOL_CREDENTIALS: a tool key must arrive sealed on the
+     * device. Off until `credential_plaintext_received_total` has read zero
+     * for 24 h on prod (UA-593); older iOS builds still send plain maps.
+     */
+    private val refusePlaintextCredentials: Boolean = false,
 ) {
 
     // ─── AI vendor API keys ───────────────────────────────────────────────────
@@ -467,6 +474,10 @@ class CustomerCredentialsService(
     ): StoreToolCredentialsResponse {
         requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
+        if (!credentials.isNullOrEmpty()) {
+            Metrics.count("credential_plaintext_received_total", 1.0, "result" to if (refusePlaintextCredentials) "refused" else "accepted")
+            requireInput(!refusePlaintextCredentials, KeyMessage.KEY_PLAINTEXT_REFUSED)
+        }
         settings?.let { validateToolSettings(it) }
         val encrypted = when {
             sealed != null -> sealedValue(sealed)

@@ -12,10 +12,21 @@ One `agent_run` workflow per run:
     the SSE endpoint can tail / reattach,
   * returns a summary read back from the checkpointed final state.
 
-Durability: DBOS re-invokes agent_run after a crash/redeploy; because the graph
-is checkpointer-bound and keyed by thread_id=run_id, astream_events RESUMES from
-the last LangGraph checkpoint instead of restarting — completed nodes are not
-re-run. (Exactly-once LLM billing and in-graph interrupt()/resume are P2.)
+Durability: DBOS re-invokes agent_run after a crash/redeploy, and agent_run
+hands the graph its input again, so LangGraph runs it from START: every node
+body runs again and re-publishes its events after `run_restarted`. Only DBOS
+steps replay their recorded results instead of running: LLM calls
+(`llm_invoke`), tool calls (`tool_call:<name>`, graph/nodes/tool_executor.py),
+child workflows and DBOS.recv. So anything with a side effect must be a DBOS
+step, or idempotent on its own (a Coding agent job's id is derived from the run
+and step). A step cut off by the crash has no record and runs again.
+
+Resuming from the LangGraph checkpoint instead (feeding the graph None) is not
+done: DBOS numbers steps in call order, so a run that skipped the nodes before
+the checkpoint reaches its next step at the first step's number and DBOS ends
+the run with DBOSUnexpectedStepError. It would need step numbering that
+tolerates a skipped prefix; with every side effect a step, replaying from
+START costs only the nodes' own CPU.
 
 Run id = DBOS workflow id = checkpoint thread_id = run_events run_id, for both
 workflows (start_run / run_request_agent); run_cleanup depends on it. Each
@@ -456,8 +467,9 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
     request agent is a short internal generation whose caller awaits the
     result. Durability means the LLM calls inside run as exactly-once DBOS
     steps (credentials resolved from DynamoDB — never checkpointed), and a
-    crash/redeploy re-invokes the workflow, which resumes from the LangGraph
-    checkpoint (thread_id = run_id) instead of re-billing completed calls.
+    crash/redeploy re-invokes the workflow, which runs the graph again from
+    START with every completed call replaying its recorded result instead of
+    re-billing (see the module docstring).
     """
     checkpointer = durable_runtime.get_checkpointer()
     if checkpointer is None:

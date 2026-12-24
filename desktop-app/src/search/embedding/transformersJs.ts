@@ -18,7 +18,11 @@ export interface TransformersJsOptions {
 /** The manifest's weights variants as Transformers.js names its dtypes. */
 const DTYPES: Record<string, string> = { int8: 'q8', fp32: 'fp32', fp16: 'fp16', q4: 'q4', q4f16: 'q4f16' };
 
-export const DEFAULT_BATCH = 8;
+/**
+ * Texts per forward pass. Throughput is the same at any batch (~24 chunks/s for granite int8), but
+ * peak memory is not: 0.28 GB at 1, 1.08 GB at 8, 3.3 GB at 32, and the runtime keeps it (I-9 rule 18).
+ */
+export const DEFAULT_BATCH = 2;
 export const DEFAULT_MAX_LENGTH = 512;
 
 /**

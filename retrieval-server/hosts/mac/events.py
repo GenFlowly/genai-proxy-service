@@ -41,6 +41,9 @@ async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
                 " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local')) RETURNING seq",
                 (run_id, run_id, json.dumps(event), int(terminal), run_id),
             )
+            from hosts.mac import awake
+
+            awake.note_event(run_id, event, terminal)
             return row[0]
         except sqlite3.IntegrityError:
             attempts += 1

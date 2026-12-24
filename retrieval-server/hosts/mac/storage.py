@@ -99,6 +99,12 @@ class SqliteStorage:
     def batch_get(self, account_id, table, keys: Iterable[dict]):
         return [item for key in keys if (item := self.get_item(account_id, table, key)) is not None]
 
+    def conversation_messages(self, account_id, conversation_id):
+        rows = self.db.conn().execute(
+            "SELECT body FROM items WHERE account_id = ? AND tbl = 'Message'"
+            " AND json_extract(body, '$.conversationId') = ?", (account_id, conversation_id)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
     # --- read side -----------------------------------------------------------
     def _graph(self, account_id: str, graph_id: str):
         item = self.get_item(account_id, "CustomerGraphs", {"graphId": graph_id})
@@ -145,7 +151,7 @@ class SqliteStorage:
         return text if isinstance(text, str) else None
 
     def memories(self, account_id):
-        return self.query(account_id, "CustomerMemories", prefix=_MEMORY_PREFIX)
+        return self.query(account_id, "CustomerMemory", prefix=_MEMORY_PREFIX)
 
     def record_memory_usage(self, account_id, memory_context, used):
         if not memory_context or not used:
@@ -157,7 +163,7 @@ class SqliteStorage:
             for memory_id, how in used:
                 usage_id = f"{_USAGE_PREFIX}{memory_id[len(_MEMORY_PREFIX):]}#{turn}#{message_id}"
                 fresh = conn.execute(
-                    "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, 'CustomerMemories', ?, ?)"
+                    "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, 'CustomerMemory', ?, ?)"
                     " ON CONFLICT DO NOTHING",
                     (account_id, usage_id, json.dumps({"customerId": account_id, "memoryId": usage_id,
                                                        "conversationId": memory_context.get("conversation_id"),
@@ -165,7 +171,7 @@ class SqliteStorage:
                 if fresh.rowcount:
                     conn.execute(
                         "UPDATE items SET body = json_set(body, '$.hitCount', COALESCE(json_extract(body,"
-                        " '$.hitCount'), 0) + 1, '$.lastUsedAt', ?) WHERE account_id = ? AND tbl = 'CustomerMemories'"
+                        " '$.hitCount'), 0) + 1, '$.lastUsedAt', ?) WHERE account_id = ? AND tbl = 'CustomerMemory'"
                         " AND pk = ?", (turn, account_id, memory_id))
 
         self.db.write(record)

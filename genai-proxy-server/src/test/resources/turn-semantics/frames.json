@@ -1,0 +1,52 @@
+{
+  "about": "StreamChunk -> NDJSON frames, as NdjsonFramer writes them (models/retrieval/StreamChunkNdjson.kt). Each case feeds `chunks` to one framer in order and, when `done` is set, closes with framer.done(status, error). `frames` is everything written, in order; a chunk with no frame writes nothing. Kotlin: contract/TurnSemanticsFixturesTest. Python: retrieval-server/tests/test_turn_semantics_fixtures.py.",
+  "cases": [
+    {"name": "content frame", "chunks": [{"kind": "content", "text": "hi"}], "frames": ["{\"t\":\"c\",\"v\":\"hi\"}\n"]},
+    {"name": "content escapes quotes and newlines", "chunks": [{"kind": "content", "text": "a\"b\nc"}], "frames": ["{\"t\":\"c\",\"v\":\"a\\\"b\\nc\"}\n"]},
+    {"name": "content keeps non-ASCII as is and escapes control characters", "chunks": [{"kind": "content", "text": "café – 東京 \u0001\t"}], "frames": ["{\"t\":\"c\",\"v\":\"café – 東京 \\u0001\\t\"}\n"]},
+    {"name": "content reset frame carries no value", "chunks": [{"kind": "content_reset"}], "frames": ["{\"t\":\"cr\"}\n"]},
+    {"name": "a restarted run reads as a content reset", "chunks": [{"kind": "position", "seq": 3}, {"kind": "run_restarted"}], "frames": ["{\"t\":\"cr\",\"s\":3}\n"]},
+    {"name": "stop reason frame carries the reason", "chunks": [{"kind": "stop_reason", "reason": "max_tokens"}], "frames": ["{\"t\":\"sr\",\"v\":\"max_tokens\"}\n"]},
+    {"name": "activity event embeds the raw object", "chunks": [{"kind": "activity", "json": "{\"v\":2,\"at\":0,\"type\":\"turn.start\"}"}], "frames": ["{\"t\":\"ac\",\"v\":{\"v\":2,\"at\":0,\"type\":\"turn.start\"}}\n"]},
+    {"name": "a step's running text is relayed like any activity event", "chunks": [{"kind": "activity", "json": "{\"v\":2,\"at\":0,\"type\":\"step.text\",\"id\":\"N:1\",\"text\":\"so far\",\"chars\":6}", "live_only": true}], "frames": ["{\"t\":\"ac\",\"v\":{\"v\":2,\"at\":0,\"type\":\"step.text\",\"id\":\"N:1\",\"text\":\"so far\",\"chars\":6}}\n"]},
+    {"name": "tool calls, sources and files embed their arrays", "chunks": [
+      {"kind": "tool_calls", "json": "[{\"id\":\"1\",\"name\":\"lookup\",\"args\":{}}]"},
+      {"kind": "web_sources", "json": "[{\"index\":1,\"title\":\"T\",\"url\":\"https://x\"}]"},
+      {"kind": "generated_artifacts", "json": "[{\"artifact_id\":\"a\",\"key\":\"k\",\"media_type\":\"application/pdf\",\"filename\":\"r.pdf\",\"size_bytes\":3}]"}
+    ], "frames": [
+      "{\"t\":\"tc\",\"v\":[{\"id\":\"1\",\"name\":\"lookup\",\"args\":{}}]}\n",
+      "{\"t\":\"ws\",\"v\":[{\"index\":1,\"title\":\"T\",\"url\":\"https://x\"}]}\n",
+      "{\"t\":\"ga\",\"v\":[{\"artifact_id\":\"a\",\"key\":\"k\",\"media_type\":\"application/pdf\",\"filename\":\"r.pdf\",\"size_bytes\":3}]}\n"
+    ]},
+    {"name": "awaiting input frame embeds the raw payload", "chunks": [{"kind": "awaiting_input", "json": "{\"type\":\"human_input\",\"prompt\":\"Approve?\"}"}], "frames": ["{\"t\":\"ai\",\"v\":{\"type\":\"human_input\",\"prompt\":\"Approve?\"}}\n"]},
+    {"name": "error frame carries the message", "chunks": [{"kind": "error", "message": "boom", "error_type": "provider_error"}], "frames": ["{\"t\":\"err\",\"v\":\"boom\"}\n"]},
+    {"name": "an error frame carries the code, params and detail the apps translate by", "chunks": [{"kind": "error", "message": "Retrieval server returned 502: upstream", "error_type": "retrieval_server_error", "code": "TURN_RETRIEVAL_SERVER_ERROR", "params": {"status": "502"}, "detail": "upstream"}],
+      "done": {"status": "error", "error": {"message": "Retrieval server returned 502: upstream", "error_type": "retrieval_server_error", "code": "TURN_RETRIEVAL_SERVER_ERROR", "params": {"status": "502"}, "detail": "upstream"}},
+      "frames": [
+        "{\"t\":\"err\",\"v\":\"Retrieval server returned 502: upstream\",\"c\":\"TURN_RETRIEVAL_SERVER_ERROR\",\"p\":{\"status\":\"502\"},\"d\":\"upstream\"}\n",
+        "{\"t\":\"done\",\"status\":\"error\",\"m\":\"Retrieval server returned 502: upstream\",\"c\":\"TURN_RETRIEVAL_SERVER_ERROR\",\"p\":{\"status\":\"502\"},\"d\":\"upstream\"}\n"
+      ]},
+    {"name": "usage, a position and a step detail write no frame", "chunks": [
+      {"kind": "usage", "input_tokens": 1, "output_tokens": 2, "total_tokens": 3, "tokens_read_from_cache": 0},
+      {"kind": "position", "seq": 9},
+      {"kind": "activity_detail", "json": "{\"v\":2,\"at\":0,\"type\":\"step.detail\",\"id\":\"N:1\",\"prompt\":\"Q\"}"}
+    ], "frames": []},
+    {"name": "frames carry the seq of the event they came from", "chunks": [{"kind": "position", "seq": 12}, {"kind": "content", "text": "hi"}], "frames": ["{\"t\":\"c\",\"v\":\"hi\",\"s\":12}\n"]},
+    {"name": "run frame names the run, its replay seq and the turn clock", "chunks": [{"kind": "run_started", "run_id": "run_abc", "from_seq": 5, "elapsed_ms": 41250}], "frames": ["{\"t\":\"run\",\"v\":\"run_abc\",\"s\":5,\"ms\":41250}\n"]},
+    {"name": "run frame without a clock", "chunks": [{"kind": "run_started", "run_id": "run_abc", "from_seq": 0}], "frames": ["{\"t\":\"run\",\"v\":\"run_abc\",\"s\":0}\n"]},
+    {"name": "a keep-alive is a bare space, even after a position", "chunks": [{"kind": "position", "seq": 7}, {"kind": "keep_alive"}], "frames": [" "]},
+    {"name": "framer stamps later frames with the latest position, done included", "chunks": [
+      {"kind": "run_started", "run_id": "r", "from_seq": 4},
+      {"kind": "position", "seq": 5},
+      {"kind": "content", "text": "a"},
+      {"kind": "stop_reason", "reason": "interrupted"}
+    ], "done": {"status": "ok"}, "frames": [
+      "{\"t\":\"run\",\"v\":\"r\",\"s\":4}\n",
+      "{\"t\":\"c\",\"v\":\"a\",\"s\":5}\n",
+      "{\"t\":\"sr\",\"v\":\"interrupted\",\"s\":5}\n",
+      "{\"t\":\"done\",\"status\":\"ok\",\"s\":5}\n"
+    ]},
+    {"name": "stateless frames carry no seq", "chunks": [{"kind": "content", "text": "a"}], "done": {"status": "ok"}, "frames": ["{\"t\":\"c\",\"v\":\"a\"}\n", "{\"t\":\"done\",\"status\":\"ok\"}\n"]},
+    {"name": "a cancelled turn's done", "chunks": [], "done": {"status": "cancelled"}, "frames": ["{\"t\":\"done\",\"status\":\"cancelled\"}\n"]}
+  ]
+}

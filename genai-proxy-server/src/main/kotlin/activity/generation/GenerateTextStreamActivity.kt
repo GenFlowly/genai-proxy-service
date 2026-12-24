@@ -22,10 +22,19 @@ import io.github.smiley4.ktoropenapi.post
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GenerateTextStreamRequest
 import org.slf4j.LoggerFactory
+import com.genflowly.service.EnginePathSwitch
+import com.genflowly.providers.EngineIdentity
+import com.genflowly.service.EngineTurnRelay
 import com.genflowly.service.ExchangeSideEffects
 import com.genflowly.service.GenerationOrchestrator
+import com.genflowly.service.GenerationPath
+import io.ktor.server.application.ApplicationCall
+import kotlinx.coroutines.flow.Flow
 
 private val logger = LoggerFactory.getLogger("GenerateTextStreamRoute")
+
+/** The web app's body as the engine's turn route reads it. */
+internal val engineJson = kotlinx.serialization.json.Json { explicitNulls = false }
 
 /** nginx's status for a client that went away before the response finished. */
 private val CLIENT_CLOSED_REQUEST = HttpStatusCode(499, "Client Closed Request")
@@ -35,7 +44,11 @@ fun Route.registerGenerateTextStreamRoutes(
     customerProfileService: CustomerProfileService,
     exchangeSideEffects: ExchangeSideEffects,
     /** Log request payloads (user content) — off in production, see Routing.kt. */
-    logContent: Boolean = false
+    logContent: Boolean = false,
+    enginePath: EnginePathSwitch = EnginePathSwitch.OFF,
+    engineRelay: EngineTurnRelay? = null,
+    /** Titles a new engine-path conversation, as the Kotlin path does, until the title agent moves (UA-587). */
+    conversationTitles: com.genflowly.service.ConversationManagementService? = null,
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.GENERATE_TEXT_STREAM, {
@@ -106,6 +119,42 @@ fun Route.registerGenerateTextStreamRoutes(
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")
                 call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
+
+                // The engine path (UA-583); a turn the engine doesn't take runs on the Kotlin path.
+                val engineTurn = if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
+                    engineRelay.start(
+                        EngineIdentity(customerId, request.client, desktopRunnerId(call.request.headers[HttpHeaders.UserAgent])),
+                        engineJson.encodeToString(GenerateTextStreamRequest.serializer(), request),
+                        request.aiConfig, request.generationId,
+                    )
+                } else null
+                if (engineTurn != null) {
+                    call.response.header(ResponseHeaders.CONVERSATION_ID, engineTurn.conversationId)
+                    call.response.header(ResponseHeaders.MESSAGE_ID, engineTurn.messageId)
+                    call.response.header(ResponseHeaders.RESPONSE_MESSAGE_ID, engineTurn.responseMessageId)
+                    call.response.header(ResponseHeaders.AI_VENDOR, request.aiConfig.aiVendor.toString())
+                    engineTurn.instructionId?.takeIf { it.isNotBlank() }?.let { call.response.header(ResponseHeaders.INSTRUCTION_ID, it) }
+                    engineTurn.instructionVersion?.takeIf { it.isNotBlank() }?.let { call.response.header(ResponseHeaders.INSTRUCTION_VERSION, it) }
+                    if (!request.testRun && request.conversationId.isNullOrBlank() && request.prompt.prompt.isNotBlank() &&
+                        request.client == com.genflowly.config.AppConfig.CLIENT_REACT_APP && engineTurn.conversationId.isNotBlank()
+                    ) {
+                        conversationTitles?.launchTitleGenerationAsync(engineTurn.conversationId, customerId, request.prompt.prompt)
+                    }
+                    call.relayFrames(engineTurn.frames)
+                    // The engine wrote both messages; learning and indexing read them as the Kotlin path's.
+                    if (!request.testRun && engineTurn.conversationId.isNotBlank()) exchangeSideEffects.launchAsync(
+                        customerId = customerId,
+                        conversationId = engineTurn.conversationId,
+                        client = request.client,
+                        userText = request.prompt.prompt,
+                        responseMessageId = engineTurn.responseMessageId,
+                        bearerToken = call.bearerToken(),
+                        learnFromConversation = request.learnFromConversation,
+                        turnMessageId = engineTurn.messageId.takeIf { it.isNotBlank() },
+                        expectedResponses = request.turnResponseCount?.takeIf { it > 0 },
+                    )
+                    return@post
+                }
 
                 val streamResult = generationOrchestrator.processTextGenerateStreamRequest(
                     listOf(request.aiConfig),
@@ -200,4 +249,34 @@ fun Route.registerGenerateTextStreamRoutes(
             }
         }
     }
+}
+
+
+/**
+ * Writes [frames] as the stream body: the heartbeat space first, then every
+ * frame flushed as it comes. A client that goes away ends only the relay.
+ */
+internal suspend fun ApplicationCall.relayFrames(frames: Flow<String>) {
+    var clientDisconnected = false
+    try {
+        respondTextWriter(contentType = ContentType.Text.Plain) {
+            try {
+                write(" ")
+                flush()
+                frames.collect { frame ->
+                    write(frame)
+                    flush()
+                }
+            } catch (e: java.io.IOException) {
+                clientDisconnected = true
+                logger.warn("Stream closed by client: {}", e.message)
+            } catch (e: Exception) {
+                logger.error("Error during streaming response", e)
+            }
+        }
+    } catch (e: java.io.IOException) {
+        if (!clientDisconnected) logger.warn("Stream closed by client: {}", e.message)
+        clientDisconnected = true
+    }
+    if (clientDisconnected) respond(CLIENT_CLOSED_REQUEST, "")
 }

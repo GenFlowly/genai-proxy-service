@@ -77,8 +77,7 @@ export class FlyioIamStack extends cdk.Stack {
 
         // The retrieval server re-embeds conversation exchanges itself and reads
         // per-model chunking from EmbeddingModelRegistry, a table the encoding
-        // service's stacks own, so it is referenced by name. In production the
-        // retrieval app runs as the proxy's user, so both users get the read.
+        // service's stacks own, so it is referenced by name. The proxy reads it too.
         new iam.ManagedPolicy(this, 'FlyioEmbeddingModelRegistryRead', {
             users: [flyioUser, retrievalServerUser],
             statements: [
@@ -91,10 +90,9 @@ export class FlyioIamStack extends cdk.Stack {
             ],
         });
 
-        // Attachments bucket access for the Fly.io services. Both the proxy server
-        // (presigns PUT/GET for browser uploads) and the retrieval server (reads
-        // image bytes for LLM calls) authenticate as this same user, so one grant
-        // covers both. ListBucket lets HeadObject distinguish 404 from 403.
+        // Attachments bucket access for the proxy server (presigns PUT/GET for
+        // browser uploads; the retrieval server has its own grant below).
+        // ListBucket lets HeadObject distinguish 404 from 403.
         // Managed policy for the same inline-policy-size reason as DynamoDB above.
         new iam.ManagedPolicy(this, 'FlyioAttachmentsBucketAccess', {
             users: [flyioUser],
@@ -191,10 +189,9 @@ export class FlyioIamStack extends cdk.Stack {
         props.kmsKey.grantEncryptDecrypt(flyioUser);
         props.kmsKey.grantEncryptDecrypt(retrievalServerUser);
 
-        // Sealed connector keys: the proxy reads the public key, the retrieval server
-        // opens them. Both Fly apps still run as the proxy's user, so it gets Decrypt
-        // too until the deploy workflows hand the retrieval app its own keys.
-        props.sealingKey.grant(flyioUser, 'kms:GetPublicKey', 'kms:Decrypt');
+        // Sealed connector keys: the proxy reads the public key, only the retrieval
+        // server opens them (UA-580). The retrieval app deploys with its own user's keys.
+        props.sealingKey.grant(flyioUser, 'kms:GetPublicKey');
         props.sealingKey.grant(retrievalServerUser, 'kms:Decrypt');
 
         // Grant access to invoke Lambda functions
@@ -208,10 +205,9 @@ export class FlyioIamStack extends cdk.Stack {
         const retrievalAccessKey = new iam.AccessKey(this, 'RetrievalServerAccessKey', { user: retrievalServerUser });
 
         // Output the credentials so they can be securely added to Fly.io.
-        // The FlyioAws* pair are the legacy names the deploy workflows read
-        // (and feed to BOTH Fly apps today); the Proxy*/Retrieval* names are
-        // the per-app split the deployed stack already exposes — keep both
-        // until the workflows move over.
+        // The proxy deploy reads the FlyioAws* pair (the Proxy* pair is the
+        // same key under its per-app name); the retrieval deploy reads the
+        // Retrieval* pair.
         new cdk.CfnOutput(this, 'FlyioAwsAccessKeyId', {
             value: accessKey.accessKeyId,
             description: 'Set this as AWS_ACCESS_KEY_ID in Fly.io secrets',
