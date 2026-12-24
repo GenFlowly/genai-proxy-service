@@ -3929,7 +3929,9 @@
         "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
         "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
         "OFFLINE": "You're offline, and {{feature}} needs the server.",
-        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet."
+        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet.",
+        "ENGINE_STARTING": "Starting the engine…",
+        "ENGINE_FAILED": "The engine couldn't start."
     },
     "serverMessageParams": {
         "feature": {
@@ -4263,6 +4265,14 @@
             "updateAndRestart": "Update and Restart",
             "unsupported": "This update needs a Mac with Apple silicon. This Mac stays on {{version}}.",
             "unsupportedMacOS": "This update needs macOS {{minimumMacOS}} or later. This Mac stays on {{version}}."
+        },
+        "engine": {
+            "installing": "Getting Unbiase Code ready…",
+            "installingPercent": "Getting Unbiase Code ready… {{percent}}%",
+            "starting": "Starting the engine…",
+            "failed": "The engine couldn't start.",
+            "exportDiagnostics": "Export diagnostics",
+            "diagnosticsSaved": "Diagnostics saved. Finder shows the file."
         }
     }
 }

@@ -267,6 +267,15 @@ export class EnginePackages {
     return done;
   }
 
+  /** The engine versions unpacked on this Mac. */
+  versions(): string[] {
+    try {
+      return fs.readdirSync(this.options.dir).filter((name) => VERSION.test(name));
+    } catch {
+      return [];
+    }
+  }
+
   /** Removes every engine version but these, and any partial download of another. */
   prune(keep: string[]): string[] {
     let names: string[];

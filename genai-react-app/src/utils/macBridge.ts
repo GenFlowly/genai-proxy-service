@@ -646,3 +646,30 @@ export function macUpdates(): MacUpdates | null {
     const { updateState, onUpdate, updateAction } = bridge
     return { updateState, onUpdate, updateAction }
 }
+
+/**
+ * Where the Mac app's engine stands (desktop-app/src/engine/supervisor.ts EngineState): `off` in a
+ * build without one; `installing` while its package downloads; `starting`, `ready`, `degraded`
+ * (restarting); `failed` once it can't run, with a code for the log.
+ */
+export type MacEngineState =
+    | { kind: 'off' }
+    | { kind: 'installing'; received: number; total: number | null }
+    | { kind: 'starting' }
+    | { kind: 'ready'; version: string }
+    | { kind: 'degraded'; restarts: number }
+    | { kind: 'failed'; code: string }
+
+export interface MacEngineBridge {
+    engineState(): Promise<MacEngineState>
+    onEngine(handler: (state: MacEngineState) => void): () => void
+    /** Writes a diagnostics file with the logs, keys taken out, and shows it in Finder; true when written. */
+    exportDiagnostics(): Promise<boolean>
+}
+
+/** The engine's bridge, or null on the website and in a Mac app without an engine. */
+export function engineBridge(): MacEngineBridge | null {
+    const bridge = macBridge() as (MacBridge & Partial<MacEngineBridge>) | null
+    const has = bridge && ['engineState', 'onEngine', 'exportDiagnostics'].every(name => typeof bridge[name as keyof MacEngineBridge] === 'function')
+    return has ? (bridge as MacBridge & MacEngineBridge) : null
+}

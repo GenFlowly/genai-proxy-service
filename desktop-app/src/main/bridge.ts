@@ -2,6 +2,7 @@ import type { WebPreferences } from 'electron';
 import type { CliModels } from '../adapters/models';
 import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../agent-data/model';
 import type { Device } from '../connectors/device';
+import type { EngineState } from '../engine/supervisor';
 import type { HostIdentity } from '../facade/types';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
@@ -78,6 +79,8 @@ export const BRIDGE_CHANNELS = {
   setActiveModel: 'unbiase:set-active-model',
   codingModels: 'unbiase:coding-models',
   device: 'unbiase:device',
+  engineState: 'unbiase:engine-state',
+  exportDiagnostics: 'unbiase:export-diagnostics',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync, search and device calls are feature-detected within 3. */
@@ -109,6 +112,8 @@ export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 
 /** The channel the local search index's status goes out on, main to page (onSearchStatus, UA-472). */
 export const SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
+/** The channel the engine sidecar's state goes out on, main to page (onEngine, UA-605). */
+export const ENGINE_EVENT = 'unbiase:engine-change';
 /** The channel a model download's progress goes out on, main to page (onModelDownload). */
 export const MODEL_DOWNLOAD_EVENT = 'unbiase:model-download';
 
@@ -152,6 +157,8 @@ export interface SettingsBridgeDeps {
   codingModels?(): Promise<Record<string, CliModels>>;
   /** This Mac: the runner's id and its name, as the connectors list says where a connector works (P-UA-41). */
   device: Device;
+  /** The engine sidecar (UA-605): its state for the page, and Export diagnostics. Left out, the page hears `off`. */
+  engine?: { state(): EngineState; exportDiagnostics(): Promise<boolean> };
   log(event: string, fields: LogFields): void;
 }
 
@@ -447,6 +454,11 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     },
     codingModels: async () => (deps.codingModels ? deps.codingModels() : {}),
     device: async () => ({ id: deps.device.id, name: deps.device.name }),
+    engineState: async () => deps.engine?.state() ?? { kind: 'off' },
+    exportDiagnostics: async () => {
+      deps.log('diagnostics asked', {});
+      return deps.engine ? deps.engine.exportDiagnostics() : false;
+    },
   };
 }
 
@@ -472,6 +484,13 @@ export function sendAttachOffer(target: UpdateTarget | null, offer: AttachOffer,
 }
 
 /** Tells the main window's page where a model download stands, while it shows our site. Whether it was sent. */
+/** Tells the main window's page where the engine sidecar stands, while it shows our site. Whether it was sent. */
+export function sendEngineState(target: UpdateTarget | null, state: EngineState, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(ENGINE_EVENT, state);
+  return true;
+}
+
 export function sendModelDownload(target: UpdateTarget | null, state: ModelDownloadState, appOrigins: readonly string[]): boolean {
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(MODEL_DOWNLOAD_EVENT, state);

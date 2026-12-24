@@ -89,6 +89,10 @@ export const FACADE_CODES = {
   OFFLINE: 'OFFLINE',
   /** A local route whose handler isn't in this build yet. */
   NOT_IMPLEMENTED_LOCALLY: 'NOT_IMPLEMENTED_LOCALLY',
+  /** A turn or a search while the engine sidecar is starting (UA-605). Params: `retryAfterMs`; the answer carries Retry-After. */
+  ENGINE_STARTING: 'ENGINE_STARTING',
+  /** A turn or a search once the engine sidecar can't run; the page offers Export diagnostics. */
+  ENGINE_FAILED: 'ENGINE_FAILED',
 } as const;
 
 export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];
