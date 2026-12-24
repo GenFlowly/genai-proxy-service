@@ -1,6 +1,7 @@
 """Memory in a real sidecar (UA-619): a Chat turn and a Build turn as This Mac
 each teach a fact through the gateway with the turn's model, the /memories
-routes list them, and a later turn gets them in its prompt."""
+routes list them, and a later turn gets them in its prompt. Skipped without
+ENGINE_TEST_MODELS_DIR, as test_search_live is."""
 import json
 import time
 import unittest
@@ -16,6 +17,7 @@ def _system_of(call: dict) -> str:
                      for m in call["messages"] if m.get("role") == "system")
 
 
+@unittest.skipUnless(MODELS_DIR, "needs ENGINE_TEST_MODELS_DIR with granite")
 class MemoryLiveTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
