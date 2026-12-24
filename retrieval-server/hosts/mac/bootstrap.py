@@ -34,6 +34,9 @@ def prepare(launch, version: str):
     from hosts.mac import search
 
     ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
+    from hosts.mac import memory
+
+    memory.install(store)
     ports.install("blobs", blobs)
     ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
@@ -42,6 +45,11 @@ def prepare(launch, version: str):
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)
+    from turn_semantics import turn as engine_turn
+
+    engine_turn.memory_gate = memory.turn_memory
+    engine_turn.turn_finished.append(lambda turn, outcome: memory.learner().after_turn(
+        turn.account_id, turn.conversation_id, turn.response_message_id, turn.ai_config, turn.project_id))
 
     price_map.assert_local()
 

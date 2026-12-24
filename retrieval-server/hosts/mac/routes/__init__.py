@@ -4,6 +4,7 @@ path no router knows answers 404 ENGINE_ROUTE_UNKNOWN."""
 import importlib
 
 MODULES = (
+    "hosts.mac.routes.memory",
     "hosts.mac.routes.search",
 )
 
