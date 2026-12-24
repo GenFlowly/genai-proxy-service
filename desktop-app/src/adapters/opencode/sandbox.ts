@@ -35,7 +35,7 @@ function realPath(target: string): string {
 const quote = (value: string) => JSON.stringify(value);
 const regexQuote = (value: string) => value.replace(/[\\^$.*+?()[\]{}|"#]/g, '\\$&');
 /** A path, and its real path when that differs (/var and /private/var). */
-const spellings = (target: string) => [...new Set([target, realPath(target)])];
+export const spellings = (target: string) => [...new Set([target, realPath(target)])];
 const subpaths = (targets: string[]) => targets.map((target) => `(subpath ${quote(target)})`).join('\n  ');
 
 /**
@@ -83,7 +83,7 @@ export const SYSTEM_SERVICES = [
 ];
 
 /** What no process in either sandbox may do: reach other apps, their processes or system services. */
-function shutIn(): string {
+export function shutIn(): string {
   return `(deny signal)
 (allow signal (target same-sandbox))
 (deny process-info*)
@@ -98,7 +98,7 @@ function shutIn(): string {
 }
 
 /** Reads denied in both sandboxes: saved credentials, the app's profiles and the person's own folders. */
-function deniedReads(home: string): string {
+export function deniedReads(home: string): string {
   return `(deny file-read*
   ${subpaths([...credentialPaths(home), ...personalPaths(home)])}
   (regex #"${appProfiles(home)}"))
@@ -114,11 +114,11 @@ function deniedReads(home: string): string {
  * Its cost: ps and top can't start in the sandbox. The run's own process tracking runs in the
  * app, outside it.
  */
-const HIDDEN_ENVIRONMENTS = `(deny process-info-pidinfo (target others))
+export const HIDDEN_ENVIRONMENTS = `(deny process-info-pidinfo (target others))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 `;
 
-const DEVICES = `(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
+export const DEVICES = `(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
     (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/")`;
 
 export interface ProfileOptions {
