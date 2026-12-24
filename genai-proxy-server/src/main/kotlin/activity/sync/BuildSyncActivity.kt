@@ -7,6 +7,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.Space
 import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
@@ -86,7 +87,8 @@ fun Route.registerBuildSyncRoutes(
                 "reads the whole history: Build's, then Chat's), at most ?limit conversations a page and space with their messages: " +
                 "{ cursor, hasMore, conversations[], messages[], projects[], pins[], tombstones[{table, id, space, deletedAt}], each with " +
                 "space: build | chat, agents[{id, clientId, updatedAt, spec}], parts[] and instructions[] ({id, clientId, name, version, " +
-                "role, creatorName, updatedAt, snapshot}) }. Chat changes are read by time; a row changed within the last " +
+                "role, creatorName, updatedAt, snapshot}) }. ?spaces=build,chat asks for the Chat space too (absent or build: the " +
+                "Build space alone, as before; another value is 400 SPACE_INVALID). Chat changes are read by time; a row changed within the last " +
                 "${BuildSyncService.CHAT_WATERMARK_LAG.seconds} s may come again on the next pull, last-writer-wins by updatedAt. Code " +
                 "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
                 "place. settings { hash, connectors[], localMcpServers[], codingPreferences[] } is the whole of those three, " +
@@ -96,13 +98,16 @@ fun Route.registerBuildSyncRoutes(
                 queryParameter<String>("since") { description = "The cursor to continue from"; required = false }
                 queryParameter<Int>("limit") { description = "Conversations per page"; required = false }
                 queryParameter<String>("settingsHash") { description = "The settings snapshot's hash the Mac has"; required = false }
+                queryParameter<String>("spaces") { description = "The spaces to answer, comma-separated: build (the default) and chat"; required = false }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val page = try {
+                val spaces = call.request.queryParameters["spaces"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                    ?.map { Space.parse(it) }?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf(Space.BUILD)
                 sync.pull(
                     customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]),
-                    settingsHash = call.request.queryParameters["settingsHash"],
+                    settingsHash = call.request.queryParameters["settingsHash"], spaces = spaces,
                 )
             } catch (e: InvalidInputException) {
                 return@get call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)

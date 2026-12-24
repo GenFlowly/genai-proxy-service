@@ -608,11 +608,48 @@ class BuildSyncServiceTest {
      */
     private suspend fun settle(cursor: String): String {
         now = Instant.now().plus(BuildSyncService.CHAT_WATERMARK_LAG)
-        return service.pull(cid, cursor, 50).cursor()
+        return pullAll(cursor, 50).cursor()
     }
+
+    private suspend fun pullAll(since: String?, limit: Int) = service.pull(cid, since, limit, spaces = setOf(Space.BUILD, Space.CHAT))
+    private fun String.decoded() = String(Base64.getUrlDecoder().decode(this))
 
     private fun oldCursor(seq: Long): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString("""{"phase":"changes","seq":"$seq"}""".toByteArray())
+
+    @Test
+    fun `a pull for Build alone, a 0 4 x Mac's, answers none of the account's Chat rows and never enters the Chat phase`() = runBlocking {
+        service.push(cid, body(
+            "projects" to listOf(project(p1, "Reading", at(1), space = "chat")),
+            "conversations" to listOf(conversation(c1, "Build", at(1)), conversation(c2, "Chat", at(2), projectId = p1, space = "chat")),
+            "pins" to listOf(pin(c2, at(2), at(2), space = "chat")),
+            "messages" to listOf(message(m1, c1, null), message(m2, c2, null)),
+        ))
+        val history = service.pull(cid, null, 50)
+        assertEquals(listOf(c1), history.ids("conversations"))
+        assertEquals(listOf(m1), history.ids("messages"))
+        assertEquals(listOf(c1), history.ids("pins"))
+        assertEquals(emptyList(), history.ids("projects"))
+        assertEquals(setOf("build"), (history.rows("conversations") + history.rows("messages") + history.rows("pins")).map { it.field("space") }.toSet())
+        assertFalse(history.hasMore())
+        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}"}""", history.cursor().decoded())
+
+        engineTurn(c2, engineMessage(c2, "assistant", m2))
+        service.push(cid, body("conversations" to listOf(conversation(c1, "Build, renamed", at(30)))))
+        val changes = service.pull(cid, history.cursor(), 50)
+        assertEquals(listOf(c1), changes.ids("conversations"))
+        assertEquals(emptyList(), changes.ids("messages"))
+        assertFalse(changes.cursor().decoded().contains("chatSince"))
+        assertEquals(emptyList(), service.pull(cid, changes.cursor(), 50).ids("conversations"))
+
+        // The same account asked for Chat too: the Chat history first, from the Build-only cursor, then its changes.
+        val both = pullAll(changes.cursor(), 50)
+        assertEquals(listOf(c2), both.ids("conversations"))
+        assertEquals(2, both.ids("messages").size)
+        assertEquals(listOf(p1), both.ids("projects"))
+        assertTrue(both.cursor().decoded().contains("chatSince"))
+        assertEquals(emptyList(), pullAll(settle(both.cursor()), 50).ids("conversations"))
+    }
 
     @Test
     fun `a pushed chat conversation and its messages land as the web's own rows, and the pull names every row's space`() = runBlocking {
@@ -657,7 +694,7 @@ class BuildSyncServiceTest {
         assertEquals("Chat from the Mac", listed.single().title)
         assertEquals(listOf(c2), conversations.getConversationsByCustomerPaginated(cid, 50, space = Space.BUILD).conversations.map { it.conversationId })
 
-        val page = service.pull(cid, null, 50)
+        val page = pullAll(null, 50)
         assertEquals(mapOf(c2 to "build", c1 to "chat"), page.rows("conversations").associate { it.field("id")!! to it.field("space") })
         assertEquals(setOf("chat"), page.rows("messages").map { it.field("space") }.toSet())
         assertEquals(mapOf(c2 to "build", c1 to "chat"), page.rows("pins").associate { it.field("id")!! to it.field("space") })
@@ -695,9 +732,9 @@ class BuildSyncServiceTest {
             "conversations" to listOf(conversation(c1, "One", at(1), space = "chat"), conversation(c2, "Two", at(2), space = "chat")),
             "messages" to listOf(message(m1, c1, null), message(m2, c1, m1, role = "assistant")),
         ))
-        val history = service.pull(cid, null, 50)
+        val history = pullAll(null, 50)
         assertEquals(setOf(c1, c2), history.ids("conversations").toSet())
-        val quiet = service.pull(cid, settle(history.cursor()), 50)
+        val quiet = pullAll(settle(history.cursor()), 50)
         assertEquals(emptyList(), quiet.ids("conversations"))
         assertEquals(emptyList(), quiet.ids("messages"))
 
@@ -715,8 +752,8 @@ class BuildSyncServiceTest {
         setTime(CONVERSATION_TABLE, mapOf("customerId" to cid, "conversationId" to c2), "updatedAt", instant)
         setTime(CONVERSATION_TABLE, mapOf("customerId" to cid, "conversationId" to c3.conversationId), "updatedAt", instant)
 
-        val pages = mutableListOf(service.pull(cid, quiet.cursor(), 1))
-        while (pages.last().hasMore()) pages += service.pull(cid, pages.last().cursor(), 1)
+        val pages = mutableListOf(pullAll(quiet.cursor(), 1))
+        while (pages.last().hasMore()) pages += pullAll(pages.last().cursor(), 1)
         assertEquals(listOf(1, 1, 1, 0), pages.map { it.ids("conversations").size })
         assertEquals(setOf(c1, c2, c3.conversationId), pages.flatMap { it.ids("conversations") }.toSet())
         assertEquals("Two, renamed", pages.flatMap { it.rows("conversations") }.first { it.field("id") == c2 }.field("title"))
@@ -725,12 +762,12 @@ class BuildSyncServiceTest {
         })
 
         // Within the lag the rows come again; once the watermark has passed them, they don't.
-        val again = service.pull(cid, pages.last().cursor(), 50)
+        val again = pullAll(pages.last().cursor(), 50)
         assertEquals(setOf(c1, c2, c3.conversationId), again.ids("conversations").toSet())
-        val settled = service.pull(cid, settle(again.cursor()), 50)
+        val settled = pullAll(settle(again.cursor()), 50)
         assertEquals(emptyList(), settled.ids("conversations"))
         assertEquals(emptyList(), settled.ids("messages"))
-        assertEquals(settled.cursor(), service.pull(cid, settled.cursor(), 50).cursor())
+        assertEquals(settled.cursor(), pullAll(settled.cursor(), 50).cursor())
     }
 
     @Test
@@ -740,7 +777,7 @@ class BuildSyncServiceTest {
             "conversations" to listOf(conversation(c1, "One", at(1), space = "chat"), conversation(c2, "Two", at(2), space = "chat")),
             "messages" to listOf(message(m1, c1, null), message(m2, c2, null)),
         ))
-        val cursor = settle(service.pull(cid, null, 50).cursor())
+        val cursor = settle(pullAll(null, 50).cursor())
         purge.deleteConversationRow(cid, c1)
         purge.deleteMessages(c1)
         projects.deleteProject(cid, p1)
@@ -750,7 +787,7 @@ class BuildSyncServiceTest {
         assertEquals(emptyList(), conversations.getMessagesForConversation(c2))
         assertNull(projects.getProject(cid, p1))
 
-        val page = service.pull(cid, cursor, 50)
+        val page = pullAll(cursor, 50)
         assertEquals(emptyList(), page.ids("conversations"))
         assertEquals(emptyList(), page.ids("projects"))
         assertEquals(setOf("conversations:$c1", "conversations:$c2", "projects:$p1"), page.tombstones())
@@ -769,7 +806,7 @@ class BuildSyncServiceTest {
         assertEquals(listOf(m1, reply.messageId, m2, m3), stored.map { it.messageId })
         assertEquals(listOf(1, 2, 3, 4), stored.map { it.sequence })
         assertEquals(m1, stored[2].previousMessageId)
-        val siblings = service.pull(cid, null, 50).rows("messages").filter { it.field("previousMessageId") == m1 }
+        val siblings = pullAll(null, 50).rows("messages").filter { it.field("previousMessageId") == m1 }
         assertEquals(setOf(reply.messageId, m2), siblings.map { it.field("id") }.toSet())
         assertEquals(listOf(2, 3), siblings.map { it.field("sequence")!!.toInt() }.sorted())
     }
@@ -795,14 +832,14 @@ class BuildSyncServiceTest {
             "conversations" to listOf(conversation(c1, "Build", at(1)), conversation(c2, "Chat", at(2), space = "chat")),
             "messages" to listOf(message(m1, c1, null), message(m2, c2, null)),
         ))
-        val page = service.pull(cid, oldCursor(sequence.current(cid)), 50)
+        val page = pullAll(oldCursor(sequence.current(cid)), 50)
         assertEquals(listOf(c2), page.ids("conversations"))
         assertEquals(listOf(m2), page.ids("messages"))
         assertFalse(page.hasMore())
-        val quiet = service.pull(cid, settle(page.cursor()), 50)
+        val quiet = pullAll(settle(page.cursor()), 50)
         assertEquals(emptyList(), quiet.ids("conversations"))
         service.push(cid, body("conversations" to listOf(conversation(c1, "Build, renamed", at(30)))))
-        assertEquals(listOf(c1), service.pull(cid, quiet.cursor(), 50).ids("conversations"))
+        assertEquals(listOf(c1), pullAll(quiet.cursor(), 50).ids("conversations"))
     }
 
     @Test
@@ -812,11 +849,11 @@ class BuildSyncServiceTest {
         assertEquals("Reading", projects.getProject(cid, p1)!!.name)
         service.push(cid, body("projects" to listOf(project(p1, "Reading, newer", at(20), space = "chat"))))
         assertEquals("Reading, newer", projects.getProject(cid, p1)!!.name)
-        val cursor = settle(service.pull(cid, null, 50).cursor())
+        val cursor = settle(pullAll(null, 50).cursor())
         assertTrue(projects.renameProject(cid, p1, "Web"))
         service.push(cid, body("projects" to listOf(project(p1, "Mac, older", at(30), space = "chat"))))
         assertEquals("Web", projects.getProject(cid, p1)!!.name)
-        val page = service.pull(cid, cursor, 50)
+        val page = pullAll(cursor, 50)
         assertEquals(listOf("Web"), page.rows("projects").map { it.field("name") })
         assertEquals(listOf("chat"), page.rows("projects").map { it.field("space") })
         service.push(cid, body("projects" to listOf(project(p1, "Build?", now.plusSeconds(60).toString()))))

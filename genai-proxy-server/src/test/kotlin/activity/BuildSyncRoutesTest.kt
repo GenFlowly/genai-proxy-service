@@ -6,6 +6,7 @@ import com.genflowly.di.AppScope
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.Space
 import com.genflowly.providers.S3Provider
 import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
@@ -188,6 +189,19 @@ class BuildSyncRoutesTest {
         assertEquals("c2", page.json()["cursor"]!!.jsonPrimitive.content)
         val first = client.get("/api/v1/sync/build") { bearerAuth("CU-A") }
         assertEquals("c0", first.json()["cursor"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a pull asks for the Build space alone unless spaces names Chat too, and an unknown space is refused`() = testApplication {
+        setUp()
+        coEvery { sync.pull("CU-A", null, 50, null, setOf(Space.BUILD, Space.CHAT)) } returns buildJsonObject { put("cursor", "both"); put("hasMore", false) }
+        coEvery { sync.pull("CU-A", null, 50, null, setOf(Space.BUILD)) } returns buildJsonObject { put("cursor", "build"); put("hasMore", false) }
+        assertEquals("both", client.get("/api/v1/sync/build?spaces=build,chat") { bearerAuth("CU-A") }.json()["cursor"]!!.jsonPrimitive.content)
+        assertEquals("build", client.get("/api/v1/sync/build?spaces=build") { bearerAuth("CU-A") }.json()["cursor"]!!.jsonPrimitive.content)
+        assertEquals("build", client.get("/api/v1/sync/build?spaces=") { bearerAuth("CU-A") }.json()["cursor"]!!.jsonPrimitive.content)
+        val unknown = client.get("/api/v1/sync/build?spaces=build,attic") { bearerAuth("CU-A") }
+        assertEquals(HttpStatusCode.BadRequest, unknown.status)
+        assertEquals("SPACE_INVALID", unknown.code())
     }
 
     @Test

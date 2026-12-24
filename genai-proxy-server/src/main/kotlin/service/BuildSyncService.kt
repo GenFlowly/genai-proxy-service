@@ -128,8 +128,9 @@ private val logger = KotlinLogging.logger {}
  * come back on the next pull too, which a Mac takes as it takes any row: last-writer-wins by
  * `updatedAt`, messages once by id. The index is read from the watermark's second with the
  * fraction spelled out, since the stored times mix fraction lengths, and the exact bound is
- * applied here. A 0.4.x cursor in the changes phase has no watermark: the Chat history is read
- * first, then the changes.
+ * applied here. The Chat space is opt-in per pull (`spaces`): a pull for Build alone, a 0.4.x
+ * Mac's, gets today's rows and cursors (no watermark) and never enters the Chat phase; a cursor
+ * without a watermark on a pull that asks for Chat reads the Chat history first, then the changes.
  *
  * Connectors, Mac-run (local MCP) servers and coding preferences sync as settings: a push
  * applies each row last-writer-wins by `updatedAt` through the same checks as their own routes,
@@ -913,8 +914,8 @@ class BuildSyncService(
         data class History(override val seq: Long, val key: Map<String, String>?) : Cursor()
         /** After the Build history, page by page over the Chat listing; [since] is the Chat watermark, fixed when this pass began. */
         data class ChatHistory(override val seq: Long, val key: Map<String, String>?, val since: Instant?) : Cursor()
-        /** Every later pull: the Build rows numbered after [seq] and the Chat rows changed after [since]; [key] continues a Chat page. */
-        data class Changes(override val seq: Long, val since: Instant, val key: Map<String, String>?) : Cursor()
+        /** Every later pull: the Build rows numbered after [seq] and, with a watermark, the Chat rows changed after [since]; [key] continues a Chat page. */
+        data class Changes(override val seq: Long, val since: Instant?, val key: Map<String, String>?) : Cursor()
     }
 
     private fun encode(cursor: Cursor): String {
@@ -922,16 +923,18 @@ class BuildSyncService(
             is Cursor.History -> mapOf(PHASE to HISTORY, SEQ to cursor.seq.toString()) + cursor.key.orEmpty()
             is Cursor.ChatHistory -> mapOf(PHASE to CHAT, SEQ to cursor.seq.toString()) +
                 (cursor.since?.let { mapOf(CHAT_SINCE to it.toString()) } ?: emptyMap()) + cursor.key.orEmpty()
-            is Cursor.Changes -> mapOf(PHASE to CHANGES, SEQ to cursor.seq.toString(), CHAT_SINCE to cursor.since.toString()) + cursor.key.orEmpty()
+            is Cursor.Changes -> mapOf(PHASE to CHANGES, SEQ to cursor.seq.toString()) +
+                (cursor.since?.let { mapOf(CHAT_SINCE to it.toString()) } ?: emptyMap()) + cursor.key.orEmpty()
         }
         return Base64.getUrlEncoder().withoutPadding().encodeToString(Json.encodeToString(cursorSerializer, values).toByteArray())
     }
 
     /**
      * The cursor [since] stands for; null starts the history. Refused unless it is this account's.
-     * A changes cursor without a watermark is a 0.4.x Mac's: its Chat history comes first.
+     * A changes cursor without a watermark is a Build-only pull's: when this pull asks for
+     * [chat] too, its Chat history comes first.
      */
-    private fun decode(customerId: String, since: String?): Cursor? {
+    private fun decode(customerId: String, since: String?, chat: Boolean): Cursor? {
         if (since.isNullOrBlank()) return null
         val values = try {
             Json.decodeFromString(cursorSerializer, String(Base64.getUrlDecoder().decode(since.trim())))
@@ -948,18 +951,20 @@ class BuildSyncService(
                 Cursor.History(seq, key)
             }
             CHAT -> Cursor.ChatHistory(seq, key, watermark)
-            CHANGES -> if (watermark == null) Cursor.ChatHistory(seq, null, null) else Cursor.Changes(seq, watermark, key)
+            CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(seq, null, null) else Cursor.Changes(seq, watermark, key)
             else -> invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         }
     }
 
     /**
-     * The account's Build and Chat spaces as they changed since [since] (null: from the beginning),
-     * at most [limit] conversations a page and space, with the cursor to continue from.
+     * The account's [spaces] as they changed since [since] (null: from the beginning), at most
+     * [limit] conversations a page and space, with the cursor to continue from. Build alone is
+     * the 0.4.x pull, rows and cursor as before; Chat rows come only when asked for.
      * @throws com.genflowly.messages.InvalidInputException SYNC_CURSOR_INVALID for a cursor that isn't this account's.
      */
-    suspend fun pull(customerId: String, since: String?, limit: Int, settingsHash: String? = null): JsonObject {
-        val cursor = decode(customerId, since) ?: Cursor.History(sequence.current(customerId), null)
+    suspend fun pull(customerId: String, since: String?, limit: Int, settingsHash: String? = null, spaces: Set<Space> = setOf(Space.BUILD)): JsonObject {
+        val chat = Space.CHAT in spaces
+        val cursor = decode(customerId, since, chat) ?: Cursor.History(sequence.current(customerId), null)
         val out = PullPage()
         val next: Cursor = when (cursor) {
             is Cursor.History -> {
@@ -971,29 +976,38 @@ class BuildSyncService(
                     everyItem(customerId, out)
                 }
                 val nextKey = page.nextKey?.encoded()
-                if (nextKey != null) {
-                    out.hasMore = true
-                    Cursor.History(cursor.seq, nextKey)
-                } else chatHistory(customerId, Cursor.ChatHistory(cursor.seq, null, null), limit, out)
+                when {
+                    nextKey != null -> { out.hasMore = true; Cursor.History(cursor.seq, nextKey) }
+                    chat -> chatHistory(customerId, Cursor.ChatHistory(cursor.seq, null, null), limit, out)
+                    else -> Cursor.Changes(cursor.seq, null, null)
+                }
             }
-            is Cursor.ChatHistory -> chatHistory(customerId, cursor, limit, out)
+            // A Build-only pull leaves a Chat history where it stands, for a pull that asks for Chat to finish.
+            is Cursor.ChatHistory -> if (chat) chatHistory(customerId, cursor, limit, out) else cursor.copy(seq = buildChanges(customerId, cursor.seq, limit, out))
             is Cursor.Changes -> {
-                val upper = sequence.current(customerId)
-                val page = conversations.listBuildRowsBySequence(customerId, cursor.seq, upper, limit)
-                page.rows.forEach { row -> out.conversation(row, Space.BUILD) { (it.syncSeq ?: -1) > cursor.seq } }
-                val bound = if (page.nextKey != null) page.rows.last().seq() ?: upper else upper
-                projects.listProjectRows(customerId, Space.BUILD).filter { it.seq()?.let { s -> s > cursor.seq && s <= bound } == true }.forEach { out.project(it, Space.BUILD) }
-                codeAgents(customerId, since = cursor.seq, upper = bound).forEach { out.agent(it) }
-                changedItems(customerId, cursor.seq, bound, out)
-                val chat = chatChanges(customerId, cursor.since, cursor.key, limit, out)
-                out.hasMore = page.nextKey != null || chat.key != null
-                Cursor.Changes(bound, chat.since, chat.key)
+                val bound = buildChanges(customerId, cursor.seq, limit, out)
+                val position = if (chat && cursor.since != null) chatChanges(customerId, cursor.since, cursor.key, limit, out) else ChatPosition(cursor.since, cursor.key)
+                out.hasMore = out.hasMore || (chat && position.key != null)
+                Cursor.Changes(bound, position.since, position.key)
             }
         }
         return out.toJson(encode(next)).let { page ->
             val settings = settings(customerId)?.takeIf { it["hash"]?.let { h -> (h as JsonPrimitive).content } != settingsHash }
             if (settings == null) page else JsonObject(page + ("settings" to settings))
         }
+    }
+
+    /** One page of the Build rows numbered after [seq], with the projects, agents and items in its range; answers the number read up to. */
+    private suspend fun buildChanges(customerId: String, seq: Long, limit: Int, out: PullPage): Long {
+        val upper = sequence.current(customerId)
+        val page = conversations.listBuildRowsBySequence(customerId, seq, upper, limit)
+        page.rows.forEach { row -> out.conversation(row, Space.BUILD) { (it.syncSeq ?: -1) > seq } }
+        val bound = if (page.nextKey != null) page.rows.last().seq() ?: upper else upper
+        projects.listProjectRows(customerId, Space.BUILD).filter { it.seq()?.let { s -> s > seq && s <= bound } == true }.forEach { out.project(it, Space.BUILD) }
+        codeAgents(customerId, since = seq, upper = bound).forEach { out.agent(it) }
+        changedItems(customerId, seq, bound, out)
+        out.hasMore = page.nextKey != null
+        return bound
     }
 
     /**
@@ -1011,8 +1025,8 @@ class BuildSyncService(
         return if (nextKey != null) Cursor.ChatHistory(cursor.seq, nextKey, since) else Cursor.Changes(cursor.seq, since, null)
     }
 
-    /** Where the Chat feed continues: its watermark and, mid-page, the listing's key. */
-    private class ChatPosition(val since: Instant, val key: Map<String, String>?)
+    /** Where the Chat feed continues: its watermark (none on a Build-only cursor) and, mid-page, the listing's key. */
+    private class ChatPosition(val since: Instant?, val key: Map<String, String>?)
 
     /**
      * One page of the Chat rows changed after [since], oldest first from [key]: each conversation
