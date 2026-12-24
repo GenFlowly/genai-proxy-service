@@ -35,10 +35,9 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.assertEqual(calls[2]["ExpressionAttributeNames"]["#st"], "lastReplyAt")
         self.assertEqual(calls[2]["ExpressionAttributeValues"][":vendors"], {"OPENAI"})
 
-    def test_the_title_is_set_only_once(self):
+    def test_the_cloud_leaves_the_title_to_the_proxys_title_agent(self):
         self.store.set_title("cust-1", "c", "Hello")
-        call = self.tables["Conversation"].update_item.call_args.kwargs
-        self.assertIn("attribute_not_exists(#t)", call["ConditionExpression"])
+        self.assertNotIn("Conversation", self.tables)
 
     def test_usage_is_added_atomically_to_the_proxys_row(self):
         self.store.add_usage("cust-1", [{"key": "2026-12-23#llm#OPENAI#m", "vendor": "OPENAI", "model": "m",

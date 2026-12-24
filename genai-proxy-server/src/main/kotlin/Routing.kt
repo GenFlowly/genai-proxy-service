@@ -410,6 +410,7 @@ fun Application.configureRouting(
         registerGenerateTextStreamRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
             logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
+            conversationTitles = conversationManagementService,
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
         registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay)

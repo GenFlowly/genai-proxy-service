@@ -56,7 +56,9 @@ class EnginePathRoutesTest {
     private val runs = mockk<RunsClient>()
     private val engine = mockk<EngineTurnsClient>()
     private val relay = EngineTurnRelay(engine, runs)
-    private val sideEffects = ExchangeSideEffects(mockk(relaxed = true), mockk(relaxed = true), AppScope())
+    private val memoryExtraction = mockk<com.genflowly.service.MemoryExtractionService>(relaxed = true)
+    private val indexing = mockk<com.genflowly.service.ConversationIndexingService>(relaxed = true)
+    private val sideEffects = ExchangeSideEffects(memoryExtraction, indexing, AppScope())
     private var engineRunStarts = true
 
     private val requestJson = """
@@ -130,6 +132,7 @@ class EnginePathRoutesTest {
         assertEquals("RESP-E", response.headers["X-Response-Message-Id"])
         assertEquals(null, response.headers["X-Engine-Run-Id"])
         kotlinPathRan(0)
+        io.mockk.verify(timeout = 5_000) { indexing.indexExchangeAsync(customer, "CONV-E", "web", "hi", "RESP-E", "gfy_test") }
     }
 
     @Test

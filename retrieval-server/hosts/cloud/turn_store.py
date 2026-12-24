@@ -112,16 +112,9 @@ class DynamoTurnStore:
         self._update(account_id, conversation_id, "DELETE #pr :e", {"#pr": "pendingRuns"}, {":e": {entry}})
 
     def set_title(self, account_id, conversation_id, title):
-        try:
-            self._conversations().update_item(
-                Key={"customerId": account_id, "conversationId": conversation_id},
-                UpdateExpression="SET #t = :t",
-                ConditionExpression="attribute_exists(#cid) AND attribute_not_exists(#t)",
-                ExpressionAttributeNames={"#t": "title", "#cid": "conversationId"},
-                ExpressionAttributeValues={":t": title},
-            )
-        except self._db().meta.client.exceptions.ConditionalCheckFailedException:
-            pass
+        """No first-prompt title in the cloud: the proxy still runs the title
+        agent for a new conversation (UA-587), and POST /conversation/title
+        would return a stored title instead of generating one."""
 
     def add_usage(self, account_id, rollup):
         table = self._db().Table(os.getenv("CUSTOMER_API_USAGE_TABLE", "CustomerAIUsage"))

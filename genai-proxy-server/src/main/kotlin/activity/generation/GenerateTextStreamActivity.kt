@@ -47,6 +47,8 @@ fun Route.registerGenerateTextStreamRoutes(
     logContent: Boolean = false,
     enginePath: EnginePathSwitch = EnginePathSwitch.OFF,
     engineRelay: EngineTurnRelay? = null,
+    /** Titles a new engine-path conversation, as the Kotlin path does, until the title agent moves (UA-587). */
+    conversationTitles: com.genflowly.service.ConversationManagementService? = null,
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.GENERATE_TEXT_STREAM, {
@@ -133,7 +135,24 @@ fun Route.registerGenerateTextStreamRoutes(
                     call.response.header(ResponseHeaders.AI_VENDOR, request.aiConfig.aiVendor.toString())
                     engineTurn.instructionId?.takeIf { it.isNotBlank() }?.let { call.response.header(ResponseHeaders.INSTRUCTION_ID, it) }
                     engineTurn.instructionVersion?.takeIf { it.isNotBlank() }?.let { call.response.header(ResponseHeaders.INSTRUCTION_VERSION, it) }
+                    if (!request.testRun && request.conversationId.isNullOrBlank() && request.prompt.prompt.isNotBlank() &&
+                        request.client == com.genflowly.config.AppConfig.CLIENT_REACT_APP && engineTurn.conversationId.isNotBlank()
+                    ) {
+                        conversationTitles?.launchTitleGenerationAsync(engineTurn.conversationId, customerId, request.prompt.prompt)
+                    }
                     call.relayFrames(engineTurn.frames)
+                    // The engine wrote both messages; learning and indexing read them as the Kotlin path's.
+                    if (!request.testRun && engineTurn.conversationId.isNotBlank()) exchangeSideEffects.launchAsync(
+                        customerId = customerId,
+                        conversationId = engineTurn.conversationId,
+                        client = request.client,
+                        userText = request.prompt.prompt,
+                        responseMessageId = engineTurn.responseMessageId,
+                        bearerToken = call.bearerToken(),
+                        learnFromConversation = request.learnFromConversation,
+                        turnMessageId = engineTurn.messageId.takeIf { it.isNotBlank() },
+                        expectedResponses = request.turnResponseCount?.takeIf { it > 0 },
+                    )
                     return@post
                 }
 
