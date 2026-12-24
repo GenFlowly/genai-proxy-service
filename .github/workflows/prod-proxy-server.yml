@@ -58,6 +58,12 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: npm ci
 
+      # The stacks' IAM rules, e.g. which key each service may use with KMS
+      # (UA-510): a grant that widens fails here, before anything deploys.
+      - name: Test CDK stacks
+        working-directory: ${{ env.CDK_APP_PATH }}
+        run: npm test
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

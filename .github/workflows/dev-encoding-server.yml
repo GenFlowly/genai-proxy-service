@@ -52,6 +52,12 @@ jobs:
         working-directory: ${{ env.ENCODING_CDK_PATH }}
         run: npm ci
 
+      # The stacks' IAM rules, e.g. which key each service may use with KMS
+      # (UA-510): a grant that widens fails here, before anything deploys.
+      - name: Test CDK stacks
+        working-directory: ${{ env.ENCODING_CDK_PATH }}
+        run: npm test
+
       # Unit tests before any image or stack is deployed (plan 1.1); the
       # vector store is faked, so they need no AWS access or network.
       - name: Set up Python

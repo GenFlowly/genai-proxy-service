@@ -183,3 +183,36 @@ test('POST /encode-parts reaches the ingest handler that takes instructions, beh
   assert.deepEqual(parts.Target, route('POST /encode-instructions')?.Target);
   assert.deepEqual(parts.AuthorizerId, route('POST /encode-instructions')?.AuthorizerId);
 });
+
+// Stored vendor keys (UA-510): the lambdas that read one may decrypt with the
+// proxy's vendor-key KMS key alone, and no lambda may use KMS on every key.
+const VENDOR_KEY = { 'Fn::ImportValue': 'KMSKeyArn' };
+const VENDOR_KEY_READERS = [
+  'parse-and-chunk',
+  'create-and-store',
+  'poll-voyage-batches',
+  'accumulate-voyage-notes',
+  'create-collections',
+  'purge-vectors',
+  'zilliz-heartbeat',
+];
+
+const kmsStatements = (statements: Statement[]) =>
+  statements.filter((s) => list(s.Action).some((a) => a.startsWith('kms:')));
+
+for (const name of VENDOR_KEY_READERS) {
+  test(`${name} decrypts with the vendor-key KMS key and no other`, () => {
+    assert.deepEqual(
+      kmsStatements(roleStatements(name)).map((s) => ({ Effect: s.Effect, Action: s.Action, Resource: s.Resource })),
+      [{ Effect: 'Allow', Action: 'kms:Decrypt', Resource: VENDOR_KEY }]
+    );
+  });
+}
+
+test('no policy in the stack allows KMS on every key', () => {
+  const statements = Object.values<any>(template.Resources)
+    .filter((r) => ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].includes(r.Type))
+    .flatMap((p) => p.Properties.PolicyDocument.Statement as Statement[]);
+  const wide = kmsStatements(statements).filter((s) => list(resolve(s.Resource) as unknown).includes('*'));
+  assert.deepEqual(wide, []);
+});

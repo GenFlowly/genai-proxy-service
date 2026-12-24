@@ -58,6 +58,12 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: npm ci
 
+      # The stacks' IAM rules, e.g. which key each service may use with KMS
+      # (UA-510): a grant that widens fails here, before anything deploys.
+      - name: Test CDK stacks
+        working-directory: ${{ env.CDK_APP_PATH }}
+        run: npm test
+
       # The proxy's DynamoDB contract tests create their tables from
       # ddb-schema.json, exported from the CDK tables; a stale export fails here.
       - name: Check DynamoDB schema export
