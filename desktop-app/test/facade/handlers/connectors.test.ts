@@ -3,7 +3,7 @@ import { isForward } from '../../../src/facade/handlers/agentNeeds';
 import { connectorHandlers, ConnectorHandlerDeps } from '../../../src/facade/handlers/connectors';
 import type { ServerCall } from '../../../src/facade/forward';
 import type { Handler, HostIdentity } from '../../../src/facade/types';
-import { SEALING_ALGORITHM, sealingAad } from '../../../src/connectors/sealing';
+import { SEALING_ALGORITHM, sealingAad, vectorDbAad, vendorKeyAad } from '../../../src/connectors/sealing';
 import { connectorKeys, mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
 import { fakeFetch, lookup } from '../../connectors/fakeNetwork';
 import { plant, scan } from '../../helpers/secretScan';
@@ -301,6 +301,53 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(connectorKeys(vault).has('GITHUB')).toBe(true);
       expect(isForward(await handlers['credentials.delete'](fakeRequest({ method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }), { toolType: 'GITHUB' }))).toBe(true);
       expect(connectorKeys(vault).has('GITHUB')).toBe(false);
+    });
+
+    describe('a key the page saves for the account (UA-635)', () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const sealingKeyAnswer = () => jsonResponse({ keyId: 'kms-key-1', algorithm: SEALING_ALGORITHM, publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') });
+      const opened = (sealed: { wrappedKey: string; iv: string; ciphertext: string }, aad: Buffer) => {
+        const aesKey = crypto.privateDecrypt({ key: privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.from(sealed.wrappedKey, 'base64'));
+        const data = Buffer.from(sealed.ciphertext, 'base64');
+        const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, Buffer.from(sealed.iv, 'base64'));
+        decipher.setAAD(aad);
+        decipher.setAuthTag(data.subarray(data.length - 16));
+        return Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8');
+      };
+      const signedIn = { identity: SIGNED_IN, partition: 'cus_1' };
+
+      it('seals an LLM key, an embedding key and the vector database document for the account and vendor, and sends only the sealed one', async () => {
+        const decoys = plant('vendor key');
+        const { server, calls } = fakeServer({
+          'GET /v1/tool-credentials/sealing-key': sealingKeyAnswer,
+          'POST /v1/store-api-key': () => jsonResponse({ apiKeyStatus: { aiVendor: 'CLAUDE', updateSuccessful: true } }),
+          'POST /v1/store-embedding-key': () => jsonResponse({ keyStatus: { vendor: 'VOYAGE', updateSuccessful: true } }),
+          'POST /v1/store-vector-db-config': () => jsonResponse({ configStatus: { vendor: 'Zilliz', updateSuccessful: true } }),
+        });
+        handlers = build({ server });
+
+        expect(await send('credentials.vendorKey', { ...signedIn, body: { aiVendor: 'CLAUDE', apiKey: decoys.token } })).toMatchObject({ status: 200, body: { apiKeyStatus: { updateSuccessful: true } } });
+        expect(await send('credentials.embeddingKey', { ...signedIn, body: { vendor: 'VOYAGE', apiKey: decoys.token } })).toMatchObject({ status: 200 });
+        expect(await send('credentials.vectorDb', { ...signedIn, body: { vendor: 'Zilliz', endpoint: 'https://in01.zillizcloud.com', token: decoys.token } })).toMatchObject({ status: 200 });
+
+        const posted = calls.filter((c) => c.method === 'POST').map((c) => c.body as { sealed: { wrappedKey: string; iv: string; ciphertext: string }; apiKey?: unknown; token?: unknown; endpoint?: unknown });
+        expect(posted.map((b) => Object.keys(b).sort())).toEqual([['aiVendor', 'sealed'], ['sealed', 'vendor'], ['sealed', 'vendor']]);
+        expect(scan(decoys, { captures: { sent: JSON.stringify(calls), logs: JSON.stringify(logs) } })).toEqual([]);
+        expect(opened(posted[0].sealed, vendorKeyAad('cus_1', 'CLAUDE'))).toBe(decoys.token);
+        expect(opened(posted[1].sealed, vendorKeyAad('cus_1', 'VOYAGE'))).toBe(decoys.token);
+        expect(JSON.parse(opened(posted[2].sealed, vectorDbAad('cus_1', 'Zilliz')))).toEqual({ endpoint: 'https://in01.zillizcloud.com', token: decoys.token });
+        expect(() => opened(posted[0].sealed, vendorKeyAad('cus_2', 'CLAUDE'))).toThrow();
+      });
+
+      it("leaves the save to the table as This Mac, refuses a body with no key or one sealed already, and sends nothing when the cloud's key can't be had", async () => {
+        handlers = build({ server: fakeServer({}).server });
+        expect(isForward(await handlers['credentials.vendorKey'](fakeRequest({ body: { aiVendor: 'CLAUDE', apiKey: 'x' } }), {}))).toBe(true);
+        expect(await send('credentials.vendorKey', { ...signedIn, body: { aiVendor: 'CLAUDE' } })).toMatchObject({ status: 400, body: { code: 'MISSING_PARAMETER' } });
+        expect(await send('credentials.vendorKey', { ...signedIn, body: { apiKey: 'x' } })).toMatchObject({ status: 400, body: { code: 'MISSING_PARAMETER' } });
+        expect(await send('credentials.vendorKey', { ...signedIn, body: { aiVendor: 'CLAUDE', apiKey: 'x', sealed: { v: 1 } } })).toMatchObject({ status: 400, body: { code: 'INVALID_REQUEST' } });
+        expect(await send('credentials.vectorDb', { ...signedIn, body: { vendor: 'Zilliz', endpoint: 'https://e' } })).toMatchObject({ status: 400, body: { code: 'MISSING_PARAMETER', params: { name: 'token' } } });
+        expect(await send('credentials.vendorKey', { ...signedIn, body: { aiVendor: 'CLAUDE', apiKey: 'x' } })).toMatchObject({ status: 503, body: { code: 'CONNECTOR_SERVICE_UNREACHABLE' } });
+      });
     });
   });
 });
