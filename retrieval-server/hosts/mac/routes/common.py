@@ -6,7 +6,7 @@ import json
 from typing import Optional
 
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from hosts.mac.identity import Identity, identity_of
 
@@ -52,12 +52,25 @@ def query(request: Request, name: str) -> Optional[str]:
     return value if value and value.strip() else None
 
 
-async def answer(fn, *args, **kwargs):
-    """`fn(*args, **kwargs)` in a worker thread: its value as JSON, a refusal as its code."""
+async def answer(fn, *args, status: int = 200, **kwargs):
+    """`fn(*args, **kwargs)` in a worker thread: its value as JSON (no body for 204), a refusal as its code."""
     from items.common import Refused
 
     try:
         value = await asyncio.to_thread(fn, *args, **kwargs)
     except Refused as refused:
         return JSONResponse(refused.body(), status_code=refused.status)
-    return JSONResponse(value)
+    if status == 204:
+        return Response(status_code=204)
+    return JSONResponse(value, status_code=status)
+
+
+def device(request: Request) -> Optional[dict]:
+    """This Mac as the app names it (`X-Device: {"id", "name"}`), for "Connected on <mac>"; None when not sent."""
+    try:
+        value = json.loads(request.headers.get("x-device") or "")
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not value["id"]:
+        return None
+    return {"id": value["id"], "name": value.get("name") if isinstance(value.get("name"), str) else ""}

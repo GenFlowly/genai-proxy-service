@@ -89,3 +89,10 @@ TABLE_KEYS.update({
     "InstructionUsage": "instructionId",
     "InstructionUsageSeen": "convInstKey",
 })
+
+
+# --- items: connectors, Mac-run servers, key names (engine/items, UA-613) ---
+TABLE_KEYS.update({
+    "CustomerLocalMcpServers": "serverId",
+    "CustomerToolCredentials": "toolType",
+})

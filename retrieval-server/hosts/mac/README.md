@@ -83,6 +83,8 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
 
+**Item routes** (`routes/`, the engine's `items` package): every other `/api/v1` route the engine answers, in the proxy's shapes, the partition from `X-Identity`. A path no module answers is 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`, so the app answers it itself or forwards it. What the engine does not answer, because it reaches the network or a key value: `POST /connectors/mcp/discover`, `POST /connectors/openapi/preview`, and the value half of `POST /tool-credentials` (the app keeps the value in its vault and sends the engine `{toolType, authType, settings}` only; a body with `credentials` or `sealed` is refused). Electron may add `X-Device: {"id", "name"}` (this Mac) to name it in the connector list's `macs`.
+
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
 **While starting:** until durable runs are up, every `/api/v1` route answers 503 `{"code":"ENGINE_STARTING","retryAfterMs":1000}` with `Retry-After: 1`.

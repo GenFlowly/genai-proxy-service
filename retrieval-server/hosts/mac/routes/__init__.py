@@ -12,7 +12,10 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 
 MODULES = [
+    "coding_preferences",
+    "connectors",
     "conversations",
+    "mcp_servers",
     "projects",
 ]
 

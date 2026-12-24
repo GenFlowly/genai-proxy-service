@@ -254,8 +254,8 @@ class OwnerActionsTest(_Store):
         self.assertIsNone(conversations.get(self.store, ME, "c1"))
         self.assertEqual(self.store.conversation_messages(ME, "c1"), [])
         self.assertEqual(self.store.query(ME, "CodingPreferences"), [])
-        [stone] = self.store.query(ME, common.TOMBSTONES)
-        self.assertEqual((stone["table"], stone["itemId"]), ("Conversation", "c1"))
+        stones = {(s["table"], s["itemId"]) for s in self.store.query(ME, common.TOMBSTONES)}
+        self.assertEqual(stones, {("Conversation", "c1"), ("CodingPreferences", "chat#c1")})
 
     def test_title_is_the_stored_one_else_the_prompts(self):
         self.conversation(title="Kept")

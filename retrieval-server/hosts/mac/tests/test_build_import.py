@@ -137,3 +137,25 @@ class BuildImportTest(BuildImportCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildImportSettingsTest(BuildImportCase):
+    def test_servers_connectors_and_preferences_come_in_as_the_engine_keeps_them(self):
+        counts = self.run_import()
+        self.assertEqual((counts["local_mcp_servers"], counts["coding_preferences"]), (1, 2))
+        from items import coding_preferences, connectors, mcp_servers
+
+        [server] = mcp_servers.listing(self.store, "local")["servers"]
+        source = fixture_rows("build_local_mcp_servers")[0]
+        self.assertEqual((server["id"], server["name"], server["secretNames"], server["tools"][0]["name"]),
+                         (source["id"], "files", ["GITHUB_TOKEN"], "read_file"))
+        listed = {c["id"]: c for c in connectors.listing(self.store, "local")["connectors"]}
+        self.assertEqual((listed["conn-1"]["kind"], listed["conn-1"]["toolCount"], listed["conn-1"]["credentialRef"]),
+                         ("mcp", 1, "linear_key"))
+        self.assertEqual(json.loads(self.store.get_item("local", "CustomerTools", {"toolId": "conn-1"})["request"])["headers"],
+                         {"Authorization": "Bearer {{credential.linear_key}}"})
+        self.assertIn(server["id"], listed)
+        self.assertEqual(self.store.get_item("local", "CustomerTools", {"toolId": "getPet"})["origin"], "openapi")
+        fixed = next(r for r in fixture_rows("build_conversations") if r["title"] == "Fix the build")
+        resolved = coding_preferences.resolve(self.store, "local", fixed["id"], None, False)
+        self.assertEqual((resolved["level"], resolved["source"]), ("edit", "chat"))

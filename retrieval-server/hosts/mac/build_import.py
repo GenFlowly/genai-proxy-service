@@ -130,6 +130,79 @@ def import_messages(src, storage) -> int:
     return count
 
 
+def import_local_mcp_servers(src, storage) -> int:
+    from items import mcp_servers
+
+    count = 0
+    for row in _rows(src, "build_local_mcp_servers"):
+        account = row["account_id"]
+        if row["deleted_at"]:
+            _tombstone_new(storage, account, mcp_servers.TABLE, row["id"], row["deleted_at"])
+            continue
+        keys = row.keys()
+        count += put_new(storage, account, mcp_servers.TABLE, {"serverId": row["id"]}, {
+            "serverId": row["id"], "name": row["name"], "command": row["command"], "args": _json(row["args_json"], []),
+            "secretNames": _json(row["secret_names_json"], []), "tools": _json(row["tools_json"], []),
+            "toolsReportedAt": _text(row["tools_reported_at"]),
+            "macs": _json(row["macs_json"], []) if "macs_json" in keys else [],
+            "createdAt": row["created_at"], "updatedAt": row["updated_at"]})
+    return count
+
+
+def import_connectors(src, storage) -> int:
+    """An MCP connector becomes its one CustomerTools row, an OpenAPI connector one row per operation."""
+    from items import connectors
+
+    count = 0
+    for row in _rows(src, "build_connectors"):
+        account = row["account_id"]
+        if row["deleted_at"]:
+            continue
+        base = {"credentialRef": row["credential_ref"] or "", "lastDryRunAt": "", "createdAt": row["created_at"],
+                "updatedAt": row["updated_at"], "status": "active", "version": 1, "originRef": row["ref"]}
+        if row["kind"] == "mcp":
+            headers = _json(row["headers_json"], {}) or {}
+            tools = _json(row["tools_json"], []) or []
+            item = {**base, "toolId": row["id"], "name": row["id"], "label": row["label"], "provider": "mcp",
+                    "description": f"The {row['label']} tools, from the MCP server at "
+                                   f"{connectors.label_for(row['ref']) or row['ref']} ({len(tools)} approved "
+                                   f"{'tool' if len(tools) == 1 else 'tools'}).",
+                    "parameters": "", "responseTransform": "", "origin": "manual",
+                    "request": json.dumps({"url": row["ref"], **({"headers": headers} if headers else {})},
+                                          separators=(",", ":")),
+                    "discoveredTools": json.dumps(tools, separators=(",", ":"))}
+            count += put_new(storage, account, connectors.TABLE, {"toolId": row["id"]}, item)
+            continue
+        for operation in _json(row["operations_json"], []) or []:
+            if not isinstance(operation, dict) or not isinstance(operation.get("name"), str) or not operation["name"]:
+                continue
+            item = {**base, "toolId": operation["name"], "name": operation["name"],
+                    "description": operation.get("description") or "", "provider": "http", "origin": "openapi",
+                    "parameters": connectors._json_text(operation.get("parameters")),
+                    "request": connectors._json_text(operation.get("request")),
+                    "responseTransform": connectors._json_text(operation.get("responseTransform")), "discoveredTools": ""}
+            count += put_new(storage, account, connectors.TABLE, {"toolId": operation["name"]}, item)
+    return count
+
+
+def import_coding_preferences(src, storage) -> int:
+    from items import coding_preferences
+
+    count = 0
+    for row in _rows(src, "build_coding_preferences"):
+        account = row["account_id"]
+        key = coding_preferences.scope_key(row["scope"], row["id"])
+        if row["deleted_at"]:
+            _tombstone_new(storage, account, coding_preferences.TABLE, key, row["deleted_at"])
+            continue
+        servers = [{"kind": s.get("kind"), "id": s.get("id")} for s in _json(row["mcp_servers_json"], []) or []
+                   if isinstance(s, dict)]
+        count += put_new(storage, account, coding_preferences.TABLE, {"scope": key}, {
+            "scope": key, "level": row["level"], "setBy": row["set_by"], "setAt": row["set_at"], "mcpServers": servers,
+            "updatedAt": row["updated_at"]})
+    return count
+
+
 # Each step reads its tables from the Build store and writes the partition's
 # items, skipping a row the engine already has; it answers how many it wrote.
 # Projects come before the conversations that name them.
@@ -137,6 +210,9 @@ STEPS: list[tuple[str, Callable]] = [
     ("projects", import_projects),
     ("conversations", import_conversations),
     ("messages", import_messages),
+    ("local_mcp_servers", import_local_mcp_servers),
+    ("connectors", import_connectors),
+    ("coding_preferences", import_coding_preferences),
 ]
 
 
