@@ -4,6 +4,10 @@ their pins, projects, messages insert-only, tombstones, last writer wins by
 updatedAt, a clock clamp, a cursor over every change, the server's caps and
 codes, and the knobs a test turns (failures, dropped connections, lost
 replies, a minimum app version). In-process on a loopback port the OS picks.
+
+Also the blob sync's server half (UA-638): `/api/v1/sync/blobs` answering
+presigned-looking URLs on this same server, and `/s3/<key>` taking a PUT and
+serving a GET of the bytes in `blobs`, the fake bucket.
 """
 import json
 import re
@@ -49,6 +53,13 @@ class FakeSyncServer:
         self.drops = 0
         self.lose_replies = 0
         self.minimum_version: Optional[str] = None
+        # The fake bucket and what the blob sync did with it.
+        self.blobs: dict[str, bytes] = {}
+        self.blob_types: dict[str, str] = {}
+        self.blob_asks: list[dict] = []
+        self.blob_puts: list[str] = []
+        self.blob_gets: list[str] = []
+        self.blob_url_ttl_s = 900
         self.lock = threading.RLock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -78,10 +89,14 @@ class FakeSyncServer:
                         pass
                     return
                 length = int(self.headers.get("content-length") or 0)
-                text = self.rfile.read(length).decode("utf-8") if length else ""
+                raw = self.rfile.read(length) if length else b""
                 url = urlparse(self.path)
-                answer = server.respond(self.command, url.path, {k: v[-1] for k, v in parse_qs(url.query).items()},
-                                        {k.lower(): v for k, v in self.headers.items()}, text)
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                if url.path.startswith("/s3/"):
+                    answer = server.respond_s3(self.command, url.path[len("/s3/"):], headers, raw)
+                else:
+                    answer = server.respond(self.command, url.path, {k: v[-1] for k, v in parse_qs(url.query).items()},
+                                            headers, raw.decode("utf-8"))
                 if answer is None:
                     self.close_connection = True
                     try:
@@ -90,14 +105,17 @@ class FakeSyncServer:
                         pass
                     return
                 status, body = answer
-                payload = json.dumps(body).encode("utf-8")
+                if isinstance(body, bytes):
+                    payload, content_type = body, server.blob_types.get(url.path[len("/s3/"):], "application/octet-stream")
+                else:
+                    payload, content_type = json.dumps(body).encode("utf-8"), "application/json"
                 self.send_response(status)
-                self.send_header("content-type", "application/json")
+                self.send_header("content-type", content_type)
                 self.send_header("content-length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
 
-            do_GET = do_POST = _handle
+            do_GET = do_POST = do_PUT = _handle
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
@@ -154,11 +172,11 @@ class FakeSyncServer:
         self.seq += 1
         self.changes.append((self.seq, table, item_id))
 
-    # --- the route ----------------------------------------------------------------------
+    # --- the routes ---------------------------------------------------------------------
     def respond(self, method: str, path: str, query: dict, headers: dict, text: str):
         if path == "/health":
             return 200, {"ok": True}
-        if path != "/api/v1/sync/build":
+        if path not in ("/api/v1/sync/build", "/api/v1/sync/blobs"):
             return 404, {"code": "NOT_FOUND"}
         if not (headers.get("authorization") or "").startswith("Bearer "):
             return 401, {"code": "UNAUTHORIZED"}
@@ -166,6 +184,8 @@ class FakeSyncServer:
             match = re.search(r"GenflowlyDesktop/(\S+)", headers.get("user-agent") or "")
             if self.minimum_version and (not match or _version(match.group(1)) < _version(self.minimum_version)):
                 return 426, {"code": "DESKTOP_UPDATE_REQUIRED", "params": {"minimumVersion": self.minimum_version}}
+            if path == "/api/v1/sync/blobs":
+                return self._blob_urls(json.loads(text))
             if method == "GET":
                 self.pulls.append({"since": query.get("since"), "limit": int(query.get("limit") or DEFAULT_LIMIT),
                                    "settingsHash": query.get("settingsHash")})
@@ -191,6 +211,32 @@ class FakeSyncServer:
                 self.lose_replies -= 1
                 return None
             return 200, result
+
+    def _blob_urls(self, body: dict):
+        """The proxy's blob route: a PUT URL for what the bucket lacks, a GET URL for what it has, the rest missing."""
+        put, get = body.get("put") or [], body.get("get") or []
+        self.blob_asks.append(body)
+        if len(put) + len(get) > 100:
+            return 413, {"code": "SYNC_TOO_LARGE"}
+        return 200, {"put": {key: f"{self.url}/s3/{key}" for key in put if key not in self.blobs},
+                     "get": {key: f"{self.url}/s3/{key}" for key in get if key in self.blobs},
+                     "missing": [key for key in get if key not in self.blobs],
+                     "expiresAt": iso(self.clock() + self.blob_url_ttl_s)}
+
+    def respond_s3(self, method: str, key: str, headers: dict, raw: bytes):
+        """The bucket behind the presigned URLs."""
+        with self.lock:
+            if method == "PUT":
+                self.blob_puts.append(key)
+                self.blobs[key] = raw
+                self.blob_types[key] = headers.get("content-type") or "application/octet-stream"
+                return 200, {}
+            if method == "GET":
+                self.blob_gets.append(key)
+                if key not in self.blobs:
+                    return 404, {"code": "NoSuchKey"}
+                return 200, self.blobs[key]
+            return 405, {"code": "METHOD_NOT_ALLOWED"}
 
     def _bad_id(self, body: dict):
         for table in ("projects", "conversations", "pins", "messages", "tombstones"):

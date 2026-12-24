@@ -30,6 +30,8 @@ import com.genflowly.messages.invalidInput
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AgentCategory
+import com.genflowly.models.AttachmentRef
+import com.genflowly.models.DEFAULT_ATTACHMENT_MEDIA_TYPE
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
 import com.genflowly.models.VersionedType
@@ -890,10 +892,21 @@ class BuildSyncService(
             val vendor = config.string("aiVendor")?.let { name -> AIVendor.entries.firstOrNull { it.name == name } } ?: return@mapNotNull null
             AIConfig(aiVendor = vendor, model = config.string("model") ?: "")
         }
+        // The attachments the message names stay references: the bytes go through the blob sync
+        // route under the account's own prefix, so a key outside it is nobody's to name here.
+        val attachments = (row["attachments"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map { ref ->
+            val attachmentId = ref.string("attachmentId")
+            val key = ref.string("s3Key")
+            if (attachmentId.isNullOrBlank() || key == null || !key.startsWith("customers/${context.customerId}/")) {
+                context.reject(MESSAGES, id, SyncMessage.SYNC_BAD_ROW, "table" to MESSAGES, "field" to "attachments"); return null
+            }
+            AttachmentRef(attachmentId, key, ref.string("mediaType") ?: DEFAULT_ATTACHMENT_MEDIA_TYPE, ref.string("filename"))
+        }
         return Message(
             messageId = id,
             conversationId = conversationId,
             text = text,
+            attachments = attachments,
             client = row.string("client") ?: conversation?.get("client")?.s() ?: MAC_CLIENT,
             role = role,
             customerId = context.customerId,
@@ -1403,6 +1416,13 @@ class BuildSyncService(
         put("createdAt", message.createdAt)
         put("aiConfig", buildJsonArray {
             message.aiConfig.forEach { add(buildJsonObject { put("aiVendor", it.aiVendor.name); put("model", it.model) }) }
+        })
+        if (message.attachments.isNotEmpty()) put("attachments", buildJsonArray {
+            message.attachments.forEach { ref ->
+                add(buildJsonObject {
+                    put("attachmentId", ref.attachmentId); put("s3Key", ref.s3Key); put("mediaType", ref.mediaType); put("filename", ref.filename)
+                })
+            }
         })
         message.activityJson?.let { put("activityJson", StoredTextScrub.json(it, Json::parseToJsonElement, StoredTextScrub::activity)) }
         message.toolCallsJson?.let { put("toolCallsJson", it) }

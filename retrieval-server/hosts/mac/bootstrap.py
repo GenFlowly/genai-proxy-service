@@ -33,6 +33,7 @@ def prepare(launch, version: str):
     store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
     ports.install("storage", store)
     from hosts.mac import sync
+    from hosts.mac.sync import blobs as blob_sync
     from hosts.mac.sync.engine import SyncClient
     from hosts.mac.sync.session import HostSession, HostStatus
     from hosts.mac.sync.state import SyncState
@@ -42,6 +43,7 @@ def prepare(launch, version: str):
     from hosts.mac.sync import keys as cloud_keys
 
     cloud_keys.register(sync.client())
+    blob_sync.install(sync.client())
     from hosts.mac import search
 
     ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))

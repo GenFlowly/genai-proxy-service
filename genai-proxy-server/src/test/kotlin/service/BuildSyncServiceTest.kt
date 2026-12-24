@@ -580,6 +580,30 @@ class BuildSyncServiceTest {
     }
 
     @Test
+    fun `a message's attachments cross as references, come back on the pull, and a key outside the account refuses the row`() = runBlocking {
+        val key = "customers/$cid/attachments/9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5e01"
+        val refs = """[{"attachmentId":"9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5e01","s3Key":"$key","mediaType":"image/png","filename":null}]"""
+        val theirs = """[{"attachmentId":"x","s3Key":"customers/CU-other/attachments/x","mediaType":"image/png"}]"""
+        val result = service.push(cid, body(
+            "conversations" to listOf(conversation(c1, "A", at(1))),
+            "messages" to listOf(
+                message(m1, c1, null).replace(""","text":""", ""","attachments":$refs,"text":"""),
+                message(m2, c1, m1).replace(""","text":""", ""","attachments":$theirs,"text":"""),
+            ),
+        ))
+        assertEquals(listOf(BuildSyncService.Rejected("messages", m2, SyncMessage.SYNC_BAD_ROW, mapOf("table" to "messages", "field" to "attachments"))), result.rejected)
+        val stored = conversations.getMessage(c1, m1)!!
+        assertEquals(listOf(key), stored.attachments.map { it.s3Key })
+        assertEquals("image/png", stored.attachments.single().mediaType)
+        assertNull(conversations.getMessage(c1, m2))
+
+        val pulled = pullAll(null, 50).rows("messages").single { it.field("id") == m1 }
+        val attachment = pulled["attachments"]!!.jsonArray.single().jsonObject
+        assertEquals(key, attachment.field("s3Key"))
+        assertEquals("9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5e01", attachment.field("attachmentId"))
+    }
+
+    @Test
     fun `a child listed before its parent waits for it, and a parent the server never gets refuses the child alone`() = runBlocking {
         val orphanParent = UUID.randomUUID().toString()
         val result = service.push(cid, body(

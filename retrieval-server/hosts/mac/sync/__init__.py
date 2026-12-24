@@ -9,6 +9,7 @@ state.py    the pending marks and the account's cursor in engine.sqlite
 wire.py     HTTP to the proxy, and the session (bearer) Electron lends
 session.py  the real session: Electron's /host/account over the host socket
 routes.py   /engine/sync/* for Electron
+blobs.py    the attachments' bytes both ways, through presigned URLs (UA-638)
 """
 import logging
 

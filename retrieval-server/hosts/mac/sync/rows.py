@@ -36,7 +36,7 @@ _PULLED_CONVERSATION_FIELDS = ("title", "projectId", "pinnedAt", "lastReadAt", "
                                "parentConversationId", "client", "updatedAt")
 _PULLED_MESSAGE_FIELDS = ("role", "text", "previousMessageId", "createdAt", "aiConfig", "activityJson", "toolCallsJson",
                           "toolResultsJson", "stopReason", "errorJson", "inputTokens", "outputTokens", "totalTokens",
-                          "costUsd", "forkedFromMessageId", "instructionId", "instructionVersion", "client")
+                          "costUsd", "forkedFromMessageId", "instructionId", "instructionVersion", "client", "attachments")
 
 
 @dataclass
@@ -102,6 +102,9 @@ def message_row(row: dict) -> dict:
         out["aiConfig"] = [{"aiVendor": c["aiVendor"], "model": c.get("model")} for c in config]
     if _text(row.get("activityJson")):
         out["activityJson"] = row["activityJson"]
+    if _dicts(row.get("attachments")):
+        out["attachments"] = [{"attachmentId": a.get("attachmentId"), "s3Key": a.get("s3Key"), "mediaType": a.get("mediaType"),
+                               "filename": a.get("filename")} for a in _dicts(row["attachments"])]
     if _text(row.get("instructionId")):
         out["instructionId"] = row["instructionId"]
         out["instructionVersion"] = None if row.get("instructionVersion") in (None, "") else str(row["instructionVersion"])

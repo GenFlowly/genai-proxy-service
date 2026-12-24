@@ -3,12 +3,17 @@ package com.genflowly.service
 import com.genflowly.messages.AttachmentMessage
 import com.genflowly.messages.requireInput
 import com.genflowly.providers.S3Provider
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import com.genflowly.models.AttachmentUpload
 import com.genflowly.models.MAX_PDF_SIZE_BYTES
 import com.genflowly.models.attachmentS3Key
 import com.genflowly.models.isPdfAttachmentMediaType
 import com.genflowly.models.normalizeAttachmentMediaType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.slf4j.LoggerFactory
 
 /**
@@ -72,5 +77,32 @@ class AttachmentService(
         val s3Key = attachmentS3Key(customerId, attachmentId)
         if (s3Provider.head(s3Key) == null) return null
         return s3Provider.presignGet(s3Key)
+    }
+
+    /** The presigned URLs a Mac's blob sync asked for (UA-638), each good until [expiresAt]. */
+    data class SyncUrls(val put: Map<String, String>, val get: Map<String, String>, val missing: List<String>, val expiresAt: Instant)
+
+    /**
+     * Whether [key] is one of the customer's own attachment keys: under their prefix, with no
+     * segment that could leave it. The same check as the generation validator's.
+     */
+    fun ownsKey(customerId: String, key: String): Boolean =
+        key.startsWith("customers/$customerId/") && key.split('/').none { it.isEmpty() || it == "." || it == ".." }
+
+    /**
+     * For the Mac's blob sync: a presigned PUT for each of [put] the bucket lacks (one it has
+     * needs no upload), a presigned GET for each of [get] it has, and the rest of [get] as
+     * missing. Every key must pass [ownsKey] first; the caller checks. The PUT binds no content
+     * type: the Mac sends the type its bytes say, and S3 keeps it.
+     */
+    suspend fun syncUrls(customerId: String, put: List<String>, get: List<String>, lifetime: Duration): SyncUrls = coroutineScope {
+        val keys = (put + get).distinct()
+        val present = keys.map { key -> async { key to (s3Provider.head(key) != null) } }.awaitAll().toMap()
+        val expiresAt = Instant.now().plus(lifetime)
+        val uploads = put.distinct().filter { present[it] == false }.map { key -> async { key to s3Provider.presignPut(key, null, lifetime) } }
+        val downloads = get.distinct().filter { present[it] == true }.map { key -> async { key to s3Provider.presignGet(key, lifetime) } }
+        val missing = get.distinct().filter { present[it] == false }
+        logger.info("Blob sync for customer {}: put={} get={} missing={}", customerId, uploads.size, downloads.size, missing.size)
+        SyncUrls(uploads.awaitAll().toMap(), downloads.awaitAll().toMap(), missing, expiresAt)
     }
 }

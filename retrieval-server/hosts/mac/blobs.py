@@ -16,6 +16,25 @@ class UnsafeKey(ValueError):
     pass
 
 
+PDF_MEDIA_TYPE = "application/pdf"
+DEFAULT_MEDIA_TYPE = "application/octet-stream"
+# Magic numbers of what the Mac serves and syncs: a PDF and the image formats a person attaches.
+_SNIFF = ((b"%PDF-", PDF_MEDIA_TYPE), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+          (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+
+
+def sniff(head: bytes) -> str:
+    """The media type a blob's first bytes say, as S3's HEAD would give it; octet-stream when unknown."""
+    for magic, media_type in _SNIFF:
+        if head.startswith(magic):
+            return media_type
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heif"):
+        return "image/heic"
+    return DEFAULT_MEDIA_TYPE
+
+
 class FolderBlobs:
     def __init__(self, root: str):
         self.root = os.path.realpath(root)
@@ -81,6 +100,27 @@ class FolderBlobs:
         count = sum(len(files) for _, _, files in os.walk(folder))
         shutil.rmtree(folder)
         return count
+
+    def move_prefix(self, from_prefix: str, to_prefix: str) -> int:
+        """Every blob under <root>/<from_prefix>/ moves under <root>/<to_prefix>/, replacing a blob
+        already there under the same key (an attach: this Mac's blobs become the account's)."""
+        source = self.path(from_prefix)
+        if not os.path.isdir(source):
+            return 0
+        moved = 0
+        for folder, _, files in os.walk(source):
+            for name in files:
+                if name.startswith(".blob-"):
+                    continue
+                relative = os.path.relpath(os.path.join(folder, name), source).replace(os.sep, "/")
+                target = self.path(f"{to_prefix}/{relative}")
+                os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                os.replace(os.path.join(folder, name), target)
+                moved += 1
+        import shutil
+
+        shutil.rmtree(source, ignore_errors=True)
+        return moved
 
     def list(self, prefix):
         base = self.root

@@ -102,11 +102,26 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         halted        INTEGER NOT NULL DEFAULT 0
     );
     """),
+    # Attachments both ways (hosts/mac/sync/blobs.py, UA-638): one row per blob key a sync named,
+    # either held here and to go up once (uploaded_at), or named by a pulled message and wanted
+    # here (fetched_at); skipped says why a blob never goes (too large).
+    (3, """
+    CREATE TABLE blob_sync (
+        account_id  TEXT    NOT NULL,
+        key         TEXT    NOT NULL,
+        wanted      INTEGER NOT NULL DEFAULT 0,
+        uploaded_at TEXT,
+        fetched_at  TEXT,
+        skipped     TEXT,
+        marked_at   INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+        PRIMARY KEY (account_id, key)
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Our tables that hold account rows (vector tables are listed in vector_collections).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "sync_marks", "sync_state")
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "sync_marks", "sync_state", "blob_sync")
 
 
 def prepare_file(path: str) -> None:
