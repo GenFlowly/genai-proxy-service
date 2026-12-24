@@ -10,7 +10,7 @@ import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
 import { VectorDBConfigStatusValue } from '../../../models/storeCustomerVectorDBConfig.models'
 import { getAiPreferences, subscribeAiPreferences } from '../../../stores/aiPreferencesStore'
 import { useHasOwnKeys } from '../../../hooks/useHasOwnKeys'
-import { PLATFORM_EMBEDDING_MODEL, chosenEmbeddingModel } from '../../../utils/embeddingModel'
+import { chosenEmbeddingModel } from '../../../utils/embeddingModel'
 import { SettingsFrame } from './SettingsFrame'
 import { PaygoNotice } from '../../../components/common/PaygoNotice/PaygoNotice'
 import styles from './ChatIndexingSettings.module.scss'
@@ -114,7 +114,7 @@ export function ChatIndexingSettings(): React.ReactElement {
                 )}
                 <SettingsRow
                     label={t('settingsPage.searchIndex.modelRow')}
-                    description={model ?? t('settingsPage.searchIndex.platformDefault', { model: PLATFORM_EMBEDDING_MODEL })}
+                    description={model ?? t('settingsPage.searchIndex.followsKey')}
                     stackOnNarrow={false}
                     action={
                         <Link to="/settings/defaults/embedding-models" className={styles.link}>

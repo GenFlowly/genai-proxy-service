@@ -68,11 +68,11 @@ describe('EmbeddingModelDefaults', () => {
         });
     });
 
-    test('nothing chosen: "Not chosen", the platform default in use, and lock disabled until a model is picked', async () => {
+    test('nothing chosen: "Not chosen", the model follows the key, and lock disabled until a model is picked', async () => {
         renderPage();
 
         expect(screen.getAllByText('Not chosen').length).toBeGreaterThan(0);
-        expect(screen.getByText('voyage-4-large in use')).toBeInTheDocument();
+        expect(screen.getByText('Follows your embedding key until you choose one')).toBeInTheDocument();
         expect(screen.getByTestId('save-default-embedding-model')).toBeDisabled();
 
         await chooseModel(EmbeddingVendor.OPENAI, 'text-embedding-3-large');
@@ -101,7 +101,7 @@ describe('EmbeddingModelDefaults', () => {
         await userEvent.click(confirm);
 
         await waitFor(() => expect(mockSave).toHaveBeenCalledWith('test-token', {
-            aiConfigPreferences: { embeddingModelConversations: 'text-embedding-3-large' },
+            aiConfigPreferences: { embeddingModel: 'text-embedding-3-large' },
         }));
         expect(showToast).toHaveBeenCalledWith('text-embedding-3-large is now your embedding model.');
         expect(resyncAccount).toHaveBeenCalled();
@@ -118,7 +118,7 @@ describe('EmbeddingModelDefaults', () => {
         await userEvent.click(screen.getByTestId('embedding-model-lock-dialog-confirm'));
 
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Your embedding model is already locked to voyage-4-large.'));
-        expect(getAiPreferences()?.embeddingModelConversations).toBe('voyage-4-large');
+        expect(getAiPreferences()?.embeddingModel).toBe('voyage-4-large');
         expect(await screen.findByTestId('embedding-model-locked-model')).toHaveValue('voyage-4-large');
         expect(screen.getByTestId('embedding-model-locked-vendor')).toHaveValue('Voyage AI');
     });
@@ -138,7 +138,7 @@ describe('EmbeddingModelDefaults', () => {
     test('a chosen model is locked and read-only, with the date it was chosen', async () => {
         act(() => {
             replaceAiPreferences(`cust-${testSeq}`, {
-                embeddingModelConversations: 'text-embedding-3-small',
+                embeddingModel: 'text-embedding-3-small',
                 embeddingModelChosenAt: '2026-11-17T09:00:00Z',
             });
         });
@@ -153,7 +153,7 @@ describe('EmbeddingModelDefaults', () => {
 
     test('a locked model its working key no longer offers can be chosen again', async () => {
         act(() => {
-            replaceAiPreferences(`cust-${testSeq}`, { embeddingModelConversations: 'voyage-multimodal-3.5' });
+            replaceAiPreferences(`cust-${testSeq}`, { embeddingModel: 'voyage-multimodal-3.5' });
         });
         renderPage();
 
@@ -165,7 +165,7 @@ describe('EmbeddingModelDefaults', () => {
     test('a locked model whose key cannot embed stays locked', async () => {
         mockModelsFetch.mockResolvedValue({ vendorModels: [{ vendor: EmbeddingVendor.OPENAI, models: ['text-embedding-3-large'] }] });
         act(() => {
-            replaceAiPreferences(`cust-${testSeq}`, { embeddingModelConversations: 'voyage-multimodal-3.5' });
+            replaceAiPreferences(`cust-${testSeq}`, { embeddingModel: 'voyage-multimodal-3.5' });
         });
         renderPage();
 

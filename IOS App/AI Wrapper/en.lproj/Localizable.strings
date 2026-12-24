@@ -2739,6 +2739,9 @@
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
+"serverMessages.SYNC_EMBEDDING_MODEL_MISMATCH" = "These vectors were made with {{model}}, but the account embeds with {{expected}}. The Mac re-embeds and pushes again.";
+"serverMessages.SYNC_VECTORS_TOO_MANY" = "A vectors push can carry at most {{maxRows}} rows.";
+"serverMessages.VECTORS_COLLECTION_STALE" = "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";

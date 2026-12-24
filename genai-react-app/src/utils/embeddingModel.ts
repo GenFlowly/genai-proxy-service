@@ -1,17 +1,13 @@
 import type { AIConfigPreferences } from '../stores/aiPreferencesStore'
 import { EmbeddingVendor, EmbeddingVendorModels } from '../services/embeddingKeysService'
 
-/** In use until the customer chooses one. Must match EmbeddingConstants.MODEL_NAME in the proxy server. */
-export const PLATFORM_EMBEDDING_MODEL = 'voyage-4-large'
-
 /**
- * The customer's one embedding model, read the way the server locks it: the
- * conversations field, else the single field, else the notes field. Null
- * when none is chosen yet.
+ * The customer's one chosen embedding model (the server answers its single
+ * field, folding what older apps saved per category into it). Null when none
+ * is chosen yet: the model then follows the embedding key.
  */
 export function chosenEmbeddingModel(preferences: Partial<AIConfigPreferences> | null | undefined): string | null {
-    const candidates = [preferences?.embeddingModelConversations, preferences?.embeddingModel, preferences?.embeddingModelNotes]
-    return candidates.find(model => !!model?.trim())?.trim() ?? null
+    return preferences?.embeddingModel?.trim() || null
 }
 
 /** voyage-* → Voyage, text-embedding-* → OpenAI, else null. */
