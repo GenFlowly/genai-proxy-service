@@ -390,7 +390,7 @@ export class EngineSupervisor {
       const { kind, ...rest } = state;
       this.options.log('engine', { state: kind, ...(rest as LogFields) });
     }
-    for (const listener of this.listeners) listener(state);
+    for (const listener of [...this.listeners]) listener(state);
   }
 
   private signal(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -404,6 +404,12 @@ export class EngineSupervisor {
 
   private pidFile(): string {
     return path.join(engineHome(this.options.userData), PID_FILE);
+  }
+
+  /** The pid file, in the engine's home, which a launch whose sockets went to the temporary folder (a long profile path) never made. */
+  private writePidFile(record: { pid: number; python: string; command?: string }): void {
+    fs.mkdirSync(engineHome(this.options.userData), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(this.pidFile(), JSON.stringify(record), { mode: 0o600 });
   }
 
   /**
@@ -496,7 +502,7 @@ export class EngineSupervisor {
       this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
       if (child.pid === undefined) end(null, null);
     });
-    if (child.pid) fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python: interpreter(engine) }), { mode: 0o600 });
+    if (child.pid) this.writePidFile({ pid: child.pid, python: interpreter(engine) });
     const launch: LaunchMessage = {
       token,
       apiSocket: sockets.api,
@@ -584,7 +590,7 @@ export class EngineSupervisor {
     if (!child.pid) return;
     const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(child.pid);
     if (!command || this.child !== child) return;
-    fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python, command }), { mode: 0o600 });
+    this.writePidFile({ pid: child.pid, python, command });
   }
 
   private ready(generation: number, health: EngineHealth): void {

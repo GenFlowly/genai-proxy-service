@@ -803,7 +803,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   powerMonitor.on('on-battery', () => search.pause('battery'));
   powerMonitor.on('on-ac', () => search.resume('battery'));
   search.start();
-  if (engine) void engine.supervisor.start();
+  if (engine) void engine.supervisor.start().catch((error: Error) => log.write('engine start failed', { message: error.message.slice(0, 200) }));
   // A Mac back from sleep may be back online: an engine that couldn't be fetched is tried again.
   powerMonitor.on('resume', () => void engine?.supervisor.retry());
   takeJobs();

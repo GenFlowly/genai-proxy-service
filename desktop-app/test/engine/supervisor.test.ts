@@ -240,6 +240,31 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(fs.existsSync(path.join(userData, 'engine', 'sidecar.pid'))).toBe(false);
   });
 
+  it('starts with a profile too long for a socket path: the sockets go to the temporary folder and the pid file still has its folder', async () => {
+    userData = path.join(root, 'a-profile-whose-path-is-long-enough-that-no-socket-fits-under-it-'.repeat(2));
+    dataDir = path.join(userData, 'engine-data');
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    expect(engine.apiSocket!.startsWith(userData)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'engine', 'sidecar.pid'), 'utf8')).pid).toBe(engine.pid);
+  });
+
+  it('lets every call waiting for the sidecar through once it is ready, and none while it installs, fails or takes too long', async () => {
+    const engine = make();
+    expect(await engine.whenReady(1_000)).toBe(false);
+    const started = engine.start();
+    await waitFor(() => engine.state.kind === 'starting');
+    const waiting = [engine.whenReady(20_000), engine.whenReady(20_000), engine.whenReady(20_000)];
+    await started;
+    expect(await Promise.all(waiting)).toEqual([true, true, true]);
+    expect(await engine.whenReady(0)).toBe(true);
+    await engine.stop();
+    const slow = make({ prepare: () => new Promise(() => undefined) });
+    void slow.start();
+    expect(await slow.whenReady(50)).toBe(false);
+  });
+
   it('kills an orphan a crashed app left behind before it starts the next', async () => {
     fs.mkdirSync(path.join(userData, 'engine'), { recursive: true });
     const python = path.join(engineDir, 'bin', 'python3.11');
