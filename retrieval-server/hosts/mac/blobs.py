@@ -71,6 +71,17 @@ class FolderBlobs:
         except FileNotFoundError:
             pass
 
+    def remove_prefix(self, partition: str) -> int:
+        """Delete a partition's folder (<root>/<partition>/) and everything in it."""
+        import shutil
+
+        folder = self.path(partition)
+        if not os.path.isdir(folder):
+            return 0
+        count = sum(len(files) for _, _, files in os.walk(folder))
+        shutil.rmtree(folder)
+        return count
+
     def list(self, prefix):
         base = self.root
         out = []
