@@ -21,7 +21,7 @@ from typing import Awaitable, Callable, Optional, Protocol
 
 from hosts.mac.config import env_int
 from hosts.mac import memory
-from hosts.mac.sync import items, memory_ops, rows, settings, wire
+from hosts.mac.sync import items, memory_ops, rows, settings, usage, wire
 from hosts.mac.sync.state import JOB_TABLES, PUSHED_TABLES, VERSIONED_TABLES, SyncState, is_applying, iso, key_of, mark_pk, tombstone_table
 
 logger = logging.getLogger(__name__)
@@ -213,12 +213,12 @@ class SyncClient:
         is marked whatever the account (it goes up when that account syncs, as rows written before
         Electron said who the app is must); This Mac's rows never are. A versioned row's mark names
         its item. Only the signed-in account's write makes a sync due, 10 s later. A memory
-        operation carries no mark (memory_ops.py reads the pending ones off the rows) and makes
-        a sync due the same way."""
+        operation or a usage row carries no mark (memory_ops.py and usage.py read what is due off
+        the rows) and makes a sync due the same way."""
         if account_id in UNSYNCED_PARTITIONS or is_applying():
             return
-        if table == memory_ops.TABLE:
-            if pk.startswith(memory.OP):
+        if table == memory_ops.TABLE or table == usage.TABLE:
+            if table == usage.TABLE or pk.startswith(memory.OP):
                 self._due(account_id)
             return
         if table not in PUSHED_TABLES and table not in JOB_TABLES:
