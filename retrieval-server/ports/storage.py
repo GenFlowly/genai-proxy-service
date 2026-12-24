@@ -71,3 +71,11 @@ class StoragePort(Protocol):
         """Every Message row of one of the account's conversations (a turn's
         thread and sequence): the cloud keys Message by conversation, the Mac
         by message, so this read has its own call."""
+
+
+# --- items (engine/items, UA-611..613): the item layer's tables -------------
+TABLE_KEYS.update({
+    "CodingPreferences": "scope",
+    "CustomerProjects": "projectId",
+    "ItemTombstones": "tombstoneKey",
+})
