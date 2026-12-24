@@ -13,6 +13,7 @@ import {
     syncBridge,
 } from '../../../../utils/macBridge'
 import { SettingsFrame } from '../SettingsFrame'
+import { attachItems } from './AttachLocalDataDialog'
 import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
 
@@ -118,8 +119,8 @@ export function MacAccountSettings(): React.ReactElement {
     const accountName = hasAccount ? identity.user.name : t('settingsPage.macAccount.thisMac')
     const cached = identity?.mode === 'cached'
     const offline = !!status && (!status.online || status.phase === 'offline')
-    const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0 }
-    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0)
+    const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }
+    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0)
     const size = narrow ? 'lg' : 'md'
     const ready = !loading && !failed
     const knowledge = [
@@ -190,10 +191,10 @@ export function MacAccountSettings(): React.ReactElement {
                             <p className={styles.empty}>{t('settingsPage.macAccount.localEmpty')}</p>
                         ) : (
                             <SettingsRow
-                                label={t('settingsPage.macAccount.localCount', { count: local.conversations })}
-                                description={hasAccount
-                                    ? t('settingsPage.macAccount.localDetail', { agents: local.agents, instructions: local.instructions ?? 0, parts: local.parts ?? 0, jobs: local.jobs })
-                                    : t('settingsPage.macAccount.attachNeedsAccount')}
+                                label={t('settingsPage.macAccount.localItems', { items: attachItems(t, local) })}
+                                description={!hasAccount
+                                    ? t('settingsPage.macAccount.attachNeedsAccount')
+                                    : local.jobs > 0 ? t('settingsPage.macAccount.localRuns', { count: local.jobs }) : undefined}
                                 action={(
                                     <PillButton
                                         label={t('settingsPage.macAccount.attach')}

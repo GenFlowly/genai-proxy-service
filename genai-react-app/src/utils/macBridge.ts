@@ -579,7 +579,11 @@ export interface MacSyncStatus {
     lastError: string | null
     nextRetryAt: string | null
     /** What this Mac holds that belongs to no account yet. */
-    local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number }
+    local: {
+        conversations: number; agents: number; jobs: number; instructions: number; parts: number
+        /** Remote connectors and Mac-run servers; absent from a Mac app older than connectors that sync (P-UA-41). */
+        connectors?: number
+    }
     offer: MacAttachOffer | null
     /** The account is gone from the server; its data on this Mac stays until removed. */
     detached: boolean

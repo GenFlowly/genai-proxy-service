@@ -332,6 +332,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       h.identity.set(SIGNED_IN);
       await synced(h);
       expect(h.engine.status().offer).toMatchObject({ connectors: 2, conversations: 0 });
+      expect(h.engine.status().local).toEqual({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 2 });
       h.engine.dismissAttachOffer();
       await h.engine.syncNow();
       expect(pushesOf(h).some((p) => p.connectors || p.localMcpServers)).toBe(false);
@@ -347,6 +348,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(h.server.localServers.get(SERVER)).toMatchObject({ name: 'Playwright' });
       expect(h.server.openKey(P, 'GITHUB')).toEqual({ token: 'gh-key' });
       expect(await connectorKeys(h.vault).get('GITHUB')).toEqual({ token: 'gh-key' });
+      expect(h.engine.status().local.connectors).toBe(0);
     });
 
     it("attaches a connector the account has under the same id: the same address is the same connector, another takes a free id the server keeps", async () => {

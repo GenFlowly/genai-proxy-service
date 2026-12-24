@@ -63,7 +63,7 @@ describe('MacAccountSettings', () => {
         expect(screen.getByRole('heading', { level: 1, name: 'Account' })).toBeInTheDocument()
         expect(screen.getByTestId('mac-account-sign-in')).toBeInTheDocument()
         expect(screen.queryByTestId('mac-account-sign-out')).not.toBeInTheDocument()
-        expect(screen.getByTestId('mac-account-local-row')).toHaveTextContent('3 conversations on this Mac not synced with an account')
+        expect(screen.getByTestId('mac-account-local-row')).toHaveTextContent('3 conversations and 1 agent on this Mac not synced with an account')
         expect(screen.getByTestId('mac-account-local-row')).toHaveTextContent('Sign in to sync it with an account.')
         expect(screen.getByTestId('mac-account-attach')).toHaveTextContent('Sync')
         expect(screen.getByTestId('mac-account-attach')).toBeDisabled()
@@ -140,13 +140,34 @@ describe('MacAccountSettings', () => {
         renderSettingsPage(<MacAccountSettings />)
 
         const row = await screen.findByTestId('mac-account-local-row')
-        expect(row).toHaveTextContent('2 conversations on this Mac not synced with an account')
-        expect(row).toHaveTextContent('1 agents, 0 instructions, 0 parts and 0 runs with it')
+        expect(row).toHaveTextContent('2 conversations and 1 agent on this Mac not synced with an account')
+        expect(row).not.toHaveTextContent('runs with it')
         await userEvent.click(screen.getByTestId('mac-account-attach'))
 
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.'))
         await waitFor(() => expect(screen.getByTestId('mac-account-local')).toHaveTextContent('Everything on this Mac belongs to an account.'))
+    })
+
+    test('a Mac whose only data of its own is connectors lists them, with Sync, and the runs it has with the rest', async () => {
+        const onlyConnectors = { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 2 }
+        const { sync } = install(SIGNED_IN, { ...IDLE, local: onlyConnectors })
+        sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: onlyConnectors }).mockResolvedValue(IDLE)
+        ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.syncStatus = sync.syncStatus
+        const { unmount } = renderSettingsPage(<MacAccountSettings />)
+
+        const row = await screen.findByTestId('mac-account-local-row')
+        expect(row).toHaveTextContent('2 connectors on this Mac not synced with an account')
+        expect(screen.getByTestId('mac-account-attach')).toBeEnabled()
+        await userEvent.click(screen.getByTestId('mac-account-attach'))
+        expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
+        unmount()
+
+        install(SIGNED_IN, { ...IDLE, local: { conversations: 1, agents: 0, jobs: 1, instructions: 2, parts: 0, connectors: 1 } })
+        renderSettingsPage(<MacAccountSettings />)
+        const mixed = await screen.findByTestId('mac-account-local-row')
+        expect(mixed).toHaveTextContent('1 conversation, 2 instructions and 1 connector on this Mac not synced with an account')
+        expect(mixed).toHaveTextContent('1 run with it')
     })
 
     test('the accounts with data on this Mac: Remove… asks first with the counts, then deletes that account’s data', async () => {
