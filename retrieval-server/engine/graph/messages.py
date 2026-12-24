@@ -30,6 +30,10 @@ _HOST: dict[str, str] = {
     "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
     # A turn or an agent step needs a vendor this Mac has no key for; Settings has the keys.
     "MAC_VENDOR_KEY_MISSING": "This needs a {vendor} key on this Mac. Add it in Settings.",
+    # A key pulled from the account replaced one set on this Mac (UA-634): where and when the newer one was set.
+    "KEY_REPLACED_ELSEWHERE": "Your {vendor} key was replaced on {setOn} ({replacedAt}). The newer key is the one in use.",
+    # The cloud couldn't re-wrap the account's keys for this Mac; the pull runs again later.
+    "KEY_STORE_UNAVAILABLE": "Keys can't be read right now. Try again shortly.",
     # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.

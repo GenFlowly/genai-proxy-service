@@ -38,3 +38,21 @@ data class KeyDelivery(val keyKind: String, val vendor: String, val at: String)
 
 @Serializable
 data class GetDeviceAuditResponse(val deliveries: List<KeyDelivery>)
+
+/**
+ * One of the account's keys as a Mac pulls it (UA-634): which kind ("llm", "embedding", "vectordb",
+ * "search"), the vendor as the cloud stores it, when and where it was last set, and the key itself
+ * encrypted for that Mac's device key by the engine (graph.device_keys): nothing here opens it.
+ */
+@Serializable
+data class DeviceKey(
+    val kind: String,
+    val vendor: String,
+    val updatedAt: String,
+    val setOn: String,
+    val blob: kotlinx.serialization.json.JsonObject,
+)
+
+/** The keys set after `since`, and the server's clock to pull from next time. */
+@Serializable
+data class GetDeviceKeysResponse(val keys: List<DeviceKey>, val now: String)

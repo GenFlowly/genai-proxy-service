@@ -68,7 +68,7 @@ import { AgentDataFeed } from '../agent-data/searchFeed';
 import { SyncClient } from '../sync/syncClient';
 import { SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
-import { AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
+import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
 import { DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
@@ -716,6 +716,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       if (identity.mode === 'signedIn' && identity.user.id === partition) return identityService.tokenRejected(identityService.token());
     },
     syncStatus: (status) => engineSync?.statusPosted(status),
+    runnerId,
+    deviceKey: () => appSecrets.get(APP_SECRET_NAMES.deviceKey),
+    notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins),
     localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
