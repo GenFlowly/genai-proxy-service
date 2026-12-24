@@ -265,7 +265,7 @@ function checkNativeBinaries(arch, { nodeModules = path.join(ROOT, 'node_modules
     );
   } else if (arch === 'arm64') {
     lines.push(
-      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${addonsInstall('arm64')}\` (the release workflows do).`,
+      `On an Intel Mac, \`npm ci\` installs sharp's x64 packages only; add the Apple silicon ones with \`${addonsInstall('arm64')}\`.`,
       'onnxruntime-node\'s darwin/arm64 addon comes with its package on any Mac: when it is missing, run `npm ci` in desktop-app/ again.',
     );
   } else {

@@ -27,6 +27,15 @@ name: Desktop app release
 # the entry into releases.json's `models` (scripts/manifest.js add-model). The Mac app reads the
 # feed and downloads the package on request (UA-475).
 #
+# A run from the Actions tab with `engine` set publishes an engine package instead (engine-publish,
+# UA-600, UA-601, UA-604): scripts/engine/build.js assembles the signed CPython tree, the zip is
+# notarized on its own (loose files can't be stapled: the app checks the tree against its pin), the
+# smoke test starts it as the app does, and it goes to the stage's bucket under
+# engines/<version>/engine.zip with its entry in releases.json's `engines` (manifest.js add-engine).
+# The run's summary gives the pin to commit as desktop-app/resources/engine/engine.json: the next
+# release is then paired with that engine (its `engine` in releases.json), and its app downloads the
+# engine at first launch, and before installing an update that pairs with a newer one.
+#
 # Secrets (organization secrets, named like the iOS release's):
 #   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
 #   MAC_DEVELOPER_ID_CERT_PASSWORD   its password
@@ -62,6 +71,11 @@ on:
         type: choice
         options: ['', granite-embedding-small-english-r2, qwen3-embedding-0.6b]
         default: ''
+      engine:
+        description: Build, notarize and publish the engine package at this version (major.minor.patch) instead of releasing the app (engine-publish).
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -82,7 +96,7 @@ jobs:
   # previous release's commit, the notes are made, and a bad minimum stops the run here.
   check:
     name: Check the version
-    if: ${{ !inputs.model }}
+    if: ${{ !inputs.model && !inputs.engine }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
@@ -97,6 +111,7 @@ jobs:
       bucket: ${{ steps.check.outputs.bucket }}
       notes: ${{ steps.check.outputs.notes }}
       commit_notes: ${{ steps.check.outputs.commit_notes }}
+      engine: ${{ steps.check.outputs.engine }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -151,10 +166,15 @@ jobs:
           if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
             COMMIT_NOTES="$(git log --no-merges --format=%B%x00 "$PREVIOUS..HEAD" -- . | node scripts/manifest.js commit-notes)"
           fi
+          # The engine the app is paired with (resources/engine/engine.json), which the stage's feed must list already.
+          ENGINE=""
+          if [ -f resources/engine/engine.json ]; then ENGINE="$(node -p "require('./resources/engine/engine.json').version")"; fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
+            --engine "$ENGINE"
           echo "Apple silicon only: $VERSION is built for arm64 and recorded so in releases.json. Intel Macs keep their 0.2.x release." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ENGINE" ]; then echo "Paired with engine $ENGINE." >> "$GITHUB_STEP_SUMMARY"; fi
           {
             echo "release=true"
             echo "version=$VERSION"
@@ -163,16 +183,16 @@ jobs:
             echo "bucket=$BUCKET"
             echo "notes=$NOTES"
             echo "commit_notes=$COMMIT_NOTES"
+            echo "engine=$ENGINE"
           } >> "$GITHUB_OUTPUT"
 
   release:
     needs: check
     if: needs.check.outputs.release == 'true'
-    # The standard Intel pool: GitHub's arm64 pool (macos-latest) cancelled queued release jobs
-    # for lack of capacity three times on 2026-12-22. The app is built for arm64 either way: the
-    # packager cross-builds, so its native modules must not come from this runner's own CPU (see
-    # scripts/package.js).
-    runs-on: macos-15-intel
+    # Apple silicon (UA-602): the release is arm64 and its smoke test runs the app and its engine. It
+    # was on the Intel pool from 2026-12-22 (e56828fb) only because the arm64 pool, then
+    # macos-latest, cancelled queued release jobs for lack of capacity three times that day.
+    runs-on: macos-15
     timeout-minutes: 60
     environment: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
     defaults:
@@ -185,6 +205,7 @@ jobs:
       BUCKET: ${{ needs.check.outputs.bucket }}
       NOTES: ${{ needs.check.outputs.notes }}
       COMMIT_NOTES: ${{ needs.check.outputs.commit_notes }}
+      ENGINE: ${{ needs.check.outputs.engine }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -198,16 +219,6 @@ jobs:
 
       - name: Install
         run: npm ci
-
-      # The runner is Intel, so `npm ci` installs sharp's x64 packages only; the Apple silicon release
-      # needs its arm64 ones (scripts/package.js checkNativeBinaries). They are added at
-      # package-lock.json's versions, next to the host's, without touching package.json or the
-      # lockfile; npm refuses a named package for another CPU even under --os/--cpu, so --force.
-      - name: Install the Apple silicon native addons
-        run: |
-          SHARP=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-darwin-arm64'].version")
-          LIBVIPS=$(node -p "require('./package-lock.json').packages['node_modules/@img/sharp-libvips-darwin-arm64'].version")
-          npm install --no-save --ignore-scripts --force --os=darwin --cpu=arm64 "@img/sharp-darwin-arm64@$SHARP" "@img/sharp-libvips-darwin-arm64@$LIBVIPS"
 
       # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
       # build refuses to package without the weights (~54 MB). They are fetched once per manifest
@@ -278,6 +289,31 @@ jobs:
           npm version "$VERSION" --no-git-tag-version --allow-same-version
           npm run build && node scripts/release.js "$TARGET" --require-signed --arch arm64
 
+      # The notarized app opened on the runner, hidden, as a person's first launch: it downloads its
+      # paired engine from the stage's feed, checks it, starts the sidecar, and the runner's log says
+      # the engine is ready; then it quits. Only for a release paired with an engine.
+      - name: Smoke test the notarized app and its engine
+        if: env.ENGINE != ''
+        run: |
+          set -euo pipefail
+          NAME="$(node -p "require('./scripts/package.js').appName(process.env.TARGET)")"
+          APP="$(ls -d out/"$TARGET"/*/"$NAME".app | head -1)"
+          LOG="$HOME/Library/Logs/$NAME/runner.log"
+          rm -f "$LOG"
+          "$APP/Contents/MacOS/$NAME" --hidden > "$RUNNER_TEMP/app.out" 2>&1 &
+          PID=$!
+          for i in $(seq 1 180); do
+            if grep -q '"event":"engine","state":"ready"' "$LOG" 2>/dev/null; then READY=1; break; fi
+            if grep -q '"event":"engine","state":"failed"' "$LOG" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          kill -TERM "$PID" 2>/dev/null || true
+          for i in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+          kill -KILL "$PID" 2>/dev/null || true
+          grep '"event":"engine' "$LOG" | tail -20 || true
+          if [ "${READY:-0}" != "1" ]; then echo "::error::The notarized app's engine didn't come up."; exit 1; fi
+          echo "The notarized app started engine $ENGINE and it answered health." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the DMG and the ZIP
         uses: actions/upload-artifact@v4
         with:
@@ -307,7 +343,8 @@ jobs:
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
+            --engine "$ENGINE"
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors
           echo "Released $VERSION to $TARGET: s3://$BUCKET/$VERSION/ and releases.json."
@@ -380,3 +417,129 @@ jobs:
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors
           echo "Published $MODEL $VERSION to $TARGET: s3://$BUCKET/$KEY and releases.json."
+
+  # An engine package, on request (UA-600, UA-601, UA-604): the signed CPython tree built here on
+  # Apple silicon, notarized on its own and its log checked, started once as the app starts it, then
+  # uploaded with its entry in the stage's releases.json, the package first and the manifest last.
+  engine-publish:
+    name: Publish an engine package
+    if: ${{ inputs.engine != '' }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: ${{ inputs.target || 'production' }}
+    defaults:
+      run:
+        working-directory: desktop-app
+    env:
+      ENGINE: ${{ inputs.engine }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install and build
+        run: npm ci && npm run build
+
+      - name: Signing certificate into a throwaway keychain
+        env:
+          P12: ${{ secrets.MAC_DEVELOPER_ID_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/developer-id.p12"
+
+      - name: Notarization key
+        env:
+          P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+        run: |
+          printf '%s' "$P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          chmod 600 "$RUNNER_TEMP/notary.p8"
+
+      - name: Build and sign the engine package
+        run: |
+          set -euo pipefail
+          IDENTITY="$(node -e "const r=require('./scripts/release.js');console.log(r.findIdentity()||'')")"
+          if [ -z "$IDENTITY" ]; then echo "::error::No Developer ID Application identity to sign the engine with."; exit 1; fi
+          node scripts/engine/build.js --version "$ENGINE" --identity "$IDENTITY" --out "$RUNNER_TEMP/engine-build"
+
+      # The zip is notarized on its own and the job fails on any issue the notary lists. Nothing is
+      # stapled (loose files can't be): the app checks every file against its pin before each launch.
+      - name: Notarize the engine package
+        env:
+          APPLE_API_KEY: ${{ runner.temp }}/notary.p8
+          APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          ZIP="$RUNNER_TEMP/engine-build/engine-$ENGINE.zip"
+          xcrun notarytool submit "$ZIP" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
+            --wait --timeout 45m --output-format json > "$RUNNER_TEMP/notary.json"
+          ID="$(node -p "require('$RUNNER_TEMP/notary.json').id")"
+          STATUS="$(node -p "require('$RUNNER_TEMP/notary.json').status")"
+          xcrun notarytool log "$ID" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" "$RUNNER_TEMP/notary-log.json"
+          ISSUES="$(node -p "(require('$RUNNER_TEMP/notary-log.json').issues || []).length")"
+          node -e "for (const i of require('$RUNNER_TEMP/notary-log.json').issues || []) console.log(i.severity + ' ' + i.path + ': ' + i.message)"
+          echo "Notarization $ID: $STATUS, $ISSUES issue(s)." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$STATUS" != "Accepted" ] || [ "$ISSUES" != "0" ]; then echo "::error::The engine package was not notarized cleanly ($STATUS, $ISSUES issues)."; exit 1; fi
+
+      - name: Smoke test the engine
+        run: node scripts/engine/smoke.js --engine "$RUNNER_TEMP/engine-build/engine" --entry "$RUNNER_TEMP/engine-build/engine.json"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          KEY="engines/$ENGINE/engine.zip"
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/releases.json"
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          fi
+          node scripts/manifest.js add-engine --in "$RUNNER_TEMP/releases.json" --dry-run --entry "$RUNNER_TEMP/engine-build/engine.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/engine-build/engine-$ENGINE.zip" "s3://$BUCKET/$KEY" --content-type application/zip --only-show-errors
+          node scripts/manifest.js add-engine --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+            --entry "$RUNNER_TEMP/engine-build/engine.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors
+          PIN="$(node -p "const e=require('$RUNNER_TEMP/engine-build/engine.json'); JSON.stringify({ version: e.version, manifestSha256: e.manifestSha256 }, null, 2)")"
+          {
+            echo "Published engine $ENGINE to $TARGET: s3://$BUCKET/$KEY and releases.json."
+            echo ""
+            echo "To pair the next release with it, commit this as desktop-app/resources/engine/engine.json:"
+            echo '```json'
+            echo "$PIN"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
