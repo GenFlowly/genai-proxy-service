@@ -73,6 +73,8 @@ _HOST: dict[str, str] = {
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
     # The Mac's engine: an account's data can't be moved or removed while runs go on.
     "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+    # The Mac's engine asked for an account's session, and the Mac isn't signed in to that account.
+    "ACCOUNT_NOT_SIGNED_IN": "This Mac isn't signed in to that account.",
     # The Mac slept mid-run: the run stopped at its last checkpoint and went on after the wake. The
     # thinking panel shows the two as a step's name and its detail (activity.schema.run_notice).
     "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",

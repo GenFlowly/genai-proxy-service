@@ -331,6 +331,27 @@ describe('IdentityService', () => {
     }
   });
 
+  it('accessSession gives the token with its expiry while signed in, refreshed first when about to expire; none as This Mac or cached', async () => {
+    const t = setup();
+    try {
+      await t.service.start();
+      expect(await t.service.accessSession()).toBeNull();
+      await t.service.signIn();
+      expect(await t.service.accessSession()).toEqual({ token: at(1), expiresAt: NOW + 3_600_000 });
+      await jest.advanceTimersByTimeAsync(3_600_000 - REFRESH_LEAD_MS - 1_000);
+      t.auth0.refresh.mockRejectedValueOnce(new Auth0Unreachable('no connection'));
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(t.service.state.mode).toBe('cached');
+      expect(await t.service.accessSession()).toBeNull();
+      expect(t.auth0.refresh).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(REFRESH_BACKOFF_MS[0]);
+      expect(t.service.state.mode).toBe('signedIn');
+      expect(await t.service.accessSession()).toEqual({ token: at(2), expiresAt: NOW + 3_600_000 });
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('accessToken refreshes a token about to expire, and gives none while cached', async () => {
     const t = setup();
     try {

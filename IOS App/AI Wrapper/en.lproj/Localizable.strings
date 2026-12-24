@@ -3134,6 +3134,7 @@
 "serverMessages.VENDOR_UNREACHABLE" = "Your model provider couldn't be reached. Check the connection and try again.";
 "serverMessages.KEY_REPLACED_ELSEWHERE" = "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.";
 "serverMessages.PARTITION_BUSY" = "Runs are still going on this Mac. Let them finish or stop them, then try again.";
+"serverMessages.ACCOUNT_NOT_SIGNED_IN" = "This Mac isn't signed in to that account.";
 "serverMessages.RUN_PAUSED_FOR_SLEEP" = "Paused while this Mac slept";
 "serverMessages.RUN_RESUMED_AFTER_SLEEP" = "Picking up where it left off.";
 "serverMessages.MEMORY_NEEDS_KEY" = "Memory needs an API key on this Mac to learn from your chats. Add one in Settings.";

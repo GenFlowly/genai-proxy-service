@@ -61,6 +61,9 @@ class Script:
         # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
         self.unreachable: set[str] = set()
         self.agents: dict[str, dict] = {}
+        # The account sessions Electron would hand out, by partition: {"token", "expiresAt", "userAgent"}.
+        self.account_sessions: dict[str, dict] = {}
+        self.account_asks: list = []
         self.realtime: list[dict] = []
         self.realtime_fail_with_transcription = False
 
@@ -334,6 +337,15 @@ def build_fake_host(token: bytes, script: Script):
                                   "output_token_details": {"audio_tokens": 5}}}}))
         except Exception:
             return
+
+    @app.get("/host/account")
+    async def account(request: Request):
+        partition = request.headers.get("x-engine-partition")
+        script.account_asks.append(partition)
+        session = script.account_sessions.get(partition)
+        if session is None:
+            return JSONResponse({"code": "ACCOUNT_NOT_SIGNED_IN"}, status_code=401)
+        return session
 
     @app.get("/agents/{graph_id}")
     async def agent(graph_id: str, request: Request):

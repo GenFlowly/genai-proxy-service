@@ -129,6 +129,17 @@ export class IdentityService {
   }
 
   /**
+   * The signed-in account's token with when it expires (ms since the epoch), refreshed first when it
+   * is about to; null unless signed in with one of its own (the live site's page token is the page's).
+   */
+  async accessSession(): Promise<{ token: string; expiresAt: number } | null> {
+    if (this.current.mode !== 'signedIn') return null;
+    const token = await this.accessToken();
+    const tokens = this.tokens;
+    return token !== null && tokens && token === tokens.accessToken && this.current.mode === 'signedIn' ? { token, expiresAt: tokens.expiresAt } : null;
+  }
+
+  /**
    * At launch: the remembered account signs in again with its refresh token; without one, or when
    * the token is refused, the app is This Mac. With Auth0 away the account is cached.
    */

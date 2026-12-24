@@ -675,6 +675,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     vault,
     store,
     agents: { get: (partition, graphId) => catalog.get(partition, graphId) },
+    // The one way a bearer reaches the sidecar (UA-630): the signed-in account's own, fresh, with the desktop marker; never the refresh token.
+    account: async (partition) => {
+      const identity = identityService.state;
+      if (identity.mode !== 'signedIn' || identity.user.id !== partition) return null;
+      const session = await identityService.accessSession();
+      return session && { ...session, userAgent: desktopMarker(app.getVersion(), runnerId) };
+    },
     localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
@@ -691,7 +698,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
   });
   engineSecrets = () => engine?.secrets() ?? [];
-  if (engine) items.use(engine.items);
+  if (engine) {
+    items.use(engine.items);
+    sync.useEngine(engine.partitions);
+  }
   // Whether this Mac reaches the internet and our cloud (UA-625): the release feed, asked with a HEAD.
   const connectivity = new Connectivity({
     probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,

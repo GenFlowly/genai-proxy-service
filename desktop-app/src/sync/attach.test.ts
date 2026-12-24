@@ -1,6 +1,7 @@
 import { LOCAL_PARTITION, PUSHED_TABLES } from '../store/buildStore';
 import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER } from '../../test/sync/harness';
-import { AttachOffer } from './syncEngine';
+import type { EngineCounts, EnginePartitions } from '../engine/partitions';
+import { AttachOffer, SyncError } from './syncEngine';
 
 const SIGNED_IN = { mode: 'signedIn' as const, user: USER };
 const P = USER.id;
@@ -173,5 +174,129 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     expect(h.store.counts(P).conversations).toBe(0);
     expect(h.store.counts(LOCAL_PARTITION).conversations).toBe(1);
     expect(h.engine.status()).toMatchObject({ account: null, phase: 'signedOut' });
+  });
+
+  describe('with the engine sidecar running (UA-630)', () => {
+    const ENGINE_COUNTS: EngineCounts = { conversations: 5, agents: 2, instructions: 1, parts: 3, connectors: 1 };
+
+    function fakeEngine(options: { refuse?: string; countsFail?: boolean } = {}) {
+      const calls: string[] = [];
+      const refusal = () => Promise.reject(new SyncError(options.refuse!));
+      const engine: EnginePartitions = {
+        attach: jest.fn(async (from, to) => {
+          calls.push(`attach ${from} ${to} store=${h.store.counts(LOCAL_PARTITION).conversations}`);
+          if (options.refuse) await refusal();
+        }),
+        remove: jest.fn(async (partition) => {
+          calls.push(`remove ${partition} store=${h.store.counts(partition).conversations} signedIn=${h.identity.state().mode === 'signedIn'}`);
+          if (options.refuse) await refusal();
+        }),
+        counts: jest.fn(async (partition) => {
+          calls.push(`counts ${partition}`);
+          if (options.countsFail) throw new SyncError('ENGINE_STARTING');
+          return ENGINE_COUNTS;
+        }),
+      };
+      return { engine, calls };
+    }
+
+    it('the offer counts what the sidecar holds, jobs and keys staying this side’s', async () => {
+      h = await harness({ identity: LOCAL });
+      const { engine, calls } = fakeEngine();
+      h.engine.useEngine(engine);
+      const conversation = h.store.createConversation(LOCAL_PARTITION, { title: 'Stale copy in the store' });
+      h.store.putJob(LOCAL_PARTITION, { status: 'succeeded', conversationId: conversation.id });
+      const offers: AttachOffer[] = [];
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(offers).toEqual([{ account: USER, conversations: 5, agents: 2, jobs: 1, instructions: 1, parts: 3, connectors: 1, keys: [] }]);
+      expect(calls).toEqual(['counts local']);
+      expect(h.log).toHaveBeenCalledWith('attach offered', { conversations: 5, agents: 2, jobs: 1, instructions: 1, parts: 3, connectors: 1, from: 'engine' });
+    });
+
+    it('offers even when the store is empty but the sidecar is not, and falls back to the store when the sidecar cannot say', async () => {
+      h = await harness({ identity: LOCAL, deps: { engine: fakeEngine().engine } });
+      const offers: AttachOffer[] = [];
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(offers).toHaveLength(1);
+      expect(offers[0]).toMatchObject({ conversations: 5, jobs: 0 });
+      h.cleanup();
+
+      h = await harness({ identity: LOCAL, deps: { engine: fakeEngine({ countsFail: true }).engine } });
+      h.store.createConversation(LOCAL_PARTITION, { title: 'In the store' });
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(offers).toHaveLength(2);
+      expect(offers[1]).toMatchObject({ conversations: 1, agents: 0 });
+      expect(h.log).toHaveBeenCalledWith('attach counts from the store', { reason: 'ENGINE_STARTING' });
+    });
+
+    it('a sign-out while the sidecar is still counting raises no offer', async () => {
+      h = await harness({ identity: LOCAL });
+      let release: () => void = () => undefined;
+      h.engine.useEngine({ ...fakeEngine().engine, counts: () => new Promise<EngineCounts>((resolve) => { release = () => resolve(ENGINE_COUNTS); }) });
+      const offers: AttachOffer[] = [];
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await settle();
+      h.identity.set(LOCAL);
+      release();
+      await settle();
+      expect(offers).toEqual([]);
+      expect(h.engine.status().offer).toBeNull();
+    });
+
+    it('Attach moves the sidecar’s rows before the store’s; a PARTITION_BUSY leaves the store and the offer as they were', async () => {
+      h = await harness({ identity: LOCAL });
+      h.store.createConversation(LOCAL_PARTITION, { title: 'Mine' });
+      const busy = fakeEngine({ refuse: 'PARTITION_BUSY' });
+      h.engine.useEngine(busy.engine);
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer).not.toBeNull();
+      await expect(h.engine.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
+      expect(h.store.counts(LOCAL_PARTITION).conversations).toBe(1);
+      expect(h.store.counts(P).conversations).toBe(0);
+      expect(h.engine.status().offer).not.toBeNull();
+
+      const ok = fakeEngine();
+      h.engine.useEngine(ok.engine);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect(ok.calls).toEqual([`attach local ${P} store=1`]);
+      expect(h.store.counts(LOCAL_PARTITION).conversations).toBe(0);
+      expect(h.store.counts(P).conversations).toBe(1);
+      expect(h.engine.status().offer).toBeNull();
+    });
+
+    it('Remove this account’s data removes the sidecar’s partition first, then signs out and clears the store; a refusal changes nothing', async () => {
+      h = await harness({ identity: SIGNED_IN });
+      h.store.createConversation(P, { title: 'Mine' });
+      h.engine.start();
+      await synced(h);
+      const busy = fakeEngine({ refuse: 'PARTITION_BUSY' });
+      h.engine.useEngine(busy.engine);
+      await expect(h.engine.removeAccountData(P)).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
+      expect(h.identity.signOut).not.toHaveBeenCalled();
+      expect(h.store.counts(P).conversations).toBe(1);
+      expect(h.store.account(P)).not.toBeNull();
+
+      const ok = fakeEngine();
+      h.engine.useEngine(ok.engine);
+      await h.engine.removeAccountData(P);
+      expect(ok.calls).toEqual([`remove ${P} store=1 signedIn=true`]);
+      expect(h.identity.signOut).toHaveBeenCalledTimes(1);
+      expect(h.store.account(P)).toBeNull();
+      expect(h.engine.status()).toMatchObject({ account: null, phase: 'signedOut' });
+    });
   });
 });

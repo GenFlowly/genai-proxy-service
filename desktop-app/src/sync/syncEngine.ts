@@ -1,4 +1,5 @@
 import type { Device } from '../connectors/device';
+import type { EnginePartitions } from '../engine/partitions';
 import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
 import { isSealingKey, seal, type SealingKey } from '../connectors/sealing';
 import type { HostIdentity, HostUser } from '../facade/types';
@@ -107,6 +108,8 @@ export interface SyncEngineDeps {
   store: BuildStore;
   client: Pick<SyncClient, 'push' | 'pull' | 'probe' | 'sealingKey' | 'storeSealed'>;
   mac?: ThisMac;
+  /** The engine sidecar's side of attach, removal and the offer's counts while it runs (UA-630); `useEngine` sets it later. */
+  engine?: EnginePartitions;
   identity: {
     state(): HostIdentity;
     onChange(listener: (identity: HostIdentity) => void): () => void;
@@ -241,6 +244,7 @@ export class SyncEngine {
   private running: Promise<void> | null = null;
   private again = false;
   private offer: AttachOffer | null = null;
+  private engine: EnginePartitions | null;
   private previousMode: HostIdentity['mode'] = 'none';
   private debounceTimer: unknown = null;
   private periodicTimer: unknown = null;
@@ -263,6 +267,12 @@ export class SyncEngine {
     this.now = deps.now ?? Date.now;
     this.yieldTurn = deps.yieldTurn ?? (() => new Promise((resolve) => setImmediate(resolve)));
     this.pushBytes = deps.pushBytes ?? MAX_PUSH_BYTES;
+    this.engine = deps.engine ?? null;
+  }
+
+  /** The engine sidecar runs: its rows move and go with the store's, and the offer counts what it holds. */
+  useEngine(engine: EnginePartitions): void {
+    this.engine = engine;
   }
 
   /** Follows the identity and the store, and starts the periodic timer. */
@@ -348,10 +358,14 @@ export class SyncEngine {
     await this.run('turn');
   }
 
-  /** Attaches the `local` partition to the account (design rule 2); everything moved is pending, agents first. */
+  /**
+   * Attaches the `local` partition to the account (design rule 2); everything moved is pending, agents
+   * first. With the engine running, its rows go first: a refusal (PARTITION_BUSY) leaves everything as it was.
+   */
   async attachLocalData(): Promise<{ rows: number }> {
     const partition = this.accountPartition();
     if (!partition) throw new Error('Not signed in.');
+    if (this.engine) await this.engine.attach(LOCAL_PARTITION, partition);
     this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
     const moved = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
     this.offer = null;
@@ -383,11 +397,13 @@ export class SyncEngine {
 
   /**
    * Removes an account's partition from this Mac (design rule 3): that partition alone, never the
-   * agent data folder. Removing the account in use signs it out first.
+   * agent data folder. With the engine running, its rows go first (a refusal leaves everything as it
+   * was); removing the account in use signs it out before the store's rows go.
    */
   async removeAccountData(accountId: string): Promise<void> {
     const account = this.deps.store.account(accountId);
     if (!account || account.kind !== 'customer') throw new Error('Not an account on this Mac.');
+    if (this.engine) await this.engine.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.identity.signOut();
     this.deps.store.removePartition(accountId);
     this.deps.log('account data removed', { account: accountId });
@@ -400,7 +416,7 @@ export class SyncEngine {
     if (identity.mode === 'signedIn') {
       this.clear(this.probeTimer);
       this.probeTimer = null;
-      if (previous === 'local' && !starting) this.raiseOffer(identity.user);
+      if (previous === 'local' && !starting) void this.raiseOffer(identity.user);
       if (this.phase === 'signedOut' || this.phase === 'offline') this.setPhase('idle');
       this.attempt = 0;
       void this.run('sign-in');
@@ -417,11 +433,23 @@ export class SyncEngine {
     this.setPhase('signedOut');
   }
 
-  private raiseOffer(user: HostUser): void {
-    const counts = this.deps.store.counts(LOCAL_PARTITION);
-    if (counts.conversations + counts.jobs + counts.localAgents + counts.instructions + counts.parts + counts.connectors === 0) return;
-    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors, keys: this.keysToAttach() };
-    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors });
+  /**
+   * What the first sign-in offers to attach: the local partition's counts, the engine's while it runs
+   * (its rows are the Build data then; the store's when it can't say), jobs and keys always this side's.
+   */
+  private async raiseOffer(user: HostUser): Promise<void> {
+    const store = this.deps.store.counts(LOCAL_PARTITION);
+    const engine = this.engine ? await this.engine.counts(LOCAL_PARTITION).catch((error: Error) => {
+      this.deps.log('attach counts from the store', { reason: error.message });
+      return null;
+    }) : null;
+    const identity = this.deps.identity.state();
+    if (identity.mode !== 'signedIn' || identity.user.id !== user.id) return;
+    const { conversations, agents, instructions, parts, connectors } = engine ?? { ...store, agents: store.localAgents };
+    const counts = { conversations, agents, jobs: store.jobs, instructions, parts, connectors };
+    if (conversations + store.jobs + agents + instructions + parts + connectors === 0) return;
+    this.offer = { account: user, ...counts, keys: this.keysToAttach() };
+    this.deps.log('attach offered', { ...counts, from: engine ? 'engine' : 'store' });
     for (const listener of this.offerListeners) listener(this.offer);
   }
 
