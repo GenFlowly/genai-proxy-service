@@ -98,7 +98,8 @@ def build_fake_host(token: bytes, script: Script):
         body = await request.json()
         prompt = _last_user_text(body)
         with script.lock:
-            script.calls.append({"prompt": prompt, "auth": request.headers.get("authorization"),
+            script.calls.append({"prompt": prompt, "messages": body.get("messages") or [],
+                                 "auth": request.headers.get("authorization"),
                                  "partition": request.headers.get("x-engine-partition"),
                                  "tools": [t["function"]["name"] for t in body.get("tools") or []], "at": time.time()})
             failing = next((k for k, n in script.fail_first.items() if prompt.startswith(k) and n > 0), None)

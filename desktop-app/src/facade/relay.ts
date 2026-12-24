@@ -4,7 +4,7 @@ import { identityHeader } from '../engine/contract';
 import type { EngineRequest } from '../engine/unixHttp';
 import type { EngineGate } from './facade';
 import { message } from './respond';
-import type { HostIdentity } from './types';
+import type { FacadeRequest, Handler, HostIdentity } from './types';
 
 /** What the sidecar answers for an /api path it doesn't serve: the relay falls back to the TypeScript handler (UA-610). */
 export const ROUTE_UNKNOWN = 'ENGINE_ROUTE_UNKNOWN';
@@ -148,4 +148,17 @@ export async function relay(link: EngineLink, call: RelayCall, waitMs = READY_WA
     req.on('error', () => settle(starting()));
     req.end(call.body && call.method !== 'GET' && call.method !== 'HEAD' ? call.body : undefined);
   });
+}
+
+/**
+ * The route table's `engine.relay` lines (UA-619, UA-620: memory and search): routes only the sidecar
+ * answers, so the table's answer is a relay of its own. Reached when the facade's relay is off or the
+ * sidecar doesn't serve the route yet, which answers 404 ENGINE_ROUTE_UNKNOWN.
+ */
+export function relayHandler(link: EngineLink, waitMs = READY_WAIT_MS): Handler {
+  return async (request: FacadeRequest) => {
+    const text = request.method === 'GET' || request.method === 'HEAD' ? '' : await request.text();
+    const answer = await relay(link, { method: request.method, url: request.url, headers: request.headers, identity: request.identity, body: text ? Buffer.from(text, 'utf8') : null }, waitMs);
+    return answer === 'unknown' ? message(404, ROUTE_UNKNOWN, {}, "This isn't available on this Mac yet.") : answer;
+  };
 }

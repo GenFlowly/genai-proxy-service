@@ -1,6 +1,6 @@
 /*
  * Writes a zip of whole files, stored (ONNX weights hardly compress), the way the Mac app's zip
- * reader (src/search/download/zip.ts) reads it: local headers, the data, a central directory and
+ * reader (src/models/zip.ts) reads it: local headers, the data, a central directory and
  * its end record. No zip64, so a package stays under 4 GB.
  */
 /* global Buffer */

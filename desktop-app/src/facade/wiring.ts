@@ -6,7 +6,6 @@ import { generateHandlers } from './handlers/generate';
 import { jobHandlers } from './handlers/jobs';
 import { refuse } from './handlers/replies';
 import { runHandlers } from './handlers/runs';
-import { LocalSearch, searchHandlers } from './handlers/search';
 import type { LocalOrchestrator } from './orchestrator/orchestrator';
 import type { HandlerRegistry } from './registry';
 import type { KnownIds } from './routes';
@@ -51,11 +50,8 @@ export interface WiringOptions extends HandlerOptions {
    * answered here, Try it runs through it and a history read mid-run shows the run in flight.
    */
   orchestrator?: LocalOrchestrator;
-  /**
-   * The local search (UA-473): with it the Build space's search route is answered here from the
-   * chunk index; without it the route answers 501, as before a search service was wired.
-   */
-  search?: LocalSearch;
+  /** The routes the engine sidecar answers (UA-620: search), relayed to it as they came. */
+  engine?: Handler;
 }
 
 /**
@@ -68,7 +64,7 @@ export interface WiringOptions extends HandlerOptions {
  * Returns the names registered.
  */
 export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, options: WiringOptions = {}): string[] {
-  const { orchestrator, search, ...handlerOptions } = options;
+  const { orchestrator, engine, ...handlerOptions } = options;
   const built = buildHandlers(store, {
     ...handlerOptions,
     ...(orchestrator && {
@@ -76,7 +72,7 @@ export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, 
       activeRun: handlerOptions.activeRun ?? ((conversationId) => orchestrator.activeRun(conversationId)),
     }),
   });
-  const wired: Record<string, Handler> = { ...built, ...jobHandlers(store), ...(orchestrator && { ...generateHandlers(orchestrator), ...runHandlers(orchestrator) }), ...(search && searchHandlers(store, search)) };
+  const wired: Record<string, Handler> = { ...built, ...jobHandlers(store), ...(orchestrator && { ...generateHandlers(orchestrator), ...runHandlers(orchestrator) }), ...(engine && { 'engine.relay': engine }) };
   for (const [routeName, handlerName] of Object.entries(ROUTE_ALIASES)) {
     const handler = built[handlerName];
     if (!handler) throw new Error(`The route table expects ${routeName}, but no handler is published as ${handlerName}.`);

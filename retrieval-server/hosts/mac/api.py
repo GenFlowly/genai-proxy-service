@@ -40,6 +40,11 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     app = FastAPI(lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
     app.state.engine = state
 
+    @app.exception_handler(HTTPException)
+    async def refusal(request: Request, error: HTTPException):
+        body = error.detail if isinstance(error.detail, dict) else {"code": "INVALID_BODY"}
+        return JSONResponse(body, status_code=error.status_code, headers=error.headers)
+
     @app.middleware("http")
     async def starting(request: Request, call_next):
         if request.url.path.startswith("/api/") and not _ready():

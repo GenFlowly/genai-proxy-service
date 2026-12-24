@@ -159,9 +159,7 @@ class SearchMemoriesTool(GraphTool):
             kind_here,
             record_usage,
         )
-        from ports.cloud.lazy import cloud_module
-
-        customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
+        import ports
 
         failure = ToolResult(
             content=(
@@ -193,6 +191,26 @@ class SearchMemoriesTool(GraphTool):
                 )
             )
 
+        if (local := ports.installed("search")) is not None:
+            try:
+                found = local.memories(context.customer_id, query, top_k=top_k, min_score=min_score,
+                                       among=set(by_key))
+            except Exception as e:
+                count("memory_recall_failure_total", source="tool")
+                logger.error("search_memories: FAILED — %s", e, exc_info=True)
+                return failure
+            if found is None:
+                return ToolResult(
+                    content=(
+                        f"This user has {len(by_key)} stored memori(es), but none "
+                        "are indexed for semantic search yet, so the query could "
+                        "not be checked against them."
+                    )
+                )
+            return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage)
+        from ports.cloud.lazy import cloud_module
+
+        customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
         try:
             client = _milvus_client(context.customer_id)
             grouped = _memory_collections(client, context.customer_id, (None, None))
@@ -243,6 +261,10 @@ class SearchMemoriesTool(GraphTool):
             return failure
 
         ranked = sorted(best_score.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
+        return self._answer(query, ranked, by_key, memory_context, context.customer_id, min_score, record_usage)
+
+    @staticmethod
+    def _answer(query, ranked, by_key, memory_context, customer_id, min_score, record_usage) -> ToolResult:
         if not ranked:
             return ToolResult(
                 content=(
@@ -252,7 +274,7 @@ class SearchMemoriesTool(GraphTool):
                     "not mentioned this in remembered conversations."
                 )
             )
-        record_usage(memory_context, context.customer_id, [(key, "search") for key, _ in ranked], "tool")
+        record_usage(memory_context, customer_id, [(key, "search") for key, _ in ranked], "tool")
         return ToolResult(
             content=_render_results(query, [(by_key[key], score) for key, score in ranked])
         )

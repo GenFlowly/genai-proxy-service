@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse
 MODULES = [
     "attachments",
     "keys",
+    "memory",
     "models",
     "onboard",
+    "search",
     "voice",
 ]
 

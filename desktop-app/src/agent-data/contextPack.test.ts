@@ -1,10 +1,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { ChunkIndex } from '../search/chunks';
-import { fakeModel } from '../search/embedding/fakeModel';
-import { SearchService } from '../search/searchService';
+import { FakeEngineSearch } from '../../test/helpers/fakeEngineSearch';
 import { buildContextPack, buildRankedContextPack, describeContextPack, RECALL_HEADER_LINE, writeContextPack } from './contextPack';
+import { feedAgentData } from './searchFeed';
 import { AgentDataStore } from './store';
 
 describe('the context pack', () => {
@@ -123,23 +122,17 @@ describe('the context pack', () => {
       expect(await buildRankedContextPack(store, null, 3_000, 'dynamo', async () => [])).toMatchObject({ instructions: 1 });
     });
 
-    it('with the search service and the fake model, keeps the oldest note when it alone speaks of the prompt', async () => {
+    it('with the notes fed to the engine, keeps the oldest note when it alone speaks of the prompt', async () => {
       const record = lay();
-      const index = new ChunkIndex(store.paths.indexFile);
-      const service = new SearchService({ index, agentData: store, models: { builtin: [fakeModel(32)] }, spawn: () => { throw new Error('no worker'); }, log: () => undefined });
-      try {
-        await service.indexNow();
-        const rank = (prompt: string, workspaces: string[]) => service.rankNotes(prompt, workspaces);
-        const pack = (await buildRankedContextPack(store, record, 3_000, 'DynamoDB Local port 8000 tests', rank))!;
-        expect(pack.ranked).toBe(true);
-        expect(headings(pack.text)).toContain('## Memory: dynamo-ports — Ports');
-        expect(headings(pack.text)).toContain('## Learned: learned-dynamo — Learned');
-        expect(headings(pack.text)[1]).toBe('## Memory: MEMORY — Index');
-        expect((await buildRankedContextPack(store, record, 3_000, 'DynamoDB Local port 8000 tests', rank))!.text).toBe(pack.text);
-      } finally {
-        await service.stop();
-        index.close();
-      }
+      const engine = new FakeEngineSearch();
+      await feedAgentData(store, engine as never);
+      const rank = (prompt: string, workspaces: string[]) => engine.rankNotes(prompt, workspaces);
+      const pack = (await buildRankedContextPack(store, record, 3_000, 'DynamoDB Local port 8000 tests', rank))!;
+      expect(pack.ranked).toBe(true);
+      expect(headings(pack.text)).toContain('## Memory: dynamo-ports — Ports');
+      expect(headings(pack.text)).toContain('## Learned: learned-dynamo — Learned');
+      expect(headings(pack.text)[1]).toBe('## Memory: MEMORY — Index');
+      expect((await buildRankedContextPack(store, record, 3_000, 'DynamoDB Local port 8000 tests', rank))!.text).toBe(pack.text);
     });
   });
 

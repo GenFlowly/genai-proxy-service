@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { LogFields } from '../runner/log';
-import { FeedFetch, fetchResumable, FetchResponse, packageAddressAllowed, PackageFetchError, partialSize } from '../search/download/packageFetch';
-import { extractEntry, listZip, safeEntryPath, ZipError } from '../search/download/zip';
+import { FeedFetch, fetchResumable, FetchResponse, packageAddressAllowed, PackageFetchError, partialSize } from '../models/packageFetch';
+import { extractEntry, listZip, safeEntryPath, ZipError } from '../models/zip';
 import { EngineUnavailableError, PreparedEngine } from './supervisor';
 
 /** The file the package lists itself in, at its root (scripts/engine/build.js writes it). */

@@ -13,7 +13,8 @@ written.
 
 Not here yet, so a turn on this path still differs from the Kotlin one in
 these: personas and instructions are passed through by id only (no system
-prompt resolution), memory is off, snapshots are read but never folded (no
+prompt resolution), memory is the host's (memory_gate, turn_finished; the
+cloud's proxy keeps its own), snapshots are read but never folded (no
 CONTEXT_SNAPSHOT agent), titles fall back to the first prompt (no title
 agent), no memory extraction, no PAYGO cap or developer-key usage, and only
 the account's own conversations can be continued (no shared-edit ones).
@@ -42,6 +43,12 @@ CLIENT_REACT_APP = "REACT_APP"
 _PROVIDERS = {"OPENAI": "openai", "CLAUDE": "anthropic", "GEMINI": "gemini"}
 _DEFAULT_MAX_TOKENS = 4096
 _finalizers: dict[str, asyncio.Task] = {}
+
+# Memory on the engine path, for a host that keeps it (the Mac, hosts/mac/memory.py):
+# memory_gate(account_id, body) says whether memories go into the turn, and
+# every turn_finished(turn, outcome) hears a reply that was written.
+memory_gate: Optional[Callable[[str, dict], bool]] = None
+turn_finished: list[Callable[["Turn", dict], None]] = []
 
 
 class TurnRefused(Exception):
@@ -170,6 +177,7 @@ class Turn:
     test_run: bool = False
     pending_entry: Optional[str] = None
     ai_config: dict = field(default_factory=dict)
+    project_id: Optional[str] = None
 
     def headers(self) -> dict:
         from turn_semantics.headers import turn_headers
@@ -299,12 +307,14 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
             raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL", model=model)
 
     conversation_id = body.get("conversationId") or ""
+    project_id = body.get("projectId") or None
     if test_run:
         conversation_id = ""
     elif conversation_id:
         row = await asyncio.to_thread(store.conversation, account, conversation_id)
         if row is None:
             raise TurnRefused(403, "CONVERSATION_WRITE_FORBIDDEN")
+        project_id = row.get("projectId") or None
     else:
         conversation_id = str(uuid.uuid4())
         stamp = now_iso()
@@ -358,13 +368,18 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
     run_id = run_id or f"run_{uuid.uuid4().hex}"
     images, files = _images_and_files(attachments)
+    memory_on = bool(memory_gate is not None and not test_run
+                     and await asyncio.to_thread(memory_gate, account, body))
     run_input = {
         "customer_id": account, "client": client, "data_type": "text", "request_source": "conversation",
         "raw_data": {"query_data": text, "images": images, "files": files},
         "llm_provider": provider_of(vendor), "llm_model": model, "llm_max_tokens": max_tokens,
         "conversation_history": _history(window),
         "agentic": body.get("agentic", True), "graph_id": body.get("agentId") or None,
-        "thinking_level": ai_config.get("thinkingLevel") or None, "memory_enabled": False,
+        "thinking_level": ai_config.get("thinkingLevel") or None, "memory_enabled": memory_on,
+        **({"memory_context": {"project_id": project_id, "conversation_id": conversation_id,
+                               "response_message_id": response_message_id, "turn_started_at": now_iso()}}
+           if memory_on else {}),
         "tools": _tools(body), "tool_choice": body.get("toolChoice"), "tool_results": tool_results,
         "response_schema": body.get("responseSchema"),
         "turn_id": None if (body.get("regenerateMessageId") or test_run) else message_id,
@@ -374,7 +389,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     }
     turn = Turn(run_id, account, conversation_id, message_id, response_message_id, vendor, model, client,
                 previous, str(prompt.get("instructionId") or ""), str(prompt.get("instructionVersion") or ""),
-                sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0])
+                sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0],
+                project_id=project_id)
     await runs.start_run(run_id, run_input)
     if not test_run:
         turn.pending_entry = pending_run_entry(response_message_id, run_id, vendor, model)
@@ -635,7 +651,14 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
     finally:
         if turn.pending_entry:
             await asyncio.to_thread(store.remove_pending_run, turn.account_id, turn.conversation_id, turn.pending_entry)
-    return {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
+    outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
+    if not turn.test_run and collected.text and collected.error is None and status not in ("cancelled", "error"):
+        for listener in list(turn_finished):
+            try:
+                listener(turn, outcome)
+            except Exception:
+                logger.warning("A turn listener failed for reply %s", turn.response_message_id, exc_info=True)
+    return outcome
 
 
 def _shares_of(item: dict) -> list[dict]:

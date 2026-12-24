@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { ENGINE_MANIFEST, MANIFEST_FORMAT } from '../../src/engine/package';
-import { extractEntry, listZip } from '../../src/search/download/zip';
+import { extractEntry, listZip } from '../../src/models/zip';
 
 interface LockEntry { name: string; version: string; via: string[] }
 /* eslint-disable @typescript-eslint/no-require-imports */

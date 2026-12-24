@@ -203,7 +203,9 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/conversation/fork', 'conversations.fork', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/assign-project', 'conversations.assignProject', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/unassign-project', 'conversations.unassignProject', ownedQuery('conversation', 'conversationId')),
-    local('GET', '/v1/conversation/learned-facts', 'empties.learnedFacts', ownedQuery('conversation', 'conversationId')),
+    local('GET', '/v1/conversation/learned-facts', 'engine.relay', ownedQuery('conversation', 'conversationId')),
+    // Signed in, a conversation the cloud holds learns there (UA-619).
+    cloud('GET', '/v1/conversation/learned-facts', 'chat'),
     cloud('*', '/v1/conversation/share', 'sharing'),
     cloud('GET', '/v1/conversation/shared', 'sharing'),
     local('GET', '/v1/conversation/:conversationId/messages/:messageId/activity-detail', 'conversations.activityDetail', ownedParam('conversation', 'conversationId')),
@@ -299,9 +301,9 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/versioning', 'agents'),
     forward('*', '/v1/versioning/*', 'agents'),
 
-    // Search in the Build space.
-    local('GET', '/v1/search', 'search.unified', buildSpace),
-    forward('GET', '/v1/search', 'search'),
+    // Search: the engine sidecar's, as This Mac and cached, and for the Build space (UA-620).
+    local('GET', '/v1/search', 'engine.relay', async (request) => hostOnly(request) || buildSpaceQuery(request)),
+    cloud('GET', '/v1/search', 'search'),
 
     // Attachments need the account: refused as This Mac, offline when cached.
     forward('POST', '/v1/attachments', 'attachments'),
@@ -335,6 +337,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/instructions', 'instructions.list', hostOnly),
     local('GET', '/v1/instructions/templates', 'instructions.templates', hostOnly),
     local('GET', '/v1/instructions/recent', 'instructions.recent', hostOnly),
+    local('GET', '/v1/instructions/search', 'engine.relay', hostOnly),
+    cloud('GET', '/v1/instructions/search', 'instructions'),
     forward('*', '/v1/instructions', 'instructions'),
     forward('*', '/v1/instructions/*', 'instructions'),
     local('POST', '/v1/part/draft', 'parts.draft', hostOnly),
@@ -343,7 +347,8 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/part/*', 'instructions'),
     local('GET', '/v1/parts', 'parts.list', ownParts),
     forward('*', '/v1/parts', 'instructions'),
-    forward('*', '/v1/parts/search', 'instructions'),
+    local('GET', '/v1/parts/search', 'engine.relay', hostOnly),
+    cloud('*', '/v1/parts/search', 'instructions'),
     cloud('*', '/v1/parts/share', 'instructions'),
     cloud('GET', '/v1/parts/shared', 'instructions'),
     local('GET', '/v1/parts/:partId/version', 'parts.version', ownedParam('part', 'partId')),
@@ -351,8 +356,11 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/parts/:partId', 'parts.get', ownedParam('part', 'partId')),
     local('DELETE', '/v1/parts/:partId', 'parts.delete', ownedParam('part', 'partId')),
     forward('*', '/v1/parts/*', 'instructions'),
-    forward('*', '/v1/memories', 'memory'),
-    forward('*', '/v1/memories/*', 'memory'),
+    // Memory (UA-619): the engine sidecar's as This Mac and cached; signed in, the cloud's until memories sync.
+    local('*', '/v1/memories', 'engine.relay', hostOnly),
+    cloud('*', '/v1/memories', 'memory'),
+    local('*', '/v1/memories/*', 'engine.relay', hostOnly),
+    cloud('*', '/v1/memories/*', 'memory'),
     // Connectors (P-UA-41): as This Mac and cached, the store's and the vault's; signed in, the cloud's list with this Mac's laid over
     // it, a removal of what this Mac holds, and a key kept here too and sealed before it goes. As This Mac and cached the tool list is the
     // OpenAPI connectors' operations, read-only; hand-written tools are the cloud's.

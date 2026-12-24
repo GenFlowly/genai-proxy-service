@@ -84,6 +84,19 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
+| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build), memories, and the agent-data notes (`notes`), grouped by item, best first |
+| `GET /api/v1/instructions/search?q=` | `{"instructions": [...]}`: the latest version of each, best first, at most 25; a blank `q` lists them all |
+| `GET /api/v1/parts/search?q=&scope=&limit=` | `{"parts": [...]}` of `scope` mine (default) or all; shared and library are the cloud's and answer empty |
+| `GET /engine/search/status` | the indexer: `{"phase", "pausedBy", "chunks": {"indexed", "total", "byKind"}, "model", "progress", "lastIndexedAt", "lastError"}` |
+| `POST /engine/search/pause` | `{"reasons": ["battery" \| "job" \| "user", ...]}`, the whole set; the status |
+| `POST /engine/search/reindex` | every row of the store checked against the index; `{"changed", "removed"}` |
+| `GET /engine/search/revs?kind=turn\|note` | `{"revs": {"<kind>:<id>": "<rev>"}}`: the agent-data documents held, with the rev Electron sent |
+| `POST /engine/search/documents` | `{"kind", "documents": [{"rev", "text", "workspaceId", "vendor", "createdAt", "title"?, "conversationId" + "seq" (turn) \| "path" (note)}]}`; `{"changed", "skipped", "refused"}` |
+| `POST /engine/search/keep` | `{"kind", "ids": ["<conversation>:<seq>" \| "<path>"]}`: the others of the kind go; `{"removed"}` |
+| `POST /engine/search/query` | `{"q", "kinds"?, "workspaceIds"?, "limit"?}` over the agent-data folder; `{"mode", "hits": [{"kind", "sourceId", "sourceRef", "workspaceId", "vendor", "createdAt", "text", "chunk", "score", "keywordRank", "vectorRank"}]}` |
+
+| `GET POST DELETE /api/v1/memories`, `GET PUT DELETE /api/v1/memories/{id}`, `POST …/move`, `POST …/copy`, `GET …/usage`, `GET …/inference/{runId}` | the proxy's memory routes and shapes (MemoryActivity.kt); refusals with its MemoryMessage codes |
+| `GET /api/v1/conversation/learned-facts?conversationId=&messageId=` | `{"status": "pending"}` until the reply is learned from, then `{"status": "done", "facts": [...]}` |
 
 **Routers:** `routes/__init__.py` lists the `/api/v1` router modules, one per line, alphabetical; `api.py` includes them in that order. Any other `/api/v1` path, or a served path with another method, answers 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`: Electron's relay then answers the call itself, with its route table, until this engine serves the route. A refusal raised with a code (`HTTPException(detail={"code": ...})`) answers that body itself, never FastAPI's `{"detail": ...}`. The relay's view of these answers is the golden file `desktop-app/test/facade/fixtures/relay.golden.json` (`tests/test_relay_contract.py`).
 
@@ -243,6 +256,22 @@ Rules:
   * Otherwise it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
 * A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
+Search (`search.py`, I-9 rules 29 to 31):
+
+* One index over the store's Chat and Build messages, instructions (latest version), parts (latest version) and memories (`MEM#` rows), and the agent-data folder's turns and notes, which Electron sends (`/engine/search/documents`) under the partition `agent-data`: searched under every partition of this Mac, never attached, removed or synced with one.
+* A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port; `search.register_source(table, extractor)` for another table). At start every row is checked against the index.
+* Tables `search_docs` and `search_chunks` (both with `account_id`), an FTS5 word index (unicode61, `_` a token character) and an FTS5 trigram index over each chunk's identifiers, both external-content over `search_chunks`; vectors in the vectors port's table for the model. They carry their own version (`engine_meta.search_schema`): derived data, rebuilt from the store.
+* A query runs the word index (all words, the last a prefix, bm25), then the trigram index, and cosine over the vectors, fused by reciprocal rank (k = 60). Keyword search works as soon as a document is chunked; the answer says `semantic` once vectors are in.
+* Vectors are made in the background one chunk at a time, newest first, and stand still while a run of the sidecar is working, or Electron says the Mac is on battery, a coding job runs or the person paused it. Chunking goes on meanwhile.
+* The engine's knowledge search, the memory node's recall and `search_memories` use the index through `ports.search` (`LocalSearchPort`).
+
+Memory (`memory.py`, I-9 rule 32):
+
+* CustomerMemory rows of the storage port: `MEM#` the memories (what the MEMORY node reads), `MEMOP#<ms>#<uuid>` the change log as operations (CREATE, SET_TEXT, SET_PLACEMENTS, DELETE, each with the version after it and its cause), `MEMUSE#` the replies a memory went into, `MEMRUN#` the extraction runs, `MEMMARK#` how much of a conversation was learned from. Deleting a memory removes its rows and history and leaves one DELETE operation, for sync.
+* A turn gets memories when the request's `useLearnedPreferences` isn't false, the account's Use in replies is on and the AI-data consent is given (`turn_semantics.turn.memory_gate`); recall goes through `ports.search`.
+* After a Chat or Build reply is written (`turn_semantics.turn.turn_finished`), the conversation is learned from with the turn's own model through the gateway, or, for a coding turn, the model of the account's newest answered LLM reply: the first exchange, then every two more, and a turn below that after `MEMORY_FLUSH_DELAY_SEC` (30 s). The prompts are the proxy's (`prompts/`, a test keeps them equal). No key, a failed call or learning switched off: nothing is learned and the reply's learned facts say so (empty).
+* Other modules plug in with `register_settings`, `register_consent`, `register_projects` and `register_model_picker`; unset, the switches are on, consent is taken as given, every project exists and the turn's model is used.
+
 Embeddings:
 
 * Granite is read from `<modelsDir>/granite-embedding-small-english-r2/` (its `manifest.json` must name the pinned revision).
@@ -255,7 +284,8 @@ Embeddings:
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
-* `routes/`: the `/api/v1` routers, listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
+* `search.py`: the index and its indexer, and `ports.search`. `memory.py`: memories, their change log and learning.
+* `routes/`: the `/api/v1` routers (`routes/memory.py`, `routes/search.py`, `routes/attachments.py`, `routes/voice.py`, ...), listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `approvals.py`: a Mac-run server's "ask before an agent uses its tools". `crash_reports.py`: crash and error reports through the host socket.
 * `bootstrap.py`: wiring. `__main__.py`: the process.

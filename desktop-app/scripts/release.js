@@ -8,10 +8,9 @@
  *
  *   node scripts/release.js [production|development] [--unsigned | --require-signed] [--arch arm64|universal]
  *
- * --arch is arm64 unless given: the Mac app ships for Apple silicon only, because the local search's
- * embedding runtime (onnxruntime-node) has no Intel macOS binary. --arch universal (Apple silicon and
- * Intel, the shape of the 0.2.x releases) needs the native search addons for both architectures in
- * node_modules; scripts/package.js checkNativeBinaries stops the build and says what is missing.
+ * --arch is arm64 unless given: the Mac app ships for Apple silicon only, because its engine
+ * sidecar is an arm64 Python tree (I-9 rule 16). --arch universal (Apple silicon and Intel, the
+ * shape of the 0.2.x releases) builds the shell for both, with no engine an Intel Mac could run.
  *
  * Signing uses APPLE_SIGNING_IDENTITY, or else the keychain's "Developer ID Application" identity
  * for our team. Notarizing uses an App Store Connect API key: APPLE_API_KEY (the .p8 file's path),
@@ -150,7 +149,7 @@ function parseArgs(args) {
 /**
  * The checks on the built release. The architecture check reads the executable with lipo: an arm64
  * release must hold arm64 and nothing else (a universal binary would run on Intel Macs, where the
- * search's runtime can't load), and a universal one both arm64 and x86_64.
+ * engine can't), and a universal one both arm64 and x86_64.
  */
 function verify({ app, dmg, zip, target, signed, notarized, arch = DEFAULT_ARCH }) {
   const key = (name) => plistKey(app, name);
@@ -167,16 +166,11 @@ function verify({ app, dmg, zip, target, signed, notarized, arch = DEFAULT_ARCH 
       if (!same) throw new Error(`archs: ${archs.join(' ')}`);
       return archs.join(' ');
     }),
-    check('native addons outside the asar, the worker inside it', null, () => {
-      const addons = filesUnder(unpacked, ['.node', '.dylib']);
-      if (!addons.some((file) => file.endsWith('onnxruntime_binding.node'))) throw new Error(`no onnxruntime_binding.node under ${unpacked}`);
+    check('app.asar, with no native code beside it', null, () => {
       if (!fs.existsSync(path.join(app, 'Contents', 'Resources', 'app.asar'))) throw new Error('no app.asar');
-      const listed = run('node', ['-e', 'const a=require("@electron/asar");console.log(a.listPackage(process.argv[1]).join("\\n"))', path.join(app, 'Contents', 'Resources', 'app.asar')], { cwd: ROOT });
-      if (!listed.split('\n').some((line) => line.endsWith(path.join('dist', 'search', 'embedWorker.js')))) throw new Error('dist/search/embedWorker.js is not in app.asar');
-      for (const one of wanted.map((a) => (a === 'x86_64' ? 'x64' : a))) {
-        if (!fs.existsSync(path.join(unpacked, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6', 'darwin', one, 'onnxruntime_binding.node'))) throw new Error(`no darwin/${one} ONNX Runtime addon`);
-      }
-      return `${addons.length} unpacked`;
+      const addons = fs.existsSync(unpacked) ? filesUnder(unpacked, ['.node', '.dylib']) : [];
+      if (addons.length) throw new Error(`native code under ${unpacked}: ${addons.map((file) => path.relative(unpacked, file)).join(', ')}`);
+      return 'app.asar';
     }),
     check('the bundled embedding model under Resources/models', null, () => {
       const manifest = path.join(app, 'Contents', 'Resources', MODELS_RESOURCE, BUNDLED_MODEL, 'manifest.json');
@@ -185,16 +179,6 @@ function verify({ app, dmg, zip, target, signed, notarized, arch = DEFAULT_ARCH 
       const weights = path.join(path.dirname(manifest), variants.int8);
       if (!fs.existsSync(weights)) throw new Error(`no ${weights}`);
       return BUNDLED_MODEL;
-    }),
-    check('unpacked native addons: signed, hardened runtime', unsigned, () => {
-      const addons = filesUnder(unpacked, ['.node', '.dylib']);
-      if (!addons.length) throw new Error('no native addons to check');
-      for (const file of addons) {
-        run('codesign', ['--verify', '--strict', file]);
-        const { stderr } = spawnSync('codesign', ['-d', '--verbose=2', file], { encoding: 'utf8' });
-        if (!/flags=.*runtime/.test(stderr)) throw new Error(`${path.relative(unpacked, file)}: no hardened runtime`);
-      }
-      return `${addons.length} signed`;
     }),
     check('manifest', null, () => {
       const expected = {

@@ -164,7 +164,9 @@ class AttachmentsTest(unittest.TestCase):
                 "prompt": {"prompt": "What is in these files?", "attachments": [image, document]}}
         response, frames = stream_turn(self.sidecar, body)
         self.assertEqual(frames[-1]["status"], "ok", frames)
-        call = next(c for c in reversed(self.script.calls) if c.get("vendor") == "anthropic")
+        # The turn's own call: memory's learning after it goes to the same vendor, with text only.
+        call = next(c for c in self.script.calls if c.get("vendor") == "anthropic"
+                    and any(isinstance(m["content"], list) for m in c["body"]["messages"] if m["role"] == "user"))
         blocks = [b for m in call["body"]["messages"] if m["role"] == "user" and isinstance(m["content"], list)
                   for b in m["content"]]
         kinds = {b["type"] for b in blocks}

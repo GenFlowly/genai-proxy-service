@@ -13,6 +13,7 @@ import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { exportDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { EngineHost } from './hostServer';
+import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
@@ -171,7 +172,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   if (!pinned) return null;
   const { pin, testDir, source } = pinned;
   const dataDir = path.join(deps.userData, 'engine-data');
-  const modelsDir = path.join(deps.userData, 'models');
+  const downloadedModels = path.join(deps.userData, 'models');
+  // The engine reads granite from <modelsDir>/<model id>/: the downloaded copy when there is one, else the bundled one.
+  const modelsDir = fs.existsSync(path.join(downloadedModels, ENGINE_EMBEDDING_MODEL, 'manifest.json')) ? downloadedModels : deps.bundledModels;
   const holder: { supervisor: EngineSupervisor | null } = { supervisor: null };
   const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
   const vault = testKeys(deps) ?? deps.vault;
@@ -231,7 +234,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     },
     host,
     ...(!sandboxOff && {
-      sandbox: (spec, sockets, engine) => sandboxed(spec, { home: deps.home, engineRoot: engine.root, dataDir, modelsDirs: [modelsDir, deps.bundledModels], socketDir: sockets.dir }),
+      sandbox: (spec, sockets, engine) => sandboxed(spec, { home: deps.home, engineRoot: engine.root, dataDir, modelsDirs: [downloadedModels, deps.bundledModels], socketDir: sockets.dir }),
     }),
     powerSave: deps.powerSave,
     log: deps.log,

@@ -48,7 +48,7 @@ export interface EngineGate {
 }
 
 /** The routes that need the engine: turns, their reattach and resume, and search. */
-export const ENGINE_HANDLERS: ReadonlySet<string> = new Set(['generate.stream', 'generate.text', 'runs.reattach', 'runs.resume', 'search.unified']);
+export const ENGINE_HANDLERS: ReadonlySet<string> = new Set(['generate.stream', 'generate.text', 'runs.reattach', 'runs.resume', 'engine.relay']);
 
 /** The 503 a turn or a search gets while the engine isn't ready. */
 export function engineNotReady(gate: EngineGate): Response {

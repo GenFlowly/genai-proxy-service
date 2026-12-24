@@ -28,7 +28,7 @@
  * 8. engine-manifest.json: every file's path, size, sha256 and whether it is executable. The app pins
  *    the manifest's sha256 (resources/engine/engine.json) and checks every file against it before
  *    each launch.
- * 9. The zip (deflated, no zip64, as src/search/download/zip.ts reads it) and the feed entry
+ * 9. The zip (deflated, no zip64, as src/models/zip.ts reads it) and the feed entry
  *    (scripts/manifest.js add-engine).
  */
 /* global Buffer, URL, fetch */
@@ -482,7 +482,7 @@ function zipHeader(signature, fields) {
 
 /**
  * A zip of the tree's files, each deflated (stored when that is no smaller), the manifest first:
- * local headers, the data, the central directory and its end record, no zip64 (src/search/download/zip.ts).
+ * local headers, the data, the central directory and its end record, no zip64 (src/models/zip.ts).
  */
 function writeZip(root, files, zipPath) {
   const ordered = [ENGINE_MANIFEST, ...files.filter((rel) => rel !== ENGINE_MANIFEST)];

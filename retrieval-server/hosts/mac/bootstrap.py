@@ -30,7 +30,14 @@ def prepare(launch, version: str):
     mcp = HostMcp(host)
     blobs = FolderBlobs(launch.blobs_dir)
     vectors = SqliteVectors(database)
-    ports.install("storage", storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs))
+    store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
+    ports.install("storage", store)
+    from hosts.mac import search
+
+    ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
+    from hosts.mac import memory
+
+    memory.install(store)
     ports.install("blobs", blobs)
     ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
@@ -39,6 +46,11 @@ def prepare(launch, version: str):
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)
+    from turn_semantics import turn as engine_turn
+
+    engine_turn.memory_gate = memory.turn_memory
+    engine_turn.turn_finished.append(lambda turn, outcome: memory.learner().after_turn(
+        turn.account_id, turn.conversation_id, turn.response_message_id, turn.ai_config, turn.project_id))
 
     price_map.assert_local()
 
@@ -52,6 +64,7 @@ def prepare(launch, version: str):
         from graph import embedder
 
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
+        await search.start(state.embedder)
 
     async def shutdown():
         from turn_semantics import turn as turns
@@ -62,6 +75,7 @@ def prepare(launch, version: str):
         for task in finalizers:
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)
+        await search.stop()
         await durable_runtime.shutdown()
         await awake.drain()
         await asyncio.to_thread(crash_reports.flush)

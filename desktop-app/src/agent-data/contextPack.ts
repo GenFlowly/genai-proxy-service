@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { noteSourceId } from '../search/indexer';
+import { noteSourceId } from './searchFeed';
 import { parseNote } from './frontmatter';
 import type { NoteInfo } from './model';
 import type { AgentDataStore, WorkspaceRecord } from './store';
