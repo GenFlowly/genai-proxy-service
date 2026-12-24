@@ -138,7 +138,7 @@ async function download(url, target, name) {
   fs.renameSync(temporary, target);
 }
 
-/** The manifest as the app reads it (src/search/embedding/types.ts ModelManifest), for the files given. */
+/** The manifest as the app reads it (src/models/types.ts ModelManifest), for the files given. */
 export function manifestFor(model, files) {
   return {
     id: model.id,

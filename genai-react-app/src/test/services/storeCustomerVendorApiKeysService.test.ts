@@ -46,7 +46,7 @@ describe('storeCustomerVendorApiKeysService', () => {
         });
 
         await expect(storeCustomerVendorApiKey(mockToken, mockRequest))
-            .rejects.toThrow('Failed to save key for OpenAI: Bad Request');
+            .rejects.toThrow(/^Failed to save key for OpenAI: .*Bad Request$/);
     });
 
     describe('model lists', () => {

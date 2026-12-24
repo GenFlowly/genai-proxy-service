@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "The proxy's RequestType registry (genai-proxy-server models/RequestType.kt):",
+    "the default actions an account may point at one of its agents, each with",
+    "its display name and the template variables the server supplies."
+  ],
+  "requestTypes": [
+    {"requestType": "INSTRUCTION_PERSONA", "displayName": "Instruction Persona Creation",
+     "templateVariables": ["{{categoryJson}}", "{{instructionText}}"]},
+    {"requestType": "CONVERSATION_TITLE", "displayName": "Conversation Title Generation",
+     "templateVariables": ["{{content}}"]},
+    {"requestType": "NOTE_TITLE", "displayName": "Note Title Generation",
+     "templateVariables": ["{{content}}"]},
+    {"requestType": "MEMORY_EXTRACTION", "displayName": "Learn about User",
+     "templateVariables": ["{{existingMemories}}", "{{sourceType}}", "{{content}}"]},
+    {"requestType": "CONTEXT_SNAPSHOT", "displayName": "Context Snapshot",
+     "templateVariables": ["{{mode}}", "{{limits}}", "{{previousSnapshot}}", "{{firstTurn}}", "{{lastTurn}}", "{{turns}}"]}
+  ]
+}

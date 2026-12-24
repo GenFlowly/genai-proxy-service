@@ -773,19 +773,19 @@ describe('AgentsPage under a host identity', () => {
         renderPage();
         await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
         expect(screen.getByTestId('agents-category-conversation')).toHaveAttribute('aria-current', 'true');
-        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
         await userEvent.click(screen.getByTestId('agents-category-code'));
         expect(screen.getByTestId(`agent-tile-${mintedAgent.graphId}`)).toBeInTheDocument();
         expect(screen.queryByTestId('agent-tile-home-badge')).not.toBeInTheDocument();
     });
 
-    test('as this Mac: Code opens first, bundled defaults say Built in and fork, your agents say On this Mac', async () => {
+    test('as this Mac: Conversation first as on the website, every category lists its agents, bundled defaults say Built in, your agents On this Mac (UA-618)', async () => {
         authAs(LOCAL_IDENTITY);
         withAgents([bundledAgent, mintedAgent, systemAgent()]);
         renderPage();
-        await waitFor(() => expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument());
-        expect(screen.getByTestId('agents-category-code')).toHaveAttribute('aria-current', 'true');
-        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
+        expect(screen.getByTestId('agents-category-conversation')).toHaveAttribute('aria-current', 'true');
+        expect(screen.queryByText('Agents with LLM steps need your Unbiase AI account')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agents-category-code'));
         const bundled = tile('bundled:codex');
         expect(bundled.getByTestId('agent-tile-system-badge')).toHaveTextContent('Built in');
         expect(bundled.queryByText('System')).not.toBeInTheDocument();
@@ -794,49 +794,27 @@ describe('AgentsPage under a host identity', () => {
         const minted = tile(mintedAgent.graphId);
         expect(minted.getByTestId('agent-tile-home-badge')).toHaveTextContent('On this Mac');
         expect(minted.getByTestId('agent-tile-action-edit')).toBeInTheDocument();
-        expect(screen.queryByTestId('agent-tile-GRPSYSTEM0001')).not.toBeInTheDocument();
         await userEvent.click(screen.getByTestId('create-agent-button'));
         expect(mockNavigate).toHaveBeenCalledWith('/agents/new');
     });
 
-    test('as this Mac, every other category asks for the account, and Sign in starts the host sign-in', async () => {
+    test('a link to a category as this Mac lands on its agents', async () => {
         authAs(LOCAL_IDENTITY);
-        withAgents([bundledAgent, mintedAgent, systemAgent()]);
-        renderPage();
-        await waitFor(() => expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument());
-        await userEvent.click(screen.getByTestId('agents-category-conversation'));
-        const panel = within(screen.getByTestId('agents-needs-account'));
-        expect(panel.getByText('Agents with LLM steps need your Unbiase AI account')).toBeInTheDocument();
-        expect(screen.queryByTestId('agent-tile-GRPSYSTEM0001')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('agents-grid')).not.toBeInTheDocument();
-        await userEvent.click(panel.getByTestId('agents-needs-account-sign-in'));
-        expect(mockLogin).toHaveBeenCalledTimes(1);
-        await userEvent.click(screen.getByTestId('agents-category-memory'));
-        expect(screen.getByTestId('agents-needs-account')).toBeInTheDocument();
-        await userEvent.click(screen.getByTestId('agents-category-code'));
-        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
-        expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument();
+        withAgents([bundledAgent, systemAgent()]);
+        renderPage('/agents?category=CONVERSATION');
+        expect(await screen.findByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument();
+        expect(screen.getByTestId('agents-category-conversation')).toHaveAttribute('aria-current', 'true');
     });
 
-    test('a link to another category as this Mac lands on the panel; a link to Code on the agents', async () => {
-        authAs(LOCAL_IDENTITY);
-        withAgents([bundledAgent]);
-        renderPage('/agents?category=INSTRUCTIONS');
-        expect(await screen.findByTestId('agents-needs-account')).toBeInTheDocument();
-        expect(screen.getByTestId('agents-category-instructions')).toHaveAttribute('aria-current', 'true');
-    });
-
-    test('as a cached account: the same panel, and only the agents this Mac minted say On this Mac', async () => {
+    test('as a cached account: every category lists its agents, and only the agents this Mac minted say On this Mac', async () => {
         authAs(CACHED);
         withAgents([bundledAgent, mintedAgent, serverCodeAgent, ownAgent()]);
         renderPage();
+        await userEvent.click(await screen.findByTestId('agents-category-code'));
         await waitFor(() => expect(screen.getByTestId('agent-tile-bundled:codex')).toBeInTheDocument());
-        expect(screen.getByTestId('agents-category-code')).toHaveAttribute('aria-current', 'true');
         expect(tile('bundled:codex').getByTestId('agent-tile-system-badge')).toHaveTextContent('Built in');
         expect(tile(mintedAgent.graphId).getByTestId('agent-tile-home-badge')).toHaveTextContent('On this Mac');
         expect(tile(serverCodeAgent.graphId).queryByTestId('agent-tile-home-badge')).not.toBeInTheDocument();
-        await userEvent.click(screen.getByTestId('agents-category-conversation'));
-        expect(screen.getByTestId('agents-needs-account')).toBeInTheDocument();
     });
 
     test('signed in through the host: Conversation first and every category open, as on the website', async () => {
@@ -845,7 +823,6 @@ describe('AgentsPage under a host identity', () => {
         renderPage();
         await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
         expect(screen.getByTestId('agents-category-conversation')).toHaveAttribute('aria-current', 'true');
-        expect(screen.queryByTestId('agents-needs-account')).not.toBeInTheDocument();
         expect(tile('GRPSYSTEM0001').getByTestId('agent-tile-system-badge')).toHaveTextContent('System');
         await userEvent.click(screen.getByTestId('agents-category-code'));
         expect(tile(mintedAgent.graphId).getByTestId('agent-tile-home-badge')).toHaveTextContent('On this Mac');

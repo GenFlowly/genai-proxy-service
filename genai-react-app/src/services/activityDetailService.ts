@@ -1,6 +1,7 @@
 import { HttpMethod } from "../constants/http";
 import { endpoints } from "../config/endpoints";
 import { fetchWithRetry } from "../utils/apiUtils";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 /** One step's whole texts, as the reply's thinking panel shows them in full. */
 export interface StepTexts {
@@ -26,7 +27,7 @@ export async function getActivityDetail(
     });
     if (response.status === 404) return null;
     if (!response.ok) {
-        throw new Error(`Failed to fetch activity detail: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch activity detail');
     }
     const data = await response.json();
     return data && typeof data.steps === 'object' && data.steps !== null ? data.steps : null;

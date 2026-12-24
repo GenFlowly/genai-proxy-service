@@ -24,13 +24,14 @@ const SAVED_FOR_CHAT = { level: 'edit', source: 'chat', conversationId: 'C1', pr
 /**
  * OpenCode is the fake CLI too, answering its version from the recorded fixture. Claude Code isn't
  * installed here: its check would otherwise ask the fake CLI for a sign-in these answers don't have,
- * and replay the job's fixture in the app's own folder.
+ * and replay the job's fixture in the app's own folder. OpenCode's model listing answers as a failed
+ * one, for the same reason: unanswered, it would replay the job's edit in the app's folder.
  */
 function openCodeEnv(fixture: string, repo: string): Record<string, string> {
   return {
     GENFLOWLY_CLI_PATH_CLAUDE_CODE: path.join(os.tmpdir(), 'no-claude-code-here'),
     GENFLOWLY_CLI_PATH_OPENCODE: FAKE_CLI_PATH,
-    FAKE_CLI_ANSWERS: JSON.stringify({ '--version': fixturePath('opencode', 'version') }),
+    FAKE_CLI_ANSWERS: JSON.stringify({ '--version': fixturePath('opencode', 'version'), models: fixturePath('opencode', 'not-installed') }),
     FAKE_CLI_FIXTURE: fixturePath('opencode', fixture),
     GENFLOWLY_TEST_FOLDER: repo,
   };

@@ -84,7 +84,7 @@ describe('LandingPage', () => {
             expect(screen.getByTestId(id)).toHaveAttribute('href', endpoints.desktopDownload)
         }
         expect(screen.getByTestId('landing-download-mac')).toHaveTextContent('Download Unbiase Code')
-        expect(screen.getByText(/Unbiase Code\.dmg · macOS 13 or later/)).toBeInTheDocument()
+        expect(screen.getByText(/Unbiase Code\.dmg · macOS 14 or later · Apple silicon/)).toBeInTheDocument()
     })
 
     test('the feature sections carry their lines', () => {

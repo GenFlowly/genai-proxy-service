@@ -85,48 +85,27 @@ describe('ConversationListWidget', () => {
         mockConversation.mockReturnValue({ conversationBlockList: [], conversationRole: 'OWNER' })
     })
 
-    describe('Chat without an account', () => {
+    describe('Chat as This Mac (I-9 rule 39)', () => {
         const LOCAL = { mode: 'local', user: { id: 'local', name: 'This Mac' } }
         const CACHED = { mode: 'cached', user: { id: 'c-9', name: 'Ada' } }
         const SIGNED_IN = { mode: 'signedIn', user: { id: 'c-9', name: 'Ada' } }
 
-        test.each([['local', LOCAL], ['cached', CACHED]])("%s: a new chat has no composer, only the panel, whose Sign in is the host's", (_mode, identity) => {
+        test.each([['local', LOCAL], ['cached', CACHED], ['signedIn', SIGNED_IN]])('%s: a new chat has its composer: Chat runs on this Mac', (_mode, identity) => {
             mockAuth.hostIdentity = identity
             mockConversation.mockReturnValue({ conversationId: '', conversationBlockList: [], conversationRole: 'OWNER' })
             renderWidget('/chat')
 
-            expect(screen.queryByTestId('widget')).not.toBeInTheDocument()
-            expect(screen.getByTestId('conversation-chat-needs-account')).toHaveTextContent('Chat needs your Unbiase AI account')
-            fireEvent.click(screen.getByTestId('chat-needs-account-sign-in'))
-            expect(mockLoginWithRedirect).toHaveBeenCalledTimes(1)
+            expect(screen.getByTestId('widget')).toBeInTheDocument()
+            expect(mockWidgetValue.composer.canCompose).toBe(true)
+            expect(screen.queryByTestId('conversation-chat-needs-account')).not.toBeInTheDocument()
         })
 
-        test('an open conversation stays readable, with no composer and the panel under it', () => {
+        test('an open conversation as This Mac can be answered', () => {
             mockAuth.hostIdentity = LOCAL
             mockConversation.mockReturnValue({ conversationId: 'c-open', conversationBlockList: [], conversationRole: 'OWNER' })
             renderWidget('/chat/c-open')
 
-            expect(screen.getByTestId('widget')).toBeInTheDocument()
-            expect(mockWidgetValue.composer.canCompose).toBe(false)
-            expect(screen.getByTestId('conversation-chat-needs-account')).toBeInTheDocument()
-        })
-
-        test('signed in through the host, Chat has its composer and no panel', () => {
-            mockAuth.hostIdentity = SIGNED_IN
-            renderWidget('/chat')
-
-            expect(screen.getByTestId('widget')).toBeInTheDocument()
             expect(mockWidgetValue.composer.canCompose).toBe(true)
-            expect(screen.queryByTestId('conversation-chat-needs-account')).not.toBeInTheDocument()
-        })
-
-        test('Build as this Mac keeps its composer: it runs here', () => {
-            mockAuth.hostIdentity = LOCAL
-            renderWidget('/build')
-
-            expect(screen.getByTestId('widget')).toBeInTheDocument()
-            expect(mockWidgetValue.composer.canCompose).toBe(true)
-            expect(screen.queryByTestId('conversation-chat-needs-account')).not.toBeInTheDocument()
         })
     })
 

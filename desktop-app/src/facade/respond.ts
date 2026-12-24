@@ -29,8 +29,13 @@ export interface MessageBody {
 /** The English for each of the facade's own codes; the apps show their own wording of the code. */
 const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = {
   LOGIN_REQUIRED: (params) => `Sign in to use ${params.feature ?? 'this'}.`,
-  OFFLINE: () => "Unbiase AI can't be reached right now.",
+  OFFLINE: (params) => `Unbiase AI can't be reached right now, and ${params.feature ?? 'this'} needs it.`,
   NOT_IMPLEMENTED_LOCALLY: () => "This isn't available on this Mac yet.",
+  ENGINE_STARTING: () => 'Starting the engine…',
+  ENGINE_FAILED: () => "The engine couldn't start.",
+  NO_INTERNET: () => 'No internet. Replies need your model provider; search, memory and notes still work here.',
+  VENDOR_UNREACHABLE: () => "Your model provider couldn't be reached. Check the connection and try again.",
+  KEY_REPLACED_ELSEWHERE: (params) => `This key was replaced on another device on ${params.replacedAt ?? 'another day'}. The newer key is the one in use.`,
 };
 
 /** A server message in the proxy's envelope: `code` and `params` for the apps, `error` for anyone else. */

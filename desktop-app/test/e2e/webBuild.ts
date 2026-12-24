@@ -1,5 +1,6 @@
 import { ElectronApplication, expect, Page } from '@playwright/test';
 import fs from 'fs';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import type { HostIdentity, HostUser } from '../../src/facade/types';
 import type { SyncStatus } from '../../src/sync/syncEngine';
@@ -7,7 +8,7 @@ import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, fixturePath } from '../fake-cli/fakeCli';
 import schema from '../facade/streamSchema.json';
 import { validate } from '../facade/validateSchema';
-import { APP_DIR, FAKE_CLAUDE_CODE_ENV, FAKE_CODEX_ENV, windowTitled } from './app';
+import { APP_DIR, FAKE_CLAUDE_CODE_ENV, FAKE_CODEX_ENV, realEngineEnv, windowTitled } from './app';
 
 /*
  * Runs of the app on the real Mac web build (UA-466): the page served from the app scheme, its
@@ -21,6 +22,61 @@ export const WEB_BUILD_HELP = `no Mac web build at ${WEB_BUILD}: run \`CI=true n
 
 export function hasWebBuild(): boolean {
   return fs.existsSync(path.join(WEB_BUILD, 'index.html'));
+}
+
+/**
+ * E2E_ENGINE=1 runs the web-build suites with the real sidecar from this checkout (realEngineEnv,
+ * source mode): the page's calls are relayed to it, and the rows it keeps are read through the relay.
+ */
+export const WITH_ENGINE = process.env.E2E_ENGINE === '1';
+
+/** The app's env for the sidecar when the suite runs WITH_ENGINE; none otherwise. */
+export function suiteEngineEnv(): Record<string, string> {
+  if (!WITH_ENGINE) return {};
+  const env = realEngineEnv();
+  if (!env) throw new Error('E2E_ENGINE=1 needs the Mac venv (retrieval-server/.venv-mac) or GENFLOWLY_ENGINE_PYTHON.');
+  return env;
+}
+
+interface FacadeProbe {
+  __unbiaseRunner: { facadeCall(method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: string }> };
+}
+
+/** One of the page's calls, made by the main process through the facade as the app is; its status and parsed body. */
+export async function facadeJson<T = unknown>(app: ElectronApplication, method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: T }> {
+  const answer = await app.evaluate((_electron, [m, p, b]) => (globalThis as unknown as FacadeProbe).__unbiaseRunner.facadeCall(m as string, p as string, b), [method, apiPath, body] as const);
+  let parsed: unknown;
+  try {
+    parsed = answer.body ? JSON.parse(answer.body) : null;
+  } catch {
+    parsed = answer.body;
+  }
+  return { status: answer.status, body: parsed as T };
+}
+
+/**
+ * With the sidecar a new Mac opens on the AI data consent and the setup (UA-616): agreed and done
+ * here through the facade, as the page's buttons would, once the sidecar answers; the page is
+ * loaded again. Without it, This Mac is set up already.
+ */
+export async function pastFirstRun(app: ElectronApplication, window: Page, engine = WITH_ENGINE): Promise<void> {
+  if (!engine) return;
+  for (const route of ['/api/v1/profile/ai-data-consent', '/api/v1/profile/onboarding-completed']) {
+    await expect.poll(async () => (await facadeJson(app, 'POST', route, {})).status, { timeout: 120_000, intervals: [500] }).toBe(200);
+  }
+  await window.reload();
+  await pageReady(window);
+}
+
+/** Rows of the sidecar's SQLite file in a profile, read only (its `items` table: `account_id`, `tbl`, `pk`, `body` as JSON). */
+export function engineRows(profile: string, sql: string, ...params: string[]): Record<string, unknown>[] {
+  const file = path.join(profile, 'engine-data', 'engine.sqlite');
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params) as Record<string, unknown>[];
+  } finally {
+    db.close();
+  }
 }
 
 /** An origin nothing listens on: our API unreachable, as a Mac with no network sees it. */

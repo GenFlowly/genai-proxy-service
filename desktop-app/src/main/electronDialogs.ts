@@ -1,7 +1,8 @@
-import { BrowserWindow, dialog, OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
+import path from 'path';
 import { JobDialogs } from '../runner/jobLoop';
 import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
-import { Presence, windowOptions } from './hidden';
+import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 import type { UpdateState } from './updater';
@@ -11,7 +12,7 @@ import type { UpdateState } from './updater';
  * navigations. In hidden mode (UA-466) it is made and loaded, but never shown.
  */
 function localWindow(options: { title: string; width: number; height: number }, presence: Presence): BrowserWindow {
-  const window = new BrowserWindow(windowOptions({
+  const made = windowOptions({
     ...options,
     useContentSize: true,
     resizable: false,
@@ -20,7 +21,9 @@ function localWindow(options: { title: string; width: number; height: number }, 
     fullscreenable: false,
     show: false,
     webPreferences: { ...WEB_PREFERENCES },
-  }, presence.hidden));
+  }, presence.hidden);
+  const window = new BrowserWindow(made);
+  holdSize(window, made, presence.hidden);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // A question for the person goes above the main window, so it isn't missed behind it (UA-478).
   presence.float(window);
@@ -70,6 +73,21 @@ export class ElectronJobDialogs implements JobDialogs {
     };
     const chosen = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+  }
+
+  /** Where Export diagnostics writes its zip, from the save panel on the app window; null when the person cancels. */
+  async saveDiagnostics(window: BrowserWindow | null, defaultName: string): Promise<string | null> {
+    if (this.testFolder) return path.join(this.testFolder, defaultName);
+    if (this.presence.hidden) return null;
+    const options: SaveDialogOptions = {
+      title: 'Export diagnostics',
+      defaultPath: path.join(app.getPath('downloads'), defaultName),
+      buttonLabel: 'Export',
+      filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    };
+    const chosen = window && !window.isDestroyed() ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
+    return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
   }
 
   /** A local MCP server's missing secret, typed once; null when the person leaves the server out. */

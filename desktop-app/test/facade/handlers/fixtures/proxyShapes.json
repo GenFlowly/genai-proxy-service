@@ -169,7 +169,7 @@
     ]
   },
   "mcpServer": {
-    "$source": "models/api/LocalMcpServerModels.kt LocalMcpServer, LocalMcpTool; connectorsService.ts LocalMcpServer",
+    "$source": "models/api/LocalMcpServerModels.kt LocalMcpServer, LocalMcpTool; connectorsService.ts LocalMcpServer; askBeforeAgentUse is the Mac's until the definition syncs (UA-626)",
     "id": "string",
     "name": "string",
     "command": "string",
@@ -193,7 +193,8 @@
         "id": "string",
         "name": "string"
       }
-    ]
+    ],
+    "askBeforeAgentUse": "boolean"
   },
   "mcpServers": {
     "$source": "models/api/LocalMcpServerModels.kt GetLocalMcpServersResponse; runner/api.ts listLocalServers",
@@ -222,7 +223,8 @@
             "id": "string",
             "name": "string"
           }
-        ]
+        ],
+        "askBeforeAgentUse": "boolean"
       }
     ]
   },

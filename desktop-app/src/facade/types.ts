@@ -79,6 +79,12 @@ export interface Route {
   handlerName?: string;
   /** What a refusal of this route names (`LOGIN_REQUIRED` and `OFFLINE` carry it as `feature`). */
   feature?: Feature;
+  /**
+   * A route only the cloud answers (sharing, developer keys, account deletion, the signed-in
+   * account's onboard and profile): never relayed to the engine sidecar, refused LOGIN_REQUIRED as
+   * This Mac and OFFLINE while cached.
+   */
+  cloud?: true;
 }
 
 /** The message codes the facade itself sends. The apps translate them like every server message. */
@@ -89,6 +95,16 @@ export const FACADE_CODES = {
   OFFLINE: 'OFFLINE',
   /** A local route whose handler isn't in this build yet. */
   NOT_IMPLEMENTED_LOCALLY: 'NOT_IMPLEMENTED_LOCALLY',
+  /** A turn or a search while the engine sidecar is starting (UA-605). Params: `retryAfterMs`; the answer carries Retry-After. */
+  ENGINE_STARTING: 'ENGINE_STARTING',
+  /** A turn or a search once the engine sidecar can't run; the page offers Export diagnostics. */
+  ENGINE_FAILED: 'ENGINE_FAILED',
+  /** This Mac reaches no internet (the connectivity probe, I-9 rule 38): replies wait; search, memory and notes work. */
+  NO_INTERNET: 'NO_INTERNET',
+  /** The vendor gateway couldn't reach the model provider with the internet up; shown on the reply card, never as a toast. */
+  VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
+  /** A key set on this Mac lost to a newer one set elsewhere (I-9 rule 4). Params: `replacedAt`, a UTC instant. */
+  KEY_REPLACED_ELSEWHERE: 'KEY_REPLACED_ELSEWHERE',
 } as const;
 
 export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];

@@ -1,0 +1,501 @@
+"""A fake Electron host socket and a real sidecar process for the Mac tests."""
+import asyncio
+import base64
+import json
+import os
+import secrets
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRATCH = Path(os.environ.get("ENGINE_TEST_TMP") or tempfile.gettempdir())
+MODELS_DIR = os.environ.get("ENGINE_TEST_MODELS_DIR", "")
+
+
+def short_dir(prefix: str) -> Path:
+    """A folder with a short path: Unix socket paths stop at 104 bytes."""
+    base = Path("/tmp") if len(str(SCRATCH)) > 40 else SCRATCH
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+
+
+class Script:
+    """What the fake vendor answers, by how the call's last user message starts."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.calls: list[dict] = []
+        self.delay_sec = 0.0
+        self.hold: dict[str, float] = {}
+        self.fail_first: dict[str, int] = {}
+        self.fail_with: dict[str, tuple[int, dict]] = {}
+        self.tool_calls: dict[str, list] = {}
+        self.answers: dict[str, str] = {}
+        self.coding: dict[str, list] = {}
+        self.jobs: dict[str, dict] = {}
+        self.answers_to_questions: list[dict] = []
+        self.stopped: list[str] = []
+        self.mcp_calls: list[dict] = []
+        self.mcp_asks: dict[str, bool] = {"files": False}
+        self.crash_reports: list[bytes] = []
+        self.partitions: list = []
+        self.run_active: list = []
+        self.run_active_fails = False
+        self.fail_answers = 0
+        # The vault: {(partition, namespace, vendor): value}; a staged key's vendor ends in "#staged".
+        # default_keys answer for every partition, so a turn runs as This Mac with keys unless a test clears them.
+        self.vault: dict[tuple, str] = {}
+        self.default_keys: set[tuple] = {("llm", "openai"), ("llm", "anthropic")}
+        # A key the fake vendors take: one that starts with this.
+        self.good_key_prefix = "sk-good"
+        self.key_checks: list[dict] = []
+        self.searches: list[dict] = []
+        # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
+        self.unreachable: set[str] = set()
+        self.agents: dict[str, dict] = {}
+        self.realtime: list[dict] = []
+        self.realtime_fail_with_transcription = False
+
+    def key_names(self, partition: str) -> list[dict]:
+        names = set(self.default_keys) | {(ns, v) for (p, ns, v) in self.vault if p == partition and not v.endswith("#staged")}
+        return [{"namespace": ns, "vendor": v} for ns, v in sorted(names)]
+
+    def answer_for(self, prompt: str) -> str:
+        for key, text in self.answers.items():
+            if prompt.startswith(key):
+                return text
+        return f"echo: {prompt[-40:]}"
+
+
+def _last_user_text(body: dict) -> str:
+    for message in reversed(body.get("messages") or []):
+        if message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, list):
+                return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+            return content or ""
+    return ""
+
+
+def build_fake_host(token: bytes, script: Script):
+    from fastapi import FastAPI, Request, WebSocket
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    from hosts.mac import auth
+
+    app = FastAPI()
+
+    @app.post("/vendor/openai/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        prompt = _last_user_text(body)
+        with script.lock:
+            script.calls.append({"prompt": prompt, "messages": body.get("messages") or [],
+                                 "auth": request.headers.get("authorization"),
+                                 "partition": request.headers.get("x-engine-partition"),
+                                 "tools": [t["function"]["name"] for t in body.get("tools") or []], "at": time.time()})
+            failing = next((k for k, n in script.fail_first.items() if prompt.startswith(k) and n > 0), None)
+            if failing:
+                script.fail_first[failing] -= 1
+        if failing:
+            return JSONResponse({"error": {"message": "overloaded", "type": "overloaded_error"}}, status_code=529)
+        refusal = next((r for k, r in script.fail_with.items() if prompt.startswith(k)), None)
+        if refusal:
+            return JSONResponse(refusal[1], status_code=refusal[0])
+        if any(prompt.startswith(k) for k in script.unreachable):
+            return JSONResponse({"error": "VENDOR_UNREACHABLE", "code": "VENDOR_UNREACHABLE"}, status_code=502)
+        hold = next((s for k, s in script.hold.items() if prompt.startswith(k)), 0.0)
+        tool_calls = next((c for k, c in script.tool_calls.items() if prompt.startswith(k)
+                           and not any(m.get("role") == "tool" for m in body.get("messages") or [])), None)
+        text = script.answer_for(prompt)
+        model = body.get("model") or "gpt-test"
+
+        def chunk(delta, finish=None):
+            return "data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model,
+                                          "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
+
+        if not body.get("stream"):
+            message = {"role": "assistant", "content": None if tool_calls else text}
+            if tool_calls:
+                message["tool_calls"] = tool_calls
+            await asyncio.sleep(hold)
+            return {"id": "c1", "object": "chat.completion", "created": 0, "model": model,
+                    "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if tool_calls else "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}}
+
+        async def stream():
+            yield chunk({"role": "assistant", "content": ""})
+            if hold:
+                waited = 0.0
+                while waited < hold:
+                    await asyncio.sleep(0.1)
+                    waited += 0.1
+            if tool_calls:
+                for i, call in enumerate(tool_calls):
+                    yield chunk({"tool_calls": [{"index": i, **call}]})
+                yield chunk({}, "tool_calls")
+            else:
+                for piece in [text[i:i + 6] for i in range(0, len(text), 6)]:
+                    if script.delay_sec:
+                        await asyncio.sleep(script.delay_sec)
+                    yield chunk({"content": piece})
+                yield chunk({}, "stop")
+            yield "data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model,
+                                         "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3,
+                                                                  "total_tokens": 8}}) + "\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/vendor/anthropic/v1/messages")
+    async def messages(request: Request):
+        body = await request.json()
+        prompt = _last_user_text(body)
+        with script.lock:
+            script.calls.append({"prompt": prompt, "auth": request.headers.get("x-api-key") or request.headers.get("authorization"), "vendor": "anthropic", "partition": request.headers.get("x-engine-partition"),
+                                 "tools": [t.get("name") for t in body.get("tools") or []], "at": time.time(),
+                                 "body": body})
+        text = script.answer_for(prompt)
+        model = body.get("model") or "claude-test"
+        usage = {"input_tokens": 5, "output_tokens": 3}
+        if not body.get("stream"):
+            return {"id": "msg_1", "type": "message", "role": "assistant", "model": model,
+                    "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
+
+        def event(kind, data):
+            return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n"
+
+        async def stream():
+            yield event("message_start", {"message": {"id": "msg_1", "type": "message", "role": "assistant",
+                                                      "model": model, "content": [], "stop_reason": None,
+                                                      "usage": {"input_tokens": 5, "output_tokens": 0}}})
+            yield event("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}})
+            for piece in [text[i:i + 6] for i in range(0, len(text), 6)]:
+                yield event("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": piece}})
+            yield event("content_block_stop", {"index": 0})
+            yield event("message_delta", {"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})
+            yield event("message_stop", {})
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.get("/host/keys")
+    async def key_names(request: Request):
+        return {"keys": script.key_names(request.headers.get("x-engine-partition"))}
+
+    @app.put("/host/keys/{namespace}/{vendor}")
+    async def keep_key(namespace: str, vendor: str, request: Request):
+        body = await request.json()
+        name = vendor + ("#staged" if body.get("staged") else "")
+        script.vault[(request.headers.get("x-engine-partition"), namespace, name)] = body["value"]
+        return {"stored": True}
+
+    @app.post("/host/keys/{namespace}/{vendor}/promote")
+    async def promote_key(namespace: str, vendor: str, request: Request):
+        partition = request.headers.get("x-engine-partition")
+        value = script.vault.pop((partition, namespace, vendor + "#staged"), None)
+        if value is not None:
+            script.vault[(partition, namespace, vendor)] = value
+        return {"promoted": value is not None}
+
+    @app.delete("/host/keys/{namespace}/{vendor}")
+    async def drop_key(namespace: str, vendor: str, request: Request):
+        name = vendor + ("#staged" if request.query_params.get("staged") == "1" else "")
+        script.vault.pop((request.headers.get("x-engine-partition"), namespace, name), None)
+        return {"deleted": True}
+
+    def _checked(vendor: str, namespace: str, request: Request):
+        partition = request.headers.get("x-engine-partition")
+        staged = request.headers.get("x-engine-key-slot") == "staged"
+        value = script.vault.get((partition, namespace, vendor + ("#staged" if staged else "")))
+        script.key_checks.append({"vendor": vendor, "staged": staged, "auth": request.headers.get("authorization")})
+        if value is None:
+            return JSONResponse({"code": "VENDOR_KEY_MISSING"}, status_code=401)
+        if not value.startswith(script.good_key_prefix):
+            return JSONResponse({"error": {"message": "Incorrect API key provided"}}, status_code=401)
+        return {"object": "list", "data": [{"id": "gpt-test"}]}
+
+    @app.post("/vendor/tavily/search")
+    async def tavily(request: Request):
+        body = await request.json()
+        script.searches.append({"query": body.get("query"), "auth": request.headers.get("authorization"),
+                                "partition": request.headers.get("x-engine-partition")})
+        return {"query": body.get("query"), "results": [
+            {"title": "Porto", "url": "https://example.com/porto", "content": "Porto is a city in Portugal.",
+             "score": 0.9}]}
+
+    @app.get("/vendor/openai/v1/models")
+    async def openai_models(request: Request):
+        return _checked("openai", "llm", request)
+
+    @app.post("/vendor/voyage/v1/embeddings")
+    async def voyage_embed(request: Request):
+        return _checked("voyage", "embedding", request)
+
+    @app.post("/host/run-active")
+    async def run_active(request: Request):
+        body = await request.json()
+        script.run_active.append((body.get("active"), request.headers.get("x-engine-partition")))
+        if script.run_active_fails:
+            return JSONResponse({"code": "BROKEN"}, status_code=500)
+        return {"active": body.get("active")}
+
+    @app.post("/coding/jobs")
+    async def start_job(request: Request):
+        job = await request.json()
+        with script.lock:
+            script.jobs[job["jobId"]] = {**job, "_partition": request.headers.get("x-engine-partition")}
+        return {"jobId": job["jobId"]}
+
+    @app.get("/coding/jobs/{job_id}/events")
+    async def job_events(job_id: str, request: Request):
+        start = int(request.query_params.get("from") or 0)
+        if job_id not in script.jobs:
+            return JSONResponse({"code": "NOT_FOUND"}, status_code=404)
+        events = list(script.coding.get("default", []))
+
+        async def stream():
+            for seq, (kind, data, wait) in enumerate(events, start=1):
+                if seq <= start:
+                    continue
+                if wait == "answer":
+                    while not script.answers_to_questions:
+                        await asyncio.sleep(0.1)
+                else:
+                    await asyncio.sleep(wait)
+                yield f"id: {seq}\nevent: {kind}\ndata: {json.dumps(data)}\n\n"
+                if kind in ("finish", "fail"):
+                    return
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/coding/jobs/{job_id}/answer")
+    async def answer(job_id: str, request: Request):
+        if script.fail_answers:
+            script.fail_answers -= 1
+            return JSONResponse({"code": "BUSY"}, status_code=503)
+        script.answers_to_questions.append({"job": job_id, **(await request.json())})
+        return {"ok": True}
+
+    @app.post("/coding/jobs/{job_id}/stop")
+    async def stop(job_id: str, request: Request):
+        script.stopped.append(job_id)
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        return {"ok": True}
+
+    @app.post("/host/crash-report")
+    async def crash_report(request: Request):
+        script.crash_reports.append(await request.body())
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        return JSONResponse({}, status_code=202)
+    @app.post("/vendor/openai/v1/realtime/client_secrets")
+    async def realtime_secret(request: Request):
+        body = await request.json()
+        script.realtime.append({"kind": "secret", "auth": request.headers.get("authorization"), "body": body,
+                                "partition": request.headers.get("x-engine-partition")})
+        if script.realtime_fail_with_transcription and (body["session"].get("audio") or {}).get("input"):
+            return JSONResponse({"error": {"message": "bad transcription model"}}, status_code=400)
+        return {"value": "ek_test_secret", "expires_at": 1999999999}
+
+    @app.post("/vendor/openai/v1/realtime/calls")
+    async def realtime_call(request: Request):
+        from fastapi.responses import PlainTextResponse
+
+        form = await request.form()
+        script.realtime.append({"kind": "call", "auth": request.headers.get("authorization"),
+                                "sdp": form.get("sdp"), "session": json.loads(form.get("session") or "{}")})
+        return PlainTextResponse("v=0 answer", status_code=201, headers={"Location": "/v1/realtime/calls/rtc_test1"})
+
+    @app.websocket("/vendor/openai/v1/realtime")
+    async def realtime_sideband(websocket: WebSocket):
+        script.realtime.append({"kind": "sideband", "call_id": websocket.query_params.get("call_id"),
+                                "auth": websocket.headers.get("authorization"),
+                                "partition": websocket.headers.get("x-engine-partition")})
+        await websocket.accept()
+        await websocket.send_text(json.dumps({"type": "session.created"}))
+        try:
+            while True:
+                event = json.loads(await websocket.receive_text())
+                script.realtime.append({"kind": "event", "event": event})
+                if event.get("type") == "response.create":
+                    responses = sum(1 for e in script.realtime if e.get("event", {}).get("type") == "response.create")
+                    calls = [{"type": "function_call", "name": "lookup", "call_id": "fc_1", "arguments": "{}"}]
+                    await websocket.send_text(json.dumps({"type": "response.done", "response": {
+                        "output": calls if responses == 1 else [],
+                        "usage": {"input_tokens": 7, "output_tokens": 5, "total_tokens": 12,
+                                  "input_token_details": {"audio_tokens": 4, "text_tokens": 3},
+                                  "output_token_details": {"audio_tokens": 5}}}}))
+        except Exception:
+            return
+
+    @app.get("/agents/{graph_id}")
+    async def agent(graph_id: str, request: Request):
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        found = script.agents.get(graph_id)
+        if found is None:
+            return JSONResponse({"code": "AGENT_NOT_FOUND"}, status_code=404)
+        return found
+
+    @app.get("/mcp/servers")
+    async def servers(request: Request):
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        server = {"id": "files", "name": "files", "tools": [
+            {"name": "read_file", "description": "Read a file", "inputSchema": {
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
+        if "files" in script.mcp_asks:
+            server["askBeforeAgentUse"] = script.mcp_asks["files"]
+        return {"servers": [server]}
+
+    @app.post("/mcp/servers/{server_id}/call")
+    async def mcp_call(server_id: str, request: Request):
+        body = await request.json()
+        script.mcp_calls.append({"server": server_id, **body})
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        return {"content": [{"type": "text", "text": f"contents of {body['arguments'].get('path')}"}],
+                "isError": False}
+
+    return auth.AuthMiddleware(app, auth.Verifier(token), require_partition=True)
+
+
+class FakeHost:
+    def __init__(self, socket_path: str, token: bytes, script: Script):
+        import uvicorn
+
+        self.socket_path = socket_path
+        self.script = script
+        config = uvicorn.Config(build_fake_host(token, script), uds=socket_path, log_level="warning",
+                                lifespan="off")
+        self.server = uvicorn.Server(config)
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+        deadline = time.time() + 10
+        while not os.path.exists(self.socket_path):
+            if time.time() > deadline:
+                raise RuntimeError("the fake host did not start")
+            time.sleep(0.02)
+        return self
+
+    def stop(self):
+        self.server.should_exit = True
+        self.thread.join(5)
+
+
+IDENTITY = json.dumps({"mode": "local", "partition": "local", "user": None})
+
+
+class Sidecar:
+    """`python -m hosts.mac` with a launch line, and a signed client to its socket."""
+
+    def __init__(self, base: Path, *, env: dict | None = None, models_dir: str = ""):
+        self.base = base
+        self.token = base64.b64encode(secrets.token_bytes(32))
+        self.api_socket = str(base / "api.sock")
+        self.host_socket = str(base / "host.sock")
+        self.data_dir = str(base / "data")
+        self.models_dir = models_dir or str(base / "models")
+        self.env = {**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                    "PYTHONPYCACHEPREFIX": str(base / "pycache"), **(env or {})}
+        self.proc: subprocess.Popen | None = None
+        self.starts = 0
+        from hosts.mac import engine_version
+
+        self.version = engine_version()
+
+    def launch_line(self, **overrides) -> str:
+        line = {"token": self.token.decode(), "apiSocket": self.api_socket,
+                "hostSocket": self.host_socket, "dataDir": self.data_dir, "modelsDir": self.models_dir,
+                "engineVersion": self.version, **overrides}
+        return json.dumps(line) + "\n"
+
+    def spawn(self, line: str | None = None) -> subprocess.Popen:
+        self.starts += 1
+        log = open(self.base / f"sidecar-{self.starts}.log", "w")
+        proc = subprocess.Popen([sys.executable, "-m", "hosts.mac"], cwd=str(ROOT), env=self.env,
+                                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc.stdin.write((line or self.launch_line()).encode())
+        proc.stdin.close()
+        self.proc = proc
+        return proc
+
+    def start(self, timeout: float = 60.0) -> dict:
+        self.spawn()
+        return self.wait_ready(timeout)
+
+    def wait_ready(self, timeout: float = 60.0) -> dict:
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"the sidecar exited {self.proc.returncode}: {self.logs()[-3000:]}")
+            try:
+                health = self.get("/engine/health").json()
+                last = health
+                if health.get("ready"):
+                    return health
+            except (httpx.HTTPError, ValueError):
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"the sidecar was not ready: {last} {self.logs()[-3000:]}")
+
+    def client(self, timeout: float | None = 30.0) -> httpx.Client:
+        from hosts.mac.hostclient import EngineAuth
+
+        return httpx.Client(transport=httpx.HTTPTransport(uds=self.api_socket), base_url="http://engine",
+                            auth=EngineAuth(self.token, required=False), timeout=timeout)
+
+    def get(self, path: str, **kw) -> httpx.Response:
+        with self.client() as c:
+            return c.get(path, **kw)
+
+    def post(self, path: str, **kw) -> httpx.Response:
+        with self.client() as c:
+            return c.post(path, headers={"X-Identity": IDENTITY, **kw.pop("headers", {})}, **kw)
+
+    def kill9(self) -> None:
+        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+
+    def stop(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        os.killpg(self.proc.pid, signal.SIGTERM)
+        try:
+            self.proc.wait(15)
+        except subprocess.TimeoutExpired:
+            self.kill9()
+
+    def logs(self) -> str:
+        return "\n".join((self.base / f"sidecar-{i}.log").read_text() for i in range(1, self.starts + 1)
+                         if (self.base / f"sidecar-{i}.log").exists())
+
+    def db(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(f"file:{self.data_dir}/engine.sqlite?mode=ro", uri=True, timeout=30)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+
+def frames_of(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0) -> tuple[httpx.Response, list[dict]]:
+    with sidecar.client(timeout=timeout) as c:
+        with c.stream("POST", "/api/v1/generate-text-stream", json=body,
+                      headers={"X-Identity": IDENTITY}) as response:
+            text = "".join(response.iter_text())
+    if response.status_code >= 500:
+        raise AssertionError(f"the turn answered {response.status_code}: {text[:500]}\n{sidecar.logs()[-4000:]}")
+    return response, frames_of(text)
+
+
+def cleanup(path: Path) -> None:
+    shutil.rmtree(path, ignore_errors=True)

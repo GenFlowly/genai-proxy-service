@@ -28,7 +28,6 @@ import {
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
-import { lacksAccount } from '../../../utils/macBridge'
 import {
     loadHistoryCache,
     saveHistoryCache,
@@ -75,10 +74,8 @@ export interface ProjectBucket {
  */
 export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?: () => void; space?: Space } = {}) {
     const { t } = useTranslation()
-    const { getAccessTokenSilently, isAuthenticated, customerId, hostIdentity } = useAuth()
-    // Chat's lists live on the server, with the account: as this Mac or a cached account there is
-    // nothing to ask for, and the lists stay empty rather than failing
-    const canList = isAuthenticated && !(space === 'chat' && lacksAccount(hostIdentity))
+    const { getAccessTokenSilently, isAuthenticated, customerId } = useAuth()
+    const canList = isAuthenticated
     const {
         conversationId,
         conversationSpace,

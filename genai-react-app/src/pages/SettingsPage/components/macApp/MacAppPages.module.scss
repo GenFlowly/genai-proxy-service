@@ -73,6 +73,17 @@
     line-height: 1.5;
 }
 
+.dialogConfirm {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0 0 16px;
+    color: $color-text-primary;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    cursor: pointer;
+}
+
 .dialogActions {
     display: flex;
     justify-content: flex-end;

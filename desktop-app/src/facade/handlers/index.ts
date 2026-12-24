@@ -78,5 +78,3 @@ export type { PickedInstruction } from './instructions';
 export { mcpServerHandlers } from './mcpServers';
 export { preferenceHandlers } from './preferences';
 export { projectHandlers } from './projects';
-export { searchHandlers } from './search';
-export type { LocalSearch, SearchResultItem } from './search';

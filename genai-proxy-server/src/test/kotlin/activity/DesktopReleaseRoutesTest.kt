@@ -43,7 +43,9 @@ class DesktopReleaseRoutesTest {
         "models":[{"id":"bge-small-en-v1.5","version":"1","name":"BGE small (English)","dims":384,"maxTokens":512,"pooling":"cls",
          "license":"MIT","documentPrefix":"","queryPrefix":"query: ","variants":{"int8":"onnx/model_quantized.onnx"},
          "files":[{"path":"onnx/model_quantized.onnx","size":34000000,"sha256":"$sha"}],
-         "bytes":30000000,"sha256":"$sha","package":"models/bge-small-en-v1.5/1/package.zip","pubDate":"2026-12-22T12:00:00Z"}]}"""
+         "bytes":30000000,"sha256":"$sha","package":"models/bge-small-en-v1.5/1/package.zip","pubDate":"2026-12-22T12:00:00Z"}],
+        "engines":[{"version":"1.0.0","bytes":175000000,"sha256":"$sha","manifestSha256":"$sha","minimumMacOS":"14.0",
+         "package":"engines/1.0.0/engine.zip","pubDate":"2026-12-24T12:00:00Z"}]}"""
 
     init {
         coEvery { store.getText("releases.json") } answers { manifest }
@@ -124,6 +126,21 @@ class DesktopReleaseRoutesTest {
         )
         assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
         assertEquals("", response.bodyAsText())
+    }
+
+    @Test
+    fun `an engine package download is a 302 to its zip, and a version the feed doesn't list is 404 with its own code`() = testApplication {
+        setUp()
+        val noRedirects = createClient { followRedirects = false }
+        val found = noRedirects.get("/api/v1/desktop/releases/download?engine=1.0.0")
+        assertEquals(HttpStatusCode.Found, found.status)
+        assertEquals("https://releases.s3.example/engines/1.0.0/engine.zip?X-Amz-Expires=3600&X-Amz-Signature=abc", found.headers[HttpHeaders.Location])
+        assertEquals("no-store", found.headers[HttpHeaders.CacheControl])
+        val missing = noRedirects.get("/api/v1/desktop/releases/download?engine=9.9.9")
+        assertEquals(HttpStatusCode.NotFound, missing.status)
+        assertEquals("DESKTOP_ENGINE_UNAVAILABLE", missing.code())
+        val feed = Json.parseToJsonElement(noRedirects.get("/api/v1/desktop/releases").bodyAsText()).jsonObject
+        assertEquals("/api/v1/desktop/releases/download?engine=1.0.0", feed["engines"]!!.jsonArray.single().jsonObject["packageUrl"]!!.jsonPrimitive.content)
     }
 
     @Test

@@ -83,8 +83,8 @@ describe('the facade', () => {
     accountGone,
     log,
   });
-  const call = (method: string, pathAndQuery: string, init: { body?: unknown; headers?: Record<string, string>; routes?: Route[] } = {}) =>
-    createFacade({ ...options(), ...(init.routes && { routes: init.routes }) })(new Request(`${ORIGIN}/api${pathAndQuery}`, {
+  const call = (method: string, pathAndQuery: string, init: { body?: unknown; headers?: Record<string, string>; routes?: Route[]; engine?: FacadeOptions['engine'] } = {}) =>
+    createFacade({ ...options(), ...(init.routes && { routes: init.routes }), ...(init.engine && { engine: init.engine }) })(new Request(`${ORIGIN}/api${pathAndQuery}`, {
       method,
       headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
       ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
@@ -140,7 +140,7 @@ describe('the facade', () => {
       ['GET', '/v1/conversations?space=build', LOCAL, 200, null],
       ['GET', '/v1/conversations?space=build', CACHED, 200, null],
       ['GET', '/v1/conversations?space=build', SIGNED_IN, 200, null],
-      ['GET', '/v1/conversations?space=chat', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
+      ['GET', '/v1/conversations?space=chat', LOCAL, 200, null],
       ['GET', '/v1/conversations?space=chat', CACHED, 503, FACADE_CODES.OFFLINE],
       ['GET', '/v1/conversations?space=chat', SIGNED_IN, 200, null],
       ['GET', '/v1/conversations/pinned?space=build', LOCAL, 501, FACADE_CODES.NOT_IMPLEMENTED_LOCALLY],
@@ -150,8 +150,8 @@ describe('the facade', () => {
       ['GET', '/v1/desktop/releases', LOCAL, 200, null],
       ['GET', '/v1/desktop/releases', CACHED, 200, null],
       ['GET', '/v1/desktop/releases', SIGNED_IN, 200, null],
-      ['GET', '/v1/memories', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
-      ['GET', '/v1/memories', CACHED, 503, FACADE_CODES.OFFLINE],
+      ['GET', '/v1/developer/api-keys', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
+      ['GET', '/v1/developer/api-keys', CACHED, 503, FACADE_CODES.OFFLINE],
       ['GET', '/v1/instructions', SIGNED_IN, 200, null],
       ['POST', '/v1/onboard', LOCAL, 200, null],
       ['POST', '/v1/onboard', CACHED, 200, null],
@@ -175,7 +175,7 @@ describe('the facade', () => {
       const refused = await (await call('POST', '/v1/attachments', { body: {} })).json();
       expect(refused).toEqual({ error: 'Sign in to use attachments.', code: 'LOGIN_REQUIRED', params: { feature: 'attachments' } });
       identity = CACHED;
-      expect(await (await call('GET', '/v1/memories')).json()).toEqual({ error: "Unbiase AI can't be reached right now.", code: 'OFFLINE', params: { feature: 'memory' } });
+      expect(await (await call('GET', '/v1/developer/api-keys')).json()).toEqual({ error: "Unbiase AI can't be reached right now, and account needs it.", code: 'OFFLINE', params: { feature: 'account' } });
       expect(await (await call('GET', '/v1/conversations/pinned?space=build')).json()).toEqual({ error: "This isn't available on this Mac yet.", code: 'NOT_IMPLEMENTED_LOCALLY', params: { handler: 'conversations.pinned' } });
       expect(api.seen).toHaveLength(0);
     });
@@ -197,7 +197,6 @@ describe('the facade', () => {
       });
       identity = CACHED;
       expect(await (await call('GET', '/v1/profile')).json()).toEqual({ customerId: 'cus_1', name: 'Neel', isDiscoverable: false });
-      expect(await (await call('GET', '/v1/conversation/learned-facts?conversationId=c&messageId=m')).json()).toEqual({ status: 'done', facts: [] });
       expect(await (await call('GET', '/v1/message/usage?conversationId=c&messageId=m')).json()).toMatchObject({ totalTokens: 0, costUsd: 0 });
       expect(await (await call('GET', '/v1/models?vendors=a')).json()).toEqual({ aiVendorModelList: [] });
       expect(await (await call('GET', '/v1/providers')).json()).toEqual({ providers: [] });
@@ -207,6 +206,24 @@ describe('the facade', () => {
       expect(await (await call('GET', '/v1/blocks')).json()).toEqual([]);
       expect((await call('POST', '/v1/profile/onboarding-completed', { body: {} })).status).toBe(200);
       expect(api.seen).toHaveLength(0);
+    });
+
+    it('holds turns and search while the engine starts, 503 ENGINE_STARTING with Retry-After, and ENGINE_FAILED once it can\'t run (UA-605)', async () => {
+      const starting = await call('POST', '/v1/generate-text-stream', { body: { prompt: 'hi', conversationId: '' }, engine: () => ({ code: 'ENGINE_STARTING', retryAfterMs: 1500 }) });
+      expect(starting.status).toBe(503);
+      expect(starting.headers.get('retry-after')).toBe('2');
+      expect(await starting.json()).toEqual({ error: 'Starting the engine…', code: FACADE_CODES.ENGINE_STARTING, params: { retryAfterMs: '1500' } });
+      const search = await call('GET', '/v1/search?q=x&space=build', { engine: () => ({ code: 'ENGINE_STARTING', retryAfterMs: 1000 }) });
+      expect(search.status).toBe(503);
+      const failed = await call('POST', '/v1/generate-text-stream', { body: { prompt: 'hi', conversationId: '' }, engine: () => ({ code: 'ENGINE_FAILED', retryAfterMs: null }) });
+      expect(failed.status).toBe(503);
+      expect(failed.headers.get('retry-after')).toBeNull();
+      expect((await failed.json()).code).toBe(FACADE_CODES.ENGINE_FAILED);
+      const other = await call('GET', '/v1/conversations?space=build', { engine: () => ({ code: 'ENGINE_STARTING', retryAfterMs: 1000 }) });
+      expect(other.status).toBe(200);
+      const ready = await call('POST', '/v1/generate-text-stream', { body: { prompt: 'hi', conversationId: '' }, engine: () => null });
+      expect(ready.status).toBe(200);
+      await ready.text();
     });
 
     it('streams a handler’s NDJSON frames through, with the conversation id in the headers', async () => {

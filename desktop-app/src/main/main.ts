@@ -1,4 +1,5 @@
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { promises as dns } from 'dns';
 import fs from 'fs';
 import type { SQLInputValue } from 'node:sqlite';
 import os from 'os';
@@ -23,14 +24,22 @@ import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
+import { EngineApp, engineApp } from '../engine/app';
+import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
+import { IDENTITY_HEADER } from '../engine/auth';
+import { identityHeader } from '../engine/contract';
+import { baseEnv } from '../runner/mcp-bridge/localServer';
 import { serverCall, serverGet } from '../facade/forward';
 import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
 import { LocalOrchestrator } from '../facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../facade/registry';
+import { relayHandler } from '../facade/relay';
 import { buildRoutes } from '../facade/routes';
+import { vaultHalf } from '../facade/vaultHalf';
 import { knownIdsFrom, wireBuildHandlers } from '../facade/wiring';
 import { BuildStore } from '../store/buildStore';
+import { storeItems, SwitchedItems } from '../engine/items';
 import { BuildStoreTooNewError } from '../store/migrations';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
@@ -41,7 +50,7 @@ import { JobSource } from '../runner/jobSource';
 import { JsonFile } from '../runner/jsonFile';
 import { LocalJobApi } from '../runner/localJobApi';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
-import { hybridSearcher } from '../runner/mcp-bridge/hybridSearcher';
+import { engineSearcher, memoryRecall } from '../runner/mcp-bridge/recallSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
@@ -51,24 +60,28 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
-import { ChunkIndex } from '../search/chunks';
-import { ModelDownloader } from '../search/download/modelDownloader';
-import type { EmbedWorkerHandle, FromEmbedWorker, ToEmbedWorker } from '../search/embedWorkerProtocol';
-import { SearchService } from '../search/searchService';
+import { ModelDownloader } from '../models/modelDownloader';
+import { installedModels } from '../models/registry';
+import { ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from '../engine/search';
+import { AgentDataFeed } from '../agent-data/searchFeed';
 import { SyncClient } from '../sync/syncClient';
 import { SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
+import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
-import { readBuildTarget, targetAppName } from './buildTarget';
+import { Connectivity } from './connectivity';
+import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
+import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
+import { CrashReporter, CrashReportsSetting } from './crashReports';
+import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
-import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
+import { APP_SCHEME, APP_SCHEME_ORIGIN, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
 import { dockIcon } from './dockIcon';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
-import { Presence, readHidden, windowOptions } from './hidden';
+import { holdSize, Presence, readHidden, windowOptions } from './hidden';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
@@ -117,6 +130,24 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
   app.setAppLogsPath(path.join(process.env.GENFLOWLY_USER_DATA_DIR, 'logs'));
 }
 
+// Crash reports (UA-627), started before anything else can fail; the secrets to scrub and the engine's version join once known.
+let crashSecrets = (): readonly (string | null | undefined)[] => [];
+let crashEngineVersion = '';
+const crashReports = new CrashReportsSetting(new JsonFile(path.join(app.getPath('userData'), 'crash-reports.json'), () => ({})));
+const crashReporter = new CrashReporter({
+  sdk: sentrySdk,
+  setting: crashReports,
+  context: () => ({
+    roots: [app.getAppPath(), process.resourcesPath, path.join(app.getPath('userData'), 'engine')],
+    home: os.homedir(),
+    secrets: crashSecrets(),
+    tags: { app: app.getVersion(), engine: crashEngineVersion, target: BUILD_TARGET },
+  }),
+});
+startSentry({ dsn: readSentryDsn(path.join(__dirname, '..'), app.isPackaged), release: `unbiase-code@${app.getVersion()}`, environment: BUILD_TARGET, reporter: crashReporter });
+app.on('render-process-gone', (_event, _contents, details) => crashReporter.processGone({ kind: 'renderer', reason: details.reason, exitCode: details.exitCode }));
+app.on('child-process-gone', (_event, details) => crashReporter.processGone({ kind: 'child', reason: details.reason, exitCode: details.exitCode, type: details.type }));
+
 // Held for the app's life: a tray the garbage collector takes leaves the menu bar.
 let tray: Tray | null = null;
 // The web app's window; the run dialog and the secret window are others.
@@ -139,6 +170,13 @@ let appearance: AppearanceSetting | null = null;
 let refreshAppMenu: (() => void) | null = null;
 // The facade, once made: the main process's own calls as This Mac go through it, as the page's do (P-UA-41).
 let pageApi: ((raw: Request) => Promise<Response>) | null = null;
+// runner.log's writer, once the runner has started: for what the window does with the page's requests.
+let pageLog: ((event: string, fields: LogFields) => void) | null = null;
+// The page's calls under a host identity (UA-610), `METHOD pattern` without ids: answered by the sidecar, by the route table for what
+// the sidecar leaves to the app (not relayed), or by the table after the sidecar didn't serve it (a fallback). `calls` counts the relays.
+const relayRoutes = { engine: new Set<string>(), app: new Set<string>(), table: new Set<string>(), calls: 0 };
+// The attachments the page opened this run, as files handed to the Mac (UA-622).
+const openedAttachments: string[] = [];
 
 /** One of the page's API calls, answered in-process by the facade. */
 const localCall: LocalCall = async (method, apiPath, body) => {
@@ -309,33 +347,20 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
   };
 }
 
-/** The embed worker: a utility process running embedWorker.js, holding the loaded model for the search service (UA-469). */
-function spawnEmbedWorker(): EmbedWorkerHandle {
-  const child = utilityProcess.fork(path.join(__dirname, '..', 'search', 'embedWorker.js'), [], { serviceName: 'Unbiase Code search' });
-  return {
-    send: (message: ToEmbedWorker) => child.postMessage(message),
-    onMessage: (listener) => child.on('message', (message: unknown) => listener(message as FromEmbedWorker)),
-    onExit: (listener) => child.on('exit', (code) => listener(code)),
-    kill: () => void child.kill(),
-  };
+/** The embedding models on this Mac: the bundled ones, then the downloaded ones. */
+function modelsOnThisMac() {
+  return installedModels({ bundledDir: BUNDLED_MODELS, downloadedDir: path.join(app.getPath('userData'), 'models') });
 }
 
 /**
- * The local search (UA-472): the chunk index in the agent data folder's index.sqlite, the model
- * registry over the bundled and downloaded models, the embed worker and the background indexer.
- * The service's start and stop are the runner's to call.
+ * The local search (UA-620): the engine sidecar holds the index; this side feeds it the agent data
+ * folder and asks it. The engine is wired in later, once the sidecar exists.
  */
-function startSearch(log: RunnerLog, agentData: AgentDataStore, buildStore: BuildStore): { search: SearchService; index: ChunkIndex } {
-  const index = new ChunkIndex(agentData.paths.indexFile);
-  const search = new SearchService({
-    index,
-    agentData,
-    buildStore,
-    models: { bundledDir: BUNDLED_MODELS, downloadedDir: path.join(app.getPath('userData'), 'models') },
-    spawn: spawnEmbedWorker,
-    log: (event, fields) => log.write(event, fields),
-  });
-  return { search, index };
+function startSearch(log: RunnerLog, agentData: AgentDataStore): { search: EngineSearch; feed: AgentDataFeed; useEngine(engine: () => EngineCaller | null): void } {
+  let engine: () => EngineCaller | null = () => null;
+  const search = new EngineSearch({ engine: () => engine(), models: modelsOnThisMac, log: (event, fields) => log.write(event, fields ?? {}) });
+  const feed = new AgentDataFeed(agentData, search, (event, fields) => log.write(event, fields as LogFields));
+  return { search, feed, useEngine: (next) => { engine = next; } };
 }
 
 /**
@@ -344,9 +369,9 @@ function startSearch(log: RunnerLog, agentData: AgentDataStore, buildStore: Buil
  * with GENFLOWLY_AGENT_SOURCES_HOME), and the local search over the folder, which the Imported
  * conversations page's query goes through. An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void, buildStore: BuildStore): { service: AgentDataService; store: AgentDataStore; job: ImportJob; search: SearchService; searchIndex: ChunkIndex } {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore; job: ImportJob; search: EngineSearch; feed: AgentDataFeed; useEngine(engine: () => EngineCaller | null): void } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
-  const { search, index: searchIndex } = startSearch(log, store, buildStore);
+  const { search, feed, useEngine } = startSearch(log, store);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
   const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
   const write = (event: string, fields?: LogFields) => log.write(event, fields);
@@ -374,7 +399,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     search,
     log: write,
   });
-  return { service, store, job, search, searchIndex };
+  return { service, store, job, search, feed, useEngine };
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
@@ -482,7 +507,8 @@ interface Started {
   buildStore: BuildStore;
   catalog: AgentCatalog;
   orchestrator: LocalOrchestrator;
-  search: SearchService;
+  /** The engine sidecar (P-UA-43); null in a build without one. */
+  engine: EngineApp | null;
 }
 
 /**
@@ -493,7 +519,9 @@ interface Started {
  * (UA-452). Null when the Build store can't be opened; the app is quitting then.
  */
 function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Started | null {
-  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token()]);
+  // The engine's token and the vendor keys its gateway has read are scrubbed from every line too.
+  let engineSecrets = (): string[] => [];
+  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token(), ...engineSecrets()]);
   // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
   const vault = openVault(log);
   const identityService = startIdentity(config, log, runnerId, vault);
@@ -506,14 +534,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   }
   // Remote connectors this Mac holds (P-UA-41): the store's, their keys in the vault's `connector` namespace; runs call them from the app.
   const keys = connectorKeys(vault);
-  const heldConnectors = new HeldConnectors(store, keys);
+  // The Mac-run servers, connectors and saved levels the runs read (UA-613, UA-614): the Build store's, the engine's once it runs.
+  const items = new SwitchedItems(storeItems(store));
+  const heldConnectors = new HeldConnectors(items, keys);
   const device = thisDevice(runnerId, os.hostname());
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
   const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
   // An OpenAPI spec and its operations are fetched with Node's fetch, which hands a redirect back for the safe client to check.
   const specFetch: FetchDeps = { fetch: (url, init) => fetch(url, init) };
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
-  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors });
+  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors, items });
   localJobs.recover();
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
@@ -527,6 +557,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       return !!partition && store.knowsLocalServer(partition, serverId);
     },
   });
+  /** The connectors a job's MCP host calls, the partition's read afresh (the engine's while it runs). */
+  const heldFor = async (partition: string) => {
+    await items.load(partition);
+    return { held: heldConnectors, partition, remote, fetch: specFetch };
+  };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
@@ -545,16 +580,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     keys,
   });
   secretsChanged = () => sync.secretsChanged();
-  const { service: agentData, store: agentDataStore, job: importJob, search, searchIndex } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath), store);
+  const { service: agentData, store: agentDataStore, job: importJob, search, feed: searchFeed, useEngine: searchUsesEngine } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath));
   // The embedding models the feed offers, downloaded into the user data folder (UA-475); the one in use can't be removed.
   const downloader = new ModelDownloader({
     dir: path.join(app.getPath('userData'), 'models'),
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     log: (event, fields) => log.write(event, fields ?? {}),
-    removable: (id) => search.registry.active()?.id !== id,
+    removable: (id) => id !== ENGINE_EMBEDDING_MODEL,
   });
-  // The recall tools' searcher (UA-477): hybrid while the model is up, by words until then.
-  const recallSearcher = hybridSearcher(agentDataStore, searchIndex, search);
+  // The recall tools' searcher (UA-477, UA-620, UA-619): the sidecar's hybrid search over the agent data folder, and the partition's learned memories from the item layer.
+  const recallSearcher = (partition: string) => engineSearcher(agentDataStore, search, undefined, memoryRecall(items, partition));
+  const jobPartition = (jobId: string): string => localJobs.partitionFor(jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION;
   // One source over both queues: the server's is polled only with a token and a connected runner; a local job never waits on it.
   const source: JobSource = new JobSource({
     server: api,
@@ -606,7 +642,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       jobId: job.jobId,
       servers: job.preferences?.mcpServers ?? [],
       ask,
-      ...(run.recallOn && { recall: { searcher: recallSearcher, workspaceId: agentDataStore.workspace(run.folder, job.settings.workspace).id } }),
+      ...(run.recallOn && { recall: { searcher: recallSearcher(jobPartition(job.jobId)), workspaceId: agentDataStore.workspace(run.folder, job.settings.workspace).id } }),
       api: {
         mcpTools: (jobId) => api.mcpTools(runnerId, jobId),
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
@@ -614,7 +650,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
       level: run.level,
       secretsReadableAt: run.secretsReadableAt,
-      connectors: { held: heldConnectors, partition: localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION, remote, fetch: specFetch },
+      connectors: await heldFor(jobPartition(job.jobId)),
       recordCall: (record) => void localJobs.recordMcpCall(job.jobId, record),
       secrets,
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
@@ -623,6 +659,53 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       log: (event, fields) => log.write(event, fields),
     }),
   });
+  // The engine sidecar (P-UA-43), when this build is paired with one: started at launch, supervised, its vendor calls through the gateway here.
+  const engine = engineApp({
+    isPackaged: app.isPackaged,
+    env: process.env,
+    home: os.homedir(),
+    userData: app.getPath('userData'),
+    logsDir: log.folder,
+    appDir: path.join(__dirname, '..', '..'),
+    bundledModels: BUNDLED_MODELS,
+    feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
+    appVersion: app.getVersion(),
+    macOS: process.getSystemVersion(),
+    arch: process.arch,
+    vault,
+    store,
+    agents: { get: (partition, graphId) => catalog.get(partition, graphId) },
+    localJobs,
+    stopJob: (jobId) => jobs.stopJobs([jobId]),
+    mcpSecrets: secrets,
+    connectors: heldConnectors,
+    serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
+    powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
+    online: () => net.isOnline(),
+    log: (event, fields) => log.write(event, fields),
+    otherSecrets: () => [identityService.token()],
+    crashReports: {
+      on: () => crashReports.on,
+      forward: (envelope) => void crashReporter.forward(envelope, 'sidecar'),
+      engineExited: (code, signal) => crashReporter.engineExited(code, signal),
+    },
+  });
+  engineSecrets = () => engine?.secrets() ?? [];
+  if (engine) items.use(engine.items);
+  // Whether this Mac reaches the internet and our cloud (UA-625): the release feed, asked with a HEAD.
+  const connectivity = new Connectivity({
+    probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,
+    isOnline: () => net.isOnline(),
+    head: (url, timeoutMs) => net.fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }),
+    resolve: (host, timeoutMs) => Promise.race([
+      dns.resolve4(host),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('dns timed out')), timeoutMs).unref()),
+    ]),
+    log: (event, fields) => log.write(event, fields),
+    ...(!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS && { onlineProbeMs: Number(process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS) }),
+  });
+  crashSecrets = () => [identityService.token(), ...engineSecrets()];
+  crashEngineVersion = engine?.pin.version ?? '';
   const runner: Runner = new Runner({
     api,
     runnerId,
@@ -661,6 +744,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     currentVersion: app.getVersion(),
     // A universal 0.2.x opened under Rosetta on Apple silicon reports x64; the Mac still takes the arm64 release.
     arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
+    macOS: process.getSystemVersion(),
+    // A release paired with an engine has it downloaded and checked first, so the new version finds it in place (UA-601).
+    ...(engine && { engine: { download: async (version: string, progress: (received: number, total: number | null) => void) => { await engine.packages.download(version, null, progress); } } }),
     autoUpdater: backend,
     files: updateFiles,
     host: {
@@ -679,7 +765,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   let importing = importJob.active;
   importJob.onChange((status) => {
     if (!status.running) updates.workEnded();
-    if (importing && !status.running) void search.indexNow();
+    if (importing && !status.running) void searchFeed.run();
     importing = status.running;
   });
   // Jobs come whoever the app is, the server's while connected, unless a restart for an update is waiting for the running one.
@@ -711,10 +797,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     updates,
     identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
     sync,
-    search,
+    search: {
+      status: () => search.status(),
+      indexNow: async () => {
+        await searchFeed.run();
+        await search.indexNow();
+      },
+      pause: (reason: PauseReason) => search.pause(reason),
+      resume: (reason: PauseReason) => search.resume(reason),
+      setActiveModel: (id: string) => search.setActiveModel(id),
+    },
     models: {
-      installed: () => search.registry.installed(),
-      activeId: () => search.registry.active()?.id ?? null,
+      installed: () => modelsOnThisMac(),
+      activeId: () => ENGINE_EMBEDDING_MODEL,
       available: () => downloader.available(),
       status: () => downloader.status(),
       partialBytes: (id) => downloader.partialBytes(id),
@@ -724,8 +819,34 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
     codingModels: () => adapters.models(),
     device,
+    ...(engine && {
+      engine: {
+        state: () => engine.supervisor.state,
+        retry: () => engine.supervisor.retry(),
+      },
+    }),
+    connectivity: { state: () => connectivity.state },
+    diagnostics: {
+      export: async () => {
+        const file = await dialogs.saveDiagnostics(mainWindow, diagnosticsFileName());
+        if (!file) return false;
+        if (engine) await engine.exportDiagnostics(file);
+        else await exportDiagnostics({ file, logsDir: log.folder, facts: { app: app.getVersion(), macOS: process.getSystemVersion(), arch: process.arch }, secrets: crashSecrets() });
+        log.write('diagnostics written', {});
+        if (!presence.hidden) shell.showItemInFolder(file);
+        return true;
+      },
+    },
+    crashReports: {
+      on: () => crashReports.on,
+      set: (on) => crashReports.set(on),
+      send: (envelope) => crashReporter.forward(envelope, 'page'),
+    },
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
+  connectivity.start();
+  engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));
   search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
   downloader.onChange((state) => sendModelDownload(mainWindow?.webContents ?? null, state, config.appOrigins));
   const trayActions: TrayActions = {
@@ -750,7 +871,25 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (powerMonitor.isOnBatteryPower()) search.pause('battery');
   powerMonitor.on('on-battery', () => search.pause('battery'));
   powerMonitor.on('on-ac', () => search.resume('battery'));
-  search.start();
+  if (engine) {
+    searchUsesEngine(() => (engine.supervisor.state.kind === 'ready' ? engine.supervisor : null));
+    search.start();
+    // Once the sidecar answers, it learns the pause reasons and the agent data folder; again after every restart.
+    engine.supervisor.onState((state) => {
+      if (state.kind !== 'ready') return;
+      void search.status();
+      void searchFeed.run();
+    });
+    void engine.supervisor.start().catch((error: Error) => log.write('engine start failed', { message: error.message.slice(0, 200) }));
+  }
+  // A live run is parked while the Mac sleeps and recovered on wake; an engine that couldn't be fetched is
+  // tried again, and a Mac back from sleep may be back online.
+  powerMonitor.on('suspend', () => void engine?.supervisor.sleep());
+  powerMonitor.on('resume', () => {
+    void engine?.supervisor.wake();
+    void engine?.supervisor.retry();
+    connectivity.probeNow();
+  });
   takeJobs();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
@@ -813,8 +952,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       runner.stop();
       sync.stop();
       identityService.stop();
-      await search.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
-      searchIndex.close();
+      search.stop();
+      await searchFeed.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
+      await engine?.stop().catch((error: Error) => log.write('engine stop failed', { message: error.message }));
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       if (hadJob) sweepRunFolders(runnerId);
       app.quit();
@@ -840,6 +980,31 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       search: () => search.status(),
       // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
+      // The engine sidecar (GENFLOWLY_TEST_ENGINE_DIR): its state and pid, and a signed call to its api as the app makes one.
+      engine: () => (engine ? { state: engine.supervisor.state, pid: engine.supervisor.pid, runActive: engine.supervisor.runIsActive } : null),
+      // The relay (UA-610): a call through the facade as the page makes it, and the relayed routes the route table answered instead.
+      facadeCall: async (method: string, apiPath: string, body?: unknown) => {
+        if (!pageApi) throw new Error('The facade is not made yet.');
+        const response = await pageApi(new Request(`${APP_SCHEME}://app${apiPath}`, {
+          method,
+          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          ...(body !== undefined && method !== 'GET' && method !== 'HEAD' && { body: JSON.stringify(body) }),
+        }));
+        const headers: Record<string, string> = {};
+        response.headers.forEach((value, name) => { headers[name] = value; });
+        return { status: response.status, body: await response.text().catch(() => ''), headers };
+      },
+      relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), app: [...relayRoutes.app].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
+      openedAttachments: () => [...openedAttachments],
+      engineCall: async (method: string, apiPath: string, body?: unknown) => {
+        if (!engine) throw new Error('This build runs no engine.');
+        const who = identityHeader(identityService.state);
+        const reply = await engine.supervisor.request({
+          method, path: apiPath, partition: who?.partition ?? null, headers: { 'content-type': 'application/json', ...(who && { [IDENTITY_HEADER]: JSON.stringify(who) }) },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        });
+        return { status: reply.status, body: reply.body.toString('utf8') };
+      },
       tray: () => ({
         toolTip: trayToolTip(app.getName(), runner.state, updates.state, syncMenu()),
         items: trayMenuTemplate(runner.state, trayActions, updates.state, identityMenu(), syncMenu()).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
@@ -872,11 +1037,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, search };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, engine };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
-  const window = new BrowserWindow(windowOptions({
+  const options = windowOptions({
     width: 1280,
     height: 860,
     minWidth: 900,
@@ -884,7 +1049,9 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     title: app.getName(),
     show: false,
     webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
-  }, presence.hidden));
+  }, presence.hidden);
+  const window = new BrowserWindow(options);
+  holdSize(window, options, presence.hidden);
   const appOrigin = originOf(new URL(config.startUrl));
   const signIn = new BrowserSignIn({
     appOrigin,
@@ -904,6 +1071,19 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     void signIn.cancel();
   });
   guardNavigation(window.webContents, config.allowedOrigins, opener, (url) => {
+    // An attachment the page opens (a reply's PDF, an image) is the Mac's to open, from the engine through the facade (UA-622).
+    const attachmentId = attachmentContentId(url, APP_SCHEME_ORIGIN);
+    if (attachmentId && pageApi) {
+      const api = pageApi;
+      void openAttachment(url, attachmentId, {
+        api,
+        dir: path.join(app.getPath('userData'), 'opened'),
+        open: (file) => shell.openPath(file),
+        hidden: presence.hidden,
+        log: (event, fields) => pageLog?.(event, fields ?? {}),
+      }).then((file) => { if (file) openedAttachments.push(file); }).catch((error: Error) => pageLog?.('attachment not opened', { reason: error.name }));
+      return true;
+    }
     const request = parseSignInRequest(url, config.signInOrigin);
     if (!request) return false;
     void signIn.start(request);
@@ -991,11 +1171,12 @@ async function start(): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, search } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, engine } = started;
+  pageLog = facadeLog;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
-  wireBuildHandlers(registry, store, { catalog, orchestrator, search, connectors });
+  wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, ...(engine && { engine: relayHandler(engine.link) }) });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     // The same facade answers the main process's own calls as This Mac (localCall).
@@ -1010,6 +1191,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

@@ -1,6 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 // Mirrors genai-proxy-server models/api/ProviderCatalog.kt
 
@@ -56,7 +57,7 @@ export async function fetchProviderCatalog(token: string): Promise<ProviderCatal
     })
 
     if (!response.ok) {
-        throw new Error(`Get provider catalog failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get provider catalog failed')
     }
 
     return (await response.json()) as ProviderCatalogResponse

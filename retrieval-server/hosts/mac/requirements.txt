@@ -1,0 +1,57 @@
+# The Mac tree: the engine's requirements (../../requirements.txt) without the
+# cloud-only ones (boto3, pymilvus, the Postgres pool and saver), plus what the
+# Mac host needs. Compiled against the cloud lock so both trees run the same
+# versions:
+#   MACOSX_DEPLOYMENT_TARGET=14.0 uv pip compile hosts/mac/requirements.txt -c requirements.lock.txt \
+#     --python-version 3.11 --python-platform aarch64-apple-darwin \
+#     --no-emit-package boto3 --no-emit-package botocore --no-emit-package s3transfer \
+#     --no-emit-package jmespath -o hosts/mac/requirements.lock.txt
+# and installed with --no-deps (the encoding library declares boto3, which the
+# engine imports only in the cloud):
+#   pip install --no-deps -r hosts/mac/requirements.lock.txt
+fastapi
+uvicorn[standard]
+pydantic
+genflowly-encoding-library
+langgraph>=1.2
+dbos==3.4.0
+# DBOS's own dependency; the pool is cloud-only.
+psycopg[binary]>=3.3.6
+langgraph-checkpoint-sqlite==3.2.0
+aiosqlite==0.22.1
+langchain-core
+langchain-openai
+langchain-anthropic
+langchain-google-genai
+langchain-text-splitters
+langchain-experimental
+langchain-xai
+langchain-mistralai
+langchain-groq
+langchain-deepseek
+langchain-cohere
+langchain-perplexity
+langchain-together
+langchain-fireworks
+langchain-nvidia-ai-endpoints
+langchain-litellm
+cryptography
+Pillow>=11.3
+pi-heif>=1.1
+rawpy~=0.27.1
+markdown
+xhtml2pdf
+pypdfium2
+pdfplumber
+litellm
+httpx
+websockets
+mcp>=2.0.0
+prometheus-client
+# The embedder (graph/embedder.py): granite int8 through onnxruntime, its
+# tokenizer through tokenizers.
+onnxruntime==1.32.0
+tokenizers
+numpy
+# Crash and error reports (hosts/mac/crash_reports.py), sent through Electron, never from here.
+sentry-sdk==2.78.0

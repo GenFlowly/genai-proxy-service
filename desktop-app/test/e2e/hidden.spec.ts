@@ -35,6 +35,9 @@ test.describe('hidden test mode (UA-466), CI mode', () => {
     expect(shell).toEqual({ windows: [{ visible: false, focused: false }], dock: false });
     // The page runs all the same: its call to our API went through.
     await expect(window.locator('#status')).toHaveText('pinged 200');
+    // At the window's own width whatever the display: CI's 1024x768 one gave the page 1024, its narrow layout (UA-602).
+    const workArea = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workAreaSize);
+    expect(await window.evaluate(() => globalThis.innerWidth), `the display's work area is ${workArea.width}x${workArea.height}`).toBe(1280);
   });
 
   test('still paints its page, so a screenshot of the hidden window lands as a PNG', async ({}, testInfo) => {

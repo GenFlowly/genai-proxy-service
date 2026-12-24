@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { plant, scan } from '../helpers/secretScan';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
 import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
@@ -77,6 +78,9 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
       GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_MCP_HTTP: '1',
       ...fakeCliEnv('claude-code', 'connector'), FAKE_CLI_RECORD_INPUT: record,
     } });
+    await pageReady(launched.window);
+    // Chat is the home as This Mac too (I-9 rule 39); the turns here run in Build.
+    await launched.window.goto(`${APP_SCHEME_ORIGIN}/build`);
     await pageReady(launched.window);
     return launched;
   }

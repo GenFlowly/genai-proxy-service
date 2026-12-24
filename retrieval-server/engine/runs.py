@@ -1,0 +1,572 @@
+"""
+Durable agent runs — the DBOS workflow that drives a checkpointer-bound graph
+(see DURABLE_AGENTS_DBOS_PLAN §5.4).
+
+One `agent_run` workflow per run:
+  * rebuilds the customer's graph as the DURABLE (checkpointer-bound) variant,
+  * builds the initial RetrievalState WITHOUT credentials — nodes resolve BYOK
+    keys from DynamoDB by customer_id (graph.credentials.credentials_for), so no
+    secret is ever written to a checkpoint or a DBOS input/output (§5.5),
+  * streams graph events (reusing streaming.stream_events_dicts — the exact same
+    event protocol as /retrieve) and appends each to the run_events channel so
+    the SSE endpoint can tail / reattach,
+  * returns a summary read back from the checkpointed final state.
+
+Durability: DBOS re-invokes agent_run after a crash/redeploy, and agent_run
+hands the graph its input again, so LangGraph runs it from START: every node
+body runs again and re-publishes its events after `run_restarted`. Only DBOS
+steps replay their recorded results instead of running: LLM calls
+(`llm_invoke`), tool calls (`tool_call:<name>`, graph/nodes/tool_executor.py),
+child workflows and DBOS.recv. So anything with a side effect must be a DBOS
+step, or idempotent on its own (a Coding agent job's id is derived from the run
+and step). A step cut off by the crash has no record and runs again.
+
+Resuming from the LangGraph checkpoint instead (feeding the graph None) is not
+done: DBOS numbers steps in call order, so a run that skipped the nodes before
+the checkpoint reaches its next step at the first step's number and DBOS ends
+the run with DBOSUnexpectedStepError. It would need step numbering that
+tolerates a skipped prefix; with every side effect a step, replaying from
+START costs only the nodes' own CPU.
+
+Run id = DBOS workflow id = checkpoint thread_id = run_events run_id, for both
+workflows (start_run / run_request_agent); run_cleanup depends on it. Each
+workflow drops its checkpoints when it ends.
+
+Everything here is guarded: with durable runs unconfigured (no DATABASE_URL /
+DBOS not constructed) the module still imports, but agent_run is a stub and
+start_run raises — routes/runs.py surfaces that as 503.
+"""
+import asyncio
+import contextlib
+import logging
+import os
+import threading
+import time
+
+from dbos._error import DBOSWorkflowCancelledError
+
+import coding_jobs
+import durable_runtime
+import run_cleanup
+import run_events
+from encoding_library.observability import count, observe
+from graph import allocator, approvals, for_each, messages, parallel
+from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_durable_graph
+from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
+from graph.helper_loader import attach_helpers
+from graph.nodes import coding_agent
+from graph.other_keys import OtherKeyUsage
+from activity.recorder import attach_routes, attach_step_order, routes_of
+from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
+from models import ExecuteAgentGraphRequest, RetrieveRequest
+from turn_setup import (
+    _FALLBACK_CONFIG,
+    _FALLBACK_MEMORY_NODE_ID,
+    _FALLBACK_NODE_ID,
+    _FALLBACK_NODE_TYPE,
+    _build_agent_graph_state,
+    _build_node_configs,
+    _build_state,
+    _enabled_builtin_tools,
+    _tools_step_tools,
+    _prepare_agent_node_configs,
+)
+from activity import ActivityRecorder
+from activity.schema import TURN_COMPLETED, TURN_ERROR
+from ports import partition
+from streaming import stream_events_dicts, user_facing_llm_error
+
+logger = logging.getLogger(__name__)
+
+# In-graph HITL (interrupt/resume) config.
+_RESUME_TOPIC = "resume"
+# How long a run durably waits on POST /runs/{id}/resume before giving up.
+_RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
+# Safety cap on interrupt→resume cycles per run (runaway guard).
+_MAX_RESUME_CYCLES = int(os.getenv("RUN_MAX_RESUME_CYCLES", "50"))
+# How many recovered runs execute at once. After a crash DBOS hands back every
+# run that was in flight in the same instant; run together on a freshly booted
+# process they reload all their attachments at once, enough to be OOM-killed
+# again before any of them finishes. Runs started normally never wait.
+_RECOVERY_CONCURRENCY = max(1, int(os.getenv("RUN_RECOVERY_CONCURRENCY", "2")))
+# A queued recovered run publishes this often: the proxy gives up on a run
+# whose stream shows no progress for 3 minutes.
+_RECOVERY_HEARTBEAT_SEC = 30.0
+_RECOVERY_POLL_SEC = 0.5
+_recovery_lock = threading.Lock()
+_recovering = 0
+
+
+async def _drain_replies() -> int:
+    """Takes every reply already waiting on the run's resume topic; returns how many."""
+    from dbos import DBOS
+
+    drained = 0
+    while await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=0) is not None:
+        drained += 1
+    return drained
+
+
+async def _wait_for_coding_job(request: dict) -> dict | None:
+    """The runner's reply for a Coding agent step's job (coding_jobs.finish_job or
+    fail_job), or None once the step's time limit runs out. Anything else on the
+    resume topic, such as a late answer to an earlier question, is dropped."""
+    from dbos import DBOS
+
+    deadline = time.monotonic() + min(int(request.get("time_limit_sec") or 0), _RESUME_TIMEOUT_SEC)
+    while (remaining := deadline - time.monotonic()) > 0:
+        value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=max(1, int(remaining)))
+        if value is None:
+            return None
+        if isinstance(value, dict) and value.get("coding_job") == request.get("job"):
+            return value
+        logger.info("Dropped a reply that isn't for coding job %s", request.get("job"))
+    return None
+
+
+def _unanswered(request):
+    """What a run waiting on `request` resumes with when no reply came in
+    time: a question the model asked (ask_user) goes on with "no reply" as
+    its tool result; an approval goes down Not approved, failing closed;
+    anything else (a Human check) ends the run."""
+    kind = request.get("type") if isinstance(request, dict) else None
+    if kind == ASK_USER_TOOL:
+        return NO_REPLY
+    if kind in approvals.TYPES:
+        return approvals.NO_REPLY_ANSWER
+    return None
+
+
+async def _pending_interrupts(graph, cfg) -> list:
+    """Interrupt payloads the graph is currently paused on (empty if none)."""
+    try:
+        snap = await graph.aget_state(cfg)
+    except Exception:
+        logger.exception("could not read graph state for interrupt check")
+        return []
+    ints = list(getattr(snap, "interrupts", None) or [])
+    if not ints:
+        for t in getattr(snap, "tasks", []) or []:
+            ints.extend(getattr(t, "interrupts", None) or [])
+    return [getattr(i, "value", i) for i in ints]
+
+# Durable direct-LLM fallback (memory + one generation node), compiled once with
+# the checkpointer. Mirrors routes.retrieve._direct_graph for customers with no
+# configured agent graph. Keyed by nothing — the checkpointer is a singleton.
+_durable_fallback = None
+
+
+def _durable_direct_graph(checkpointer):
+    """Durable variant of the direct-LLM pipeline (memory + generation)."""
+    global _durable_fallback
+    if _durable_fallback is None:
+        from langgraph.graph import END, StateGraph
+
+        from graph.nodes.llm_node import make_llm_node
+        from graph.nodes.memory import memory
+        from graph.state import RetrievalState
+
+        builder = StateGraph(RetrievalState)
+        builder.add_node(_FALLBACK_MEMORY_NODE_ID, memory(_FALLBACK_MEMORY_NODE_ID))
+        builder.add_node(_FALLBACK_NODE_ID, make_llm_node(_FALLBACK_NODE_TYPE))
+        builder.set_entry_point(_FALLBACK_MEMORY_NODE_ID)
+        builder.add_edge(_FALLBACK_MEMORY_NODE_ID, _FALLBACK_NODE_ID)
+        builder.add_edge(_FALLBACK_NODE_ID, END)
+        _durable_fallback = builder.compile(checkpointer=checkpointer)
+    node_type_map = {_FALLBACK_MEMORY_NODE_ID: "MEMORY", _FALLBACK_NODE_ID: _FALLBACK_NODE_TYPE}
+    node_name_map = {_FALLBACK_MEMORY_NODE_ID: "Memory", _FALLBACK_NODE_ID: "Response Generator"}
+    node_configs = {_FALLBACK_NODE_TYPE: _FALLBACK_CONFIG}
+    streaming_nodes = {_FALLBACK_NODE_ID}
+    from graph.dynamic_graph import _DEFAULT_MAX_ITERATIONS
+    return _durable_fallback, node_type_map, node_name_map, node_configs, streaming_nodes, _DEFAULT_MAX_ITERATIONS
+
+
+def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: dict | None = None):
+    """Durable counterpart of routes.retrieve._resolve_graph: same DDB loading
+    and ownership check, but compiles the checkpointer-bound variant. A
+    draft's [snapshot] is built as it is, uncached: it changes as it's edited."""
+    if snapshot:
+        graph_record, nodes = snapshot["graph"], snapshot["nodes"]
+        graph, max_iterations = build_durable_graph_for_customer(graph_record, nodes, checkpointer)
+        node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+        attach_helpers(customer_id, node_type_map, node_configs)
+        attach_routes(graph_record, node_configs)
+        attach_step_order(graph_record, node_configs)
+        node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+        coding_agent.attach_names(graph_record, node_type_map, node_name_map, node_configs)
+        return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
+    if graph_id:
+        graph_data = get_graph_and_nodes_by_id(graph_id)
+        owner = graph_data[0].get("customerId") if graph_data else None
+        if graph_data is None or owner not in (customer_id, "System"):
+            raise ValueError(f"Agent '{graph_id}' not found")
+    else:
+        graph_data = get_default_graph_and_nodes(customer_id)
+    if graph_data is None:
+        logger.info("No graph for customer=%s — durable direct-LLM fallback", customer_id)
+        return _durable_direct_graph(checkpointer)
+
+    graph_record, nodes = graph_data
+    cache_key = f"graph#{graph_id}" if graph_id else customer_id
+    graph, max_iterations = get_or_build_durable_graph(cache_key, graph_record, nodes, checkpointer)
+    node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+    attach_helpers(customer_id, node_type_map, node_configs)
+    # Where each route by value or Route step can go, for the activity log's "Reviewer · approved".
+    attach_routes(graph_record, node_configs)
+    attach_step_order(graph_record, node_configs)
+    node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+    coding_agent.attach_names(graph_record, node_type_map, node_name_map, node_configs)
+    return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
+
+
+# Stop signals for the agent runs executing in this process, by run id.
+_local_runs: dict[str, asyncio.Event] = {}
+
+
+@contextlib.asynccontextmanager
+async def _recovery_slot(run_id: str, stop: asyncio.Event):
+    """Hold one of the _RECOVERY_CONCURRENCY slots for a recovered run."""
+    global _recovering
+    queued_at = time.monotonic()
+    last_heartbeat = None
+    while True:
+        with _recovery_lock:
+            if _recovering < _RECOVERY_CONCURRENCY:
+                _recovering += 1
+                break
+        if stop.is_set():
+            raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
+        now = time.monotonic()
+        if last_heartbeat is None or now - last_heartbeat >= _RECOVERY_HEARTBEAT_SEC:
+            await run_events.publish(run_id, {"recovery_queued": True})
+            last_heartbeat = now
+        await asyncio.sleep(_RECOVERY_POLL_SEC)
+    observe("agent_run_recovery_wait_duration_seconds", time.monotonic() - queued_at)
+    try:
+        yield
+    finally:
+        with _recovery_lock:
+            _recovering -= 1
+
+
+async def _cancelled(run_id: str, stop: asyncio.Event) -> bool:
+    """Stopped in this process, or cancelled through another machine (its stop
+    signal can't reach this one, and a cancel doesn't wake a waiting recv)."""
+    if stop.is_set():
+        return True
+    from dbos import DBOS, WorkflowStatusString
+
+    try:
+        status = await DBOS.get_workflow_status_async(run_id)
+    except Exception:
+        logger.warning("agent_run run_id=%s: couldn't read the run's status after an answer", run_id, exc_info=True)
+        return False
+    return status is not None and status.status == WorkflowStatusString.CANCELLED.value
+
+
+def signal_cancel(run_id: str) -> bool:
+    """Stop a cancelled run that executes in this process at its next event.
+    False when it runs elsewhere; DBOS's preemptible LLM step stops it there."""
+    stop = _local_runs.get(run_id)
+    if stop is None:
+        return False
+    stop.set()
+    return True
+
+
+async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
+    """The workflow body (kept plain so it can be unit-tested without DBOS).
+    Streams graph events into run_events and returns a summary."""
+    request_start = time.monotonic()
+    checkpointer = durable_runtime.get_checkpointer()
+    if checkpointer is None:
+        raise RuntimeError("durable runs not ready — no checkpointer")
+
+    # Reconstruct the request. Credentials are intentionally empty so the graph
+    # resolves them from DynamoDB by customer_id (never checkpointed).
+    req = RetrieveRequest.model_validate({**run_input, "llm_credentials": {}, "stream": True})
+    partition.set(req.customer_id)
+
+    (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
+     max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
+    builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
+    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
+
+    logger.info("agent_run START run_id=%s customer=%s graph_id=%s", run_id, req.customer_id, req.graph_id)
+    count("agent_run_started_total", source=req.request_source or "conversation")
+    run_start = time.perf_counter()
+
+    usage: dict = {}
+    error: dict = {}
+    cfg = {"configurable": {"thread_id": run_id}}
+    graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
+    # One activity log for the whole run, across every human-input resume.
+    hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
+    recorder = ActivityRecorder(
+        node_type_map={**node_type_map, **hidden_types},
+        node_name_map={**node_name_map, **hidden_names},
+        streaming_nodes=streaming_nodes,
+        structured_output=bool(req.response_schema),
+        started_at=request_start,
+        branches=parallel.branch_map(node_configs, node_type_map),
+        routes=routes_of(node_configs),
+        test_run=req.test_run,
+        node_configs=node_configs,
+    )
+    stop = _local_runs[run_id] = asyncio.Event()
+    try:
+        # DBOS recovery reruns this body from the top after a crash, appending
+        # to the events the first attempt already published. The marker tells
+        # a reattaching consumer to drop what it accumulated; LLM steps that
+        # completed replay memoized without streaming tokens, so the answer may
+        # then arrive only as the terminal event's generated_response.
+        restarted = await run_events.latest_seq(run_id) > 0
+        if restarted:
+            await run_events.publish(run_id, {"run_restarted": True})
+            count("agent_run_restarted_total", source=req.request_source or "conversation")
+        # A For each step that needs more vendors with keys than the account
+        # has stops the run here, before any call.
+        problem = await asyncio.to_thread(
+            for_each.preflight,
+            [{"nodeId": i, "nodeType": t, "name": node_name_map.get(i), "config": node_configs.get(i) or {}}
+             for i, t in node_type_map.items()],
+            req.customer_id,
+        )
+        if problem:
+            error = {**problem, "error_type": "agent_needs_keys"}
+            await run_events.publish(run_id, error)
+        resume_cycles = 0
+        while not error:
+            slot = _recovery_slot(run_id, stop) if restarted else contextlib.nullcontext()
+            async with slot, contextlib.aclosing(stream_events_dicts(
+                graph_input,
+                graph=graph,
+                node_type_map=node_type_map,
+                node_name_map=node_name_map,
+                streaming_nodes=streaming_nodes,
+                recursion_limit=max_iterations,
+                request_start=request_start,
+                structured_output=bool(req.response_schema),
+                builtin_tool_names=set(builtin_tools),
+                thread_id=run_id,
+                recorder=recorder,
+            )) as events:
+                async for payload in events:
+                    # The model streams far ahead of the per-event inserts, so
+                    # a cancelled run must stop here rather than drain them.
+                    if stop.is_set():
+                        raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
+                    await run_events.publish(run_id, payload)
+                    if "usage" in payload:
+                        usage = payload["usage"]
+                    if "error" in payload:
+                        error = payload
+
+            if error:
+                break
+            # If the graph paused on interrupt() (a HUMAN_INPUT node), surface the
+            # request and durably wait for POST /runs/{id}/resume — survives
+            # crash/redeploy via DBOS.recv — then resume from the checkpoint.
+            pending = await _pending_interrupts(graph, cfg)
+            if not pending:
+                break
+            resume_cycles += 1
+            if resume_cycles > _MAX_RESUME_CYCLES:
+                error = {**messages.payload("RUN_RESUME_LIMIT"), "error_type": "runaway"}
+                break
+            _ai = pending[0]
+            _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
+            from dbos import DBOS
+            from langgraph.types import Command
+
+            # A Coding agent step waits on the Mac app's runner, not a person: no
+            # reply box, and its step stays open for the runner's events.
+            if isinstance(_ai, dict) and _ai.get("type") == coding_agent.INTERRUPT_TYPE:
+                recorder.hold()
+                value = await _wait_for_coding_job(_ai)
+                if value is None:
+                    await coding_jobs.stop_job(req.customer_id, _ai.get("job"))
+                    value = {"coding_job": _ai.get("job"), "status": "timeout"}
+                graph_input = Command(resume=value)
+                continue
+
+            # A reply sent while nothing waited (a late answer to a question that
+            # went unanswered) is dropped before the person is asked again, so it
+            # never answers this question.
+            stale = await _drain_replies()
+            if stale:
+                logger.info("agent_run run_id=%s: dropped %d late repl(ies) before asking again", run_id, stale)
+            # Time spent waiting on the human is not counted as the agent's time.
+            for activity_event in recorder.pause():
+                await run_events.publish(run_id, {"activity": activity_event})
+            await run_events.publish(run_id, {"awaiting_input": _ai_payload})
+            count("agent_run_awaiting_input_total")
+
+            value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
+            # A cancel doesn't wake a waiting recv, so an answer sent after Stop
+            # still arrives here; it must not resume the run.
+            if await _cancelled(run_id, stop):
+                raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
+            if value is None:
+                value = _unanswered(_ai)
+            if value is None:
+                error = {**messages.payload("RUN_INPUT_TIMEOUT"), "error_type": "resume_timeout"}
+                break
+            graph_input = Command(resume=value)
+            recorder.resume()
+
+        for activity_event in recorder.finish(TURN_ERROR if error else TURN_COMPLETED):
+            await run_events.publish(run_id, {"activity": activity_event})
+
+        # Authoritative final state from the checkpoint (post-resume-safe).
+        final: dict = {}
+        try:
+            snap = await graph.aget_state({"configurable": {"thread_id": run_id}})
+            final = getattr(snap, "values", None) or {}
+        except Exception:
+            logger.exception("agent_run run_id=%s: could not read final checkpoint state", run_id)
+
+        summary = {
+            "run_id": run_id,
+            "customer_id": req.customer_id,
+            "generated_response": final.get("generated_response") or (final.get("scratch") or {}).get(coding_agent.CODING_REPLY_KEY),
+            "tool_calls": final.get("tool_calls"),
+            "generated_artifacts": final.get("generated_artifacts", []),
+            "usage": usage or final.get("usage", {}),
+            "error": error.get("error") or final.get("error"),
+            "error_type": error.get("error_type"),
+            **{key: error[key] for key in ("code", "params", "detail") if key in error},
+        }
+        status = "error" if summary["error"] else "completed"
+        await run_events.publish(run_id, {"status": status, **summary}, terminal=True)
+        count("agent_run_total", status=status, source=req.request_source or "conversation")
+        observe("agent_run_duration_seconds", time.perf_counter() - run_start)
+        logger.info("agent_run END run_id=%s status=%s tokens=%s", run_id, status, summary["usage"].get("total_tokens"))
+        return summary
+    except DBOSWorkflowCancelledError:
+        # POST /runs/{id}/cancel: the preemptible LLM step was aborted mid-call,
+        # or the next step refused to start. Nothing more is published, because
+        # the cancel route already dropped this run's event channel.
+        count("agent_run_total", status="cancelled", source=req.request_source or "conversation")
+        observe("agent_run_duration_seconds", time.perf_counter() - run_start)
+        logger.info("agent_run CANCELLED run_id=%s", run_id)
+        raise
+    finally:
+        _local_runs.pop(run_id, None)
+        parallel.release(run_id)
+        allocator.release_soon()
+
+
+async def _request_agent_run(run_id: str, run_input: dict) -> dict:
+    """
+    Durable request-agent execution (titles, personas, memory extraction — see
+    routes.retrieve.execute_agent_graph, which dispatches here on durable=true).
+    Kept plain so it can be unit-tested without DBOS.
+
+    Unlike agent_run there is no event stream and no interrupt handling: a
+    request agent is a short internal generation whose caller awaits the
+    result. Durability means the LLM calls inside run as exactly-once DBOS
+    steps (credentials resolved from DynamoDB — never checkpointed), and a
+    crash/redeploy re-invokes the workflow, which runs the graph again from
+    START with every completed call replaying its recorded result instead of
+    re-billing (see the module docstring).
+    """
+    checkpointer = durable_runtime.get_checkpointer()
+    if checkpointer is None:
+        raise RuntimeError("durable runs not ready — no checkpointer")
+
+    # Credentials are forced empty regardless of input: the workflow input is
+    # checkpointed to Postgres, so a secret here would be persisted (§5.5).
+    req = ExecuteAgentGraphRequest.model_validate({**run_input, "llm_credentials": {}})
+    partition.set(req.customer_id)
+
+    graph_data = get_graph_and_nodes_by_id(req.graph_id)
+    if graph_data is None:
+        raise ValueError(f"graph {req.graph_id} not found")
+    graph_record, nodes = graph_data
+    graph, max_iterations = get_or_build_durable_graph(
+        f"graph#{req.graph_id}", graph_record, nodes, checkpointer
+    )
+    node_configs, response_prompt = _prepare_agent_node_configs(nodes, req.variables)
+    state = _build_agent_graph_state(req, node_configs, response_prompt)
+
+    logger.info(
+        "request_agent_run START run_id=%s customer=%s graph_id=%s source=%s",
+        run_id, req.customer_id, req.graph_id, req.request_source,
+    )
+    run_start = time.perf_counter()
+    on_other_keys = OtherKeyUsage()
+    try:
+        result = await graph.ainvoke(
+            state,
+            config={"recursion_limit": max_iterations, "configurable": {"thread_id": run_id}, "callbacks": [on_other_keys]},
+        )
+        summary = {
+            "generated_response": result.get("generated_response"),
+            "error": result.get("error"),
+            "usage": on_other_keys.add_to(result.get("usage", {})),
+        }
+    except Exception as e:
+        # The workflow ends with the error as data, like agent_run. Raised, DBOS
+        # would pickle the exception into workflow_status.error, and a vendor
+        # SDK's exception carries the request it sent, API key included.
+        logger.error("request_agent_run run_id=%s failed: %s", run_id, e, exc_info=True)
+        kind, payload = user_facing_llm_error(e, req.llm_provider)
+        summary = {
+            "generated_response": None,
+            "error": payload["error"],
+            "error_type": kind,
+            **{key: payload[key] for key in ("code", "params", "detail") if key in payload},
+            "usage": on_other_keys.add_to({}),
+        }
+    status = "error" if summary["error"] else "completed"
+    count("request_agent_run_total", status=status, source=req.request_source or "internal")
+    observe("request_agent_run_duration_seconds", time.perf_counter() - run_start)
+    logger.info("request_agent_run END run_id=%s status=%s", run_id, status)
+    return summary
+
+
+# --- DBOS binding (only when durable runs are configured) --------------------
+if durable_runtime.dbos_constructed():
+    from dbos import DBOS
+
+    # Registers subagent_run (spawn_agent's child workflow) before launch, so
+    # recovery can resume a child that a crash/redeploy interrupted.
+    import graph.subagent  # noqa: F401
+
+    @DBOS.workflow(name="agent_run")
+    async def agent_run(run_id: str, run_input: dict) -> dict:
+        async with run_cleanup.checkpoints_dropped_at_end(run_id):
+            return await _run_agent_graph(run_id, run_input)
+
+    @DBOS.workflow(name="request_agent_run")
+    async def request_agent_run(run_id: str, run_input: dict) -> dict:
+        async with run_cleanup.checkpoints_dropped_at_end(run_id):
+            return await _request_agent_run(run_id, run_input)
+else:
+    async def agent_run(run_id: str, run_input: dict) -> dict:  # type: ignore[misc]
+        raise RuntimeError("durable runs not configured (DATABASE_URL unset)")
+
+    async def request_agent_run(run_id: str, run_input: dict) -> dict:  # type: ignore[misc]
+        raise RuntimeError("durable runs not configured (DATABASE_URL unset)")
+
+
+async def start_run(run_id: str, run_input: dict):
+    """Start a run in the background under workflow-id=run_id (idempotent: a
+    duplicate run_id returns the existing workflow's handle). Started directly,
+    not through a DBOS queue: a queue costs a worker polling Postgres every
+    second and up to a poll interval of start latency. Returns the DBOS handle."""
+    if not durable_runtime.is_ready():
+        raise RuntimeError("durable runs not ready")
+    from dbos import DBOS, SetWorkflowID
+
+    with SetWorkflowID(run_id):
+        return await DBOS.start_workflow_async(agent_run, run_id, run_input)
+
+
+async def run_request_agent(run_id: str, run_input: dict) -> dict:
+    """Run a request agent to completion under workflow-id=run_id."""
+    from dbos import SetWorkflowID
+
+    with SetWorkflowID(run_id):
+        return await request_agent_run(run_id, run_input)

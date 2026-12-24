@@ -2680,6 +2680,9 @@
 "serverMessages.CODING_AGENT_ONE_MODEL" = "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.";
 "serverMessages.CODING_AGENT_DISCONNECTED" = "The Mac app stopped responding while the coding agent worked.";
 "serverMessages.CODING_AGENT_TIME_LIMIT" = "The coding agent didn't finish within its {{minutes}}-minute time limit.";
+"serverMessages.TOOL_CALL_DENIED" = "This step stopped because {{tool}} wasn't approved.";
+"serverMessages.ENGINE_ROUTE_UNKNOWN" = "This isn't available on this Mac yet.";
+"serverMessages.MAC_VENDOR_KEY_MISSING" = "This needs a {{vendor}} key on this Mac. Add it in Settings.";
 "serverMessages.CODING_AGENT_MODEL_UNKNOWN" = "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.";
 "serverMessages.CODING_AGENT_UNSUPPORTED_VERSION" = "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.";
 "serverMessages.CODING_AGENT_IN_FLOW_STEP" = "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.";
@@ -2727,6 +2730,7 @@
 "serverMessages.DESKTOP_UNAVAILABLE" = "Coding jobs aren't available right now. Please try again.";
 "serverMessages.DESKTOP_RELEASES_UNAVAILABLE" = "No Mac app release is available right now.";
 "serverMessages.DESKTOP_MODEL_UNAVAILABLE" = "The embedding model '{{model}}' ({{version}}) isn't available for download.";
+"serverMessages.DESKTOP_ENGINE_UNAVAILABLE" = "The engine {{version}} isn't available for download.";
 "serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
@@ -2736,7 +2740,6 @@
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
 "serverMessages.SYNC_UNKNOWN_CONVERSATION" = "Message '{{id}}' belongs to a conversation the server doesn't have.";
 "serverMessages.SYNC_UNKNOWN_AGENT" = "Conversation '{{id}}' names an agent the server doesn't know.";
-"serverMessages.SYNC_AGENT_NOT_CODING" = "Agent '{{id}}' has a step that isn't a Coding agent step; only coding agents sync from the Mac.";
 "serverMessages.SYNC_AGENT_INVALID" = "Agent '{{id}}' can't be imported: {{detail}}";
 "serverMessages.SYNC_UNKNOWN_PART" = "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.";
 "serverMessages.SYNC_FORBIDDEN" = "'{{id}}' in {{table}} isn't yours to change or delete.";
@@ -2981,6 +2984,7 @@
 "serverMessages.VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED" = "model and instructions are required";
 "serverMessages.VOICE_NO_OPENAI_KEY" = "No OpenAI API key stored for this account — store one before minting voice client secrets.";
 "serverMessages.VOICE_CLIENT_SECRET_FAILED" = "Failed to mint client secret";
+"serverMessages.VOICE_CALL_FAILED" = "The voice call couldn't be started. Try again.";
 "serverMessages.VOICE_AI_DATA_CONSENT_REQUIRED" = "Agree to how your data is shared in the app to continue.";
 "serverMessages.VOICE_INIT_NOT_TEXT" = "Expected a session.init text frame";
 "serverMessages.VOICE_INIT_NOT_JSON" = "session.init is not valid JSON";
@@ -3122,8 +3126,17 @@
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_ADDED_REWORDED" = "The server's tools have changed since you approved them (newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
 "serverMessages.DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED_REWORDED" = "The server's tools have changed since you approved them (no longer offered: {{missing}}; newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.";
 "serverMessages.LOGIN_REQUIRED" = "Sign in to use {{feature}}.";
-"serverMessages.OFFLINE" = "You're offline, and {{feature}} needs the server.";
-"serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac without the server yet.";
+"serverMessages.OFFLINE" = "Unbiase AI can't be reached right now, and {{feature}} needs it.";
+"serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac yet.";
+"serverMessages.ENGINE_STARTING" = "Starting the engine…";
+"serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
+"serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search, memory and notes still work here.";
+"serverMessages.VENDOR_UNREACHABLE" = "Your model provider couldn't be reached. Check the connection and try again.";
+"serverMessages.KEY_REPLACED_ELSEWHERE" = "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.";
+"serverMessages.PARTITION_BUSY" = "Runs are still going on this Mac. Let them finish or stop them, then try again.";
+"serverMessages.RUN_PAUSED_FOR_SLEEP" = "Paused while this Mac slept";
+"serverMessages.RUN_RESUMED_AFTER_SLEEP" = "Picking up where it left off.";
+"serverMessages.MEMORY_NEEDS_KEY" = "Memory needs an API key on this Mac to learn from your chats. Add one in Settings.";
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";
 "agentsPage.detailsSheet.viewSteps" = "View steps";
@@ -3672,3 +3685,5 @@
 "agentEditor.summary.loopTrue_other" = "Until {{key}} is true · up to {{count}} passes";
 "agentEditor.summary.loopEmpty_one" = "Until {{key}} is empty · up to {{count}} pass";
 "agentEditor.summary.loopEmpty_other" = "Until {{key}} is empty · up to {{count}} passes";
+/* No internet (I-9 rule 38): the toast when the phone loses the connection (web connectivity.noInternet). */
+"connectivity.noInternet" = "No internet. Nothing works until you're back online.";

@@ -1,4 +1,4 @@
-import { harnessEnv, Presence, PresentableApp, PresentableWindow, readHidden, windowOptions } from './hidden';
+import { harnessEnv, holdSize, Presence, PresentableApp, PresentableWindow, readHidden, windowOptions } from './hidden';
 
 function fakeWindow(minimized = false): jest.Mocked<PresentableWindow> {
   return {
@@ -47,6 +47,32 @@ describe('window options under the switch', () => {
       paintWhenInitiallyHidden: true,
       webPreferences: { preload: '/p.js', sandbox: true, backgroundThrottling: false },
     });
+  });
+});
+
+describe('a hidden window\'s size (UA-602)', () => {
+  const sizable = () => ({ setSize: jest.fn(), setContentSize: jest.fn() });
+
+  it('is set again to what it asked for, frame or content, as a small screen fitted it down', () => {
+    const frame = sizable();
+    holdSize(frame, { width: 1280, height: 860 }, true);
+    expect(frame.setSize).toHaveBeenCalledWith(1280, 860);
+    expect(frame.setContentSize).not.toHaveBeenCalled();
+    const content = sizable();
+    holdSize(content, { width: 520, height: 600, useContentSize: true }, true);
+    expect(content.setContentSize).toHaveBeenCalledWith(520, 600);
+    expect(content.setSize).not.toHaveBeenCalled();
+  });
+
+  it('is left to the screen when shown, or when the window asked for none', () => {
+    const shown = sizable();
+    holdSize(shown, { width: 1280, height: 860 }, false);
+    const unsized = sizable();
+    holdSize(unsized, {}, true);
+    for (const window of [shown, unsized]) {
+      expect(window.setSize).not.toHaveBeenCalled();
+      expect(window.setContentSize).not.toHaveBeenCalled();
+    }
   });
 });
 

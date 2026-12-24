@@ -1,0 +1,723 @@
+"""A turn on the engine path, for both hosts (I-9 rule 11): the web app's
+request body in, the proxy's frames and X-* headers out, the proxy's rows
+written.
+
+  start()   checks the request, resolves the conversation, writes the user
+            message under the proxy's deterministic id, builds the thread
+            within the model's budget, starts the durable run and follows it
+            in the background to its end (finalize).
+  stream()  the run's frames from a seq, for the live response and reattach.
+  finalize() writes the reply as the proxy does: text, tokens, cost and its
+            split by model, activity log, sources, tool calls, files, stop
+            reason, error; touches the conversation; drops the pending run.
+
+Not here yet, so a turn on this path still differs from the Kotlin one in
+these: personas and instructions are passed through by id only (no system
+prompt resolution), memory is the host's (memory_gate, turn_finished; the
+cloud's proxy keeps its own), snapshots are read but never folded (no
+CONTEXT_SNAPSHOT agent), titles fall back to the first prompt (no title
+agent), no memory extraction, no PAYGO cap or developer-key usage, and only
+the account's own conversations can be continued (no shared-edit ones).
+"""
+import asyncio
+import datetime
+import json
+import logging
+import os
+import uuid
+from dataclasses import dataclass, field
+from typing import AsyncIterator, Callable, Optional, Protocol
+
+from turn_semantics import context, cost, frames, ids, rows
+from turn_semantics.scrub import scrub
+
+logger = logging.getLogger(__name__)
+
+POLL_SEC = 0.25
+KEEPALIVE_SEC = 15.0
+TITLE_CHARS = 80
+_TERMINAL_STATES = {"SUCCESS", "ERROR", "CANCELLED", "RETRIES_EXCEEDED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"}
+STOP_REASON_CANCELLED = "cancelled"
+STOP_REASON_INTERRUPTED = "interrupted"
+CLIENT_REACT_APP = "REACT_APP"
+_PROVIDERS = {"OPENAI": "openai", "CLAUDE": "anthropic", "GEMINI": "gemini"}
+_DEFAULT_MAX_TOKENS = 4096
+_finalizers: dict[str, asyncio.Task] = {}
+
+# Memory on the engine path, for a host that keeps it (the Mac, hosts/mac/memory.py):
+# memory_gate(account_id, body) says whether memories go into the turn, and
+# every turn_finished(turn, outcome) hears a reply that was written.
+memory_gate: Optional[Callable[[str, dict], bool]] = None
+turn_finished: list[Callable[["Turn", dict], None]] = []
+# test_run_snapshot(account_id, graph_id) is the agent a Try it run runs in place of the
+# published one, {"graph", "nodes"}: the person's draft (the Mac's items.agents.draft_to_run);
+# None, or unset, runs the published agent.
+test_run_snapshot: Optional[Callable[[str, str], Optional[dict]]] = None
+
+
+class TurnRefused(Exception):
+    """A request the engine refuses before anything is written: its HTTP
+    status and the server-message code the apps translate."""
+
+    def __init__(self, status: int, code: str, **params):
+        super().__init__(code)
+        self.status, self.code, self.params = status, code, {k: str(v) for k, v in params.items()}
+
+    def body(self) -> dict:
+        return {"code": self.code, **({"params": self.params} if self.params else {})}
+
+
+class TurnStore(Protocol):
+    """The rows a turn reads and writes, in the proxy's shapes."""
+
+    def conversation(self, account_id: str, conversation_id: str) -> Optional[dict]: ...
+
+    def create_conversation(self, account_id: str, row: dict) -> None: ...
+
+    def conversation_messages(self, account_id: str, conversation_id: str) -> list[dict]: ...
+
+    def put_message(self, account_id: str, item: dict) -> None: ...
+
+    def touch_conversation(self, account_id: str, conversation_id: str, vendors: set[str], replied: bool) -> None: ...
+
+    def add_pending_run(self, account_id: str, conversation_id: str, entry: str) -> None: ...
+
+    def remove_pending_run(self, account_id: str, conversation_id: str, entry: str) -> None: ...
+
+    def set_title(self, account_id: str, conversation_id: str, title: str) -> None: ...
+
+    def add_usage(self, account_id: str, rollup: list[dict]) -> None:
+        """Adds usage.llm_rollup's numbers to the account's CustomerAIUsage rows."""
+
+
+def now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def pending_run_entry(response_message_id: str, run_id: str, vendor: str, model: str) -> str:
+    """The proxy's PendingRun.encode(): one String Set element."""
+    return "\u001f".join((response_message_id, run_id, vendor, model))
+
+
+class PortTurnStore:
+    """TurnStore over the generic storage port (the Mac host): sets are lists."""
+
+    def __init__(self, storage):
+        self.storage = storage
+
+    def conversation(self, account_id, conversation_id):
+        return self.storage.get_item(account_id, "Conversation", {"conversationId": conversation_id})
+
+    def create_conversation(self, account_id, row):
+        self.storage.put_item(account_id, "Conversation", row)
+
+    def conversation_messages(self, account_id, conversation_id):
+        return self.storage.conversation_messages(account_id, conversation_id)
+
+    def put_message(self, account_id, item):
+        stamp = now_iso()
+        self.storage.put_item(account_id, "Message", {**item, "createdAt": stamp, "updatedAt": stamp})
+
+    def _edit(self, account_id, conversation_id, edit: Callable[[dict], dict]):
+        row = self.conversation(account_id, conversation_id)
+        if row is not None:
+            self.storage.update_item(account_id, "Conversation", {"conversationId": conversation_id}, edit(row))
+
+    def touch_conversation(self, account_id, conversation_id, vendors, replied):
+        stamp = now_iso()
+
+        def edit(row):
+            changes = {"updatedAt": stamp, ("lastReplyAt" if replied else "lastReadAt"): stamp}
+            if vendors:
+                changes["vendors"] = sorted(set(row.get("vendors") or []) | set(vendors))
+            return changes
+
+        self._edit(account_id, conversation_id, edit)
+
+    def add_pending_run(self, account_id, conversation_id, entry):
+        self._edit(account_id, conversation_id,
+                   lambda row: {"pendingRuns": sorted(set(row.get("pendingRuns") or []) | {entry})})
+
+    def remove_pending_run(self, account_id, conversation_id, entry):
+        self._edit(account_id, conversation_id,
+                   lambda row: {"pendingRuns": sorted(set(row.get("pendingRuns") or []) - {entry})})
+
+    def set_title(self, account_id, conversation_id, title):
+        self._edit(account_id, conversation_id, lambda row: {} if row.get("title") else {"title": title})
+
+    def add_usage(self, account_id, rollup):
+        for row in rollup:
+            key = {"usageDate": row["key"]}
+            current = self.storage.get_item(account_id, "CustomerAIUsage", key) or {
+                "usageDate": row["key"], "category": "llm", "vendor": row["vendor"],
+                "dim3": row["model"]}
+            for attribute, value in row["add"].items():
+                current[attribute] = (current.get(attribute) or 0) + value
+            self.storage.put_item(account_id, "CustomerAIUsage", current)
+
+
+@dataclass
+class Identity:
+    account_id: str
+    client_app: Optional[str] = None
+    runner_id: Optional[str] = None
+
+
+@dataclass
+class Turn:
+    run_id: str
+    account_id: str
+    conversation_id: str
+    message_id: str
+    response_message_id: str
+    ai_vendor: str
+    model: str
+    client: str
+    previous_message_id: Optional[str]
+    instruction_id: str = ""
+    instruction_version: str = ""
+    system_prompt: str = ""
+    sequence: int = 0
+    test_run: bool = False
+    pending_entry: Optional[str] = None
+    ai_config: dict = field(default_factory=dict)
+    project_id: Optional[str] = None
+
+    def headers(self) -> dict:
+        from turn_semantics.headers import turn_headers
+        return turn_headers(self.conversation_id, self.message_id, self.response_message_id,
+                            self.ai_vendor, self.instruction_id, self.instruction_version)
+
+
+def provider_of(ai_vendor: str) -> str:
+    name = ids.vendor_name(ai_vendor)
+    return _PROVIDERS.get(name, name)
+
+
+def check(body: dict, ai_config: dict) -> None:
+    """The proxy's request checks that need no lookups (GenerationOrchestrator,
+    GenerationRequestValidator)."""
+    vendor = ai_config.get("aiVendor") if isinstance(ai_config, dict) else None
+    if not isinstance(vendor, str) or not vendor.strip():
+        raise TurnRefused(400, "GENERATION_NO_AI_VENDOR")
+    if body.get("testRun"):
+        if not body.get("agentId"):
+            raise TurnRefused(400, "GENERATION_TEST_RUN_NEEDS_AGENT")
+        if body.get("conversationId") or body.get("selectedResponseId") or body.get("regenerateMessageId"):
+            raise TurnRefused(400, "GENERATION_TEST_RUN_IN_CONVERSATION")
+    if body.get("responseSchema") is not None and body.get("tools"):
+        raise TurnRefused(400, "GENERATION_SCHEMA_WITH_TOOLS")
+
+
+def _attachment_refs(prompt: dict) -> list[dict]:
+    out = []
+    for ref in prompt.get("attachments") or []:
+        if isinstance(ref, dict) and ref.get("attachmentId") and ref.get("s3Key"):
+            out.append({"attachmentId": ref["attachmentId"], "s3Key": ref["s3Key"],
+                        "mediaType": ref.get("mediaType") or context.DEFAULT_MEDIA_TYPE,
+                        **({"filename": ref["filename"]} if ref.get("filename") else {})})
+    return out
+
+
+def _images_and_files(attachments: list[dict]) -> tuple[list[dict], list[dict]]:
+    images, files = [], []
+    for ref in attachments:
+        kind = context._kind(ref["mediaType"])
+        if kind == "image":
+            images.append({"s3_key": ref["s3Key"], "media_type": ref["mediaType"]})
+        elif kind == "pdf":
+            files.append({"s3_key": ref["s3Key"], "media_type": ref["mediaType"], "filename": ref.get("filename")})
+    return images, files
+
+
+def _tool_results(body: dict) -> list[dict]:
+    out = []
+    for result in body.get("toolResults") or []:
+        if not isinstance(result, dict):
+            continue
+        out.append({"tool_call_id": result.get("toolCallId"), "content": result.get("content") or "",
+                    "images": [{"data": i.get("data"), "s3_key": i.get("s3Key"), "media_type": i.get("mediaType") or "image/png"}
+                               for i in result.get("images") or [] if isinstance(i, dict)]})
+    return out
+
+
+def _tools(body: dict) -> list[dict]:
+    return [{"name": t.get("name"), "description": t.get("description") or "", "parameters": t.get("parameters"),
+             "type": t.get("type"), "options": t.get("options")}
+            for t in body.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+
+
+def coding_context(body: dict, conversation_id: str) -> dict:
+    """Where a Coding agent step's level is looked up and saved, and the folder
+    the Mac's composer picked for the turn: the runner resolves the saved
+    level itself (coding_jobs.capped_preference)."""
+    workspace = body.get("workspace") if isinstance(body.get("workspace"), str) else ""
+    return {"conversationId": conversation_id or None, "projectId": body.get("projectId") or None,
+            "agentId": body.get("agentId") or None, **({"workspace": workspace.strip()} if workspace.strip() else {})}
+
+
+def _history(window: context.Window) -> list[dict]:
+    history = []
+    for message in window.messages[:-1]:
+        content = message.get("text") or ""
+        if message.get("role") not in ("user", "assistant"):
+            continue
+        history.append({"role": message["role"], "content": content})
+    if window.block:
+        first = next((i for i, m in enumerate(history) if m["role"] == "user"), None)
+        if first is not None:
+            history[first]["content"] = f"{window.block}\n\n{history[first]['content']}"
+    return history
+
+
+def _model_window(vendor: str, model: str) -> tuple[Optional[int], Optional[int]]:
+    """(max input tokens, max output tokens) from the bundled price map."""
+    try:
+        import litellm
+
+        entry = litellm.model_cost.get(model) or litellm.model_cost.get(f"{provider_of(vendor)}/{model}") or {}
+    except Exception:
+        entry = {}
+    max_in = entry.get("max_input_tokens")
+    max_out = entry.get("max_output_tokens") or entry.get("max_tokens")
+    return (int(max_in) if max_in else None), (int(max_out) if max_out else None)
+
+
+def _budget_cap() -> Optional[int]:
+    raw = (os.getenv("CONTEXT_BUDGET_TOKEN_CAP") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else None
+
+
+def _agent_space(account_id: str, agent_id) -> str:
+    """The new conversation's space: build for a Code agent (AgentSpaces), chat otherwise."""
+    import ports
+
+    storage = ports.installed("storage")
+    if not agent_id or storage is None:
+        return "chat"
+    try:
+        from items.conversations import agent_space
+
+        return agent_space(storage, account_id, agent_id)
+    except Exception:
+        logger.warning("The space of agent %s could not be read; the conversation is chat", agent_id, exc_info=True)
+        return "chat"
+
+
+def _record_agent_use(account_id: str, agent_id: str) -> None:
+    """One more turn ran the agent (GraphRepository.recordAgentUse), best effort."""
+    import ports
+
+    storage = ports.installed("storage")
+    if storage is None:
+        return
+    try:
+        from items.agents import record_use
+
+        record_use(storage, account_id, agent_id)
+    except Exception:
+        logger.warning("The use of agent %s was not counted", agent_id, exc_info=True)
+
+
+async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, *,
+                run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None) -> Turn:
+    import runs
+
+    check(body, ai_config)
+    prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
+    text = prompt.get("prompt") if isinstance(prompt.get("prompt"), str) else ""
+    attachments = _attachment_refs(prompt)
+    tool_results = _tool_results(body)
+    vendor = ids.vendor_name(ai_config["aiVendor"])
+    model = ai_config.get("model") or ""
+    client = body.get("client") or ident.client_app or CLIENT_REACT_APP
+    account = ident.account_id
+    test_run = bool(body.get("testRun"))
+    max_in, model_max_out = _model_window(vendor, model)
+    max_tokens = ai_config.get("maxTokens") or min(model_max_out or _DEFAULT_MAX_TOKENS, 16_000)
+    if text or tool_results:
+        fits = context.budget(max_in, max_tokens, "", 0, _budget_cap())
+        if fits is not None and context.measurable(text, json.dumps(tool_results) if tool_results else None,
+                                                   sum(1 for a in attachments if context._kind(a["mediaType"]) == "image")) > fits:
+            raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL", model=model)
+
+    conversation_id = body.get("conversationId") or ""
+    project_id = body.get("projectId") or None
+    if test_run:
+        conversation_id = ""
+    elif conversation_id:
+        row = await asyncio.to_thread(store.conversation, account, conversation_id)
+        if row is None:
+            raise TurnRefused(403, "CONVERSATION_WRITE_FORBIDDEN")
+        project_id = row.get("projectId") or None
+    else:
+        conversation_id = str(uuid.uuid4())
+        stamp = now_iso()
+        space = await asyncio.to_thread(_agent_space, account, body.get("agentId"))
+        await asyncio.to_thread(store.create_conversation, account, {
+            "conversationId": conversation_id, "client": client,
+            **({"projectId": body["projectId"]} if body.get("projectId") else {}),
+            **({"space": space} if space == "build" else {}),
+            "createdAt": stamp, "updatedAt": stamp,
+        })
+
+    messages = [] if test_run else await asyncio.to_thread(store.conversation_messages, account, conversation_id)
+    by_id = {m["messageId"]: m for m in messages}
+    previous = body.get("selectedResponseId") or None
+    existing_user = None
+    if body.get("regenerateMessageId") and body.get("conversationId"):
+        existing_user = by_id.get(body["regenerateMessageId"])
+        if existing_user is not None and existing_user.get("role") != "user":
+            existing_user = None
+        previous = (existing_user or {}).get("previousMessageId") or previous
+    elif not previous and body.get("conversationId") and messages:
+        latest = max(messages, key=lambda m: (int(m.get("sequence") or 0), m.get("createdAt") or ""))
+        previous = latest["messageId"]
+    previous = previous or None
+
+    if existing_user is not None:
+        message_id = existing_user["messageId"]
+    elif test_run:
+        message_id = str(uuid.uuid4())
+    else:
+        message_id = ids.user_message_id(conversation_id, text, previous,
+                                         [a["attachmentId"] for a in attachments],
+                                         [r["tool_call_id"] or "" for r in tool_results])
+    latest_sequence = max((int(m.get("sequence") or 0) for m in messages), default=0)
+    parent = by_id.get(previous) if previous else None
+    sequence = max(int(parent.get("sequence") or 0) + 1, latest_sequence + 1) if parent else 0
+    user_message = {
+        "messageId": message_id, "conversationId": conversation_id, "customerId": account, "client": client,
+        "role": "user", "text": text, "systemPrompt": "", "previousMessageId": previous,
+        "aiConfig": [{"aiVendor": vendor, "model": model, **({"maxTokens": ai_config["maxTokens"]} if ai_config.get("maxTokens") else {}),
+                      **({"thinkingLevel": ai_config["thinkingLevel"]} if ai_config.get("thinkingLevel") else {})}],
+        "instructionId": str(prompt.get("instructionId") or "") or None,
+        "instructionVersion": str(prompt.get("instructionVersion") or "") or None,
+        "attachments": attachments, "sequence": sequence,
+        "toolResultsJson": json.dumps(tool_results, separators=(",", ":")) if tool_results else None,
+    }
+    if not test_run and existing_user is None and message_id not in by_id:
+        await asyncio.to_thread(store.put_message, account, rows.message_item(user_message))
+
+    window = context.build(previous, user_message, context.Settings(),
+                           context.budget(max_in, max_tokens, "", 0, _budget_cap()),
+                           by_id.get, lambda reply_id: None) if not test_run else context.Window([user_message])
+    response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
+    if existing_user is not None and response_message_id in by_id:
+        # A regenerate forks a sibling reply: insert-only, the earlier reply kept under its own id.
+        response_message_id = str(uuid.uuid4())
+    run_id = run_id or f"run_{uuid.uuid4().hex}"
+    images, files = _images_and_files(attachments)
+    memory_on = bool(memory_gate is not None and not test_run
+                     and await asyncio.to_thread(memory_gate, account, body))
+    snapshot = (await asyncio.to_thread(test_run_snapshot, account, body["agentId"])
+                if test_run and test_run_snapshot is not None and body.get("agentId") else None)
+    run_input = {
+        "customer_id": account, "client": client, "data_type": "text", "request_source": "conversation",
+        "raw_data": {"query_data": text, "images": images, "files": files},
+        "llm_provider": provider_of(vendor), "llm_model": model, "llm_max_tokens": max_tokens,
+        "conversation_history": _history(window),
+        "agentic": body.get("agentic", True), "graph_id": body.get("agentId") or None,
+        "graph_snapshot": snapshot,
+        "thinking_level": ai_config.get("thinkingLevel") or None, "memory_enabled": memory_on,
+        **({"memory_context": {"project_id": project_id, "conversation_id": conversation_id,
+                               "response_message_id": response_message_id, "turn_started_at": now_iso()}}
+           if memory_on else {}),
+        "tools": _tools(body), "tool_choice": body.get("toolChoice"), "tool_results": tool_results,
+        "response_schema": body.get("responseSchema"),
+        "turn_id": None if (body.get("regenerateMessageId") or test_run) else message_id,
+        "test_run": test_run, "runner_id": ident.runner_id,
+        "coding_preference": coding_context(body, conversation_id) if ident.runner_id else None,
+        "context_window": None if test_run else window.payload(conversation_id),
+    }
+    turn = Turn(run_id, account, conversation_id, message_id, response_message_id, vendor, model, client,
+                previous, str(prompt.get("instructionId") or ""), str(prompt.get("instructionVersion") or ""),
+                sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0],
+                project_id=project_id)
+    await runs.start_run(run_id, run_input)
+    if body.get("agentId") and not test_run:
+        await asyncio.to_thread(_record_agent_use, account, body["agentId"])
+    if not test_run:
+        turn.pending_entry = pending_run_entry(response_message_id, run_id, vendor, model)
+        await asyncio.to_thread(store.add_pending_run, account, conversation_id, turn.pending_entry)
+        if not body.get("conversationId") and text.strip() and client == CLIENT_REACT_APP:
+            await asyncio.to_thread(store.set_title, account, conversation_id, " ".join(text.split())[:TITLE_CHARS])
+        _finalizers[run_id] = asyncio.create_task(finalize(store, turn, rates), name=f"finalize-{run_id}")
+        _finalizers[run_id].add_done_callback(lambda _t, rid=run_id: _finalizers.pop(rid, None))
+    return turn
+
+
+async def _status(run_id: str):
+    from dbos import DBOS
+
+    try:
+        return await DBOS.get_workflow_status_async(run_id)
+    except Exception:
+        return None
+
+
+@dataclass
+class Collected:
+    """What a run's events add up to, as the proxy's relay captures them."""
+    text: str = ""
+    usage: Optional[dict] = None
+    activity: list = field(default_factory=list)
+    tool_calls: Optional[str] = None
+    web_sources: Optional[str] = None
+    artifacts: list = field(default_factory=list)
+    stop_reason: Optional[str] = None
+    error: Optional[dict] = None
+    terminal: Optional[dict] = None
+    restarted: bool = False
+    streamed: bool = False
+
+    def feed(self, event: dict, from_start: bool = True) -> list[dict]:
+        """The chunks one run event makes, after the scrub; captures it too."""
+        if "status" in event and "run_id" in event:
+            return self._terminal(event, from_start)
+        out = []
+        for chunk in (scrub(c) for c in frames.chunks_of_event(event)):
+            kind = chunk["kind"]
+            if kind == "content":
+                self.streamed = True
+                self.text += chunk["text"]
+            elif kind == "content_reset":
+                self.streamed, self.text = False, ""
+            elif kind == "run_restarted":
+                self.__init__(restarted=True)
+            elif kind == "stop_reason":
+                self.stop_reason = chunk["reason"]
+            elif kind == "activity":
+                self.activity.append(chunk["json"])
+            elif kind == "tool_calls":
+                self.tool_calls = chunk["json"]
+            elif kind == "web_sources":
+                self.web_sources = chunk["json"]
+            elif kind == "generated_artifacts":
+                self._artifacts(chunk["json"])
+            elif kind == "usage":
+                self.usage = chunk["usage"]
+            elif kind == "error":
+                self.error = {**chunk, "error_type": chunk.get("error_type") or "provider_error"}
+            out.append(chunk)
+        return out
+
+    def _artifacts(self, raw: str) -> None:
+        try:
+            for a in json.loads(raw) or []:
+                if isinstance(a, dict) and a.get("key") and all(x.get("key") != a["key"] for x in self.artifacts):
+                    self.artifacts.append(a)
+        except ValueError:
+            pass
+
+    def _terminal(self, event: dict, from_start: bool) -> list[dict]:
+        self.terminal = event
+        if event.get("usage"):
+            self.usage = event["usage"]
+        out = []
+        answer = event.get("generated_response")
+        if (self.restarted or (from_start and event.get("status") == "completed")) and not self.streamed \
+                and isinstance(answer, str) and answer:
+            self.text = answer
+            out.append({"kind": "content", "text": answer})
+        if event.get("generated_artifacts"):
+            raw = json.dumps(event["generated_artifacts"], ensure_ascii=False, separators=(",", ":"))
+            self._artifacts(raw)
+            out.append({"kind": "generated_artifacts", "json": raw})
+        error = frames.error_chunk(event)
+        if error:
+            self.error = scrub({**error, "error_type": error.get("error_type") or "provider_error"})
+            out.append(self.error)
+        return out
+
+
+async def stream(run_id: str, from_seq: int = 0,
+                 disconnected: Optional[Callable[[], "asyncio.Future"]] = None) -> AsyncIterator[str]:
+    """The run's frames from `from_seq` to its end: the heartbeat, the run frame,
+    every event's frames stamped with its seq, and `done`."""
+    import run_events
+
+    yield frames.HEARTBEAT
+    try:
+        clock = await run_events.elapsed_ms(run_id)
+    except Exception:
+        clock = None
+    # A run that has logged no step yet is at the start of its clock: the run frame always says where.
+    clock = 0 if clock is None else clock
+    framer = frames.Framer()
+    yield framer.frame({"kind": "run_started", "run_id": run_id, "from_seq": from_seq, "elapsed_ms": clock})
+    collected = Collected()
+    last, quiet = from_seq, 0.0
+    parked = await run_events.awaiting_input(run_id)
+    while True:
+        if disconnected is not None and await disconnected():
+            return
+        rows_ = await run_events.read_since(run_id, last)
+        if rows_:
+            quiet = 0.0
+            for row in rows_:
+                last = row["seq"]
+                framer.frame({"kind": "position", "seq": row["seq"]})
+                event = row["event"] or {}
+                for chunk in collected.feed(event, from_start=from_seq == 0):
+                    out = framer.frame(chunk)
+                    if out:
+                        yield out
+                parked = "awaiting_input" in event
+                if row["terminal"]:
+                    yield framer.done("error" if collected.error else "ok", collected.error)
+                    return
+            continue
+        st = await _status(run_id)
+        if st is not None and st.status in _TERMINAL_STATES:
+            for row in await run_events.read_since(run_id, last):
+                last = row["seq"]
+                framer.frame({"kind": "position", "seq": row["seq"]})
+                for chunk in collected.feed(row["event"] or {}, from_start=from_seq == 0):
+                    out = framer.frame(chunk)
+                    if out:
+                        yield out
+            if st.status == "CANCELLED":
+                yield framer.done("cancelled")
+            elif collected.terminal is not None:
+                yield framer.done("error" if collected.error else "ok", collected.error)
+            else:
+                yield framer.frame({"kind": "stop_reason", "reason": STOP_REASON_INTERRUPTED})
+                yield framer.done("error")
+            return
+        await asyncio.sleep(POLL_SEC)
+        quiet += POLL_SEC
+        if quiet >= KEEPALIVE_SEC:
+            quiet = 0.0
+            if parked:
+                yield " "
+
+
+def _usage_breakdown(usage: dict) -> dict:
+    return {
+        "input_tokens": usage.get("input_tokens") or 0, "output_tokens": usage.get("output_tokens") or 0,
+        "cache_read_tokens": usage.get("cache_read_tokens") or 0,
+        "cache_write_tokens": usage.get("cache_creation_tokens") or 0,
+        "audio_input_tokens": usage.get("audio_input_tokens") or 0,
+        "audio_output_tokens": usage.get("audio_output_tokens") or 0,
+    }
+
+
+def _by_model(usage: dict) -> list[dict]:
+    out = []
+    for key, bucket in (usage.get("by_model") or {}).items():
+        provider, _, model = key.partition("/")
+        if not model or not isinstance(bucket, dict):
+            continue
+        out.append({"vendor": provider, "model": model, "input_tokens": bucket.get("input_tokens") or 0,
+                    "output_tokens": bucket.get("output_tokens") or 0,
+                    "cache_read_tokens": bucket.get("cache_read_tokens") or 0,
+                    "cache_write_tokens": bucket.get("cache_creation_tokens") or 0,
+                    "reasoning_tokens": bucket.get("reasoning_tokens") or 0})
+    return out
+
+
+def reply_item(turn: Turn, collected: Collected, status: str, rates: cost.RateLookup) -> dict:
+    """The assistant Message row of a finished run, as the proxy writes it."""
+    usage = collected.usage or {}
+    priced = cost.turn_cost(rates, turn.ai_vendor, turn.model, _usage_breakdown(usage),
+                            usage.get("reasoning_tokens"), _by_model(usage)) if usage else None
+    stop = collected.stop_reason
+    if status == "cancelled":
+        stop = STOP_REASON_CANCELLED
+    elif status == "interrupted":
+        stop = STOP_REASON_INTERRUPTED
+    extra = {k: v for k, v in (usage.get("extra") or {}).items() if isinstance(v, int)}
+    message = {
+        "messageId": turn.response_message_id, "conversationId": turn.conversation_id, "customerId": turn.account_id,
+        "client": turn.client, "role": "assistant", "text": collected.text, "systemPrompt": turn.system_prompt,
+        "aiConfig": [turn.ai_config], "previousMessageId": turn.message_id, "sequence": turn.sequence,
+        "toolCallsJson": collected.tool_calls, "webSourcesJson": collected.web_sources,
+        "attachments": [{"attachmentId": a.get("artifact_id") or a["key"].rsplit("/", 1)[-1], "s3Key": a["key"],
+                         "mediaType": a.get("media_type") or context.DEFAULT_MEDIA_TYPE, "filename": a.get("filename")}
+                        for a in collected.artifacts],
+        "inputTokens": usage.get("input_tokens") if usage else None,
+        "outputTokens": usage.get("output_tokens") if usage else None,
+        "totalTokens": usage.get("total_tokens") if usage else None,
+        "tokensReadFromCache": usage.get("cache_read_tokens") if usage else None,
+        "tokensWrittenToCache": usage.get("cache_creation_tokens") if usage else None,
+        "reasoningTokens": usage.get("reasoning_tokens") if usage else None,
+        "audioInputTokens": usage.get("audio_input_tokens") or None,
+        "audioOutputTokens": usage.get("audio_output_tokens") or None,
+        "extraTokens": extra,
+        "costUsd": (priced or {}).get("cost_usd"), "reasoningCostUsd": (priced or {}).get("reasoning_cost_usd"),
+        "usageByModel": (priced or {}).get("shares") or [],
+        "activityJson": "[" + ",".join(collected.activity) + "]" if collected.activity else None,
+        "stopReason": stop, "errorJson": rows.error_json(collected.error),
+    }
+    return rows.message_item(message)
+
+
+async def follow(run_id: str) -> tuple[Collected, str]:
+    """Reads a run to its end, whoever else watches it: what it added up to and how it ended."""
+    import run_events
+
+    collected, last = Collected(), 0
+    while True:
+        rows_ = await run_events.read_since(run_id, last)
+        for row in rows_:
+            last = row["seq"]
+            collected.feed(row["event"] or {})
+        if collected.terminal is not None:
+            return collected, "error" if collected.error else "ok"
+        if not rows_:
+            st = await _status(run_id)
+            if st is not None and st.status in _TERMINAL_STATES:
+                for row in await run_events.read_since(run_id, last):
+                    collected.feed(row["event"] or {})
+                if st.status == "CANCELLED":
+                    return collected, "cancelled"
+                return collected, "error" if collected.terminal is not None else "interrupted"
+            await asyncio.sleep(POLL_SEC)
+
+
+async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None) -> dict:
+    """Writes the reply once the run ends, and the conversation's bookkeeping."""
+    collected, status = await follow(turn.run_id)
+    answered = bool(collected.text or collected.tool_calls or status == "interrupted")
+    try:
+        if status == "cancelled" or answered or collected.error is not None:
+            item = reply_item(turn, collected, status, rates or cost.bundled_rates)
+            await asyncio.to_thread(store.put_message, turn.account_id, item)
+            try:
+                from turn_semantics.usage import llm_rollup
+
+                shares = _shares_of(item)
+                await asyncio.to_thread(store.add_usage, turn.account_id, llm_rollup(item, shares, now_iso()[:10]))
+            except Exception:
+                logger.warning("Usage of reply %s not recorded", turn.response_message_id, exc_info=True)
+            await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
+                                    {turn.ai_vendor}, status != "cancelled")
+    finally:
+        if turn.pending_entry:
+            await asyncio.to_thread(store.remove_pending_run, turn.account_id, turn.conversation_id, turn.pending_entry)
+    outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
+    if not turn.test_run and collected.text and collected.error is None and status not in ("cancelled", "error"):
+        for listener in list(turn_finished):
+            try:
+                listener(turn, outcome)
+            except Exception:
+                logger.warning("A turn listener failed for reply %s", turn.response_message_id, exc_info=True)
+    return outcome
+
+
+def _shares_of(item: dict) -> list[dict]:
+    """The cost shares a reply row carries (usageByModelJson) back in cost.turn_cost's form."""
+    try:
+        rows_ = json.loads(item.get("usageByModelJson") or "[]")
+    except ValueError:
+        return []
+    return [{"vendor": r["aiVendor"], "model": r["model"], "input_tokens": r.get("inputTokens", 0),
+             "output_tokens": r.get("outputTokens", 0), "cache_read_tokens": r.get("tokensReadFromCache", 0),
+             "cost_usd": r.get("costUsd")} for r in rows_]
+
+
+async def finalized(store: TurnStore, turn: Turn) -> dict:
+    """The finalize already following this turn's run, or a new one."""
+    task = _finalizers.get(turn.run_id)
+    return await task if task is not None else await finalize(store, turn)

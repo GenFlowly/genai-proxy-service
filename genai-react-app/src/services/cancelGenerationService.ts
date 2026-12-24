@@ -1,6 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /**
  * True cancel for an in-flight streamed generation. Aborting the fetch alone
@@ -23,7 +24,7 @@ export async function cancelGeneration(token: string, generationId: string): Pro
         backoff: 500,
     })
     if (!response.ok) {
-        throw new Error(`Failed to cancel generation: ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Failed to cancel generation')
     }
     const body = await response.json().catch(() => ({}))
     return body?.cancelled === true

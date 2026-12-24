@@ -1,0 +1,85 @@
+import type { HostIdentity } from '../facade/types';
+
+/**
+ * The contract between Electron and the engine sidecar (P-UA-43): what the sidecar is given at
+ * launch, who each request is for, and the routes each side answers. The Python half
+ * (`hosts.mac`) keeps to the same shapes.
+ */
+
+/** The one JSON line written to the sidecar's stdin, which is then closed. Nothing secret goes in env or argv. */
+export interface LaunchMessage {
+  /** The per-launch token, base64 of 32 random bytes; the sidecar holds it in memory only. */
+  token: string;
+  /** Where the sidecar listens: `/engine/*` and the proxy's `/api/v1/*`. */
+  apiSocket: string;
+  /** Where Electron listens for the sidecar: the vendor gateway, the coding and MCP ports, `/host/*`. */
+  hostSocket: string;
+  dataDir: string;
+  modelsDir: string;
+  /** The version the app is paired with: the health route must answer it, or the sidecar is `failed`. */
+  engineVersion: string;
+  /** The person's "Send crash reports" setting at launch: the sidecar's SDK starts only when it is on. */
+  crashReports: boolean;
+  /** This launch is the wake after a sleep that parked the sidecar mid-run: its runs' streams say they paused (UA-617). */
+  wokeFromSleep?: boolean;
+}
+
+/** The module the sidecar runs as: `<engine>/bin/python3.11 -m hosts.mac`, in the package's root. */
+export const HOST_MODULE = 'hosts.mac';
+export const PYTHON = 'bin/python3.11';
+
+/** The sidecar's exit codes that mean restarting won't help: its version isn't the paired one, or its database is a newer engine's. */
+export const EXIT_VERSION_MISMATCH = 65;
+export const EXIT_SCHEMA_TOO_NEW = 66;
+
+/** `X-Identity` on every api request: the mode, the partition the request reads and writes, and the user. */
+export interface IdentityHeader {
+  mode: 'local' | 'cached' | 'signedIn';
+  partition: string;
+  user: { id: string; name: string; email: string | null } | null;
+}
+
+/** The identity header for who the app is; null on the live site, where nothing goes to the sidecar. */
+export function identityHeader(identity: HostIdentity): IdentityHeader | null {
+  if (identity.mode === 'none') return null;
+  if (identity.mode === 'local') return { mode: 'local', partition: 'local', user: null };
+  return { mode: identity.mode, partition: identity.user.id, user: { id: identity.user.id, name: identity.user.name, email: identity.user.email ?? null } };
+}
+
+/** `GET /engine/health`. */
+export interface EngineHealth {
+  version: string;
+  ready: boolean;
+  modelLoaded: boolean;
+  pendingRuns: number;
+}
+
+export function parseHealth(body: unknown): EngineHealth | null {
+  if (!body || typeof body !== 'object') return null;
+  const { version, ready, modelLoaded, pendingRuns } = body as Record<string, unknown>;
+  if (typeof version !== 'string' || typeof ready !== 'boolean') return null;
+  return { version, ready, modelLoaded: modelLoaded === true, pendingRuns: typeof pendingRuns === 'number' && pendingRuns >= 0 ? pendingRuns : 0 };
+}
+
+/** The codes the engine's host side sends; the apps translate them like every server message. */
+export const ENGINE_CODES = {
+  /** The sidecar isn't answering yet (starting, restarting, or its package isn't in place). Params: none; `Retry-After` says when to ask again. */
+  ENGINE_STARTING: 'ENGINE_STARTING',
+  /** The sidecar couldn't be started; the page offers Export diagnostics. */
+  ENGINE_FAILED: 'ENGINE_FAILED',
+  /** A request on an engine socket without a valid token handshake. */
+  ENGINE_UNAUTHORIZED: 'ENGINE_UNAUTHORIZED',
+} as const;
+
+/** The vendor gateway's own refusals (`/vendor/*` on the host socket). Never carries a key, a URL or a body. */
+export const GATEWAY_CODES = {
+  VENDOR_UNKNOWN: 'VENDOR_UNKNOWN',
+  VENDOR_KEY_MISSING: 'VENDOR_KEY_MISSING',
+  VENDOR_NOT_ALLOWED: 'VENDOR_NOT_ALLOWED',
+  VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
+  VENDOR_TLS: 'VENDOR_TLS',
+  /** A vendor, coding or MCP call that names no partition (X-Engine-Partition). */
+  PARTITION_REQUIRED: 'PARTITION_REQUIRED',
+  /** A call for a partition this Mac doesn't have (not `local`, not an account the Build store knows). */
+  PARTITION_UNKNOWN: 'PARTITION_UNKNOWN',
+} as const;

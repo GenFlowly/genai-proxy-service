@@ -9,6 +9,7 @@ import {
     MacPartition,
     MacSyncBridge,
     MacSyncStatus,
+    diagnosticsBridge,
     hostIdentityBridge,
     syncBridge,
 } from '../../../../utils/macBridge'
@@ -34,6 +35,20 @@ export function MacAccountSettings(): React.ReactElement {
     const { narrow } = useSettingsShell()
     const identityBridge = hostIdentityBridge()
     const bridge = syncBridge()
+    const diagnostics = diagnosticsBridge()
+    const [exporting, setExporting] = useState(false)
+
+    const exportDiagnostics = async () => {
+        if (!diagnostics) return
+        setExporting(true)
+        try {
+            if (await diagnostics.exportDiagnostics()) showToast(t('macApp.engine.diagnosticsSaved'), { duration: 6000 })
+        } catch {
+            showToast(t('settingsPage.macAccount.diagnosticsFailed'))
+        } finally {
+            setExporting(false)
+        }
+    }
 
     const [identity, setIdentity] = useState<HostIdentity | null>(null)
     const [status, setStatus] = useState<MacSyncStatus | null>(null)
@@ -275,6 +290,25 @@ export function MacAccountSettings(): React.ReactElement {
                             </SettingsRow>
                         ))}
                     </SettingsCard>
+
+                    {diagnostics && (
+                        <SettingsCard title={t('settingsPage.macAccount.diagnosticsCard')} data-testid="mac-account-diagnostics">
+                            <SettingsRow
+                                label={t('macApp.engine.exportDiagnostics')}
+                                description={t('settingsPage.macAccount.diagnosticsText')}
+                                action={(
+                                    <PillButton
+                                        label={t('macApp.engine.exportDiagnostics')}
+                                        variant="secondary"
+                                        size="sm"
+                                        disabled={exporting}
+                                        onClick={() => void exportDiagnostics()}
+                                        data-testid="mac-account-export-diagnostics"
+                                    />
+                                )}
+                            />
+                        </SettingsCard>
+                    )}
 
                     <Modal
                         isOpen={removing != null}

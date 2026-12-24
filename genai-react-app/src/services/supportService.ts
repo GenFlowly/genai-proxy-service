@@ -1,4 +1,5 @@
 import { config } from '../config/env'
+import { ServerMessageError, serverMessageErrorWith } from '../utils/serverMessage'
 
 export const SUPPORT_TOPICS = ['account', 'billing', 'bug', 'feature', 'privacy', 'other'] as const
 export type SupportTopic = typeof SUPPORT_TOPICS[number]
@@ -21,9 +22,9 @@ export interface SupportRequest {
     }
 }
 
-export class SupportRequestError extends Error {
-    constructor(message: string, readonly status: number, readonly fields: string[] = []) {
-        super(message)
+export class SupportRequestError extends ServerMessageError {
+    constructor(message: string, status: number, readonly fields: string[] = [], code?: string, params?: Record<string, string>) {
+        super(message, status, code, params)
         this.name = 'SupportRequestError'
     }
 }
@@ -44,7 +45,8 @@ export async function sendSupportRequest(token: string, request: SupportRequest)
     const data = await response.json().catch(() => null)
     if (!response.ok) {
         const fields = Array.isArray(data?.fields) ? data.fields.filter((f: unknown) => typeof f === 'string') : []
-        throw new SupportRequestError(`Support request failed: ${response.status}`, response.status, fields)
+        const { message, code, params } = serverMessageErrorWith(data, response, 'Support request failed')
+        throw new SupportRequestError(message, response.status, fields, code, params)
     }
     return typeof data?.requestId === 'string' ? data.requestId : ''
 }

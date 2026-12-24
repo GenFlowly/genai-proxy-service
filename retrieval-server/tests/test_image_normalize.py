@@ -589,7 +589,7 @@ class RejectionTests(unittest.TestCase):
         # decode shrinks the budget left for the next one.
         if not sys.platform.startswith("linux") or platform.libc_ver()[0] != "glibc":
             self.skipTest("glibc allocator behaviour: Linux/glibc only")
-        server_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        server_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine")
         script = (
             "import io, sys; from concurrent.futures import ThreadPoolExecutor\n"
             f"sys.path.insert(0, {server_dir!r})\n"
@@ -1188,6 +1188,7 @@ class CameraRawTests(unittest.TestCase):
                     image_normalize._read_child(proc, 0.5)
                 proc.kill()
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc: Linux only")
     def test_child_caps_its_own_memory_cpu_and_privileges(self):
         script = (
             "import importlib.util, resource, sys; "

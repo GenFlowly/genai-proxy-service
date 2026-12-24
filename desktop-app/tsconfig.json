@@ -12,7 +12,10 @@
     // The MCP SDK publishes its CommonJS build under exports' "require"; TypeScript's classic node
     // resolution doesn't read exports, so its types are mapped here. Node resolves the same paths.
     "baseUrl": ".",
-    "paths": { "@modelcontextprotocol/sdk/*": ["./node_modules/@modelcontextprotocol/sdk/dist/cjs/*"] }
+    "paths": {
+      "@modelcontextprotocol/sdk/*": ["./node_modules/@modelcontextprotocol/sdk/dist/cjs/*"],
+      "@sentry/core/server": ["./node_modules/@sentry/core/build/types/server.d.ts"]
+    }
   },
   "include": ["src", "test", "playwright.config.ts"]
 }

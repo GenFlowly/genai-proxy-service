@@ -1,0 +1,114 @@
+[
+  {
+    "name": "a route no router serves",
+    "method": "GET",
+    "path": "/api/v1/users/search?q=neel",
+    "identity": true,
+    "answer": {
+      "status": 404,
+      "contentType": "application/json",
+      "body": {
+        "code": "ENGINE_ROUTE_UNKNOWN"
+      }
+    }
+  },
+  {
+    "name": "a served path with another method",
+    "method": "GET",
+    "path": "/api/v1/generate-text-stream",
+    "identity": true,
+    "answer": {
+      "status": 404,
+      "contentType": "application/json",
+      "body": {
+        "code": "ENGINE_ROUTE_UNKNOWN"
+      }
+    }
+  },
+  {
+    "name": "an unknown route needs no identity",
+    "method": "DELETE",
+    "path": "/api/v1/developer/api-keys/k1",
+    "identity": false,
+    "answer": {
+      "status": 404,
+      "contentType": "application/json",
+      "body": {
+        "code": "ENGINE_ROUTE_UNKNOWN"
+      }
+    }
+  },
+  {
+    "name": "a turn without an identity",
+    "method": "POST",
+    "path": "/api/v1/generate-text-stream",
+    "identity": false,
+    "body": {},
+    "answer": {
+      "status": 400,
+      "contentType": "application/json",
+      "body": {
+        "code": "ENGINE_IDENTITY_MISSING"
+      }
+    }
+  },
+  {
+    "name": "a turn with a body that is not an object",
+    "method": "POST",
+    "path": "/api/v1/generate-text-stream",
+    "identity": true,
+    "body": [],
+    "answer": {
+      "status": 400,
+      "contentType": "application/json",
+      "body": {
+        "code": "INVALID_BODY"
+      }
+    }
+  },
+  {
+    "name": "a turn with no vendor",
+    "method": "POST",
+    "path": "/api/v1/generate-text-stream",
+    "identity": true,
+    "body": {
+      "prompt": {
+        "prompt": "hi"
+      },
+      "aiConfig": {}
+    },
+    "answer": {
+      "status": 400,
+      "contentType": "application/json",
+      "body": {
+        "code": "GENERATION_NO_AI_VENDOR"
+      }
+    }
+  },
+  {
+    "name": "a cancel of nothing",
+    "method": "POST",
+    "path": "/api/v1/generations/cancel?responseMessageId=m-none",
+    "identity": true,
+    "answer": {
+      "status": 200,
+      "contentType": "application/json",
+      "body": {
+        "cancelled": false
+      }
+    }
+  },
+  {
+    "name": "a reattach to a run this partition doesn't have",
+    "method": "GET",
+    "path": "/api/v1/runs/run_none/stream?fromSeq=0",
+    "identity": true,
+    "answer": {
+      "status": 404,
+      "contentType": "application/json",
+      "body": {
+        "code": "GENERATION_RUN_NOT_FOUND"
+      }
+    }
+  }
+]

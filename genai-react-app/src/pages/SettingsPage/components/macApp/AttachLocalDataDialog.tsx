@@ -29,6 +29,7 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
     const bridge = syncBridge()
     const [offer, setOffer] = useState<MacAttachOffer | null>(null)
     const [busy, setBusy] = useState(false)
+    const [replaceConfirmed, setReplaceConfirmed] = useState(false)
 
     useEffect(() => {
         if (!bridge) return
@@ -36,6 +37,7 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
         let unmounted = false
         const stop = bridge.onAttachOffer(next => {
             heard = true
+            setReplaceConfirmed(false)
             setOffer(next)
         })
         bridge.syncStatus()
@@ -50,6 +52,12 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
     }, [bridge])
 
     if (!bridge || !offer) return null
+
+    const keys = offer.keys ?? []
+    const replaced = keys.filter(key => key.replaces).map(key => key.name)
+    const names = (list: string[]) => list.length === 1
+        ? list[0]
+        : t('settingsPage.macAccount.attachDialog.list', { items: list.slice(0, -1).join(', '), last: list[list.length - 1] })
 
     const attach = async () => {
         setBusy(true)
@@ -80,11 +88,28 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
                 <p className={styles.dialogText}>
                     {t('settingsPage.macAccount.attachDialog.text', { items: attachItems(t, offer), account: offer.account.name })}
                 </p>
+                {keys.length > 0 && (
+                    <p className={styles.dialogText} data-testid="attach-local-data-keys">
+                        {t('settingsPage.macAccount.attachDialog.keysList', { count: keys.length, keys: names(keys.map(key => key.name)) })}
+                    </p>
+                )}
                 <p className={styles.dialogText}>{t('settingsPage.macAccount.attachDialog.keys')}</p>
+                {replaced.length > 0 && (
+                    <label className={styles.dialogConfirm}>
+                        <input
+                            type="checkbox"
+                            checked={replaceConfirmed}
+                            disabled={busy}
+                            onChange={event => setReplaceConfirmed(event.target.checked)}
+                            data-testid="attach-local-data-replace"
+                        />
+                        <span>{t('settingsPage.macAccount.attachDialog.replaceKeys', { count: replaced.length, keys: names(replaced), account: offer.account.name })}</span>
+                    </label>
+                )}
                 <p className={styles.dialogText}>{t('settingsPage.macAccount.attachDialog.detail')}</p>
                 <div className={styles.dialogActions}>
                     <PillButton label={t('settingsPage.macAccount.attachDialog.keepApart')} variant="secondary" disabled={busy} onClick={() => void keepApart()} data-testid="attach-local-data-keep" />
-                    <PillButton label={t(busy ? 'settingsPage.macAccount.attachDialog.attaching' : 'settingsPage.macAccount.attachDialog.attach')} disabled={busy} onClick={() => void attach()} data-testid="attach-local-data-attach" />
+                    <PillButton label={t(busy ? 'settingsPage.macAccount.attachDialog.attaching' : 'settingsPage.macAccount.attachDialog.attach')} disabled={busy || (replaced.length > 0 && !replaceConfirmed)} onClick={() => void attach()} data-testid="attach-local-data-attach" />
                 </div>
             </div>
         </Modal>

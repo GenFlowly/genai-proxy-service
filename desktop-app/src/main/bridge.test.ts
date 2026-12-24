@@ -6,7 +6,7 @@ import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
 import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, registerSettingsBridge, sendIdentity, sendModelDownload, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
 import type { HostIdentity } from '../facade/types';
-import type { SearchStatus } from '../search/searchService';
+import type { SearchStatus } from '../engine/search';
 import type { SyncStatus } from '../sync/syncEngine';
 import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
@@ -55,11 +55,11 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
       partitions: jest.fn(() => []),
     },
     search: {
-      status: jest.fn(() => SEARCH_STATUS),
+      status: jest.fn(async () => SEARCH_STATUS),
       indexNow: jest.fn(async () => undefined),
       pause: jest.fn(),
       resume: jest.fn(),
-      setActiveModel: jest.fn(() => SEARCH_STATUS),
+      setActiveModel: jest.fn(async () => SEARCH_STATUS),
     },
     device: { id: 'runner-1', name: 'Neel’s MacBook Pro' },
     log,

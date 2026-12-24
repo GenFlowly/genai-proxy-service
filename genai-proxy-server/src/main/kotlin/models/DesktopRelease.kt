@@ -46,9 +46,38 @@ data class DesktopRelease(
      * The feed passes it on; an Intel Mac's app declines a release it can't run.
      */
     val arch: String = ARCH_UNIVERSAL,
+    /** The oldest macOS it runs on (for example "14.0"), as the manifest says; null for a release from before the key. */
+    val minimumMacOS: String? = null,
+    /** The engine package version it is paired with (I-9 rule 16); null for a release without the engine. */
+    val engine: String? = null,
 ) {
     companion object {
         const val ARCH_UNIVERSAL = "universal"
+    }
+}
+
+/**
+ * An engine package the Mac app downloads before it runs (and before it installs an update that
+ * needs it), as the manifest's `engines` lists it: [version] names it, [packageKey] is its zip in the
+ * releases bucket, and [entry] is the whole entry as the release workflow wrote it (bytes, sha256,
+ * manifestSha256, minimumMacOS, files, unpackedBytes, python, pubDate), which the feed passes on.
+ */
+data class DesktopEnginePackage(val version: String, val packageKey: String, val entry: JsonObject) {
+    companion object {
+        private val SHA256 = Regex("[0-9a-f]{64}")
+
+        private fun JsonObject.text(key: String): String? =
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+
+        /** The package [element] describes, or null when the app couldn't download and check it. */
+        fun parse(element: JsonElement): DesktopEnginePackage? {
+            val entry = element as? JsonObject ?: return null
+            val version = entry.text("version")?.takeIf { DesktopVersion.parse(it) != null } ?: return null
+            val packageKey = entry.text("package") ?: return null
+            if ((entry["bytes"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 } == null) return null
+            if (entry.text("sha256")?.let { SHA256.matches(it) } != true || entry.text("manifestSha256")?.let { SHA256.matches(it) } != true) return null
+            return DesktopEnginePackage(version, packageKey, entry)
+        }
     }
 }
 
@@ -97,6 +126,8 @@ data class DesktopReleaseManifest(
     val current: DesktopRelease,
     val minimumVersion: DesktopVersion?,
     val models: List<DesktopModelPackage> = emptyList(),
+    /** The engine packages the Mac app may download (none when absent). */
+    val engines: List<DesktopEnginePackage> = emptyList(),
     /**
      * The releases the update feed offers, newest first: [current], then for each kind of Mac it
      * doesn't run on the newest earlier release that does (the last universal release while the
@@ -112,6 +143,7 @@ data class DesktopReleaseManifest(
         val minimumVersion: String? = null,
         val releases: List<Entry> = emptyList(),
         val models: JsonElement? = null,
+        val engines: JsonElement? = null,
     )
 
     @Serializable
@@ -122,6 +154,8 @@ data class DesktopReleaseManifest(
         val zip: String? = null,
         val dmg: String? = null,
         val arch: String? = null,
+        val minimumMacOS: String? = null,
+        val engine: String? = null,
     )
 
     companion object {
@@ -155,7 +189,7 @@ data class DesktopReleaseManifest(
             val entry = requireNotNull(file.releases.firstOrNull { it.version == file.currentRelease }) { "currentRelease isn't listed" }
             val current = requireNotNull(release(entry)) { "the current release has no zip or no DMG" }
             val earlier = file.releases.mapNotNull { release(it) }.filter { it.version < currentVersion }
-            return DesktopReleaseManifest(current, minimum, models(file.models), offered(current, earlier))
+            return DesktopReleaseManifest(current, minimum, models(file.models), engines(file.engines), offered(current, earlier))
         }
 
         /** The release [entry] lists; null when it has no zip or no DMG. */
@@ -164,7 +198,11 @@ data class DesktopReleaseManifest(
             val zip = entry.zip?.takeIf { it.isNotBlank() } ?: return null
             val dmg = entry.dmg?.takeIf { it.isNotBlank() } ?: return null
             val arch = entry.arch?.trim()?.takeIf { it.isNotEmpty() } ?: DesktopRelease.ARCH_UNIVERSAL
-            return DesktopRelease(version, entry.pubDate, entry.notes.orEmpty(), zip, dmg, arch)
+            return DesktopRelease(
+                version, entry.pubDate, entry.notes.orEmpty(), zip, dmg, arch,
+                minimumMacOS = entry.minimumMacOS?.trim()?.takeIf { it.isNotEmpty() },
+                engine = entry.engine?.trim()?.takeIf { it.isNotEmpty() },
+            )
         }
 
         /** [current], then each [earlier] release, newest first, that runs on a kind of Mac none offered yet does. */
@@ -174,6 +212,16 @@ data class DesktopReleaseManifest(
                 if (offered.none { it.arch == DesktopRelease.ARCH_UNIVERSAL || it.arch == release.arch }) offered += release
             }
             return offered
+        }
+
+        private fun engines(element: JsonElement?): List<DesktopEnginePackage> {
+            val listed = element as? JsonArray ?: return emptyList()
+            return listed.mapIndexedNotNull { index, entry ->
+                DesktopEnginePackage.parse(entry) ?: run {
+                    logger.warn { "Desktop releases: $KEY lists an engine package the app couldn't download (entry ${index + 1}); leaving it out" }
+                    null
+                }
+            }
         }
 
         private fun models(element: JsonElement?): List<DesktopModelPackage> {

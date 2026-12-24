@@ -83,7 +83,7 @@ nonisolated func serverMessageText(_ message: ServerMessage?, fallback: String =
 /// it falls on today's local date ("4:00 PM"), else the date and time ("Jan 1, 4:00 PM").
 nonisolated enum LocalTime {
     /// Params that carry a UTC instant (ISO-8601).
-    static let instantParams = ["resetsAt"]
+    static let instantParams = ["resetsAt", "replacedAt"]
 
     static func params(_ params: [String: String]) -> [String: String] {
         var local = params

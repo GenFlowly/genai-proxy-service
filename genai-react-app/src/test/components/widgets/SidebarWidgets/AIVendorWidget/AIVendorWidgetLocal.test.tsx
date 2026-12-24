@@ -8,6 +8,7 @@ import { useLocalCodeAgent } from '../../../../../hooks/useLocalCodeAgent';
 import { useAuth } from '../../../../../context/AuthContext';
 import { useToast } from '../../../../../context/ToastContext';
 import { withQueryClient } from '../../../../utils/queryWrapper';
+import { MemoryRouter } from 'react-router';
 
 jest.mock('../../../../../hooks/useSidebarWidget');
 jest.mock('../../../../../hooks/useCodingAgentSelected');
@@ -46,7 +47,7 @@ describe('the Models card on Build without the account', () => {
     test("as this Mac with a Code agent, the card names the agent's CLI instead of missing keys", () => {
         renderCard({ cli: 'codex' });
         expect(screen.getByTestId('runs-on-host')).toHaveTextContent('Runs with Codex on this Mac');
-        expect(screen.queryByText('No API keys set')).not.toBeInTheDocument();
+        expect(screen.queryByText('Add a key')).not.toBeInTheDocument();
         expect(screen.getByTestId('refresh-models-button')).toHaveAccessibleName('Runs with Codex on this Mac');
         expect(screen.getByTestId('save-models-button')).toBeDisabled();
     });
@@ -56,9 +57,20 @@ describe('the Models card on Build without the account', () => {
         expect(screen.getByTestId('runs-on-host')).toHaveTextContent('Runs with Claude Code on this Mac');
     });
 
-    test('with the account, an empty card still says no keys are set', () => {
+    test('with no Code agent and no key, the card links to adding one, never an empty list (UA-615)', () => {
         renderCard(null);
         expect(screen.queryByTestId('runs-on-host')).not.toBeInTheDocument();
-        expect(screen.getByText('No API keys set')).toBeInTheDocument();
+        expect(screen.getByTestId('models-add-key')).toHaveTextContent('Add a key');
+        expect(screen.getByTestId('models-add-key')).toHaveAttribute('href', '/settings/byok/llm-keys');
+    });
+
+    test('inside the router the link is the page\'s own', () => {
+        (useLocalCodeAgent as jest.Mock).mockReturnValue(null);
+        (useSidebarWidget as jest.Mock).mockReturnValue({
+            ai: { config: [], setSelectedModelForAIVendor: jest.fn(), setThinkingLevelForAIVendor: jest.fn() },
+            auth: { getAccessTokenSilently: jest.fn(), customerId: 'local', isAuthenticated: true, isSignedOut: false, aiVendorAPIKeyStatusList: [] },
+        });
+        render(withQueryClient(<MemoryRouter><AIVendorWidget /></MemoryRouter>));
+        expect(screen.getByTestId('models-add-key')).toHaveAttribute('href', '/settings/byok/llm-keys');
     });
 });

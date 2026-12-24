@@ -26,6 +26,14 @@ describe('text that spells a key out', () => {
     }
   });
 
+  it('judges a file path one segment at a time, so a digit in a folder name is no key but a key in a segment still is (UA-649)', () => {
+    for (const arg of ['/Users/john2/Projects/mcp/server.js', '/Users/nk/workplace/gps-i9-int/desktop-app/test/fake-mcp/server.js', '~/Code/Agent2/servers/Notes/index.js', './build-2024/Server/index.js']) {
+      expect([arg, holdsPlainSecret('', arg)]).toEqual([arg, false]);
+    }
+    expect(holdsPlainSecret('', `/Users/john2/.keys/${decoys.key}`)).toBe(true);
+    expect(holdsPlainSecret('', `/tmp/${decoys.token}/server.js`)).toBe(true);
+  });
+
   it('masks for a log line only what looks like a key, and says nothing changed otherwise', () => {
     expect(redactForLog('plain words here')).toBeNull();
     expect(redactForLog('')).toBeNull();

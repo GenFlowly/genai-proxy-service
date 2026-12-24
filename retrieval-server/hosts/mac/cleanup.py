@@ -1,0 +1,114 @@
+"""What ended runs leave in the SQLite file, deleted once nothing can use it:
+the cloud's run_cleanup.py on SQLite, plus the file's upkeep (WAL truncation,
+weekly VACUUM).
+
+Run id = DBOS workflow id = checkpoint thread_id = run_events.run_id =
+coding_jobs.run_id = runs.run_id. A parked run is PENDING, so its rows stay
+until it is answered and has ended RUN_RETENTION_SEC ago.
+"""
+import asyncio
+import contextlib
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+
+from dbos._error import DBOSWorkflowCancelledError
+
+logger = logging.getLogger(__name__)
+
+_ENDED_STATUSES = ["SUCCESS", "ERROR", "CANCELLED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"]
+_BATCH = 500
+# A runs row is written just before its workflow; one without a workflow is an
+# orphan only once it is this old.
+_RUNS_ROW_GRACE_MS = 3600 * 1000
+_ORPHAN_TABLES = (("checkpoints", "thread_id"), ("writes", "thread_id"), ("run_events", "run_id"),
+                  ("coding_jobs", "run_id"))
+
+
+async def delete_checkpoints(run_id: str) -> None:
+    import durable_runtime
+
+    checkpointer = durable_runtime.get_checkpointer()
+    if checkpointer is None:
+        return
+    try:
+        await checkpointer.adelete_thread(run_id)
+    except Exception:
+        logger.exception("Could not delete the checkpoints of run %s", run_id)
+
+
+@contextlib.asynccontextmanager
+async def checkpoints_dropped_at_end(run_id: str):
+    try:
+        yield
+    except (Exception, DBOSWorkflowCancelledError):
+        await delete_checkpoints(run_id)
+        raise
+    await delete_checkpoints(run_id)
+
+
+async def sweep(retention_sec: int) -> dict:
+    from dbos import DBOS
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=retention_sec)).isoformat()
+    runs_deleted = 0
+    while True:
+        ended = await DBOS.list_workflows_async(status=_ENDED_STATUSES, completed_before=cutoff, limit=_BATCH,
+                                                load_input=False, load_output=False)
+        if not ended:
+            break
+        await DBOS.delete_workflows_async([w.workflow_id for w in ended])
+        runs_deleted += len(ended)
+        if len(ended) < _BATCH:
+            break
+    orphans = await asyncio.to_thread(_delete_orphans)
+    if runs_deleted or any(orphans.values()):
+        logger.info("Run cleanup: %d ended run(s), orphans %s", runs_deleted, orphans)
+    return {"runs_deleted": runs_deleted, "orphans_deleted": orphans}
+
+
+def _database():
+    from hosts.mac import storage
+
+    return storage.database()
+
+
+def _delete_orphans() -> dict:
+    db = _database()
+
+    def delete(conn):
+        out = {}
+        for table, column in _ORPHAN_TABLES:
+            cur = conn.execute(f"DELETE FROM {table} AS t WHERE NOT EXISTS "
+                               f"(SELECT 1 FROM workflow_status w WHERE w.workflow_uuid = t.{column})")
+            out[table] = cur.rowcount
+        cur = conn.execute(
+            "DELETE FROM runs AS r WHERE r.created_at < CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - ?"
+            " AND NOT EXISTS (SELECT 1 FROM workflow_status w WHERE w.workflow_uuid = r.run_id)",
+            (_RUNS_ROW_GRACE_MS,))
+        out["runs"] = cur.rowcount
+        return out
+
+    return db.write(delete)
+
+
+async def maintain(vacuum_interval_sec: int, *, force_vacuum: bool = False) -> dict:
+    """Truncate the WAL; VACUUM once a week while no run is live."""
+    import durable_runtime
+
+    db = _database()
+    out = {"vacuumed": False}
+    await asyncio.to_thread(lambda: db.conn().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
+    last = float(db.meta("last_vacuum_at") or 0)
+    if not force_vacuum and time.time() - last < vacuum_interval_sec:
+        return out
+    if not force_vacuum and await durable_runtime.pending_runs():
+        return out
+    try:
+        await asyncio.to_thread(lambda: db.conn().execute("VACUUM"))
+    except Exception as e:
+        logger.warning("VACUUM skipped: %s", e)
+        return out
+    await asyncio.to_thread(db.set_meta, "last_vacuum_at", str(time.time()))
+    out["vacuumed"] = True
+    return out

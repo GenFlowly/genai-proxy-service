@@ -57,4 +57,12 @@ describe('AiDataConsentScreen', () => {
 
         expect(onDecline).toHaveBeenCalledTimes(1)
     })
+
+    it('in the Mac app says where the data stays, and as This Mac offers no sign-out (UA-616)', () => {
+        render(<AiDataConsentScreen onAgree={jest.fn()} onThisMac />)
+
+        expect(screen.getByTestId('ai-data-consent-mac')).toHaveTextContent('your conversations and keys stay on this Mac')
+        expect(screen.queryByTestId('ai-data-consent-decline')).not.toBeInTheDocument()
+        expect(screen.getByTestId('ai-data-consent-agree')).toBeEnabled()
+    })
 })

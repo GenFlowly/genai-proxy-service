@@ -37,6 +37,8 @@ export interface LocalMcpServer {
     tools: LocalMcpTool[]
     /** When a Mac last reported the tools; null until one has started it */
     toolsReportedAt?: string | null
+    /** An agent asks the person before it uses this server's tools. Only the Mac app has it */
+    askBeforeAgentUse?: boolean
     createdAt?: string
     updatedAt?: string
 }
@@ -47,6 +49,8 @@ export interface SaveLocalMcpServerRequest {
     args: string[]
     /** Names only, like GITHUB_TOKEN. Never a value. */
     secretNames: string[]
+    /** Left out, the Mac app keeps what was chosen */
+    askBeforeAgentUse?: boolean
 }
 
 /** One connected thing, as the server groups the rows it produced. */

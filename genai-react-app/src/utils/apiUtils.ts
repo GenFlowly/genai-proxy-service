@@ -1,24 +1,42 @@
 
 import { isPaygoRefusal } from '../stores/paygoStore'
-import { serverMessageOf } from './serverMessage'
+import { isHostRefusal, recordHostRefusal } from '../stores/hostRefusalStore'
+import { noteNetworkFailure } from '../stores/connectivityStore'
+import { ServerMessage, serverMessageOf } from './serverMessage'
 
 export interface FetchRetryOptions extends RequestInit {
     retries?: number;
     backoff?: number; // Initial backoff in ms
     retryOn?: number[]; // status codes to retry on
+    /** False when the caller shows a host's refusal where it happened (a reply card): no notice then. */
+    notice?: boolean;
 }
 
 const DEFAULT_RETRIES = 3;
 const DEFAULT_BACKOFF = 1000;
 const DEFAULT_RETRY_ON = [429, 500, 502, 503, 504];
+/** The longest an ENGINE_STARTING answer's Retry-After is waited for; the engine toast covers a longer start. */
+const MAX_ENGINE_WAIT_MS = 10_000;
 
 /**
  * A 429 at a FREE cap or a 503 with no AI provider for the plan: retrying
  * within seconds can't change the answer, so it goes back to the caller at once.
  */
-async function isPaygoRefusalResponse(response: Response): Promise<boolean> {
+function isPaygoRefusalResponse(response: Response, message: ServerMessage | null): boolean {
     if (response.status !== 429 && response.status !== 503) return false
-    return isPaygoRefusal(await serverMessageOf(response))
+    return isPaygoRefusal(message)
+}
+
+/** How long an ENGINE_STARTING answer asks to wait: its Retry-After (seconds or a date), else its `retryAfterMs`. */
+export function retryAfterMs(response: Response, message: ServerMessage | null): number {
+    const header = response.headers?.get?.('Retry-After')
+    let wait = NaN
+    if (header) {
+        wait = /^\d+(\.\d+)?$/.test(header.trim()) ? Number(header) * 1000 : Date.parse(header) - Date.now()
+    }
+    if (!Number.isFinite(wait)) wait = Number(message?.params?.retryAfterMs)
+    if (!Number.isFinite(wait)) wait = DEFAULT_BACKOFF
+    return Math.min(Math.max(wait, 0), MAX_ENGINE_WAIT_MS)
 }
 
 /**
@@ -29,10 +47,12 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         retries = DEFAULT_RETRIES,
         backoff = DEFAULT_BACKOFF,
         retryOn = DEFAULT_RETRY_ON,
+        notice = true,
         ...fetchOptions
     } = options;
 
     let attempt = 0;
+    let waitedForEngine = false;
 
     while (attempt <= retries) {
         try {
@@ -42,9 +62,22 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                 return response;
             }
 
+            // A host's refusal (the Mac app's facade) goes back at once, classified for the
+            // notice; a starting engine is waited for once, as long as it asks.
+            const message = await serverMessageOf(response);
+            if (isHostRefusal(message)) {
+                if (message?.code === 'ENGINE_STARTING' && !waitedForEngine && !fetchOptions.signal?.aborted) {
+                    waitedForEngine = true;
+                    await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
+                    continue;
+                }
+                if (notice) recordHostRefusal(message);
+                return response;
+            }
+
             // check if status is in retryOn list
             if (retryOn.includes(response.status)) {
-                if (attempt < retries && !(await isPaygoRefusalResponse(response))) {
+                if (attempt < retries && !isPaygoRefusalResponse(response, message)) {
                     const delay = backoff * Math.pow(2, attempt);
                     console.warn(`Request failed with status ${response.status}. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`);
                     await new Promise(resolve => setTimeout(resolve, delay));
@@ -65,7 +98,8 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             ) {
                 throw error
             }
-            // Network errors (fetch throws) are also candidates for retry
+            // Network errors (fetch throws) are also candidates for retry; the connection is checked
+            if (attempt === 0) noteNetworkFailure();
             if (attempt < retries) {
                 const delay = backoff * Math.pow(2, attempt);
                 console.warn(`Request failed with network error. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`, error);

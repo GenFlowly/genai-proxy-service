@@ -1,0 +1,35 @@
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useLocation } from 'react-router'
+import { useToast } from '../../../context/ToastContext'
+import { getHostRefusal, subscribeHostRefusal } from '../../../stores/hostRefusalStore'
+import { engineBridge } from '../../../utils/macBridge'
+import { serverMessageText } from '../../../utils/serverMessage'
+
+const NOTICE_MS = 6000
+
+/**
+ * A host's refusal in the app's words, the moment fetchWithRetry classifies it: one toast per
+ * refusal (code and feature) on a page, so a page whose calls are all refused says it once. A
+ * starting engine is left to the engine's own toast. Renders nothing.
+ */
+export function HostRefusalNotice(): null {
+    const refusal = useSyncExternalStore(subscribeHostRefusal, getHostRefusal)
+    const { showToast } = useToast()
+    const { pathname } = useLocation()
+    const said = useRef(new Set<string>())
+
+    useEffect(() => {
+        said.current.clear()
+    }, [pathname])
+
+    useEffect(() => {
+        if (!refusal) return
+        if (refusal.code === 'ENGINE_STARTING' && engineBridge()) return
+        const key = `${refusal.code}\n${refusal.params?.feature ?? ''}`
+        if (said.current.has(key)) return
+        said.current.add(key)
+        showToast(serverMessageText({ code: refusal.code, params: refusal.params }), NOTICE_MS)
+    }, [refusal, showToast])
+
+    return null
+}

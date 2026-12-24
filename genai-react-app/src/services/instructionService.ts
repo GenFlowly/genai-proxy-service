@@ -26,7 +26,7 @@ export async function getCustomerInstructions(token: string): Promise<GetCustome
     })
 
     if (!response.ok) {
-        throw new Error(`Get Instructions failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get Instructions failed')
     }
 
     return (await response.json()) as GetCustomerInstructionListResponse
@@ -59,7 +59,7 @@ export async function getRecentInstructions(token: string, limit = 3): Promise<G
     })
 
     if (!response.ok) {
-        throw new Error(`Get Recent Instructions failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get Recent Instructions failed')
     }
 
     return (await response.json()) as GetCustomerInstructionListResponse
@@ -169,7 +169,7 @@ export async function unshareInstruction(
     })
 
     if (!response.ok) {
-        throw new Error(`Unshare Instruction failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Unshare Instruction failed')
     }
 }
 
@@ -186,7 +186,7 @@ export async function deleteInstruction(
     })
 
     if (!response.ok) {
-        throw new Error(`Delete Instruction failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Delete Instruction failed')
     }
 
     removeInstruction(instructionId)
@@ -205,7 +205,7 @@ export async function getInstructionSharedUsers(
     })
 
     if (!response.ok) {
-        throw new Error(`Get Shared Users failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get Shared Users failed')
     }
 
     return (await response.json()) as SearchUserResponse[]

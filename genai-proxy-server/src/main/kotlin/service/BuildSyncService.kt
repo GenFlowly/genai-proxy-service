@@ -29,7 +29,6 @@ import com.genflowly.messages.invalidInput
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AgentCategory
-import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
 import com.genflowly.models.VersionedType
@@ -295,14 +294,13 @@ class BuildSyncService(
             } catch (e: IllegalArgumentException) {
                 context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.message.orEmpty()); continue
             }
-            if (request.nodes.any { !GraphNodeTypes.isCoding(it.nodeType) }) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_NOT_CODING); continue
-            }
+            // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
+            val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
             try {
                 context.agents.apply(
                     id,
                     create = {
-                        val created = graphService.createGraphAgent(context.customerId, request.copy(category = AgentCategory.CODE.name), reason = VersionReason.IMPORTED)
+                        val created = graphService.createGraphAgent(context.customerId, request.copy(category = category), reason = VersionReason.IMPORTED)
                         graphRepository.setGraphSyncClientId(created.graphId, id)
                         logger.info { "Build sync: created agent ${created.graphId} from the Mac's $id for ${context.customerId}" }
                         created.graphId
@@ -313,7 +311,7 @@ class BuildSyncService(
                         if (serverAt != null && !Instant.parse(updatedAt).isAfter(serverAt)) return@update
                         val snapshot = EditorGraph(
                             name = request.name,
-                            category = AgentCategory.CODE.name,
+                            category = category,
                             maxIterations = request.maxIterations,
                             inputName = request.inputName,
                             entryPoint = request.entryPoint,

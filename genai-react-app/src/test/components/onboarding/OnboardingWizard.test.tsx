@@ -411,4 +411,18 @@ describe('OnboardingWizard', () => {
             await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent('tavily down'))
         })
     })
+
+    it('in the Mac app says keys stay on this Mac and that a coding-only person can skip (UA-616)', async () => {
+        const onDone = jest.fn().mockResolvedValue(undefined)
+        render(withQueryClient(<OnboardingWizard onDone={onDone} onThisMac />))
+
+        expect(screen.getByTestId('onboarding-mac-hint')).toHaveTextContent('Your keys stay on this Mac. Signing in syncs them to your account.')
+        fireEvent.click(screen.getByTestId('onboarding-skip-all'))
+        await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    })
+
+    it('on the website says nothing about a Mac', () => {
+        render(withQueryClient(<OnboardingWizard onDone={jest.fn()} />))
+        expect(screen.queryByTestId('onboarding-mac-hint')).not.toBeInTheDocument()
+    })
 })

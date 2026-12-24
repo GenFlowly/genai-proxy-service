@@ -67,11 +67,8 @@ describe('the route table', () => {
 
   it.each([
     ['GET', '/v1/conversations?space=build&pageSize=10', 'local:conversations.list', 'local:conversations.list'],
-    ['GET', '/v1/conversations?space=chat', 'forward:chat', 'forward:chat'],
-    ['GET', '/v1/conversations', 'forward:chat', 'forward:chat'],
     ['GET', '/v1/conversations/pinned?space=build', 'local:conversations.pinned', 'local:conversations.pinned'],
     ['GET', '/v1/projects?space=build', 'local:projects.list', 'local:projects.list'],
-    ['GET', '/v1/projects/conversations?space=chat&projectId=p', 'forward:chat', 'forward:chat'],
     ['POST', '/v1/conversation/pin?conversationId=c1', 'local:conversations.pin', 'forward:chat'],
     ['POST', '/v1/conversation/read?conversationId=c1', 'local:conversations.read', 'forward:chat'],
     ['POST', '/v1/conversation/fork?conversationId=c1&messageId=m', 'local:conversations.fork', 'forward:chat'],
@@ -134,8 +131,8 @@ describe('the route table', () => {
     ['POST', '/v1/versioning/agents/g1/commit', 'local:versioning.commit', 'forward:agents'],
     ['GET', '/v1/versioning/instructions/i1/draft', 'local:versioning.draftGet', 'forward:agents'],
     ['GET', '/v1/versioning/agents/g1/elsewhere', 'forward:agents', 'forward:agents'],
-    ['GET', '/v1/search?q=x&types=conversation&space=build', 'local:search.unified', 'local:search.unified'],
-    ['GET', '/v1/search?q=x&types=conversation', 'forward:search', 'forward:search'],
+    ['GET', '/v1/search?q=x&types=conversation&space=build', 'local:engine.relay', 'local:engine.relay'],
+    ['GET', '/v1/search?q=x&types=conversation', 'local:engine.relay', 'forward:search'],
     ['POST', '/v1/attachments', 'forward:attachments', 'forward:attachments'],
     ['GET', '/v1/attachments/url?attachmentId=a', 'forward:attachments', 'forward:attachments'],
     ['GET', '/v1/desktop/releases', 'public', 'public'],
@@ -144,7 +141,7 @@ describe('the route table', () => {
     ['GET', '/v1/instructions?all=true', 'local:instructions.list', 'forward:instructions'],
     ['GET', '/v1/instructions/templates', 'local:instructions.templates', 'forward:instructions'],
     ['GET', '/v1/instructions/recent?limit=3', 'local:instructions.recent', 'forward:instructions'],
-    ['GET', '/v1/instructions/search?q=x', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/instructions/search?q=x', 'local:engine.relay', 'forward:instructions'],
     ['POST', '/v1/instruction', 'local:instructions.create', 'forward:instructions'],
     ['POST', '/v1/instruction/draft', 'local:instructions.draft', 'forward:instructions'],
     ['GET', '/v1/instruction/version?instructionId=i1&version=2', 'local:instructions.version', 'forward:instructions'],
@@ -161,7 +158,7 @@ describe('the route table', () => {
     ['GET', '/v1/parts?scope=shared', 'forward:instructions', 'forward:instructions'],
     ['GET', '/v1/parts?scope=all', 'forward:instructions', 'forward:instructions'],
     ['GET', '/v1/parts?scope=nonsense', 'local:parts.list', 'forward:instructions'],
-    ['GET', '/v1/parts/search?q=x&scope=library', 'forward:instructions', 'forward:instructions'],
+    ['GET', '/v1/parts/search?q=x&scope=library', 'local:engine.relay', 'forward:instructions'],
     ['POST', '/v1/parts/share', 'forward:instructions', 'forward:instructions'],
     ['DELETE', '/v1/parts/share?partId=p1&targetCustomerId=c', 'forward:instructions', 'forward:instructions'],
     ['GET', '/v1/parts/shared?partId=p1', 'forward:instructions', 'forward:instructions'],
@@ -172,8 +169,8 @@ describe('the route table', () => {
     ['GET', '/v1/versioning/parts/p1/draft', 'local:versioning.draftGet', 'forward:agents'],
     ['POST', '/v1/versioning/instructions/i1/commit', 'local:versioning.commit', 'forward:agents'],
     ['POST', '/v1/store-api-key', 'forward:account', 'forward:account'],
-    ['GET', '/v1/memories', 'forward:memory', 'forward:memory'],
-    ['POST', '/v1/memories/MEM%231/move', 'forward:memory', 'forward:memory'],
+    ['GET', '/v1/memories', 'local:engine.relay', 'forward:memory'],
+    ['POST', '/v1/memories/MEM%231/move', 'local:engine.relay', 'forward:memory'],
     ['GET', '/v1/connectors', 'local:connectors.list', 'local:connectors.list'],
     ['DELETE', '/v1/connectors/deepwiki', 'local:connectors.delete', 'local:connectors.delete'],
     ['POST', '/v1/connectors/mcp/discover', 'local:connectors.mcpDiscover', 'forward:connectors'],
@@ -197,6 +194,18 @@ describe('the route table', () => {
     expect(await classOf(method, pathAndQuery, LOCAL)).toBe(asLocal);
     expect(await classOf(method, pathAndQuery, { mode: 'cached', user: SIGNED_IN.user })).toBe(asLocal);
     expect(await classOf(method, pathAndQuery, SIGNED_IN)).toBe(asSignedIn);
+  });
+
+  it.each([
+    ['/v1/conversations?space=chat', 'empties.conversations'],
+    ['/v1/conversations', 'empties.conversations'],
+    ['/v1/conversations/pinned?space=chat', 'empties.conversations'],
+    ['/v1/projects?space=chat', 'empties.projects'],
+    ['/v1/projects/conversations?space=chat&projectId=p', 'empties.conversations'],
+  ])("Chat's lists GET %s are empty as This Mac in a build without the engine, and the cloud's for an account, cached or signed in (UA-623)", async (pathAndQuery, handler) => {
+    expect(await classOf('GET', pathAndQuery, LOCAL)).toBe(`local:${handler}`);
+    expect(await classOf('GET', pathAndQuery, { mode: 'cached', user: SIGNED_IN.user })).toBe('forward:chat');
+    expect(await classOf('GET', pathAndQuery, SIGNED_IN)).toBe('forward:chat');
   });
 
   it('reads the Build space from the body for a new project and a turn', async () => {

@@ -45,10 +45,7 @@
             "importIssuesBody": "Nothing was written. Fix these issues and import it again:",
             "importIssueLine": "Line {{line}}",
             "importIssuesClose": "Close",
-            "noSearchMatchesTitle": "No agents match “{{query}}”",
-            "accountPanelTitle": "Agents with LLM steps need your Unbiase AI account",
-            "accountPanelBody": "Code agents run on this Mac. Agents with other steps run on the server, with your account.",
-            "accountPanelSignIn": "Sign in"
+            "noSearchMatchesTitle": "No agents match “{{query}}”"
         },
         "categories": {
             "code": "Code",
@@ -168,8 +165,6 @@
             "systemBanner": "This is a shared system agent — it is read-only. Fork it to make an editable copy.",
             "unsavedChangesWarning": "You have unsaved changes. Leave without saving?",
             "exportFailed": "The agent couldn’t be exported.",
-            "stepNeedsSignIn": "This step runs on the server. Sign in to use it.",
-            "stepNeedsServer": "This step runs on the server, which can't be reached right now.",
             "workspaceFolder": "Workspace folder",
             "noWorkspaceYet": "No folder chosen yet",
             "chooseFolder": "Choose folder…",
@@ -505,7 +500,7 @@
         },
         "request": {
             "generate": "Generate",
-            "noApiKeysSet": "No API keys set",
+            "noApiKeysSet": "Add a key in Settings to send",
             "attachmentLimitReached": "You can attach at most {{max}} images per message",
             "attachmentUploadFailed": "Image upload failed. Please try again",
             "attachmentProcessingBlocked": "Your browser's privacy settings block image resizing on this page, so this image can't be attached. PNG screenshots under 3 MB still work",
@@ -526,7 +521,7 @@
             "fork": "Fork",
             "forkHint": "Fork the conversation from this response into a new one",
             "generationFailed": "Generation failed: {{reason}}",
-            "noApiKeysSet": "No API keys set",
+            "noApiKeysSet": "Add a key in Settings to continue",
             "noResponsesGenerated": "No responses were generated",
             "regenerate": "Regenerate",
             "onlyResponse": "Only response",
@@ -961,8 +956,6 @@
             "justNow": "Just now"
         },
         "accountPanel": {
-            "title": "Chat needs your Unbiase AI account",
-            "body": "Build runs on this Mac. Chat runs on the server, with your account.",
             "signIn": "Sign in"
         },
         "approval": {
@@ -1599,7 +1592,8 @@
         "saveError": "Couldn't save that. Check your connection and try again.",
         "settingsTitle": "AI data sharing",
         "agreedOn": "You agreed on {{date}}.",
-        "manageServices": "Manage your connected services"
+        "manageServices": "Manage your connected services",
+        "macNote": "On this Mac, your conversations and keys stay on this Mac. Signing in syncs them to your account."
     },
     "onboarding": {
         "stepLabel": "Step {{current}} of {{total}}",
@@ -1607,6 +1601,7 @@
         "skipStep": "Skip this step",
         "skipSetup": "Skip setup",
         "skipHint": "You can set these up anytime from Settings.",
+        "macHint": "Your keys stay on this Mac. Signing in syncs them to your account. Coding agents need no key, so you can skip this and start coding.",
         "saveAndContinue": "Save & continue",
         "finish": "Finish setup",
         "alreadyConfigured": "Already set up — you can replace it below or continue.",
@@ -2083,6 +2078,7 @@
             "approve_one": "Approve this tool",
             "approve_other": "Approve these {{count}} tools",
             "approvingLabel": "Connecting...",
+            "askBeforeAgentUse": "Ask before an agent uses its tools",
             "cancel": "Cancel",
             "changeKey": "Change key",
             "chooseLocal": "A server that runs on your Mac",
@@ -2304,7 +2300,11 @@
             "toolsText": "If the assistant searches the web or uses a connected tool, it sends only what it needs to look up.",
             "ownTerms": "Each service follows its own privacy terms.",
             "manageServices": "Manage your connected services",
-            "privacyPolicy": "Privacy policy"
+            "privacyPolicy": "Privacy policy",
+            "crashReportsTitle": "Crash reports",
+            "crashReports": "Send crash reports",
+            "crashReportsText": "When the app hits an error, it sends a report to Sentry, the service we use to find and fix errors. A report says where in the app's code the error happened. It never includes what you write, your files or your keys.",
+            "crashReportsFailed": "The setting couldn't be saved. Try again."
         },
         "blocked": {
             "howTitle": "How someone gets blocked",
@@ -2698,6 +2698,10 @@
                 "title": "Sync this Mac?",
                 "text": "Your {{items}} will sync to {{account}} and show on every device you sign in to.",
                 "keys": "Keys are encrypted before they leave this Mac and can't be viewed on any device.",
+                "keysList_one": "The key for {{keys}} goes up with it.",
+                "keysList_other": "The keys for {{keys}} go up with it.",
+                "replaceKeys_one": "Replace the key for {{keys}} that {{account}} already has with this Mac's.",
+                "replaceKeys_other": "Replace the keys for {{keys}} that {{account}} already has with this Mac's.",
                 "list": "{{items}} and {{last}}",
                 "conversations_one": "{{count}} conversation",
                 "conversations_other": "{{count}} conversations",
@@ -2713,7 +2717,10 @@
                 "attach": "Sync",
                 "attaching": "Syncing…",
                 "keepApart": "Not now"
-            }
+            },
+            "diagnosticsCard": "Diagnostics",
+            "diagnosticsText": "The app's recent logs in one zip file, with keys taken out, saved where you choose. Send it to support when something goes wrong.",
+            "diagnosticsFailed": "The diagnostics couldn't be saved. Try again."
         },
         "macVendors": {
             "claude-code": "Claude Code",
@@ -2932,6 +2939,7 @@
             "preferencesSavedSuccessfully": "Preferences saved successfully!",
             "refreshModels": "Refresh Models",
             "runsOnHost": "Runs with {{cli}} on this Mac",
+            "addKey": "Add a key",
             "setAsDefault": "Set as default",
             "title": "Models",
             "reasoning": "Reasoning effort",
@@ -2955,11 +2963,7 @@
             "defaultBadge": "Default",
             "failedToSave": "Could not save agent preference",
             "noCodeAgents": "Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.",
-            "openCodeAgents": "Make one in Agents",
-            "signInBadge": "Sign in",
-            "offlineBadge": "Offline",
-            "needsSignIn": "This agent has steps that run on the server. Sign in to use them.",
-            "needsServer": "This agent has steps that run on the server, which can't be reached right now."
+            "openCodeAgents": "Make one in Agents"
         }
     },
     "toasts": {
@@ -3486,6 +3490,9 @@
         "CODING_AGENT_ONE_MODEL": "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",
         "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
         "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {{minutes}}-minute time limit.",
+        "TOOL_CALL_DENIED": "This step stopped because {{tool}} wasn't approved.",
+        "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
+        "MAC_VENDOR_KEY_MISSING": "This needs a {{vendor}} key on this Mac. Add it in Settings.",
         "CODING_AGENT_MODEL_UNKNOWN": "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.",
         "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.",
         "CODING_AGENT_IN_FLOW_STEP": "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.",
@@ -3533,6 +3540,7 @@
         "DESKTOP_UNAVAILABLE": "Coding jobs aren't available right now. Please try again.",
         "DESKTOP_RELEASES_UNAVAILABLE": "No Mac app release is available right now.",
         "DESKTOP_MODEL_UNAVAILABLE": "The embedding model '{{model}}' ({{version}}) isn't available for download.",
+        "DESKTOP_ENGINE_UNAVAILABLE": "The engine {{version}} isn't available for download.",
         "DESKTOP_UPDATE_REQUIRED": "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.",
 
         "SYNC_BAD_ID": "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).",
@@ -3542,7 +3550,6 @@
         "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",
         "SYNC_UNKNOWN_CONVERSATION": "Message '{{id}}' belongs to a conversation the server doesn't have.",
         "SYNC_UNKNOWN_AGENT": "Conversation '{{id}}' names an agent the server doesn't know.",
-        "SYNC_AGENT_NOT_CODING": "Agent '{{id}}' has a step that isn't a Coding agent step; only coding agents sync from the Mac.",
         "SYNC_AGENT_INVALID": "Agent '{{id}}' can't be imported: {{detail}}",
         "SYNC_UNKNOWN_PART": "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.",
         "SYNC_FORBIDDEN": "'{{id}}' in {{table}} isn't yours to change or delete.",
@@ -3787,6 +3794,7 @@
         "VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED": "model and instructions are required",
         "VOICE_NO_OPENAI_KEY": "No OpenAI API key stored for this account — store one before minting voice client secrets.",
         "VOICE_CLIENT_SECRET_FAILED": "Failed to mint client secret",
+        "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
         "VOICE_AI_DATA_CONSENT_REQUIRED": "Agree to how your data is shared in the app to continue.",
         "VOICE_INIT_NOT_TEXT": "Expected a session.init text frame",
         "VOICE_INIT_NOT_JSON": "session.init is not valid JSON",
@@ -3928,8 +3936,20 @@
         "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
         "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
         "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
-        "OFFLINE": "You're offline, and {{feature}} needs the server.",
-        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet."
+        "OFFLINE": "Unbiase AI can't be reached right now, and {{feature}} needs it.",
+        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac yet.",
+        "ENGINE_STARTING": "Starting the engine…",
+        "ENGINE_FAILED": "The engine couldn't start.",
+        "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
+        "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
+        "KEY_REPLACED_ELSEWHERE": "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.",
+        "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+        "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
+        "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
+        "MEMORY_NEEDS_KEY": "Memory needs an API key on this Mac to learn from your chats. Add one in Settings."
+    },
+    "connectivity": {
+        "noInternet": "No internet. Nothing works until you're back online."
     },
     "serverMessageParams": {
         "feature": {
@@ -3939,11 +3959,16 @@
             "web-search": "web search",
             "chat": "Chat",
             "memories": "memories",
+            "memory": "memory",
+            "sharing": "sharing",
+            "agents": "agents",
             "attachments": "attachments",
             "account": "account settings",
             "search": "search",
             "sync": "sync",
-            "instructions": "sharing, search and the Library"
+            "instructions": "sharing and the Library",
+            "developer-keys": "developer API keys",
+            "delete-account": "account deletion"
         }
     },
     "versionDraft": {
@@ -4196,7 +4221,7 @@
             "title": "Put a coding agent to work inside every workflow.",
             "line": "Plan, approve, edit and test, then open the pull request, all from your Mac.",
             "download": "Download Unbiase Code",
-            "fine": "Unbiase Code.dmg · macOS 13 or later · Apple silicon and Intel · notarized by Apple",
+            "fine": "Unbiase Code.dmg · macOS 14 or later · Apple silicon · notarized by Apple",
             "description": "The Mac app running an agent: four steps, the coding agent step in progress, and its lane of file reads, edits and commands.",
             "windowTitle": "Unbiase Code — Release notes agent",
             "windowMeta": "runner · this Mac",
@@ -4261,7 +4286,18 @@
             "upToDate": "Unbiase Code is up to date.",
             "required": "Unbiase Code {{version}} or later is needed to run coding agents.",
             "updateAndRestart": "Update and Restart",
-            "unsupported": "This update needs a Mac with Apple silicon. This Mac stays on {{version}}."
+            "unsupported": "This update needs a Mac with Apple silicon. This Mac stays on {{version}}.",
+            "unsupportedMacOS": "This update needs macOS {{minimumMacOS}} or later. This Mac stays on {{version}}."
+        },
+        "engine": {
+            "installing": "Getting Unbiase Code ready…",
+            "installingPercent": "Getting Unbiase Code ready… {{percent}}%",
+            "starting": "Starting the engine…",
+            "failed": "The engine couldn't start.",
+            "tooNew": "This Mac's data is from a newer Unbiase Code. Update the app to open it.",
+            "exportDiagnostics": "Export diagnostics",
+            "retry": "Try again",
+            "diagnosticsSaved": "Diagnostics saved. Finder shows the file."
         }
     }
 }

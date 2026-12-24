@@ -1,8 +1,5 @@
-import { ChunkIndex } from '../search/chunks';
-import { indexAgentData } from '../search/indexer';
 import { importerFor } from './importers/registry';
 import type { ImportContext } from './importers/types';
-import type { Vendor } from './model';
 import { AgentDataStore } from './store';
 import type { FromWorker, ToWorker, WorkerPort } from './workerProtocol';
 
@@ -37,7 +34,6 @@ export async function runWorker(port: WorkerPort, exit: (code: number) => void =
           now: () => new Date(),
         };
         const summary = await importer.run(context);
-        if (!cancelled) await indexForSearch(store, message.vendor, port, () => cancelled);
         port.send({ type: 'done', summary });
         exit(0);
       } catch (error) {
@@ -48,25 +44,6 @@ export async function runWorker(port: WorkerPort, exit: (code: number) => void =
       }
     })();
   });
-}
-
-/**
- * Brings the search index up to date with what the import wrote (UA-467), in this worker so the
- * app stays responsive. Its failure is logged, never the import's.
- */
-async function indexForSearch(store: AgentDataStore, vendor: Vendor, port: WorkerPort, cancelled: () => boolean): Promise<void> {
-  const index = new ChunkIndex(store.paths.indexFile);
-  try {
-    const indexed = await indexAgentData(store, index, {
-      cancelled,
-      progress: (progress) => port.send({ type: 'progress', progress: { vendor, phase: progress.phase, done: progress.done, total: progress.total, bytes: 0 } }),
-    });
-    port.send({ type: 'log', event: 'search index updated', fields: { conversations: indexed.conversations, turns: indexed.turns, notes: indexed.notes, chunks: indexed.chunks, removed: indexed.removed, cancelled: indexed.cancelled } });
-  } catch (error) {
-    port.send({ type: 'log', event: 'search index failed', fields: { message: (error as Error).message || String(error) } });
-  } finally {
-    index.close();
-  }
 }
 
 /** The port of this process: Electron's parentPort in a utility process, process.send in a Node child. */

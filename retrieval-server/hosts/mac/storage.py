@@ -1,0 +1,372 @@
+"""Storage on the SQLite file: the account's rows as JSON items.
+
+An item is (account_id, tbl, pk, body): tbl is the proxy's table name, pk the
+value of that table's key field (ports.storage.TABLE_KEYS). The item layer
+(phase 3) fills the tables; the engine reads what it needs while a turn runs.
+"""
+import json
+import logging
+from typing import Iterable, Optional
+
+from ports.storage import TABLE_KEYS
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_ACCOUNT = "System"
+_MEMORY_PREFIX = "MEM#"
+_USAGE_PREFIX = "MEMUSE#"
+_database = None
+# Tables of other modules with account rows: name -> the key column below the
+# account. A partition's attach and removal cover them (hosts.mac.search's).
+KEYED_ACCOUNT_TABLES: dict[str, str] = {}
+
+
+def open_database(path: str):
+    global _database
+    from hosts.mac.db import Database
+
+    _database = Database(path)
+    return _database
+
+
+def database():
+    if _database is None:
+        raise RuntimeError("the engine database is not open")
+    return _database
+
+
+def _key_of(table: str, key_or_item: dict) -> str:
+    if table not in TABLE_KEYS:
+        raise ValueError(f"table {table!r} is not served by the storage port")
+    value = key_or_item.get(TABLE_KEYS[table])
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{table} needs {TABLE_KEYS[table]}")
+    return value
+
+
+class SqliteStorage:
+    def __init__(self, db, mcp=None, vectors=None, blobs=None):
+        self.db = db
+        self.mcp = mcp
+        self.vectors = vectors
+        self.blobs = blobs
+        self._listeners: list = []
+
+    def add_listener(self, listener) -> None:
+        """listener(account_id, table, pk) after every item written or deleted
+        through the port. It must be cheap and must not raise."""
+        self._listeners.append(listener)
+
+    def _changed(self, account_id: str, table: str, pk: str) -> None:
+        for listener in self._listeners:
+            try:
+                listener(account_id, table, pk)
+            except Exception:
+                logger.warning("A storage listener failed", exc_info=True)
+
+    # --- generic items -------------------------------------------------------
+    def get_item(self, account_id, table, key):
+        row = self.db.conn().execute("SELECT body FROM items WHERE account_id = ? AND tbl = ? AND pk = ?",
+                                     (account_id, table, _key_of(table, key))).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def put_item(self, account_id, table, item):
+        body = {**item, "customerId": account_id}
+        pk = _key_of(table, item)
+        self.db.conn().execute(
+            "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, tbl, pk)"
+            " DO UPDATE SET body = excluded.body, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
+            (account_id, table, pk, json.dumps(body, default=str)))
+        self._changed(account_id, table, pk)
+
+    def update_item(self, account_id, table, key, changes):
+        pk = _key_of(table, key)
+
+        def update(conn):
+            row = conn.execute("SELECT body FROM items WHERE account_id = ? AND tbl = ? AND pk = ?",
+                               (account_id, table, pk)).fetchone()
+            if row is None:
+                return None
+            body = {**json.loads(row[0]), **changes}
+            conn.execute("UPDATE items SET body = ?, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+                         " WHERE account_id = ? AND tbl = ? AND pk = ?",
+                         (json.dumps(body, default=str), account_id, table, pk))
+            return body
+
+        body = self.db.write(update)
+        if body is not None:
+            self._changed(account_id, table, pk)
+        return body
+
+    def delete_item(self, account_id, table, key):
+        pk = _key_of(table, key)
+        self.db.conn().execute("DELETE FROM items WHERE account_id = ? AND tbl = ? AND pk = ?",
+                               (account_id, table, pk))
+        self._changed(account_id, table, pk)
+
+    def query(self, account_id, table, *, prefix: Optional[str] = None, limit: Optional[int] = None,
+              newest_first: bool = False):
+        if table not in TABLE_KEYS:
+            raise ValueError(f"table {table!r} is not served by the storage port")
+        sql = "SELECT body FROM items WHERE account_id = ? AND tbl = ?"
+        params: list = [account_id, table]
+        if prefix:
+            sql += " AND substr(pk, 1, ?) = ?"
+            params += [len(prefix), prefix]
+        sql += " ORDER BY pk " + ("DESC" if newest_first else "ASC")
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [json.loads(r[0]) for r in self.db.conn().execute(sql, params).fetchall()]
+
+    def batch_get(self, account_id, table, keys: Iterable[dict]):
+        return [item for key in keys if (item := self.get_item(account_id, table, key)) is not None]
+
+    def conversation_messages(self, account_id, conversation_id):
+        rows = self.db.conn().execute(
+            "SELECT body FROM items WHERE account_id = ? AND tbl = 'Message'"
+            " AND json_extract(body, '$.conversationId') = ?", (account_id, conversation_id)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    # --- read side -----------------------------------------------------------
+    def _graph(self, account_id: str, graph_id: str):
+        item = self.get_item(account_id, "CustomerGraphs", {"graphId": graph_id})
+        if item is None:
+            return None
+        nodes = item.get("nodes") or []
+        record = {k: v for k, v in item.items() if k != "nodes"}
+        return record, nodes
+
+    def default_graph(self, account_id):
+        from graph import node_types
+
+        for owner in (account_id, SYSTEM_ACCOUNT):
+            for item in self.query(owner, "CustomerGraphs"):
+                if not item.get("isDefault"):
+                    continue
+                nodes = item.get("nodes") or []
+                if owner == account_id and any(node_types.NODE_KINDS.get(n.get("nodeType")) == node_types.CODING
+                                               for n in nodes):
+                    break
+                return {k: v for k, v in item.items() if k != "nodes"}, nodes
+        return None
+
+    def graph_by_id(self, graph_id):
+        """The agent in the context's partition, else a System one: never another account's."""
+        from ports import partition
+
+        for owner in (partition.current(), SYSTEM_ACCOUNT):
+            if owner and (found := self._graph(owner, graph_id)) is not None:
+                return found
+        from hosts.mac import agents
+
+        return agents.from_host(graph_id)
+
+    def instruction_text(self, instruction_id, version):
+        rows = self.db.conn().execute(
+            "SELECT body FROM items WHERE tbl = 'Instructions' AND json_extract(body, '$.instructionId') = ?",
+            (instruction_id,)).fetchall()
+        bodies = [json.loads(r[0]) for r in rows]
+        if version is not None:
+            bodies = [b for b in bodies if int(b.get("version") or 0) == int(version)]
+        if not bodies:
+            return None
+        newest = max(bodies, key=lambda b: int(b.get("version") or 0))
+        text = newest.get("instructions")
+        return text if isinstance(text, str) else None
+
+    def memories(self, account_id):
+        return self.query(account_id, "CustomerMemory", prefix=_MEMORY_PREFIX)
+
+    def record_memory_usage(self, account_id, memory_context, used):
+        if not memory_context or not used:
+            return
+        turn = memory_context.get("turn_started_at")
+        message_id = memory_context.get("response_message_id")
+
+        def record(conn):
+            for memory_id, how in used:
+                usage_id = f"{_USAGE_PREFIX}{memory_id[len(_MEMORY_PREFIX):]}#{turn}#{message_id}"
+                fresh = conn.execute(
+                    "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, 'CustomerMemory', ?, ?)"
+                    " ON CONFLICT DO NOTHING",
+                    (account_id, usage_id, json.dumps({"customerId": account_id, "memoryId": usage_id,
+                                                       "conversationId": memory_context.get("conversation_id"),
+                                                       "messageId": message_id, "usedAt": turn, "how": how})))
+                if fresh.rowcount:
+                    conn.execute(
+                        "UPDATE items SET body = json_set(body, '$.hitCount', COALESCE(json_extract(body,"
+                        " '$.hitCount'), 0) + 1, '$.lastUsedAt', ?) WHERE account_id = ? AND tbl = 'CustomerMemory'"
+                        " AND pk = ?", (turn, account_id, memory_id))
+
+        self.db.write(record)
+
+    def tool_records(self, account_id):
+        records = self.query(account_id, "CustomerTools")
+        if self.mcp is not None:
+            try:
+                records += [host_mcp_record(server) for server in self.mcp.servers(account_id)]
+            except Exception:
+                logger.warning("The MCP host's servers could not be listed", exc_info=True)
+        return records
+
+    def helper_rows(self, account_id, helper_ids):
+        found = {}
+        for helper_id in helper_ids:
+            row = (self.get_item(account_id, "CustomerHelpers", {"helperId": helper_id})
+                   or self.get_item(SYSTEM_ACCOUNT, "CustomerHelpers", {"helperId": helper_id}))
+            if row is not None:
+                found[helper_id] = row
+        return found
+
+    def conversation_lineage(self, account_id, conversation_id):
+        lineage = [conversation_id]
+        current = conversation_id
+        while len(lineage) <= 10:
+            row = self.get_item(account_id, "Conversation", {"conversationId": current}) or {}
+            parent = row.get("parentConversationId")
+            if not parent or parent in lineage:
+                break
+            lineage.append(parent)
+            current = parent
+        return lineage
+
+    def visible_results(self, account_id, results):
+        from graph.visibility import unique_texts
+
+        kept = []
+        for result in unique_texts(results):
+            data_type = result.get("data_type")
+            metadata = result.get("metadata") or {}
+            key = metadata.get("conversation_key") or metadata.get("note_key") or result.get("item_id")
+            if data_type == "conversation":
+                row = self.get_item(account_id, "Conversation", {"conversationId": key}) if key else None
+                if row is None or row.get("is_delete") or row.get("archived"):
+                    continue
+                if row.get("title"):
+                    result = {**result, "conversation_title": row["title"]}
+            elif data_type == "notes":
+                row = self.get_item(account_id, "CustomerNotes", {"noteKey": key}) if key else None
+                if row is None or row.get("is_delete") is True:
+                    continue
+            kept.append(result)
+        return kept
+
+    # --- partitions (I-9 rule 20) ----------------------------------------------
+    # Callers refuse both while any run is pending (api.py, 409 PARTITION_BUSY):
+    # a run's input, checkpoints and finalizer name its partition.
+    def attach_partition(self, from_account: str, to_account: str) -> dict:
+        """This Mac's rows become the account's, in one transaction. A row the
+        account already has under the same key is replaced by this Mac's."""
+        def attach(conn):
+            out = {}
+            for table in _account_tables(conn):
+                if table == "items":
+                    conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
+                                 " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
+                    cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
+                                       " WHERE account_id = ?", (to_account, to_account, from_account))
+                elif table.startswith("vec_") or table in KEYED_ACCOUNT_TABLES:
+                    key = KEYED_ACCOUNT_TABLES.get(table, "id")
+                    conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
+                                 f" (SELECT {key} FROM {table} WHERE account_id = ?)", (to_account, from_account))
+                    cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
+                                       (to_account, from_account))
+                else:
+                    cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
+                                       (to_account, from_account))
+                out[table] = cur.rowcount
+            return out
+
+        try:
+            return self.db.write(attach)
+        finally:
+            self._forget_vectors()
+
+    def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
+        """Every row and file of one account: our tables, its runs' DBOS rows
+        (through DBOS, children included), their checkpoints, and its blob folder.
+        delete_workflows(ids) defaults to DBOS.delete_workflows."""
+        conn = self.db.conn()
+        runs = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE account_id = ?", (account_id,))]
+        ids = _with_children(conn, runs)
+        if ids:
+            (delete_workflows or _dbos_delete_workflows)(ids)
+
+        def remove(conn):
+            out = {}
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                marks = ",".join("?" * len(batch))
+                for table in ("checkpoints", "writes"):
+                    if _has_table(conn, table):
+                        cur = conn.execute(f"DELETE FROM {table} WHERE thread_id IN ({marks})", batch)
+                        out[table] = out.get(table, 0) + cur.rowcount
+            for table in _account_tables(conn):
+                cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
+                out[table] = cur.rowcount
+            return out
+
+        try:
+            out = self.db.write(remove)
+        finally:
+            self._forget_vectors()
+        out["workflows"] = len(ids)
+        if self.blobs is not None:
+            out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
+        return out
+
+    def _forget_vectors(self) -> None:
+        if self.vectors is not None:
+            self.vectors.forget_all()
+
+
+def _with_children(conn, run_ids: list[str]) -> list[str]:
+    """The runs and every workflow they started, recursively."""
+    if not run_ids or not _has_table(conn, "workflow_status"):
+        return list(run_ids)
+    found = list(dict.fromkeys(run_ids))
+    frontier = list(found)
+    while frontier:
+        marks = ",".join("?" * len(frontier))
+        children = [r[0] for r in conn.execute(
+            f"SELECT workflow_uuid FROM workflow_status WHERE parent_workflow_id IN ({marks})", frontier)]
+        frontier = [c for c in children if c not in found]
+        found += frontier
+    return found
+
+
+def _dbos_delete_workflows(ids: list[str]) -> None:
+    from dbos import DBOS
+
+    for start in range(0, len(ids), 500):
+        DBOS.delete_workflows(ids[start:start + 500], delete_children=True)
+
+
+def _has_table(conn, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def _account_tables(conn) -> list[str]:
+    """Every table of ours with an account_id column: the fixed ones and each vector table."""
+    from hosts.mac.db import ACCOUNT_TABLES
+
+    tables = list(ACCOUNT_TABLES)
+    tables += [t for t in KEYED_ACCOUNT_TABLES if _has_table(conn, t)]
+    tables += [r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]
+    return tables
+
+
+def host_mcp_record(server: dict) -> dict:
+    """A Mac-run MCP server as a tool record: its tools are `<server>_<tool>`."""
+    from hosts.mac import approvals
+
+    return {
+        "toolId": f"host_mcp:{server.get('id')}",
+        "name": server.get("name") or server.get("id"),
+        "provider": "host_mcp",
+        "status": "active",
+        "serverId": server.get("id"),
+        "discoveredTools": server.get("tools") or [],
+        approvals.FIELD: approvals.asks_before_use(server),
+    }

@@ -28,6 +28,7 @@ import { formatServerTimestamp } from '@genflowly/component-library'
 import { formatUsd } from './usage/usageFormat'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
+import { AccountHint, useAccountHint } from '../../../components/common/AccountHint/AccountHint'
 import styles from './DeveloperSettings.module.scss'
 
 const NO_VALUE = '—'
@@ -49,6 +50,7 @@ export function DeveloperSettings(): React.ReactElement {
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const hasOwnKeys = useHasOwnKeys()
+    const { hint: accountHint, local } = useAccountHint('developer-keys')
 
     const [keys, setKeys] = useState<DeveloperApiKeySummary[]>([])
     const [totals, setTotals] = useState<DeveloperApiKeyUsage | undefined>()
@@ -60,7 +62,7 @@ export function DeveloperSettings(): React.ReactElement {
     const [createdKey, setCreatedKey] = useState<DeveloperApiKeyCreatedResponse | null>(null)
 
     const loadKeys = useCallback(async () => {
-        if (!isAuthenticated || !customerId) return
+        if (!isAuthenticated || !customerId || accountHint) return
         try {
             setLoadingList(true)
             const response = await listDeveloperApiKeys(await getAccessTokenSilently())
@@ -72,7 +74,7 @@ export function DeveloperSettings(): React.ReactElement {
         } finally {
             setLoadingList(false)
         }
-    }, [isAuthenticated, customerId, getAccessTokenSilently, showToast, t])
+    }, [isAuthenticated, customerId, accountHint, getAccessTokenSilently, showToast, t])
 
     useEffect(() => {
         void loadKeys()
@@ -174,6 +176,14 @@ export function DeveloperSettings(): React.ReactElement {
         { title: t('settingsPage.developerSettings.costTitle'), text: t('settingsPage.developerSettings.costText') },
     ]
     const size = narrow ? 'lg' : 'md'
+
+    if (accountHint) {
+        return (
+            <SettingsFrame page="developer" knowledge={knowledge}>
+                <AccountHint hint={accountHint} local={local} testId="developer-account-hint" />
+            </SettingsFrame>
+        )
+    }
 
     return (
         <SettingsFrame

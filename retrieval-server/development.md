@@ -1,5 +1,16 @@
 # Retrieval Server — Development Guide
 
+## Layout: engine, ports, hosts
+
+The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar.
+
+- `engine/` — graph runtime, nodes, LLM factory, tools, streaming, activity, turn setup (`turn_setup.py`), durable workflows (`runs.py`). A source root: its modules keep their own top-level names (`graph`, `streaming`, `runs`, ...), so log lines, pickled step outputs and checkpoints are what they were. `engine.<name>` imports are refused.
+- `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
+- `hosts/cloud/` — the FastAPI app as deployed (`app.py`, `routes/`) and the Postgres bindings. A source root too; the Dockerfile copies `engine/` and `hosts/cloud/` flat into `/app`, so the image is laid out as before the split (`tests/test_layout.py` checks every imported module is copied).
+- `hosts/mac/` — the sidecar (`python -m hosts.mac`); `hosts/mac/README.md` is the contract with Electron.
+
+Boto3, botocore, pymilvus, psycopg-pool and the Postgres saver are imported on first use only (`ports/cloud/lazy.py`), so the Mac tree leaves them out; `tests/test_layout.py` imports every engine module with them blocked. Tests run against the cloud host: `tests/__init__.py` puts both source roots on the path.
+
 ## Observability: metrics & logging
 
 Metric naming, allowed dimensions and the canonical metric list are pinned in the repo-wide conventions doc — see the "Observability" section of `genai-proxy-server/development.md`. This page covers how to emit them from this service.

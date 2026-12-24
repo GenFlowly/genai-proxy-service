@@ -2,14 +2,14 @@ import { emptyHandlers as hostEmptyHandlers } from '../../src/facade/empties';
 import { AgentCatalog, loadBundledAgents } from '../../src/facade/handlers/agents';
 import { LocalOrchestrator } from '../../src/facade/orchestrator/orchestrator';
 import { HandlerRegistry } from '../../src/facade/registry';
-import { buildRoutes, matchRoute } from '../../src/facade/routes';
+import { buildRoutes, ENGINE_APP_HANDLERS, LEFT_TO_APP, matchRoute } from '../../src/facade/routes';
 import type { HostIdentity, Route } from '../../src/facade/types';
 import { knownIdsFrom, ROUTE_ALIASES, wireBuildHandlers } from '../../src/facade/wiring';
 import { LocalJobApi } from '../../src/runner/localJobApi';
 import { fakeRequest, FakeRequestInit, tempStore } from './handlers/fakeRequest';
 
-/** The local routes answered only once the app wires a search service (UA-473); every other local route answers from the store or the orchestrator. */
-const STILL_BUILDING = ['search.unified'];
+/** The local routes answered only once the app wires the engine sidecar (UA-620); every other local route answers from the store or the orchestrator. */
+const STILL_BUILDING = ['engine.relay'];
 
 /** The local runs' side, over a store: the queue the loop would take from and the orchestrator that feeds it. */
 function localRuns(store: ReturnType<typeof tempStore>['store']) {
@@ -74,12 +74,15 @@ describe('wireBuildHandlers', () => {
     for (const name of STILL_BUILDING) expect(named.has(name)).toBe(true);
   });
 
-  it('with a search service, the Build search route is answered here too and no local route is left', () => {
-    const withSearch = new HandlerRegistry();
-    const names = wireBuildHandlers(withSearch, t.store, { ...localRuns(t.store), search: { search: async () => ({ hits: [], mode: 'keyword' }) } });
-    expect(names).toContain('search.unified');
+  it('with the engine relay, only the handlers of what the sidecar leaves to the app are registered (UA-610)', () => {
+    const withEngine = new HandlerRegistry();
+    const names = wireBuildHandlers(withEngine, t.store, { ...localRuns(t.store), engine: async () => new Response('{}') });
+    expect(names).toEqual([...ENGINE_APP_HANDLERS].sort());
+    expect(names).toEqual(expect.arrayContaining(['engine.relay', 'connectors.mcpDiscover', 'connectors.openapiPreview', 'jobs.record', 'empties.usage', 'versioning.draftGet']));
+    for (const name of ['conversations.list', 'generate.stream', 'agents.update', 'mcp.create', 'credentials.store', 'connectors.list']) expect(withEngine.has(name)).toBe(false);
+    // Every handler LEFT_TO_APP names is one the table names.
     const named = new Set(routes.filter((r) => r.class === 'local' && r.handlerName).map((r) => r.handlerName!));
-    expect([...named].filter((name) => !withSearch.has(name))).toEqual([]);
+    expect(LEFT_TO_APP.flatMap((line) => line.handlers).filter((name) => !named.has(name))).toEqual([]);
   });
 
   it('without an orchestrator, the job record routes still answer from the store and the generate and run routes wait for one', () => {
