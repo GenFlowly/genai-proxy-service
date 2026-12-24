@@ -170,7 +170,16 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
-**Keys:** there is no route. The sidecar never asks for a key.
+**Keys (UA-615):** values go in, never out. The sidecar never asks for a key's value. The page's Settings save a key through the sidecar's `/store-api-key` and the other key routes; the sidecar hands the value on at once and keeps only its name.
+
+* `GET /host/keys` returns `{"keys": [{"namespace", "vendor"}]}`: the names the vault holds for the partition (`X-Engine-Partition`), staged ones left out. The sidecar caches it for 2 seconds; it answers whether a key exists (the credentials port's `has_key`, the model list, /onboard).
+* `PUT /host/keys/{namespace}/{vendor}` with `{"value", "staged"?}` keeps a value under `<partition>/<vendor>` (`<partition>/<vendor>#staged` when staged). Namespaces: `llm`, `embedding`, `vectordb`, `search`. Vendors: `[a-z0-9_]{1,40}`. Values: at most 16 KiB. Answers `{"stored": true}`, or 503 `KEY_STORE_UNAVAILABLE` when the Keychain can't lock it.
+* `POST /host/keys/{namespace}/{vendor}/promote` makes the staged value the key: `{"promoted": bool}`.
+* `DELETE /host/keys/{namespace}/{vendor}` removes the key, `?staged=1` the staged one: `{"deleted": true}`.
+* A vendor call with `x-engine-key-slot: staged` goes out on the staged key, with no fallback to the key in use. The key check uses it: a new key is staged, checked with one cheap call, then promoted or removed, so a refused key never replaces a working one.
+* Electron adds every value it is handed to the log's scrub list. A log line names the namespace and the vendor, never the value.
+
+Vault names: `llm/<gateway vendor>` (openai, anthropic, google, xai, ...; an OpenAI key also serves embeddings), `embedding/voyage`, `embedding/huggingface`, `vectordb/<vendor>`, `search/tavily`.
 
 ## Storage
 
@@ -204,6 +213,7 @@ Embeddings:
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
+* `routes/__init__.py`: the /api/v1 route modules beyond the turn, one per line. `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. An /api path no module answers is 404 `ENGINE_ROUTE_UNKNOWN`.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `bootstrap.py`: wiring. `__main__.py`: the process.
 * The Mac tree is `requirements.txt` / `requirements.lock.txt` in this folder. It excludes boto3, pymilvus and the Postgres pool and saver, and is installed with `pip install --no-deps -r requirements.lock.txt`.

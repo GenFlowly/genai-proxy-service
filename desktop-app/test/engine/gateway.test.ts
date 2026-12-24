@@ -198,6 +198,17 @@ describe('the vendor gateway (UA-607)', () => {
     expect(seen[1].headers.authorization).toBe(`Bearer sk-embedding-${'d'.repeat(20)}`);
   });
 
+  it("sends a call marked staged on the staged key only, with no fallback to the key in use (UA-615)", async () => {
+    keys.set('llm:local/openai#staged', OTHER_KEY);
+    await call('GET', '/vendor/openai/v1/models', undefined, { 'x-engine-key-slot': 'staged' });
+    expect(seen[0].headers.authorization).toBe(`Bearer ${OTHER_KEY}`);
+    expect(seen[0].headers['x-engine-key-slot']).toBeUndefined();
+    const none = await call('GET', '/vendor/anthropic/v1/models', undefined, { 'x-engine-key-slot': 'staged' });
+    expect(none.status).toBe(401);
+    expect(JSON.parse(none.body.toString()).code).toBe('VENDOR_KEY_MISSING');
+    expect(seen).toHaveLength(1);
+  });
+
   it('refuses a vendor without a key, an unknown vendor and a call that names no partition, with codes', async () => {
     const missing = await call('POST', '/vendor/voyage/v1/embeddings', '{}');
     expect(missing.status).toBe(401);

@@ -20,6 +20,8 @@ TABLE_KEYS = {
     "CustomerTools": "toolId",
     "CustomerHelpers": "helperId",
     "CustomerNotes": "noteKey",
+    "VendorKeys": "keyName",
+    "MacProfile": "profileId",
 }
 
 

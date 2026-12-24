@@ -5,10 +5,10 @@ import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost } from '../../src/engine/hostServer';
-import { jobFrom, localCodingPort, localMcpPort } from '../../src/engine/ports';
+import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 import { LocalJobApi } from '../../src/runner/localJobApi';
-import { MemorySecrets } from '../../src/runner/secrets';
+import { MemorySecrets, MemoryVault } from '../../src/runner/secrets';
 import { LOCAL_PARTITION } from '../../src/store/buildStore';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
@@ -199,5 +199,90 @@ describe('the coding and MCP ports on the host socket', () => {
       req.end();
     });
     expect(status).toBe(401);
+  });
+});
+
+describe('the keys port on the host socket (UA-615)', () => {
+  const KEY = `sk-test-${'k'.repeat(24)}`;
+  const NEW_KEY = `sk-new-${'n'.repeat(24)}`;
+  let dir: string;
+  let socket: string;
+  let host: EngineHost;
+  let vault: MemoryVault;
+  const token = newToken();
+  const scrubbed: string[] = [];
+  const lines: string[] = [];
+  let partition: string | null = LOCAL_PARTITION;
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-keys-'));
+    socket = path.join(dir, 'host.sock');
+    vault = new MemoryVault();
+    scrubbed.length = 0;
+    lines.length = 0;
+    partition = LOCAL_PARTITION;
+    const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
+    host = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: noCoding,
+      mcp: { servers: async () => [], call: async () => null },
+      keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
+      runActive: () => undefined,
+      knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
+      log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
+    });
+    await host.start(socket, token);
+  });
+
+  afterEach(async () => {
+    await host.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const call = async (method: string, urlPath: string, body?: unknown) => {
+    const reply = await engineRequest(socket, token, { method, path: urlPath, partition, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
+    return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  it("keeps a value under <partition>/<vendor> in its namespace and lists the partition's names, never a value", async () => {
+    expect(await call('PUT', '/host/keys/llm/openai', { value: KEY })).toEqual({ status: 200, body: { stored: true } });
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    partition = 'cus_other';
+    await call('PUT', '/host/keys/search/tavily', { value: KEY });
+    expect((await call('GET', '/host/keys')).body).toEqual({ keys: [{ namespace: 'search', vendor: 'tavily' }] });
+    partition = LOCAL_PARTITION;
+    const listed = await call('GET', '/host/keys');
+    expect(listed.body).toEqual({ keys: [{ namespace: 'llm', vendor: 'openai' }] });
+    expect(JSON.stringify(listed)).not.toContain(KEY);
+    expect(scrubbed).toEqual([KEY, KEY]);
+    expect(lines.join('\n')).not.toContain(KEY);
+  });
+
+  it('stages a key beside the one in use: promoted it replaces it, dropped it leaves it', async () => {
+    await call('PUT', '/host/keys/llm/openai', { value: KEY });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    expect((await call('GET', '/host/keys')).body.keys).toEqual([{ namespace: 'llm', vendor: 'openai' }]);
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    expect(await call('DELETE', '/host/keys/llm/openai?staged=1')).toEqual({ status: 200, body: { deleted: true } });
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    expect((await call('POST', '/host/keys/llm/openai/promote')).body).toEqual({ promoted: false });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    expect((await call('POST', '/host/keys/llm/openai/promote')).body).toEqual({ promoted: true });
+    expect(await vault.get('llm', 'local/openai')).toBe(NEW_KEY);
+    expect(await vault.get('llm', 'local/openai#staged')).toBeNull();
+    await call('DELETE', '/host/keys/llm/openai');
+    expect((await call('GET', '/host/keys')).body.keys).toEqual([]);
+  });
+
+  it('refuses a bad namespace, vendor or value, an unknown partition, and a call with no partition', async () => {
+    expect((await call('PUT', '/host/keys/connector/openai', { value: KEY })).status).toBe(400);
+    expect((await call('PUT', '/host/keys/llm/Open..AI', { value: KEY })).status).toBe(400);
+    expect((await call('PUT', '/host/keys/llm/openai', { value: ' ' })).status).toBe(400);
+    expect((await call('PUT', '/host/keys/llm/openai', { value: 'x'.repeat(20_000) })).status).toBe(400);
+    partition = 'cus_stranger';
+    expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_UNKNOWN');
+    partition = null;
+    expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_REQUIRED');
+    expect(vault.values.size).toBe(0);
   });
 });

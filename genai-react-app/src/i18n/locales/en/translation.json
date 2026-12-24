@@ -505,7 +505,7 @@
         },
         "request": {
             "generate": "Generate",
-            "noApiKeysSet": "No API keys set",
+            "noApiKeysSet": "Add a key in Settings to send",
             "attachmentLimitReached": "You can attach at most {{max}} images per message",
             "attachmentUploadFailed": "Image upload failed. Please try again",
             "attachmentProcessingBlocked": "Your browser's privacy settings block image resizing on this page, so this image can't be attached. PNG screenshots under 3 MB still work",
@@ -526,7 +526,7 @@
             "fork": "Fork",
             "forkHint": "Fork the conversation from this response into a new one",
             "generationFailed": "Generation failed: {{reason}}",
-            "noApiKeysSet": "No API keys set",
+            "noApiKeysSet": "Add a key in Settings to continue",
             "noResponsesGenerated": "No responses were generated",
             "regenerate": "Regenerate",
             "onlyResponse": "Only response",
@@ -1599,7 +1599,8 @@
         "saveError": "Couldn't save that. Check your connection and try again.",
         "settingsTitle": "AI data sharing",
         "agreedOn": "You agreed on {{date}}.",
-        "manageServices": "Manage your connected services"
+        "manageServices": "Manage your connected services",
+        "macNote": "On this Mac, your conversations and keys stay on this Mac. Signing in syncs them to your account."
     },
     "onboarding": {
         "stepLabel": "Step {{current}} of {{total}}",
@@ -1607,6 +1608,7 @@
         "skipStep": "Skip this step",
         "skipSetup": "Skip setup",
         "skipHint": "You can set these up anytime from Settings.",
+        "macHint": "Your keys stay on this Mac. Signing in syncs them to your account. Coding agents need no key, so you can skip this and start coding.",
         "saveAndContinue": "Save & continue",
         "finish": "Finish setup",
         "alreadyConfigured": "Already set up — you can replace it below or continue.",
@@ -2932,6 +2934,7 @@
             "preferencesSavedSuccessfully": "Preferences saved successfully!",
             "refreshModels": "Refresh Models",
             "runsOnHost": "Runs with {{cli}} on this Mac",
+            "addKey": "Add a key",
             "setAsDefault": "Set as default",
             "title": "Models",
             "reasoning": "Reasoning effort",
@@ -3486,6 +3489,8 @@
         "CODING_AGENT_ONE_MODEL": "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",
         "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
         "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {{minutes}}-minute time limit.",
+        "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
+        "MAC_VENDOR_KEY_MISSING": "Add a {{vendor}} key on this Mac to run this. Keys are in Settings.",
         "CODING_AGENT_MODEL_UNKNOWN": "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.",
         "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.",
         "CODING_AGENT_IN_FLOW_STEP": "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.",

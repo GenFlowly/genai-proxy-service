@@ -11,7 +11,7 @@ import { writeDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { EngineHost } from './hostServer';
 import { EnginePackages, EnginePin, readPin } from './package';
-import { localCodingPort, localMcpPort } from './ports';
+import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
 
@@ -123,7 +123,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const modelsDir = path.join(deps.userData, 'models');
   const holder: { supervisor: EngineSupervisor | null } = { supervisor: null };
   const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
-  const keys = vendorKeys(testKeys(deps) ?? deps.vault);
+  const vault = testKeys(deps) ?? deps.vault;
+  const keys = vendorKeys(vault);
   const secrets = (): string[] => [holder.supervisor?.token, ...gateway.keysSeen()].filter((s): s is string => !!s);
   const engineLog = new RunnerLog(path.join(deps.logsDir, 'engine.log'), () => [...deps.otherSecrets(), ...secrets()]);
   const testHttp = !deps.isPackaged && deps.env.GENFLOWLY_TEST_GATEWAY_HTTP === '1';
@@ -155,6 +156,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         }
       },
     }),
+    keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
     runActive: (active) => holder.supervisor?.runActive(active),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,

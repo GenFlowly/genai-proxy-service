@@ -47,6 +47,17 @@ class Script:
         self.run_active: list = []
         self.run_active_fails = False
         self.fail_answers = 0
+        # The vault: {(partition, namespace, vendor): value}; a staged key's vendor ends in "#staged".
+        # default_keys answer for every partition, so a turn runs as This Mac with keys unless a test clears them.
+        self.vault: dict[tuple, str] = {}
+        self.default_keys: set[tuple] = {("llm", "openai"), ("llm", "anthropic")}
+        # A key the fake vendors take: one that starts with this.
+        self.good_key_prefix = "sk-good"
+        self.key_checks: list[dict] = []
+
+    def key_names(self, partition: str) -> list[dict]:
+        names = set(self.default_keys) | {(ns, v) for (p, ns, v) in self.vault if p == partition and not v.endswith("#staged")}
+        return [{"namespace": ns, "vendor": v} for ns, v in sorted(names)]
 
     def answer_for(self, prompt: str) -> str:
         for key, text in self.answers.items():
@@ -158,6 +169,50 @@ def build_fake_host(token: bytes, script: Script):
             yield event("message_stop", {})
 
         return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.get("/host/keys")
+    async def key_names(request: Request):
+        return {"keys": script.key_names(request.headers.get("x-engine-partition"))}
+
+    @app.put("/host/keys/{namespace}/{vendor}")
+    async def keep_key(namespace: str, vendor: str, request: Request):
+        body = await request.json()
+        name = vendor + ("#staged" if body.get("staged") else "")
+        script.vault[(request.headers.get("x-engine-partition"), namespace, name)] = body["value"]
+        return {"stored": True}
+
+    @app.post("/host/keys/{namespace}/{vendor}/promote")
+    async def promote_key(namespace: str, vendor: str, request: Request):
+        partition = request.headers.get("x-engine-partition")
+        value = script.vault.pop((partition, namespace, vendor + "#staged"), None)
+        if value is not None:
+            script.vault[(partition, namespace, vendor)] = value
+        return {"promoted": value is not None}
+
+    @app.delete("/host/keys/{namespace}/{vendor}")
+    async def drop_key(namespace: str, vendor: str, request: Request):
+        name = vendor + ("#staged" if request.query_params.get("staged") == "1" else "")
+        script.vault.pop((request.headers.get("x-engine-partition"), namespace, name), None)
+        return {"deleted": True}
+
+    def _checked(vendor: str, namespace: str, request: Request):
+        partition = request.headers.get("x-engine-partition")
+        staged = request.headers.get("x-engine-key-slot") == "staged"
+        value = script.vault.get((partition, namespace, vendor + ("#staged" if staged else "")))
+        script.key_checks.append({"vendor": vendor, "staged": staged, "auth": request.headers.get("authorization")})
+        if value is None:
+            return JSONResponse({"code": "VENDOR_KEY_MISSING"}, status_code=401)
+        if not value.startswith(script.good_key_prefix):
+            return JSONResponse({"error": {"message": "Incorrect API key provided"}}, status_code=401)
+        return {"object": "list", "data": [{"id": "gpt-test"}]}
+
+    @app.get("/vendor/openai/v1/models")
+    async def openai_models(request: Request):
+        return _checked("openai", "llm", request)
+
+    @app.post("/vendor/voyage/v1/embeddings")
+    async def voyage_embed(request: Request):
+        return _checked("voyage", "embedding", request)
 
     @app.post("/host/run-active")
     async def run_active(request: Request):

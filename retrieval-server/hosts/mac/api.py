@@ -7,7 +7,9 @@ import logging
 import os
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from hosts.mac import auth, turns
 
@@ -77,6 +79,17 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         return await _partition_change(lambda store: store.remove_partition(account_id))
 
     app.include_router(turns.router)
+    from hosts.mac import routes
+
+    for module in routes.MODULES:
+        app.include_router(module.router)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def unknown_route(request: Request, exc: StarletteHTTPException):
+        if exc.status_code == 404 and exc.detail == "Not Found" and request.url.path.startswith("/api/"):
+            return JSONResponse({"code": "ENGINE_ROUTE_UNKNOWN"}, status_code=404)
+        return await http_exception_handler(request, exc)
+
     return auth.AuthMiddleware(app, auth.Verifier(token))
 
 
