@@ -213,6 +213,7 @@ STEPS: list[tuple[str, Callable]] = [
     ("local_mcp_servers", import_local_mcp_servers),
     ("connectors", import_connectors),
     ("coding_preferences", import_coding_preferences),
+    ("agents", lambda src, storage: __import__("items.agents").agents.import_build_store(src, storage)),
     ("parts", lambda src, storage: __import__("items.parts").parts.import_build_store(src, storage)),
     ("instructions", lambda src, storage: __import__("items.instructions").instructions.import_build_store(src, storage)),
 ]

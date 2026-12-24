@@ -96,3 +96,11 @@ TABLE_KEYS.update({
     "CustomerLocalMcpServers": "serverId",
     "CustomerToolCredentials": "toolType",
 })
+
+
+# --- items: agents, helpers, reference data (engine/items/agents.py, helpers.py, engine/reference, UA-612) ---
+TABLE_KEYS.update({
+    "CustomerAgentUsage": "graphId",
+    "AgentTestRuns": "runKey",
+    "ReferenceData": "name",
+})
