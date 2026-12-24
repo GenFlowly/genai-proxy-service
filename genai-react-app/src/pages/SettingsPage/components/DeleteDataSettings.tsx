@@ -8,6 +8,7 @@ import { deleteAllMemoryFacts } from '../../../services/learnedFactsService'
 import { deleteIndexedChats } from '../../../services/chatIndexingService'
 import { useHasOwnKeys } from '../../../hooks/useHasOwnKeys'
 import { SettingsFrame } from './SettingsFrame'
+import { AccountHint, useAccountHint } from '../../../components/common/AccountHint/AccountHint'
 import { useSettingsShell } from '../SettingsShellContext'
 import styles from './DeleteDataSettings.module.scss'
 
@@ -25,6 +26,7 @@ export function DeleteDataSettings(): React.ReactElement {
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const hasOwnKeys = useHasOwnKeys()
+    const { hint: accountHint, local } = useAccountHint('delete-account')
     const [dialog, setDialog] = useState<Dialog>(null)
     const [busy, setBusy] = useState(false)
     const [dialogError, setDialogError] = useState<string | null>(null)
@@ -143,8 +145,9 @@ export function DeleteDataSettings(): React.ReactElement {
                 <SettingsRow
                     label={t('settingsPage.deleteData.accountRow')}
                     description={t('settingsPage.deleteData.accountIntro')}
-                    action={<PillButton label={t('settingsPage.deleteData.accountButton')} variant="danger" size={size} onClick={() => open('account')} data-testid="delete-account-button" />}
+                    action={accountHint ? undefined : <PillButton label={t('settingsPage.deleteData.accountButton')} variant="danger" size={size} onClick={() => open('account')} data-testid="delete-account-button" />}
                 >
+                    {accountHint && <AccountHint hint={accountHint} local={local} testId="delete-account-hint" />}
                     <ul>
                         <li>{t('settingsPage.deleteData.accountConversations')}</li>
                         <li>{t('settingsPage.deleteData.accountContent')}</li>

@@ -10,7 +10,7 @@ import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
-import { lacksAccount } from './utils/macBridge'
+import { isHostIdentity } from './utils/macBridge'
 import ChatPage from './pages/ChatPage'
 import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -50,15 +50,13 @@ import { SentryRoutes } from './observability/SentryRoutes'
  * The site's root. Signed out it is the landing page; signed in (the Auth0 session is enough, so
  * the landing page never flashes while /onboard is in flight) it is the chat, with the L2 Menu
  * open on phones. The Mac app starts here and finishes its sign-in here, and keeps going to the
- * chat whatever its sign-in state: its window is never a marketing page. A host without an
- * account (this Mac alone, or an account the server can't reach) goes to Build instead, the
- * page that runs there: Chat would only ask for the account.
+ * chat whatever its identity, This Mac too: its window is never a marketing page.
  */
 function HomeRoute(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
     const { isSessionAuthenticated, hostIdentity } = useAuth()
     useDocumentTitle([])
-    if (lacksAccount(hostIdentity)) return <Navigate to={spacePath('build')} replace />
+    if (isHostIdentity(hostIdentity)) return <Navigate to={spacePath('chat')} replace />
     if (isDesktopApp(navigator.userAgent)) return <Navigate to={spacePath('chat')} replace />
     if (isSessionAuthenticated) {
         return <Navigate to={spacePath('chat')} replace state={isNarrow ? OPEN_L2_MENU_STATE : undefined} />

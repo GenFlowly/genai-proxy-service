@@ -54,6 +54,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
   let repo: string;
   let launched: LaunchedApp | undefined;
   let conversationId = '';
+  let landedOn = '';
   const instruction = { id: '', partId: '', conversationId: '' };
 
   test.beforeAll(() => {
@@ -78,6 +79,11 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
   async function launch(agent: 'codex' | 'claude-code', fixture: string, env: Record<string, string> = {}): Promise<LaunchedApp> {
     launched = await launchApp({ userDataDir: profile, env: { GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, ...fakeCliEnv(agent, fixture), ...env } });
     await pageReady(launched.window);
+    // Chat is the home as This Mac too (I-9 rule 39); these steps run in Build.
+    await expect(launched.window).toHaveURL(/\/chat(\/[^/]*)?$/, { timeout: 30_000 });
+    landedOn = new URL(launched.window.url()).pathname;
+    await launched.window.goto(`${APP_SCHEME_ORIGIN}/build`);
+    await pageReady(launched.window);
     return launched;
   }
 
@@ -96,6 +102,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     await app.evaluate(({ session }) => session.defaultSession.enableNetworkEmulation({ offline: true }));
     expect(await window.evaluate(async () => (await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity' } })).status)).toBe(200);
     expect(await identityOf(app)).toEqual({ mode: 'local', user: { id: 'local', name: 'This Mac' } });
+    expect(landedOn).toBe('/chat');
     expect(new URL(window.url()).pathname).toBe('/build');
     expect(await windowPresence(app)).toEqual({ hidden: true, visible: false });
     await expect(window.getByTestId('runs-on-host')).toContainText('on this Mac');
@@ -344,7 +351,10 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
       test.info().annotations.push({ type: 'splash', description: `${await splashGone(window)} ms after the instruction's page showed` });
       await screenshot(app, path.join(screenshotsDir(test.info()), '32-offline-instruction-with-part.png'));
       await window.getByTestId('instruction-use-in-chat').click();
-      await expect(window).toHaveURL(/\/build(\/)?$/, { timeout: 30_000 });
+      await expect(window).toHaveURL(/\/chat(\/)?$/, { timeout: 30_000 });
+      // The pick is kept for the account, so Build opened afresh starts with it.
+      await window.goto(`${APP_SCHEME_ORIGIN}/build`);
+      await pageReady(window);
 
       await recordFrames(window);
       const prompt = 'Review the README with the analyst';

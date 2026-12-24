@@ -21,8 +21,6 @@ import { useCodeAgentNeeded } from '../../../../hooks/useSpaceAgents'
 import { localCodeKeyStatus, useLocalCodeAgent } from '../../../../hooks/useLocalCodeAgent'
 import InstructionPickerModal from '../../../common/InstructionPickerModal/InstructionPickerModal'
 import CodeAgentNeeded from '../../../common/CodeAgentNeeded/CodeAgentNeeded'
-import ChatNeedsAccount from '../../../common/ChatNeedsAccount/ChatNeedsAccount'
-import { lacksAccount } from '../../../../utils/macBridge'
 import NewChatProjectHint from './NewChatProjectHint'
 import InstructionChip from './InstructionChip'
 import ConversationNote from './ConversationNote'
@@ -48,7 +46,6 @@ export default function ConversationListWidget() {
         user,
         aiVendorAPIKeyStatusList,
         getAccessTokenSilently,
-        hostIdentity,
     } = useAuth()
     const space = useSpace()
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
@@ -58,10 +55,7 @@ export default function ConversationListWidget() {
     const [isPickerOpen, setPickerOpen] = useState(false)
     // A Build chat can't start without a Code agent: the note takes the composer's place
     const codeAgentNeeded = useCodeAgentNeeded()
-    // Chat as this Mac or a cached account runs on the server, with the account: the sign-in panel
-    // takes the composer's place
-    const chatNeedsAccount = space === 'chat' && lacksAccount(hostIdentity)
-    const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded && !chatNeedsAccount
+    const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded
     // The widget's composer sends when a vendor has a key. Build without the account runs its
     // Code agent by the agent's CLI on the host, which needs none: the CLI stands in as that vendor
     const localCodeAgent = useLocalCodeAgent()
@@ -179,19 +173,15 @@ export default function ConversationListWidget() {
     const codeAgentNote = codeAgentNeeded && (
         <ConversationNote data-testid="conversation-code-agent-needed"><CodeAgentNeeded /></ConversationNote>
     )
-    const accountNote = chatNeedsAccount && (
-        <ConversationNote data-testid="conversation-chat-needs-account"><ChatNeedsAccount /></ConversationNote>
-    )
-    const noteOnly = (codeAgentNeeded || chatNeedsAccount) && !conversation.conversationId
+    const noteOnly = codeAgentNeeded && !conversation.conversationId
 
     return (
         <>
-            {noteOnly ? (codeAgentNote || accountNote) : (
+            {noteOnly ? codeAgentNote : (
                 <ConversationWidgetProvider value={value}>
                     <ConversationWidget />
                     <NewChatProjectHint />
                     {codeAgentNote}
-                    {accountNote}
                 </ConversationWidgetProvider>
             )}
             <InstructionPickerModal

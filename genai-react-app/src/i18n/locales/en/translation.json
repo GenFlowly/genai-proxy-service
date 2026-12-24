@@ -961,8 +961,6 @@
             "justNow": "Just now"
         },
         "accountPanel": {
-            "title": "Chat needs your Unbiase AI account",
-            "body": "Build runs on this Mac. Chat runs on the server, with your account.",
             "signIn": "Sign in"
         },
         "approval": {
@@ -2698,6 +2696,10 @@
                 "title": "Sync this Mac?",
                 "text": "Your {{items}} will sync to {{account}} and show on every device you sign in to.",
                 "keys": "Keys are encrypted before they leave this Mac and can't be viewed on any device.",
+                "keysList_one": "The key for {{keys}} goes up with it.",
+                "keysList_other": "The keys for {{keys}} go up with it.",
+                "replaceKeys_one": "Replace the key for {{keys}} that {{account}} already has with this Mac's.",
+                "replaceKeys_other": "Replace the keys for {{keys}} that {{account}} already has with this Mac's.",
                 "list": "{{items}} and {{last}}",
                 "conversations_one": "{{count}} conversation",
                 "conversations_other": "{{count}} conversations",
@@ -3950,7 +3952,9 @@
             "account": "account settings",
             "search": "search",
             "sync": "sync",
-            "instructions": "sharing, search and the Library"
+            "instructions": "sharing and the Library",
+            "developer-keys": "developer API keys",
+            "delete-account": "account deletion"
         }
     },
     "versionDraft": {

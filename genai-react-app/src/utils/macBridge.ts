@@ -568,6 +568,14 @@ export interface MacAttachOffer {
     parts: number
     /** Absent from a Mac app older than connectors that sync (P-UA-41). */
     connectors?: number
+    /** The keys that go up once it syncs; absent from a Mac app older than I-9. */
+    keys?: MacAttachKey[]
+}
+
+/** A key the attach sends up: the connector it is for, and whether it replaces the account's key of that name. */
+export interface MacAttachKey {
+    name: string
+    replaces: boolean
 }
 
 export interface MacSyncStatus {

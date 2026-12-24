@@ -8,7 +8,7 @@ import { useCustomerAgents } from '../../hooks/queries/useCustomerAgents'
 import { usePartsList, PARTS_PAGE } from '../../hooks/queries/useParts'
 import { useAuth } from '../../context/AuthContext'
 import { agentCountsByInstruction, rowDetail } from './instructionLabels'
-import { useAccountHint } from './hostAccess'
+import { useAccountHint } from '../../components/common/AccountHint/AccountHint'
 import styles from './InstructionsPage.module.scss'
 
 /** Which Parts row is open, when a parts page is on screen. */

@@ -247,7 +247,7 @@ describe('AppContent', () => {
             expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat/)
         })
 
-        test.each(['local', 'cached'])('%s: the root is Build, the page that runs without the account', (mode) => {
+        test.each(['local', 'cached'])('%s: the root is the chat too: Chat runs on this Mac (I-9 rule 39)', (mode) => {
             mockUseAuth.mockReturnValue({
                 isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true,
                 hostIdentity: identity(mode),
@@ -255,10 +255,10 @@ describe('AppContent', () => {
             renderAt('/')
             expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
             expect(screen.getByTestId('chat-page')).toBeInTheDocument()
-            expect(screen.getByTestId('location')).toHaveTextContent(/^\/build null$/)
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat null$/)
         })
 
-        test('the Mac app as this Mac starts on Build too, and a narrow window asks for no L2 Menu', () => {
+        test('the Mac app as this Mac starts on Chat, and a narrow window asks for no L2 Menu', () => {
             userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
             ;(useResponsiveBreakpoints as jest.Mock).mockReturnValue({ isNarrow: true, isMobile: true })
             mockUseAuth.mockReturnValue({
@@ -266,7 +266,7 @@ describe('AppContent', () => {
                 hostIdentity: identity('local'),
             })
             renderAt('/')
-            expect(screen.getByTestId('location')).toHaveTextContent(/^\/build null$/)
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat null$/)
         })
 
         test('the Mac app signed in through the host keeps starting on Chat', () => {

@@ -212,4 +212,16 @@ describe('DeveloperSettings', () => {
 
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('revoke failed'))
     })
+
+    test.each([
+        ['local', 'Sign in to use developer API keys.', true],
+        ['cached', 'developer API keys', false],
+    ])('as %s the page says it needs the account, and asks for no keys', async (mode, text, signIn) => {
+        auth({ hostIdentity: { mode, user: { id: 'u', name: 'This Mac' } }, loginWithRedirect: jest.fn() })
+        renderSettingsPage(<DeveloperSettings />)
+        expect(screen.getByTestId('developer-account-hint')).toHaveTextContent(text)
+        expect(!!screen.queryByTestId('developer-account-hint-sign-in')).toBe(signIn)
+        expect(screen.queryByTestId('create-api-key')).not.toBeInTheDocument()
+        expect(mockList).not.toHaveBeenCalled()
+    })
 })

@@ -49,6 +49,15 @@ export interface AttachOffer {
   parts: number;
   /** Remote connectors and Mac-run servers. */
   connectors: number;
+  /** The keys this Mac holds for those connectors, which go up sealed once it syncs (I-9 rule 9). */
+  keys: AttachKey[];
+}
+
+/** A key the attach would send up: the connector it is for, and whether it replaces one the account holds. */
+export interface AttachKey {
+  name: string;
+  /** True when the account already holds a key of that name: Sync replaces it with this Mac's. */
+  replaces: boolean;
 }
 
 export interface SyncStatus {
@@ -411,9 +420,25 @@ export class SyncEngine {
   private raiseOffer(user: HostUser): void {
     const counts = this.deps.store.counts(LOCAL_PARTITION);
     if (counts.conversations + counts.jobs + counts.localAgents + counts.instructions + counts.parts + counts.connectors === 0) return;
-    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors };
+    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors, keys: this.keysToAttach() };
     this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors });
     for (const listener of this.offerListeners) listener(this.offer);
+  }
+
+  /**
+   * The keys the local partition's connectors hold on this Mac, one per key name. None replaces a
+   * key of the account: a key goes up only for a connector the cloud holds without one.
+   */
+  private keysToAttach(): AttachKey[] {
+    const keys = this.deps.mac?.keys;
+    if (!keys) return [];
+    const named = new Map<string, string>();
+    for (const connector of this.deps.store.connectors(LOCAL_PARTITION)) {
+      const ref = connector.credentialRef;
+      if (!ref || BUILT_IN_TOOL_TYPES.has(ref) || named.has(ref) || !keys.has(ref)) continue;
+      named.set(ref, connector.label || ref);
+    }
+    return [...named.values()].map((name) => ({ name, replaces: false }));
   }
 
   /** A Mac-run server's secret was kept or removed here: which servers this Mac holds every secret of may have changed. */

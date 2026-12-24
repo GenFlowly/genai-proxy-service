@@ -134,13 +134,14 @@ test.describe('Offline-first Build, live pass (UA-466)', () => {
   test('1. Build opens as This Mac, hidden, within the page budget', async () => {
     expect(await identityOf(app())).toEqual({ mode: 'local', user: { id: 'local', name: 'This Mac' } });
     expect(await windowPresence(app())).toEqual({ hidden: true, visible: false });
-    expect(new URL(page().url()).pathname).toBe('/build');
+    expect(new URL(page().url()).pathname).toBe('/chat');
     const interactive = await page().evaluate(() => {
       const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
       return Math.round(navigation?.domInteractive ?? -1);
     });
     timings.pageInteractiveMs = interactive;
     expect.soft(interactive, `page interactive under ${BUDGET.interactiveMs} ms`).toBeLessThan(BUDGET.interactiveMs);
+    await openBuild();
     await expect(page().getByTestId('agent-picker-select').locator('option')).toHaveCount(3);
     await shot('01-build-this-mac');
   });
