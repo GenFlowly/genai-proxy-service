@@ -2305,7 +2305,11 @@
             "toolsText": "If the assistant searches the web or uses a connected tool, it sends only what it needs to look up.",
             "ownTerms": "Each service follows its own privacy terms.",
             "manageServices": "Manage your connected services",
-            "privacyPolicy": "Privacy policy"
+            "privacyPolicy": "Privacy policy",
+            "crashReportsTitle": "Crash reports",
+            "crashReports": "Send crash reports",
+            "crashReportsText": "When the app hits an error, it sends a report to Sentry, the service we use to find and fix errors. A report says where in the app's code the error happened. It never includes what you write, your files or your keys.",
+            "crashReportsFailed": "The setting couldn't be saved. Try again."
         },
         "blocked": {
             "howTitle": "How someone gets blocked",
@@ -2714,7 +2718,10 @@
                 "attach": "Sync",
                 "attaching": "Syncing…",
                 "keepApart": "Not now"
-            }
+            },
+            "diagnosticsCard": "Diagnostics",
+            "diagnosticsText": "The app's recent logs in one zip file, with keys taken out, saved where you choose. Send it to support when something goes wrong.",
+            "diagnosticsFailed": "The diagnostics couldn't be saved. Try again."
         },
         "macVendors": {
             "claude-code": "Claude Code",

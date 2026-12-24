@@ -10,7 +10,7 @@ import { getUserProfile, updateDiscoverability, updateUsername } from '../../../
 import { getBlockedUsers } from '../../../../services/moderationService';
 import { APIKeyStatus } from '../../../../models/storeCustomerVendorAPIKeys.models';
 import { withQueryClient } from '../../../../test/utils/queryWrapper';
-import { renderSettingsPage } from '../../settingsTestUtils';
+import { installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils';
 
 jest.mock('../../../../context/AuthContext');
 jest.mock('../../../../context/ToastContext');
@@ -125,6 +125,31 @@ describe('Profile pages', () => {
             expect(within(card).getByRole('link', { name: 'Privacy policy' })).toHaveAttribute('href', '/privacy-policy');
             expect(within(card).queryByText('Manage your connected services')).not.toBeInTheDocument();
             expect(card).not.toHaveTextContent(/BYOK|OpenAI|Anthropic|your provider|own key/i);
+        });
+
+        test('on the website there is no crash reports switch', () => {
+            renderSettingsPage(withQueryClient(<PrivacySettings />));
+            expect(screen.queryByTestId('crash-reports')).not.toBeInTheDocument();
+        });
+
+        test('in the Mac app one switch sends crash reports to Sentry, on until turned off (UA-627)', async () => {
+            const setCrashReports = jest.fn().mockImplementation(async (on: boolean) => on);
+            installMacBridge({ crashReports: jest.fn().mockResolvedValue(true), setCrashReports, sendCrashReport: jest.fn() } as never);
+            try {
+                renderSettingsPage(withQueryClient(<PrivacySettings />));
+                const card = screen.getByTestId('crash-reports');
+                expect(card).toHaveTextContent('Sentry');
+                const toggle = within(card).getByTestId('crash-reports-switch');
+                await waitFor(() => expect(toggle).toBeEnabled());
+                expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+                await userEvent.click(toggle);
+
+                await waitFor(() => expect(setCrashReports).toHaveBeenCalledWith(false));
+                expect(toggle).toHaveAttribute('aria-checked', 'false');
+            } finally {
+                removeMacBridge();
+            }
         });
 
         test('own-key users also get a link to their services', () => {

@@ -7,12 +7,14 @@ import { useToast } from '../../../../context/ToastContext'
 import { updateDiscoverability } from '../../../../services/userService'
 import { useProfile } from '../../../../hooks/queries/useProfile'
 import { useHasOwnKeys } from '../../../../hooks/useHasOwnKeys'
+import { crashReportsBridge } from '../../../../utils/macBridge'
 import { SettingsFrame } from '../SettingsFrame'
 import styles from './ProfilePages.module.scss'
 
 /**
  * Profile › Privacy: whether people can find you, and plainly how replies
- * work — what is sent where so the assistant can answer.
+ * work — what is sent where so the assistant can answer. In the Mac app, also
+ * whether it sends crash reports to Sentry (UA-627).
  */
 export function PrivacySettings(): React.ReactElement {
     const { t } = useTranslation()
@@ -22,10 +24,30 @@ export function PrivacySettings(): React.ReactElement {
     const { data: profile } = useProfile()
     const [discoverable, setDiscoverable] = useState(false)
     const [saving, setSaving] = useState(false)
+    const crashBridge = crashReportsBridge()
+    const [crashReports, setCrashReports] = useState<boolean | null>(null)
 
     useEffect(() => {
         if (profile) setDiscoverable(profile.isDiscoverable)
     }, [profile])
+
+    useEffect(() => {
+        if (!crashBridge) return
+        let live = true
+        void crashBridge.crashReports().then(on => { if (live) setCrashReports(on) }).catch(() => undefined)
+        return () => { live = false }
+    }, [crashBridge])
+
+    const toggleCrashReports = async (checked: boolean) => {
+        if (!crashBridge) return
+        setCrashReports(checked)
+        try {
+            setCrashReports(await crashBridge.setCrashReports(checked))
+        } catch {
+            setCrashReports(!checked)
+            showToast(t('settingsPage.privacy.crashReportsFailed'))
+        }
+    }
 
     const toggleDiscoverable = async (checked: boolean) => {
         setDiscoverable(checked)
@@ -62,6 +84,18 @@ export function PrivacySettings(): React.ReactElement {
                     data-testid="discoverable-switch"
                 />
             </SettingsCard>
+            {crashBridge && (
+                <SettingsCard title={t('settingsPage.privacy.crashReportsTitle')} data-testid="crash-reports">
+                    <ToggleRow
+                        label={t('settingsPage.privacy.crashReports')}
+                        description={t('settingsPage.privacy.crashReportsText')}
+                        checked={crashReports ?? true}
+                        onChange={checked => void toggleCrashReports(checked)}
+                        disabled={crashReports === null}
+                        data-testid="crash-reports-switch"
+                    />
+                </SettingsCard>
+            )}
             <SettingsCard
                 title={t('settingsPage.privacy.repliesTitle')}
                 hint={agreedDate ? t('settingsPage.privacy.agreedOn', { date: agreedDate }) : undefined}

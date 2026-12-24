@@ -230,6 +230,20 @@ describe('MacAccountSettings', () => {
         expect(await screen.findByTestId('mac-account-update')).toHaveTextContent('Update Unbiase Code to see your account here.')
     })
 
+    test('Export diagnostics asks the Mac app, which saves the zip where the person picks, and says so (UA-627)', async () => {
+        const { bridge } = install(LOCAL, { ...IDLE, account: null, phase: 'signedOut' }, [])
+        const exportDiagnostics = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+        Object.assign(bridge, { exportDiagnostics })
+        renderSettingsPage(<MacAccountSettings />)
+
+        await userEvent.click(await screen.findByTestId('mac-account-export-diagnostics'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Diagnostics saved. Finder shows the file.', { duration: 6000 }))
+        showToast.mockClear()
+        await userEvent.click(screen.getByTestId('mac-account-export-diagnostics'))
+        await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledTimes(2))
+        expect(showToast).not.toHaveBeenCalled()
+    })
+
     test('an unknown error code is shown as the code itself', () => {
         expect(syncErrorText('SYNC_UNREACHABLE')).toBe("Unbiase AI couldn't be reached.")
         expect(syncErrorText('SOMETHING_NEW')).toBe('SOMETHING_NEW')
