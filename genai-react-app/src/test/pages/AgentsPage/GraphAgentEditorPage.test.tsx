@@ -1492,31 +1492,16 @@ describe('GraphAgentEditorPage under a host identity', () => {
         expect(mockEditorProps.category).toBe('CONVERSATION');
     });
 
-    test('as this Mac, the palette offers the Coding agent step alone, the other kinds say Sign in, and the agent is a Code agent', async () => {
-        authAs(LOCAL_IDENTITY);
-        renderAt('/agents/new');
-        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
-        const choices = mockEditorProps.stepChoices;
-        expect(choices.map((c: any) => [c.nodeType, c.disabled ?? false])).toEqual([
-            ['GENERATION', true], ['MEMORY', true], ['CODING_AGENT', false], ['FOR_EACH', true],
-        ]);
-        expect(choices[0]).toEqual({ nodeType: 'GENERATION', label: 'LLM Loop · Sign in', description: 'This step runs on the server. Sign in to use it.', group: 'steps', disabled: true });
-        expect(choices[3]).toMatchObject({ label: 'For each · Sign in', description: 'This step runs on the server. Sign in to use it.' });
-        expect(choices[2]).toEqual({ nodeType: 'CODING_AGENT', label: 'Coding agent', description: 'Runs a coding CLI on your Mac.', group: 'steps', desktopOnly: true });
-        expect(mockEditorProps.category).toBe('CODE');
-        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
-        expect(mockEditorProps.breadcrumbs.map((b: any) => b.label)).toEqual(['Agents', 'Code']);
-    });
-
-    test("as a cached account, the other kinds say Offline and that the server can't be reached", async () => {
-        authAs({ mode: 'cached', user: ADA });
-        renderAt('/agents/new');
-        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
-        expect(mockEditorProps.stepChoices[1]).toMatchObject({
-            nodeType: 'MEMORY', disabled: true, label: 'Memory · Offline', description: "This step runs on the server, which can't be reached right now.",
-        });
-        expect(mockEditorProps.stepChoices[2].disabled).toBeUndefined();
-        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+    test('as this Mac or a cached account, the palette offers every step kind and the categories are the website\'s (UA-618)', async () => {
+        for (const identity of [LOCAL_IDENTITY, { mode: 'cached', user: ADA }]) {
+            authAs(identity);
+            const view = renderAt('/agents/new');
+            expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+            expect(mockEditorProps.stepChoices).toBeUndefined();
+            expect(mockEditorProps.category).toBe('CONVERSATION');
+            expect(mockEditorProps.categoryOptions.map((o: any) => o.value)).toEqual(['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS']);
+            view.unmount();
+        }
     });
 
     test('a saved Code agent opened as this Mac keeps Code locked too', async () => {

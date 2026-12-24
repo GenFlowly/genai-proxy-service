@@ -31,11 +31,6 @@ export function hasCodingAgentStep(agent: Pick<Agent, 'nodes'>): boolean {
     return !!agent.nodes?.some(n => n.nodeType === CODING_AGENT_NODE_TYPE)
 }
 
-/** Whether the agent has a step other than the Coding agent step: every other kind runs on the server, with the account. */
-export function hasServerStep(agent: Pick<Agent, 'nodes'>): boolean {
-    return !!agent.nodes?.some(n => n.nodeType !== CODING_AGENT_NODE_TYPE)
-}
-
 export interface Agent {
     graphId: string
     name: string

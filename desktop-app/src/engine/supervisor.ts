@@ -168,6 +168,8 @@ export class EngineSupervisor {
   private healthFailures = 0;
   private lastHealth: EngineHealth | null = null;
   private runLive = false;
+  private parked = false;
+  private parking: Promise<void> | null = null;
   private blocker: number | null = null;
   private healthTimer: unknown = null;
   private watchdogTimer: unknown = null;
@@ -314,8 +316,44 @@ export class EngineSupervisor {
     return this.runLive;
   }
 
-  /** Ends the sidecar for good: SIGTERM, then SIGKILL after the grace; the host socket and the socket folder go. */
-  async stop(): Promise<void> {
+  /**
+   * The Mac is going to sleep (powerMonitor `suspend`, I-9 rule 24). With a run live, the sidecar is
+   * stopped, so its runs are parked at their last checkpoint: on wake they are recovered from their
+   * DBOS steps and LangGraph checkpoints, and the page's reattach picks the reply up, instead of the
+   * turn failing on a vendor connection that died while the Mac slept. Nothing changes without a
+   * live run. True when it parked.
+   */
+  async sleep(): Promise<boolean> {
+    if (!this.runLive || !this.child || this.stopping || this.parking) return false;
+    this.options.log('engine parked for sleep');
+    // At once: macOS freezes the app moments after `suspend`, and the run must stop at a checkpoint, not mid-shutdown.
+    this.parking = this.stop(true).then(() => {
+      this.parked = true;
+      this.set({ kind: 'starting' });
+    });
+    await this.parking;
+    return true;
+  }
+
+  /** The Mac woke (powerMonitor `resume`): a parked sidecar starts again and recovers its runs; a failed one is retried. */
+  async wake(): Promise<void> {
+    if (this.parking) await this.parking;
+    this.parking = null;
+    if (!this.parked) return this.retry();
+    this.parked = false;
+    this.options.log('engine woke');
+    await this.start();
+  }
+
+  get isParked(): boolean {
+    return this.parked;
+  }
+
+  /**
+   * Ends the sidecar for good: SIGTERM, then SIGKILL after the grace; the host socket and the socket
+   * folder go. `now` skips the grace (a SIGKILL is safe: runs recover from their checkpoints).
+   */
+  async stop(now = false): Promise<void> {
     this.stopping = true;
     this.clearTimers();
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
@@ -323,7 +361,7 @@ export class EngineSupervisor {
     const child = this.child;
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
-      this.signal(child, 'SIGTERM');
+      this.signal(child, now ? 'SIGKILL' : 'SIGTERM');
       const killed = await Promise.race([exited.then(() => false), new Promise<boolean>((resolve) => this.timers.setTimeout(() => resolve(true), this.options.quitGraceMs ?? QUIT_GRACE_MS))]);
       if (killed) {
         this.options.log('engine did not stop: killed');

@@ -45,10 +45,7 @@
             "importIssuesBody": "Nothing was written. Fix these issues and import it again:",
             "importIssueLine": "Line {{line}}",
             "importIssuesClose": "Close",
-            "noSearchMatchesTitle": "No agents match “{{query}}”",
-            "accountPanelTitle": "Agents with LLM steps need your Unbiase AI account",
-            "accountPanelBody": "Code agents run on this Mac. Agents with other steps run on the server, with your account.",
-            "accountPanelSignIn": "Sign in"
+            "noSearchMatchesTitle": "No agents match “{{query}}”"
         },
         "categories": {
             "code": "Code",
@@ -168,8 +165,6 @@
             "systemBanner": "This is a shared system agent — it is read-only. Fork it to make an editable copy.",
             "unsavedChangesWarning": "You have unsaved changes. Leave without saving?",
             "exportFailed": "The agent couldn’t be exported.",
-            "stepNeedsSignIn": "This step runs on the server. Sign in to use it.",
-            "stepNeedsServer": "This step runs on the server, which can't be reached right now.",
             "workspaceFolder": "Workspace folder",
             "noWorkspaceYet": "No folder chosen yet",
             "chooseFolder": "Choose folder…",
@@ -505,7 +500,7 @@
         },
         "request": {
             "generate": "Generate",
-            "noApiKeysSet": "No API keys set",
+            "noApiKeysSet": "Add a key in Settings to send",
             "attachmentLimitReached": "You can attach at most {{max}} images per message",
             "attachmentUploadFailed": "Image upload failed. Please try again",
             "attachmentProcessingBlocked": "Your browser's privacy settings block image resizing on this page, so this image can't be attached. PNG screenshots under 3 MB still work",
@@ -526,7 +521,7 @@
             "fork": "Fork",
             "forkHint": "Fork the conversation from this response into a new one",
             "generationFailed": "Generation failed: {{reason}}",
-            "noApiKeysSet": "No API keys set",
+            "noApiKeysSet": "Add a key in Settings to continue",
             "noResponsesGenerated": "No responses were generated",
             "regenerate": "Regenerate",
             "onlyResponse": "Only response",
@@ -1597,7 +1592,8 @@
         "saveError": "Couldn't save that. Check your connection and try again.",
         "settingsTitle": "AI data sharing",
         "agreedOn": "You agreed on {{date}}.",
-        "manageServices": "Manage your connected services"
+        "manageServices": "Manage your connected services",
+        "macNote": "On this Mac, your conversations and keys stay on this Mac. Signing in syncs them to your account."
     },
     "onboarding": {
         "stepLabel": "Step {{current}} of {{total}}",
@@ -1605,6 +1601,7 @@
         "skipStep": "Skip this step",
         "skipSetup": "Skip setup",
         "skipHint": "You can set these up anytime from Settings.",
+        "macHint": "Your keys stay on this Mac. Signing in syncs them to your account. Coding agents need no key, so you can skip this and start coding.",
         "saveAndContinue": "Save & continue",
         "finish": "Finish setup",
         "alreadyConfigured": "Already set up — you can replace it below or continue.",
@@ -2942,6 +2939,7 @@
             "preferencesSavedSuccessfully": "Preferences saved successfully!",
             "refreshModels": "Refresh Models",
             "runsOnHost": "Runs with {{cli}} on this Mac",
+            "addKey": "Add a key",
             "setAsDefault": "Set as default",
             "title": "Models",
             "reasoning": "Reasoning effort",
@@ -2965,11 +2963,7 @@
             "defaultBadge": "Default",
             "failedToSave": "Could not save agent preference",
             "noCodeAgents": "Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.",
-            "openCodeAgents": "Make one in Agents",
-            "signInBadge": "Sign in",
-            "offlineBadge": "Offline",
-            "needsSignIn": "This agent has steps that run on the server. Sign in to use them.",
-            "needsServer": "This agent has steps that run on the server, which can't be reached right now."
+            "openCodeAgents": "Make one in Agents"
         }
     },
     "toasts": {
@@ -3497,6 +3491,8 @@
         "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
         "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {{minutes}}-minute time limit.",
         "TOOL_CALL_DENIED": "This step stopped because {{tool}} wasn't approved.",
+        "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
+        "MAC_VENDOR_KEY_MISSING": "This needs a {{vendor}} key on this Mac. Add it in Settings.",
         "CODING_AGENT_MODEL_UNKNOWN": "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.",
         "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.",
         "CODING_AGENT_IN_FLOW_STEP": "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.",
@@ -3554,7 +3550,6 @@
         "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",
         "SYNC_UNKNOWN_CONVERSATION": "Message '{{id}}' belongs to a conversation the server doesn't have.",
         "SYNC_UNKNOWN_AGENT": "Conversation '{{id}}' names an agent the server doesn't know.",
-        "SYNC_AGENT_NOT_CODING": "Agent '{{id}}' has a step that isn't a Coding agent step; only coding agents sync from the Mac.",
         "SYNC_AGENT_INVALID": "Agent '{{id}}' can't be imported: {{detail}}",
         "SYNC_UNKNOWN_PART": "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.",
         "SYNC_FORBIDDEN": "'{{id}}' in {{table}} isn't yours to change or delete.",

@@ -108,6 +108,7 @@ class BuildSyncServiceTest {
     private val c3 = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a03"
     private val p1 = "7f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b01"
     private val a1 = "8f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5c01"
+    private val a2 = "8f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5c02"
     private val m1 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d01"
     private val m2 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d02"
     private val m3 = "9f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d03"
@@ -453,15 +454,19 @@ class BuildSyncServiceTest {
     }
 
     @Test
-    fun `a definition with a step that isn't a coding step is refused, as is one that doesn't parse`() = runBlocking {
+    fun `an agent with steps of every kind syncs, a Coding agent step makes it a Code agent, and one that doesn't parse is refused`() = runBlocking {
+        val talker = """{"specVersion":1,"name":"Talker","category":"conversation","steps":[{"id":"answer","type":"RESPONSE_GENERATOR","name":"Answer","config":{"output_key":"generated_response","input_template":"{original_query}"}}],"routes":[{"from":"START","to":"answer"},{"from":"answer","to":"END"}]}"""
         val result = service.push(cid, body("agents" to listOf(
-            agent(a1, at(1), codingSpec("Talker", withAnswer = true)),
+            agent(a1, at(1), codingSpec("Fixer and answer", withAnswer = true)),
+            agent(a2, at(1), talker),
             """{"id":"$c2","updatedAt":"${at(1)}","spec":"specVersion: 1\nname: Broken\nsteps: 12\n"}""",
         )))
-        assertEquals(listOf(SyncMessage.SYNC_AGENT_NOT_CODING, SyncMessage.SYNC_AGENT_INVALID), result.rejected.map { it.code })
-        assertEquals(listOf(a1, c2), result.rejected.map { it.id })
-        assertEquals(emptyMap(), result.agentIds)
-        assertEquals(0, f.graphs.size)
+        assertEquals(listOf(SyncMessage.SYNC_AGENT_INVALID), result.rejected.map { it.code })
+        assertEquals(listOf(c2), result.rejected.map { it.id })
+        assertEquals(setOf(a1, a2), result.agentIds.keys)
+        assertEquals("CODE", f.graphs[result.agentIds.getValue(a1)]!!["category"]?.s())
+        assertEquals("CONVERSATION", f.graphs[result.agentIds.getValue(a2)]!!["category"]?.s())
+        assertEquals(2, f.graphs.size)
     }
 
     @Test

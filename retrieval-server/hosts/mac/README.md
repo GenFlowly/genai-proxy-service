@@ -104,6 +104,11 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 * The turn's own checks are the engine's (`engine/turn_semantics`), the same codes the proxy sends: 400 for a bad request (for example `GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL`), and 403 `CONVERSATION_WRITE_FORBIDDEN` for a conversation that isn't the account's.
 * 400 `INVALID_BODY`.
 * 404 `ATTACHMENT_NOT_FOUND` for an attachment key outside `<partition>/`, `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
+* 400 `MAC_VENDOR_KEY_MISSING` `{vendor}` (the vendor's display name) before anything is written, when the turn's model or one of its agent's LLM steps runs on a vendor this Mac has no key for (`GET /host/keys`). A turn of only Coding agent steps needs no key.
+
+**Titles (UA-617):** with a key, a new conversation's first-prompt title is replaced by the model's once the first reply is in (the primary vendor's configured model, else the turn's), unless it was renamed meanwhile. Without a key the first prompt stays.
+
+**Sleep:** on powerMonitor `suspend` with a run live, Electron SIGKILLs the sidecar (`EngineSupervisor.sleep()`), so the run stops at its last DBOS step and checkpoint instead of failing on a vendor connection that dies while the Mac sleeps. On `resume` it starts the sidecar again (`wake()`); the run is recovered and the page's reattach (`/runs/{id}/stream`) carries the reply on. Without a live run nothing happens.
 
 ## Host socket routes (Electron serves, the sidecar calls)
 
@@ -180,7 +185,16 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * `askBeforeAgentUse` is the person's setting, with Electron's default already applied (on for a server that holds secrets). While it is on, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. A server without the field counts as on (`approvals.py`).
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
-**Keys:** there is no route. The sidecar never asks for a key.
+**Keys (UA-615):** values go in, never out. The sidecar never asks for a key's value. The page's Settings save a key through the sidecar's `/store-api-key` and the other key routes; the sidecar hands the value on at once and keeps only its name.
+
+* `GET /host/keys` returns `{"keys": [{"namespace", "vendor"}]}`: the names the vault holds for the partition (`X-Engine-Partition`), staged ones left out. The sidecar caches it for 2 seconds; it answers whether a key exists (the credentials port's `has_key`, the model list, /onboard).
+* `PUT /host/keys/{namespace}/{vendor}` with `{"value", "staged"?}` keeps a value under `<partition>/<vendor>` (`<partition>/<vendor>#staged` when staged). Namespaces: `llm`, `embedding`, `vectordb`, `search`. Vendors: `[a-z0-9_]{1,40}`. Values: at most 16 KiB. Answers `{"stored": true}`, or 503 `KEY_STORE_UNAVAILABLE` when the Keychain can't lock it.
+* `POST /host/keys/{namespace}/{vendor}/promote` makes the staged value the key: `{"promoted": bool}`.
+* `DELETE /host/keys/{namespace}/{vendor}` removes the key, `?staged=1` the staged one: `{"deleted": true}`.
+* A vendor call with `x-engine-key-slot: staged` goes out on the staged key, with no fallback to the key in use. The key check uses it: a new key is staged, checked with one cheap call, then promoted or removed, so a refused key never replaces a working one.
+* Electron adds every value it is handed to the log's scrub list. A log line names the namespace and the vendor, never the value.
+
+Vault names: `llm/<gateway vendor>` (openai, anthropic, google, xai, ...; an OpenAI key also serves embeddings), `embedding/voyage`, `embedding/huggingface`, `vectordb/<vendor>`, `search/tavily`.
 
 ## Storage
 
@@ -214,6 +228,7 @@ Embeddings:
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
+* `routes/__init__.py`: the /api/v1 route modules beyond the turn, one per line. `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. An /api path no module answers is 404 `ENGINE_ROUTE_UNKNOWN`.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `approvals.py`: a Mac-run server's "ask before an agent uses its tools". `crash_reports.py`: crash and error reports through the host socket.
 * `bootstrap.py`: wiring. `__main__.py`: the process.

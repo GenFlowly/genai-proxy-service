@@ -85,16 +85,30 @@ async def start_turn(ident, body: dict, ai_config: dict):
 
     from turn_semantics import turn as turns
 
+    from hosts.mac import chat
+
     _check_attachments(body, ident.partition)
+    ai_config = ai_config if isinstance(ai_config, dict) else {}
+    try:
+        await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
+    except chat.KeyMissing as e:
+        raise turns.TurnRefused(400, "MAC_VENDOR_KEY_MISSING", vendor=e.vendor)
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
-                                ai_config if isinstance(ai_config, dict) else {}, run_id=run_id)
+                                ai_config, run_id=run_id)
     await asyncio.to_thread(_storage().db.write, lambda conn: conn.execute(
         "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
         " VALUES (?, ?, ?, ?, ?, ?)",
         (run_id, ident.partition, started.conversation_id or None, started.message_id,
          started.response_message_id, body.get("generationId"))))
     _awake_after(run_id)
+    if not body.get("conversationId") and started.conversation_id and not body.get("testRun"):
+        from hosts.mac import keys
+
+        prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
+        chat.title_after(turns._finalizers.get(run_id), ident.partition, started.conversation_id,
+                         str(prompt.get("prompt") or ""), keys.gateway_vendor(str(ai_config.get("aiVendor") or "")),
+                         str(ai_config.get("model") or ""))
     return started
 
 

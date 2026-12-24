@@ -26,6 +26,12 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {minutes}-minute time limit.",
     # A call to a Mac-run server's tool that asks first wasn't approved; {tool} is "<server> · <tool>".
     "TOOL_CALL_DENIED": "This step stopped because {tool} wasn't approved.",
+    # The Mac host has no route for an /api path (yet): the page shows it rather than a blank.
+    "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
+    # A turn or an agent step needs a vendor this Mac has no key for; Settings has the keys.
+    "MAC_VENDOR_KEY_MISSING": "This needs a {vendor} key on this Mac. Add it in Settings.",
+    # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
+    "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",

@@ -1,6 +1,7 @@
 import type http from 'http';
 import type net from 'net';
 import type { LogFields } from '../runner/log';
+import type { VendorKeyNamespace } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
@@ -62,10 +63,33 @@ export interface McpPort {
   call(partition: string, serverId: string, tool: string, args: Record<string, unknown>): Promise<McpCallResult | null>;
 }
 
+/** A vendor key the vault holds for a partition: its namespace and vendor, never its value. */
+export interface StoredKeyName {
+  namespace: VendorKeyNamespace;
+  vendor: string;
+}
+
+/**
+ * The keys port (UA-615): the page's Settings save a vendor key through the sidecar, which hands the
+ * value straight to the vault here and keeps only its name. A staged key is the one being checked
+ * with its vendor (the gateway's `x-engine-key-slot: staged`): promoted when the vendor takes it,
+ * dropped when it doesn't, so a refused key never replaces a working one.
+ */
+export interface KeysPort {
+  set(namespace: VendorKeyNamespace, partition: string, vendor: string, value: string, staged: boolean): Promise<void>;
+  /** The staged key becomes the key; false when nothing was staged. */
+  promote(namespace: VendorKeyNamespace, partition: string, vendor: string): Promise<boolean>;
+  delete(namespace: VendorKeyNamespace, partition: string, vendor: string, staged: boolean): Promise<void>;
+  /** The keys the partition has, staged ones left out. */
+  list(partition: string): StoredKeyName[];
+}
+
 export interface EngineHostOptions {
   gateway: VendorGateway;
   coding: CodingPort;
   mcp: McpPort;
+  /** `/host/keys…`; without it those routes answer 404. */
+  keys?: KeysPort;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
   /** `POST /host/crash-report`: an envelope the sidecar's crash reporting made, for the app's reporter to send on or drop. */
@@ -77,6 +101,9 @@ export interface EngineHostOptions {
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_CRASH_REPORT = 1_000_000;
+const MAX_KEY_LENGTH = 16 * 1024;
+const KEY_NAMESPACES: ReadonlySet<string> = new Set<VendorKeyNamespace>(['llm', 'embedding', 'vectordb', 'search']);
+const KEY_VENDOR = /^[a-z0-9_]{1,40}$/;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -146,8 +173,8 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
 /**
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
- * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), `/host/run-active` and `/host/crash-report`. There is no keys
- * route: a key never leaves this process.
+ * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), the keys port (`/host/keys…`, values in only:
+ * a key never leaves this process), `/host/run-active` and `/host/crash-report`.
  */
 export class EngineHost implements HostSocket {
   private server: http.Server | null = null;
@@ -178,7 +205,7 @@ export class EngineHost implements HostSocket {
     // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
-    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/');
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys');
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -202,6 +229,7 @@ export class EngineHost implements HostSocket {
       this.options.crashReport?.(envelope);
       return send(res, 202, {});
     }
+    if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);
     req.resume();
@@ -218,6 +246,59 @@ export class EngineHost implements HostSocket {
       return;
     }
     await this.options.gateway.upgrade(req, socket, head, partition, vendor.vendor, vendor.rest, url.search);
+  }
+
+  /**
+   * The keys port: `GET /host/keys` lists the partition's key names; `PUT /host/keys/{namespace}/{vendor}`
+   * with `{"value", "staged"?}` keeps a value; `POST …/promote` makes the staged one the key;
+   * `DELETE …` (with `?staged=1` for the staged one) removes it. No answer ever carries a value, and
+   * the log has the namespace and the vendor only.
+   */
+  private async keys(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
+    const keys = this.options.keys;
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (!keys) {
+      req.resume();
+      return refuse(res, 404, 'NOT_FOUND');
+    }
+    if (parts.length === 2 && method === 'GET') {
+      req.resume();
+      return send(res, 200, { keys: keys.list(partition) });
+    }
+    const [namespace, vendor] = [parts[2] ?? '', parts[3] ?? ''];
+    if (!KEY_NAMESPACES.has(namespace) || !KEY_VENDOR.test(vendor)) {
+      req.resume();
+      return refuse(res, 400, 'INVALID_INPUT');
+    }
+    const ns = namespace as VendorKeyNamespace;
+    if (parts.length === 4 && method === 'PUT') {
+      const body = await readJson(req).catch(() => undefined) as { value?: unknown; staged?: unknown } | null | undefined;
+      const value = body?.value;
+      if (typeof value !== 'string' || !value.trim() || value.length > MAX_KEY_LENGTH) return refuse(res, 400, 'INVALID_INPUT');
+      try {
+        await keys.set(ns, partition, vendor, value, body?.staged === true);
+      } catch {
+        this.options.log('engine key not kept', { namespace, vendor });
+        return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
+      }
+      this.options.log('engine key kept', { namespace, vendor, staged: body?.staged === true });
+      return send(res, 200, { stored: true });
+    }
+    if (parts.length === 5 && parts[4] === 'promote' && method === 'POST') {
+      req.resume();
+      const promoted = await keys.promote(ns, partition, vendor);
+      if (promoted) this.options.log('engine key promoted', { namespace, vendor });
+      return send(res, 200, { promoted });
+    }
+    if (parts.length === 4 && method === 'DELETE') {
+      req.resume();
+      const staged = url.searchParams.get('staged') === '1';
+      await keys.delete(ns, partition, vendor, staged);
+      this.options.log('engine key removed', { namespace, vendor, staged });
+      return send(res, 200, { deleted: true });
+    }
+    req.resume();
+    refuse(res, 404, 'NOT_FOUND');
   }
 
   private async coding(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {

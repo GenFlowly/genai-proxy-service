@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IconButton, SidebarWidget, Switch } from '@genflowly/component-library'
+import { Link, useInRouterContext } from 'react-router'
 import { useToast } from '../../../../context/ToastContext'
 import { useTextGenerationModels } from '../../../../hooks/queries/useTextGenerationModels'
 import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
@@ -13,7 +14,10 @@ import { getThinkingLevelInfo } from '../../../../utils/thinkingLevels'
 import { useCodingAgentSelected } from '../../../../hooks/useCodingAgentSelected'
 import { useLocalCodeAgent } from '../../../../hooks/useLocalCodeAgent'
 
-/** The Models card: which vendors answer, with which model and reasoning effort. */
+/** Where a key is added: Settings › LLM API Keys. */
+export const LLM_KEYS_SETTINGS = '/settings/byok/llm-keys'
+
+/** The Models card: which vendors answer, with which model and reasoning effort; without a key, a link to add one. */
 export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid'?: string } = {}): React.ReactElement {
     const { t } = useTranslation()
     const { ai, auth } = useSidebarWidget()
@@ -99,7 +103,8 @@ export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid
         ? t('sidebar.aiVendorWidget.runsOnHost', { cli: vendorName(localCodeAgent.cli) })
         : isSignedOut
             ? t('sidebar.aiVendorWidget.pleaseLogInFirst')
-            : t('sidebar.aiVendorWidget.noApiKeysSet')
+            : t('sidebar.aiVendorWidget.addKey')
+    const inRouter = useInRouterContext()
 
     // A coding agent runs on one model (CodingAgentModelGuard keeps it so): switching one on switches the other off.
     const oneModelOnly = useCodingAgentSelected()
@@ -148,14 +153,15 @@ export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid
             {oneModelOnly && vendors.length > 1 && (
                 <span className={styles.hintText} data-testid="one-model-for-coding">{t('sidebar.aiVendorWidget.oneModelForCoding')}</span>
             )}
-            {vendors.length === 0 && (
-                <span
-                    className={isSignedOut || localCodeAgent ? styles.hintText : styles.errorText}
-                    data-testid={localCodeAgent ? 'runs-on-host' : undefined}
-                >
+            {vendors.length === 0 && (isSignedOut || localCodeAgent ? (
+                <span className={styles.hintText} data-testid={localCodeAgent ? 'runs-on-host' : undefined}>
                     {noKeysMessage}
                 </span>
-            )}
+            ) : inRouter ? (
+                <Link to={LLM_KEYS_SETTINGS} className={styles.addKeyLink} data-testid="models-add-key">{noKeysMessage}</Link>
+            ) : (
+                <a href={LLM_KEYS_SETTINGS} className={styles.addKeyLink} data-testid="models-add-key">{noKeysMessage}</a>
+            ))}
             {vendors.map(vendor => {
                 const isActive = isAIVendorModelsPopulated(vendor)
                 const selectedModel = getSelectedModel(vendor)

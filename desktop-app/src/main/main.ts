@@ -857,8 +857,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   powerMonitor.on('on-ac', () => search.resume('battery'));
   search.start();
   if (engine) void engine.supervisor.start();
-  // A Mac back from sleep may be back online: an engine that couldn't be fetched is tried again.
+  // A live run is parked while the Mac sleeps and recovered on wake; an engine that couldn't be fetched is
+  // tried again, and a Mac back from sleep may be back online.
+  powerMonitor.on('suspend', () => void engine?.supervisor.sleep());
   powerMonitor.on('resume', () => {
+    void engine?.supervisor.wake();
     void engine?.supervisor.retry();
     connectivity.probeNow();
   });

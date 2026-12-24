@@ -5,9 +5,10 @@ import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import type { Job, JobMcpServer } from '../runner/job';
 import { LocalJobApi, STOPPED_CODE } from '../runner/localJobApi';
 import type { LocalServer } from '../runner/mcpServers';
-import type { SecretStore } from '../runner/secrets';
+import type { Secrets, SecretStore, VendorKeyNamespace } from '../runner/secrets';
 import type { BuildStore, McpServerRef } from '../store/buildStore';
-import type { CodingPort, McpCallResult, McpPort, McpServerManifest, PortJobEnd } from './hostServer';
+import { STAGED_KEY_SUFFIX } from './gateway';
+import type { CodingPort, KeysPort, McpCallResult, McpPort, McpServerManifest, PortJobEnd, StoredKeyName } from './hostServer';
 
 const ENDED = new Set(['finished', 'failed', 'stopped']);
 const AGENTS = new Set(['claude-code', 'codex', 'opencode']);
@@ -187,6 +188,40 @@ export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; en
       }
       const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };
       return deps.call(server, env, tool, args);
+    },
+  };
+}
+
+const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
+
+/**
+ * The keys port over the vault (UA-615): each key under `<partition>/<vendor>` in its namespace, the
+ * staged one under `<partition>/<vendor>#staged`. `kept` hears every value set, for the log's scrub list.
+ */
+export function vaultKeysPort(vault: Secrets, kept: (value: string) => void = () => undefined): KeysPort {
+  const name = (partition: string, vendor: string, staged = false) => `${partition}/${vendor}${staged ? STAGED_KEY_SUFFIX : ''}`;
+  return {
+    async set(namespace, partition, vendor, value, staged) {
+      kept(value);
+      await vault.set(namespace, name(partition, vendor, staged), value);
+    },
+    async promote(namespace, partition, vendor) {
+      const value = await vault.get(namespace, name(partition, vendor, true));
+      if (value === null) return false;
+      await vault.set(namespace, name(partition, vendor), value);
+      await vault.delete(namespace, name(partition, vendor, true));
+      return true;
+    },
+    async delete(namespace, partition, vendor, staged) {
+      await vault.delete(namespace, name(partition, vendor, staged));
+    },
+    list(partition): StoredKeyName[] {
+      const prefix = `${partition}/`;
+      return VENDOR_KEY_NAMESPACES.flatMap((namespace) => vault.names(namespace)
+        .filter((key) => key.startsWith(prefix) && !key.endsWith(STAGED_KEY_SUFFIX))
+        .map((key) => ({ namespace, vendor: key.slice(prefix.length) }))
+        .filter((entry) => entry.vendor && !entry.vendor.includes('/')))
+        .sort((a, b) => `${a.namespace}/${a.vendor}`.localeCompare(`${b.namespace}/${b.vendor}`));
     },
   };
 }
