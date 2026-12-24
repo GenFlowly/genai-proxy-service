@@ -41,6 +41,8 @@ export interface EngineAppDeps {
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
   powerSave: PowerSave;
+  /** Whether the Mac is online now (Electron's net.isOnline). */
+  online?(): boolean;
   log(event: string, fields?: LogFields): void;
   /** The secrets the app holds besides the engine's own, for the engine log's scrub list. */
   otherSecrets(): readonly (string | null | undefined)[];
@@ -172,6 +174,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     powerSave: deps.powerSave,
     log: deps.log,
     output: (stream, line) => engineLog.write('engine output', { stream, line }),
+    online: deps.online,
   });
   holder.supervisor = supervisor;
   return {

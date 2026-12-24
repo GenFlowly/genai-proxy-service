@@ -64,6 +64,7 @@ export const PRELOAD_CHANNELS = {
   device: 'unbiase:device',
   engineState: 'unbiase:engine-state',
   exportDiagnostics: 'unbiase:export-diagnostics',
+  retryEngine: 'unbiase:retry-engine',
 } as const;
 export const PRELOAD_VERSION = 3;
 export const PRELOAD_UPDATE_EVENT = 'unbiase:update';

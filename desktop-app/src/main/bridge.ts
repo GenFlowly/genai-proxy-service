@@ -81,6 +81,7 @@ export const BRIDGE_CHANNELS = {
   device: 'unbiase:device',
   engineState: 'unbiase:engine-state',
   exportDiagnostics: 'unbiase:export-diagnostics',
+  retryEngine: 'unbiase:retry-engine',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync, search and device calls are feature-detected within 3. */
@@ -158,7 +159,7 @@ export interface SettingsBridgeDeps {
   /** This Mac: the runner's id and its name, as the connectors list says where a connector works (P-UA-41). */
   device: Device;
   /** The engine sidecar (UA-605): its state for the page, and Export diagnostics. Left out, the page hears `off`. */
-  engine?: { state(): EngineState; exportDiagnostics(): Promise<boolean> };
+  engine?: { state(): EngineState; exportDiagnostics(): Promise<boolean>; retry(): Promise<void> };
   log(event: string, fields: LogFields): void;
 }
 
@@ -458,6 +459,10 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     exportDiagnostics: async () => {
       deps.log('diagnostics asked', {});
       return deps.engine ? deps.engine.exportDiagnostics() : false;
+    },
+    retryEngine: async () => {
+      deps.log('engine retry asked', {});
+      await deps.engine?.retry();
     },
   };
 }

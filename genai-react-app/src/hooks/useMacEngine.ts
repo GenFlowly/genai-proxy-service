@@ -4,6 +4,9 @@ import type { TFunction } from 'i18next'
 import { ToastOptions, useToast } from '../context/ToastContext'
 import { engineBridge, MacEngineBridge, MacEngineState } from '../utils/macBridge'
 
+/** Failures only an update mends: Retry would fail the same way. */
+const NEEDS_UPDATE: ReadonlySet<string> = new Set(['ENGINE_VERSION_MISMATCH', 'ENGINE_SCHEMA_TOO_NEW'])
+
 interface EngineToast {
     message: string
     options: ToastOptions
@@ -26,9 +29,13 @@ export function engineToast(state: MacEngineState, t: TFunction, bridge: MacEngi
                 message: t(state.code === 'ENGINE_SCHEMA_TOO_NEW' ? 'macApp.engine.tooNew' : 'macApp.engine.failed'),
                 options: {
                     sticky: true,
-                    actions: [{
-                        label: t('macApp.engine.exportDiagnostics'),
+                    actions: [...(bridge.retryEngine && !NEEDS_UPDATE.has(state.code) ? [{
+                        label: t('macApp.engine.retry'),
                         primary: true,
+                        onClick: () => void bridge.retryEngine?.(),
+                    }] : []), {
+                        label: t('macApp.engine.exportDiagnostics'),
+                        primary: !bridge.retryEngine || NEEDS_UPDATE.has(state.code),
                         onClick: () => void bridge.exportDiagnostics().then(written => { if (written) saved() }),
                     }],
                 },

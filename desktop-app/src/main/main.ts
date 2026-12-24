@@ -652,6 +652,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     connectors: heldConnectors,
     serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
+    online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
     otherSecrets: () => [identityService.token()],
   });
@@ -763,6 +764,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     ...(engine && {
       engine: {
         state: () => engine.supervisor.state,
+        retry: () => engine.supervisor.retry(),
         exportDiagnostics: async () => {
           const file = await engine.exportDiagnostics();
           log.write('diagnostics written', {});
@@ -800,6 +802,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   powerMonitor.on('on-ac', () => search.resume('battery'));
   search.start();
   if (engine) void engine.supervisor.start();
+  // A Mac back from sleep may be back online: an engine that couldn't be fetched is tried again.
+  powerMonitor.on('resume', () => void engine?.supervisor.retry());
   takeJobs();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();
