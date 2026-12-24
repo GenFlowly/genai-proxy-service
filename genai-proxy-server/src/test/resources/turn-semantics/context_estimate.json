@@ -1,0 +1,22 @@
+{
+  "about": "How big a message is in the context budget (service/ContextWindow.kt ContextEstimate): (characters + 3) / 4 over its text, tool calls and tool results, plus 8 tokens of framing, 1,600 per image, and per PDF 80 in history or 25,000 on the current message. `budget` is what the thread may fill: the model's input window less the reply's output tokens, the system prompt's estimate, an 8,000-token reserve for tools and memories and the snapshot cap; null when the window is unknown; never above `cap`. `measurable` is what of a new message surely reaches the model: text and tool results, and images.",
+  "of": [
+    {"name": "a short text", "text_chars": 10, "expect": 11},
+    {"name": "tool calls and results count as characters", "text_chars": 0, "tool_calls_chars": 40, "tool_results_chars": 41, "expect": 29},
+    {"name": "an image is a fixed size", "text_chars": 4, "media_types": ["image/png"], "expect": 1609},
+    {"name": "a PDF in history is a short note", "text_chars": 4, "media_types": ["application/pdf"], "expect": 89},
+    {"name": "a PDF on the current message is read in full", "text_chars": 4, "media_types": ["application/pdf"], "current": true, "expect": 25009},
+    {"name": "other files count for nothing", "text_chars": 4, "media_types": ["text/plain"], "expect": 9}
+  ],
+  "budget": [
+    {"name": "the window less everything set aside", "max_input_tokens": 200000, "max_output_tokens": 16000, "system_prompt_chars": 4000, "snapshot_cap_tokens": 2000, "expect": 173000},
+    {"name": "an unknown window has no budget", "max_input_tokens": null, "max_output_tokens": 16000, "system_prompt_chars": 0, "snapshot_cap_tokens": 2000, "expect": null},
+    {"name": "a zero window is unknown", "max_input_tokens": 0, "max_output_tokens": 16000, "system_prompt_chars": 0, "snapshot_cap_tokens": 2000, "expect": null},
+    {"name": "a deployment cap lowers it", "max_input_tokens": 200000, "max_output_tokens": 16000, "system_prompt_chars": 0, "snapshot_cap_tokens": 2000, "cap": 5000, "expect": 5000},
+    {"name": "a cap alone is the budget", "max_input_tokens": null, "max_output_tokens": 16000, "system_prompt_chars": 0, "snapshot_cap_tokens": 2000, "cap": 5000, "expect": 5000}
+  ],
+  "measurable": [
+    {"name": "text and tool results", "text_chars": 10, "tool_results_chars": 6, "images": 0, "expect": 4},
+    {"name": "images count, files never", "text_chars": 0, "images": 2, "expect": 3200}
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "about": "What a customer may see of a stream chunk (service/ChatKeyResolver.scrub): an error the vendor caused (error type auth or rate_limit, or a code starting TURN_) loses the vendor's own words (`detail`), which can quote the key; an activity event loses its `error_detail` when its `error_code` starts TURN_. Everything else passes unchanged. Chunks use the frames.json kinds; an activity's JSON compares as parsed JSON.",
+  "cases": [
+    {"name": "a refused key loses the vendor's words and keeps its params",
+     "chunk": {"kind": "error", "message": "API key rejected", "error_type": "auth", "code": "TURN_KEY_REJECTED", "params": {"provider": "openai"}, "detail": "Incorrect API key provided: sk-****abcd"},
+     "expect": {"kind": "error", "message": "API key rejected", "error_type": "auth", "code": "TURN_KEY_REJECTED", "params": {"provider": "openai"}}},
+    {"name": "a rate limit loses the vendor's words",
+     "chunk": {"kind": "error", "message": "Rate limit", "error_type": "rate_limit", "code": "TURN_RATE_LIMIT", "detail": "Limit 10000, Used 9999"},
+     "expect": {"kind": "error", "message": "Rate limit", "error_type": "rate_limit", "code": "TURN_RATE_LIMIT"}},
+    {"name": "any error with a turn code loses the vendor's words",
+     "chunk": {"kind": "error", "message": "Too long", "error_type": "context_length", "code": "TURN_CONTEXT_TOO_LONG", "detail": "prompt is too long"},
+     "expect": {"kind": "error", "message": "Too long", "error_type": "context_length", "code": "TURN_CONTEXT_TOO_LONG"}},
+    {"name": "a rate limit with no code still loses the vendor's words",
+     "chunk": {"kind": "error", "message": "Rate limit", "error_type": "rate_limit", "detail": "429 Too Many Requests"},
+     "expect": {"kind": "error", "message": "Rate limit", "error_type": "rate_limit"}},
+    {"name": "our own errors keep their detail",
+     "chunk": {"kind": "error", "message": "Tool arguments invalid", "error_type": "validation", "code": "TOOL_ARGUMENTS_INVALID", "detail": "missing field 'query'"},
+     "expect": {"kind": "error", "message": "Tool arguments invalid", "error_type": "validation", "code": "TOOL_ARGUMENTS_INVALID", "detail": "missing field 'query'"}},
+    {"name": "a failed step's vendor detail leaves the activity event",
+     "chunk": {"kind": "activity", "json": "{\"v\":2,\"type\":\"step.end\",\"id\":\"llm:1\",\"status\":\"error\",\"error\":\"API key rejected\",\"error_code\":\"TURN_KEY_REJECTED\",\"error_detail\":\"Incorrect API key provided: sk-****abcd\"}"},
+     "expect": {"kind": "activity", "json": "{\"v\":2,\"type\":\"step.end\",\"id\":\"llm:1\",\"status\":\"error\",\"error\":\"API key rejected\",\"error_code\":\"TURN_KEY_REJECTED\"}"}},
+    {"name": "a step error of ours keeps its detail",
+     "chunk": {"kind": "activity", "json": "{\"v\":2,\"type\":\"step.end\",\"id\":\"llm:1\",\"status\":\"error\",\"error\":\"Bad arguments\",\"error_code\":\"TOOL_ARGUMENTS_INVALID\",\"error_detail\":\"missing field\"}"},
+     "expect": {"kind": "activity", "json": "{\"v\":2,\"type\":\"step.end\",\"id\":\"llm:1\",\"status\":\"error\",\"error\":\"Bad arguments\",\"error_code\":\"TOOL_ARGUMENTS_INVALID\",\"error_detail\":\"missing field\"}"}},
+    {"name": "content passes unchanged",
+     "chunk": {"kind": "content", "text": "sk-not-a-key"},
+     "expect": {"kind": "content", "text": "sk-not-a-key"}}
+  ]
+}
