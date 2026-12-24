@@ -89,7 +89,8 @@ function sharpPackages(arch) {
 function addonsInstall(arch) {
   return `npm install --no-save --ignore-scripts --force --os=darwin --cpu=${arch} ${sharpPackages(arch).join(' ')}`;
 }
-const MINIMUM_MACOS = '13.0';
+/** The floor (I-9 rule 17): the engine's wheels need macOS 14 (onnxruntime 1.24 and later, numpy). */
+const MINIMUM_MACOS = '14.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 const { targetIcon } = require('./targetIcon');
 

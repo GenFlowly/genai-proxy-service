@@ -69,7 +69,7 @@ describe('the manifest', () => {
       appCategoryType: 'public.app-category.developer-tools',
       appCopyright: 'Copyright © 2026 Unbiase AI',
       platform: 'darwin',
-      extendInfo: { LSMinimumSystemVersion: '13.0', ITSAppUsesNonExemptEncryption: false, ElectronTeamID: 'FQ229A9NBM' },
+      extendInfo: { LSMinimumSystemVersion: '14.0', ITSAppUsesNonExemptEncryption: false, ElectronTeamID: 'FQ229A9NBM' },
     });
     expect(packaging.packagerOptions('production', { now: NOW }).buildVersion).toBe(version);
   });
