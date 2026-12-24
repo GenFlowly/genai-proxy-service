@@ -2836,6 +2836,7 @@
 "serverMessages.KEY_SEALED_INVALID" = "The key wasn't encrypted in a form we can store ({{field}}). Save it again.";
 "serverMessages.KEY_SEALING_KEY_CHANGED" = "This key was encrypted with an older setup. Save it again.";
 "serverMessages.KEY_SEALING_UNAVAILABLE" = "Keys can't be saved right now. Try again shortly.";
+"serverMessages.KEY_STORE_UNAVAILABLE" = "Keys can't be read right now. Try again shortly.";
 "serverMessages.KEY_PLAINTEXT_REFUSED" = "This version of the app can't save keys any more. Update the app, then save the key again.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
@@ -3136,7 +3137,7 @@
 "serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
 "serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search, memory and notes still work here.";
 "serverMessages.VENDOR_UNREACHABLE" = "Your model provider couldn't be reached. Check the connection and try again.";
-"serverMessages.KEY_REPLACED_ELSEWHERE" = "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.";
+"serverMessages.KEY_REPLACED_ELSEWHERE" = "Your {{vendor}} key was replaced on {{setOn}} ({{replacedAt}}). The newer key is the one in use.";
 "serverMessages.PARTITION_BUSY" = "Runs are still going on this Mac. Let them finish or stop them, then try again.";
 "serverMessages.ACCOUNT_NOT_SIGNED_IN" = "This Mac isn't signed in to that account.";
 "serverMessages.RUN_PAUSED_FOR_SLEEP" = "Paused while this Mac slept";
