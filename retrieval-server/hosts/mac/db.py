@@ -91,9 +91,20 @@ ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs")
 
 
 def prepare_file(path: str) -> None:
-    """Create the file 0600 before SQLite does, so its first byte is private."""
+    """Create the file 0600 before SQLite does, so its first byte is private.
+
+    A file that exists is only chmod-ed, never opened: closing any descriptor
+    of a file drops every POSIX lock the process holds on it, SQLite's shared
+    lock included, and migrate() runs again at startup with connections open.
+    Without that lock a connection closing in another process takes the file
+    for the last one and deletes the WAL under the engine.
+    """
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        os.chmod(path, 0o600)
+        return
     os.close(fd)
     os.chmod(path, 0o600)
 
