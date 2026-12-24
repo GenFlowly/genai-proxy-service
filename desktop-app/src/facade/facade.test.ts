@@ -150,8 +150,8 @@ describe('the facade', () => {
       ['GET', '/v1/desktop/releases', LOCAL, 200, null],
       ['GET', '/v1/desktop/releases', CACHED, 200, null],
       ['GET', '/v1/desktop/releases', SIGNED_IN, 200, null],
-      ['GET', '/v1/memories', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
-      ['GET', '/v1/memories', CACHED, 503, FACADE_CODES.OFFLINE],
+      ['GET', '/v1/developer/api-keys', LOCAL, 401, FACADE_CODES.LOGIN_REQUIRED],
+      ['GET', '/v1/developer/api-keys', CACHED, 503, FACADE_CODES.OFFLINE],
       ['GET', '/v1/instructions', SIGNED_IN, 200, null],
       ['POST', '/v1/onboard', LOCAL, 200, null],
       ['POST', '/v1/onboard', CACHED, 200, null],
@@ -175,7 +175,7 @@ describe('the facade', () => {
       const refused = await (await call('POST', '/v1/attachments', { body: {} })).json();
       expect(refused).toEqual({ error: 'Sign in to use attachments.', code: 'LOGIN_REQUIRED', params: { feature: 'attachments' } });
       identity = CACHED;
-      expect(await (await call('GET', '/v1/memories')).json()).toEqual({ error: "Unbiase AI can't be reached right now.", code: 'OFFLINE', params: { feature: 'memory' } });
+      expect(await (await call('GET', '/v1/developer/api-keys')).json()).toEqual({ error: "Unbiase AI can't be reached right now.", code: 'OFFLINE', params: { feature: 'account' } });
       expect(await (await call('GET', '/v1/conversations/pinned?space=build')).json()).toEqual({ error: "This isn't available on this Mac yet.", code: 'NOT_IMPLEMENTED_LOCALLY', params: { handler: 'conversations.pinned' } });
       expect(api.seen).toHaveLength(0);
     });
@@ -197,7 +197,6 @@ describe('the facade', () => {
       });
       identity = CACHED;
       expect(await (await call('GET', '/v1/profile')).json()).toEqual({ customerId: 'cus_1', name: 'Neel', isDiscoverable: false });
-      expect(await (await call('GET', '/v1/conversation/learned-facts?conversationId=c&messageId=m')).json()).toEqual({ status: 'done', facts: [] });
       expect(await (await call('GET', '/v1/message/usage?conversationId=c&messageId=m')).json()).toMatchObject({ totalTokens: 0, costUsd: 0 });
       expect(await (await call('GET', '/v1/models?vendors=a')).json()).toEqual({ aiVendorModelList: [] });
       expect(await (await call('GET', '/v1/providers')).json()).toEqual({ providers: [] });

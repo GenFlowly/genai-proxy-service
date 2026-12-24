@@ -201,7 +201,7 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/conversation/fork', 'conversations.fork', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/assign-project', 'conversations.assignProject', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/unassign-project', 'conversations.unassignProject', ownedQuery('conversation', 'conversationId')),
-    local('GET', '/v1/conversation/learned-facts', 'empties.learnedFacts', ownedQuery('conversation', 'conversationId')),
+    local('GET', '/v1/conversation/learned-facts', 'engine.relay', ownedQuery('conversation', 'conversationId')),
     forward('*', '/v1/conversation/share', 'sharing'),
     forward('GET', '/v1/conversation/shared', 'sharing'),
     local('GET', '/v1/conversation/:conversationId/messages/:messageId/activity-detail', 'conversations.activityDetail', ownedParam('conversation', 'conversationId')),
@@ -351,7 +351,10 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/parts/:partId', 'parts.get', ownedParam('part', 'partId')),
     local('DELETE', '/v1/parts/:partId', 'parts.delete', ownedParam('part', 'partId')),
     forward('*', '/v1/parts/*', 'instructions'),
+    // Memory (UA-619): the engine sidecar's as This Mac and cached; signed in, the cloud's until memories sync.
+    local('*', '/v1/memories', 'engine.relay', hostOnly),
     forward('*', '/v1/memories', 'memory'),
+    local('*', '/v1/memories/*', 'engine.relay', hostOnly),
     forward('*', '/v1/memories/*', 'memory'),
     // Connectors (P-UA-41): as This Mac and cached, the store's and the vault's; signed in, the cloud's list with this Mac's laid over
     // it, a removal of what this Mac holds, and a key kept here too and sealed before it goes. As This Mac and cached the tool list is the
