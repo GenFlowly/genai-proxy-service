@@ -4,11 +4,11 @@ import path from 'path';
 import type { LocalServer } from '../runner/mcpServers';
 import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
-import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, registerSettingsBridge, sendIdentity, sendModelDownload, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
+import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, NOTICE_EVENT, registerSettingsBridge, sendIdentity, sendModelDownload, sendNotice, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
 import type { HostIdentity } from '../facade/types';
 import type { SearchStatus } from '../engine/search';
 import type { SyncStatus } from '../sync/syncEngine';
-import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
+import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_NOTICE_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
 import { UPDATE_ACTIONS, UpdateState } from './updater';
 
@@ -394,7 +394,29 @@ describe("the main window's page", () => {
   it("uses the preload's own copy of the channels", () => {
     expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
     expect(PRELOAD_UPDATE_EVENT).toBe(UPDATE_EVENT);
+    expect(PRELOAD_NOTICE_EVENT).toBe(NOTICE_EVENT);
     expect(PRELOAD_ORIGINS_SWITCH).toBe(APP_ORIGINS_SWITCH);
+  });
+
+  it('a notice for the person reaches the page by its code while it shows our site (UA-633)', () => {
+    const send = jest.fn();
+    const page: UpdateTarget = { isDestroyed: () => false, getURL: () => 'https://genflowly.com/settings/profile/account', send };
+    const notice = { code: 'DEVICE_REVOKED', params: { account: 'Neel K' } };
+    expect(sendNotice(page, notice, ['https://genflowly.com'])).toBe(true);
+    expect(send).toHaveBeenCalledWith(NOTICE_EVENT, notice);
+    expect(sendNotice({ ...page, getURL: () => 'https://elsewhere.example' }, notice, ['https://genflowly.com'])).toBe(false);
+    expect(sendNotice(null, notice, ['https://genflowly.com'])).toBe(false);
+  });
+
+  it('a sign-out answers what keys left this Mac, for the page to say so (UA-636)', async () => {
+    const signOut = jest.fn(async () => ({ keysRemoved: 3 }));
+    const t = setup({ identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut } });
+    try {
+      expect(await t.bridge.signOut()).toEqual({ keysRemoved: 3 });
+      expect(signOut).toHaveBeenCalled();
+    } finally {
+      t.cleanup();
+    }
   });
 });
 
