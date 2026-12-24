@@ -28,7 +28,7 @@ class CustomerCredentialsEntitlementsTest {
     )
 
     init {
-        coEvery { kms.encrypt(any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
     }
 
     @Test

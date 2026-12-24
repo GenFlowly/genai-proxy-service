@@ -7,6 +7,7 @@ import com.genflowly.models.APIKeyStatus
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
@@ -65,7 +66,7 @@ class CustomerCredentialsHuggingFaceTest {
 
     @Test
     fun `storing the HUGGINGFACE token encrypts and stores without provider validation or probe`() = runTest {
-        coEvery { kms.encrypt("hf_abc") } returns "enc-hf"
+        coEvery { kms.encrypt("hf_abc", KeyContext.customerKey(cid, "HUGGINGFACE")) } returns "enc-hf"
 
         val status = service.validateAndStoreEmbeddingKey(cid, EmbeddingVendor.HUGGINGFACE, "hf_abc")
 
@@ -80,7 +81,7 @@ class CustomerCredentialsHuggingFaceTest {
     @Test
     fun `storing a VOYAGE key still validates against the provider`() = runTest {
         coEvery { retrieval.validateStoredKey("voyage", cid, "VOYAGE", true, null) } returns KeyValidationResult(valid = true)
-        coEvery { kms.encrypt("pa-key") } returns "enc-voyage"
+        coEvery { kms.encrypt("pa-key", KeyContext.customerKey(cid, "VOYAGE")) } returns "enc-voyage"
 
         val status = service.validateAndStoreEmbeddingKey(cid, EmbeddingVendor.VOYAGE, "pa-key")
 

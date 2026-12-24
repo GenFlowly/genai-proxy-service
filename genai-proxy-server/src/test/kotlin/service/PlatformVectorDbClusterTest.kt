@@ -11,6 +11,7 @@ import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.ClusterCheck
 import com.genflowly.providers.VectorDbEndpoints
@@ -85,7 +86,7 @@ class PlatformVectorDbClusterTest {
     private val endpoint = "https://in03-aaa.serverless.gcp-us-west1.cloud.zilliz.com"
 
     init {
-        coEvery { kms.encrypt(any()) } answers { "cipher:" + firstArg<String>() }
+        coEvery { kms.encrypt(any(), any()) } answers { "cipher:" + firstArg<String>() }
         coEvery { retrieval.checkVectorDbCluster(any(), any(), any(), any()) } answers {
             fakeClusterCheck(arg(0), arg(1), arg(2), arg(3))
         }
@@ -116,6 +117,9 @@ class PlatformVectorDbClusterTest {
         val row = table.rows.getValue(view.keyId)
         assertEquals("cipher:$endpoint", row.encryptedEndpoint)
         assertEquals("cipher:zt-good-0001", row.encryptedKey)
+        // Both secrets are bound to the cluster's row (UA-510).
+        coVerify { kms.encrypt("zt-good-0001", KeyContext.platformKey(view.keyId)) }
+        coVerify { kms.encrypt(endpoint, KeyContext.platformKey(view.keyId)) }
         assertEquals(SystemKeyKind.VECTOR_DB, view.kind)
         assertEquals("zilliz", view.aiVendor)
         assertEquals(SystemKeyStatus.ACTIVE, view.status)
@@ -164,6 +168,7 @@ class PlatformVectorDbClusterTest {
 
         val rotated = service.rotate(keyId, RotateSystemApiKeyRequest("zt-next-0003", graceDays = 3), "CU-ADMIN")
 
+        coVerify { kms.encrypt("zt-next-0003", KeyContext.platformKey(keyId)) }
         assertEquals(keyId, rotated.key.keyId)
         assertEquals(keyId, rotated.previous.keyId)
         assertEquals("0003", rotated.key.keyLast4)

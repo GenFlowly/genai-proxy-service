@@ -5,6 +5,7 @@ import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.api.DeveloperApiKeyCreatedResponse
 import com.genflowly.models.api.DeveloperApiKeySummary
+import com.genflowly.providers.KeyContext
 import com.genflowly.repository.DeveloperApiKeyRepository
 import com.genflowly.repository.UsageRollupRepository
 import com.genflowly.providers.KMSProvider
@@ -51,7 +52,7 @@ class DeveloperApiKeyService(
         val prefix = apiKey.take(DISPLAY_PREFIX_LENGTH)
         val createdAt = Instant.now().toString()
 
-        val encryptedKey = kmsProvider.encrypt(apiKey)
+        val encryptedKey = kmsProvider.encrypt(apiKey, KeyContext.UNBOUND)
         developerApiKeyRepository.saveDeveloperApiKey(
             keyHash = sha256(apiKey),
             keyId = keyId,

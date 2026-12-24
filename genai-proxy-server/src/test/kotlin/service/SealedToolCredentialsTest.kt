@@ -6,6 +6,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.KeyMessage
 import com.genflowly.models.api.SealedCredential
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.SealingKeyProvider
 import com.genflowly.providers.SealingUnavailableException
 import com.genflowly.repository.CustomerCredentialsRepository
@@ -69,7 +70,7 @@ class SealedToolCredentialsTest {
 
     init {
         every { kmsClient.getPublicKey(any<GetPublicKeyRequest>()) } returns publicKeyResponse()
-        coEvery { kms.encrypt(any()) } answers { "enc-${firstArg<String>()}" }
+        coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
         coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), capture(stored), any()) } returns Unit
         coEvery { repository.getCustomerToolCredentials(any(), any()) } answers {
             mapOf("credentials" to AttributeValue.builder().s(stored.captured).build())
@@ -124,7 +125,7 @@ class SealedToolCredentialsTest {
             json,
         )
         assertFalse(secret in stored.captured || secret in json)
-        coVerify(exactly = 0) { kms.encrypt(any()) }
+        coVerify(exactly = 0) { kms.encrypt(any(), any()) }
 
         val opened = open(Json.decodeFromString(SealedCredential.serializer(), json), "CU1", "WEB_SEARCH")
         assertEquals("""{"api_key":"$secret"}""", opened)
@@ -135,6 +136,8 @@ class SealedToolCredentialsTest {
         service().storeToolCredentials("CU1", "WEB_SEARCH", "api_key", mapOf("api_key" to "k"))
 
         assertEquals("""enc-{"api_key":"k"}""", stored.captured)
+        // The retrieval server reads tool credentials without a context, so none is set (UA-510).
+        coVerify { kms.encrypt(any(), KeyContext.UNBOUND) }
     }
 
     @Test
