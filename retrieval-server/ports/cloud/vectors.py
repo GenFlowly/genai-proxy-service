@@ -1,25 +1,260 @@
-"""Vectors in the customer's Zilliz (BYOK).
+"""Vectors in the customer's Zilliz (BYOK): the shared `{type}_{model}`
+collections (encoding_library.utils.vector_db), each row under the customer's
+partition key.
 
-The cloud's reads and writes still run through the engine's existing paths
-(graph/nodes/retrieval.py, graph/nodes/memory.py, routes/notes.py and the
-encoding server), which build their own per-model collections. This class
-gives the port's search and delete over those collections, so new code can
-take a VectorPort on either host; upsert follows with the shared chunker in
-the cloud (UA-637).
+A collection the engine creates describes itself as the library's
+collections do (model_type, model_name, dim) plus the model's
+`model_revision` and the chunker's `chunk_params` (graph.embedder.index_params):
+rows of another revision or chunking are refused (CollectionStale) so an
+index is never a mix; the cloud re-embeds such a collection in the background
+(ports.cloud.reembed). Rows come from the Mac's push
+(hosts/cloud/routes/vectors.py) and from the re-embed; an upsert replaces
+every chunk of the items it carries, so an item embedded on both sides is
+stored once.
+
+pymilvus and boto3 are imported on first use, and the shared collections'
+naming and customer filter are spelled here exactly as
+encoding_library.utils.vector_db spells them (that module needs boto3 to
+load): this module loads and is tested on a Mac too.
 """
+import json
+import logging
+import time
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+# encoding_library.utils.vector_db's shared-collection conventions, byte for byte: the platform
+# cluster's tenant guard accepts only a filter that starts with customer_filter(customer_id).
+CUSTOMER_ID_FIELD = "customer_id"
+CUSTOMER_ID_MAX_LENGTH = 64
+KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
+
+# The cloud's data types and the field that groups a type's chunks into one item.
+GROUP_FIELDS = {"conversation": "conversation_key", "notes": "note_key", "memory": "memory_key",
+                "instructions": "instruction_key", "parts": "part_key"}
+MAX_TEXT_CHARS = 65535
+MAX_TITLE_CHARS = 512
+MAX_KEY_CHARS = 256
+MAX_CLIENT_CHARS = 100
+DEFAULT_CLIENT = "MAC_APP"
+# A Milvus `in [...]` list a delete carries at most, so the expression stays well under the limit.
+DELETE_KEYS_PER_CALL = 500
+
+
+class CollectionStale(Exception):
+    """The collection holds another model revision or chunking than the rows: a re-embed, never a mix."""
+
+    def __init__(self, collection: str, found: Optional[dict]):
+        super().__init__(f"{collection} is indexed at another revision or chunking")
+        self.collection = collection
+        self.found = found or {}
+
+
+def escape_filter_value(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def customer_filter(customer_id: str, extra: Optional[str] = None) -> str:
+    base = f'{CUSTOMER_ID_FIELD} == "{escape_filter_value(customer_id)}"'
+    return f"{base} and ({extra})" if extra else base
+
+
+def shared_collection_name(type_token: str, model_name: str) -> str:
+    return f"{type_token}_{model_name.replace('-', '_')}"
+
+
+def collection_data_type(name: str) -> Optional[str]:
+    token = name.split("_", 1)[0]
+    return token if token in KNOWN_TYPE_TOKENS else None
+
+
+def _data_type():
+    from pymilvus import DataType
+    return DataType
+
+
+def model_parts(model: str) -> tuple[str, str]:
+    """(model_type, model_name) of an account model id ('voyage/voyage-4-large')."""
+    from graph.embedder import split_model_id
+
+    parts = split_model_id(model)
+    if parts is None:
+        raise ValueError(f"{model!r} is not an account embedding model")
+    return parts
+
+
+def collection_description(model_type: str, model_name: str, dim: int, model_revision: Optional[str],
+                           chunk_params: Optional[dict]) -> str:
+    from encoding_library.utils.model_registry import build_collection_description
+
+    meta = json.loads(build_collection_description(model_type, model_name, dim))
+    meta["model_revision"] = model_revision
+    meta["chunk_params"] = dict(chunk_params or {})
+    return json.dumps(meta, sort_keys=True)
+
+
+def parse_description(description: Optional[str]) -> Optional[dict]:
+    from encoding_library.utils.model_registry import parse_collection_description
+
+    return parse_collection_description(description)
+
+
+def collection_matches(meta: Optional[dict], model_revision: Optional[str], chunk_params: Optional[dict]) -> bool:
+    """Whether a collection's metadata names this revision and chunking. A
+    collection without them (the encoding pipeline's) matches nothing: it is
+    the old chunking by definition."""
+    if not meta or "chunk_params" not in meta:
+        return False
+    return meta.get("model_revision") == model_revision and (meta.get("chunk_params") or {}) == dict(chunk_params or {})
+
+
+def schema_for(client, type_token: str, dim: int, description: str):
+    """The type's schema and index, as encoding_library's processors and
+    routes/notes.py make them (kept in step by hand): the common fields, the
+    type's group key, and the version (and category) of an instruction or part."""
+    DataType = _data_type()
+    schema = client.create_schema(auto_id=False, enable_dynamic_field=True, description=description)
+    schema.add_field(field_name="id", datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS, is_primary=True)
+    schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=dim)
+    schema.add_field(field_name="note_value", datatype=DataType.VARCHAR, max_length=MAX_TEXT_CHARS)
+    schema.add_field(field_name="title", datatype=DataType.VARCHAR, max_length=MAX_TITLE_CHARS)
+    schema.add_field(field_name=GROUP_FIELDS[type_token], datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS)
+    if type_token == "conversation":
+        schema.add_field(field_name="message_key", datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS)
+    if type_token in ("instructions", "parts"):
+        schema.add_field(field_name="version", datatype=DataType.INT64)
+    if type_token == "instructions":
+        schema.add_field(field_name="category", datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS)
+    schema.add_field(field_name="client", datatype=DataType.VARCHAR, max_length=MAX_CLIENT_CHARS)
+    schema.add_field(field_name="created_at", datatype=DataType.VARCHAR, max_length=64)
+    schema.add_field(field_name=CUSTOMER_ID_FIELD, datatype=DataType.VARCHAR, max_length=CUSTOMER_ID_MAX_LENGTH,
+                     is_partition_key=True)
+    index_params = client.prepare_index_params()
+    index_params.add_index(field_name="vector", index_type="AUTOINDEX", metric_type="COSINE")
+    return schema, index_params
+
+
+def record_for(type_token: str, row: dict, account_id: str) -> dict:
+    """A port row ({id, item_id, chunk, text, metadata, vector}) as the type's Milvus row."""
+    meta = row.get("metadata") or {}
+    item = str(row["item_id"])[:MAX_KEY_CHARS]
+    created = meta.get("createdAt") or row.get("created_at")
+    record = {
+        "id": str(row["id"])[:MAX_KEY_CHARS],
+        CUSTOMER_ID_FIELD: account_id[:CUSTOMER_ID_MAX_LENGTH],
+        "vector": row["vector"],
+        "note_value": (row.get("text") or "")[:MAX_TEXT_CHARS],
+        "title": str(meta.get("title") or "")[:MAX_TITLE_CHARS],
+        GROUP_FIELDS[type_token]: item,
+        "client": str(meta.get("client") or DEFAULT_CLIENT)[:MAX_CLIENT_CHARS],
+        "created_at": str(created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))[:64],
+    }
+    if type_token == "conversation":
+        # A message's chunks group under their conversation; the message is the key the Mac and the web share.
+        record["conversation_key"] = str(meta.get("parent") or item)[:MAX_KEY_CHARS]
+        record["message_key"] = item
+    if type_token in ("instructions", "parts"):
+        try:
+            record["version"] = int(meta.get("version") or 0)
+        except (TypeError, ValueError):
+            record["version"] = 0
+    if type_token == "instructions":
+        record["category"] = str(meta.get("category") or "")[:MAX_KEY_CHARS]
+    return record
+
+
+def item_field(type_token: str) -> str:
+    """The field that names a type's item: a conversation's rows are per message, as both hosts write them."""
+    return "message_key" if type_token == "conversation" else GROUP_FIELDS[type_token]
+
+
+def keyed_filter(account_id: str, field: str, keys: list[str]) -> str:
+    quoted = ", ".join(f'"{escape_filter_value(str(k))}"' for k in keys)
+    return customer_filter(account_id, f"{field} in [{quoted}]")
 
 
 class ZillizVectors:
+    """The VectorPort on the customer's Zilliz. `client_for(account_id)` is
+    the library's get_milvus_client unless a test hands in its own."""
+
+    def __init__(self, client_for=None):
+        self._client_for = client_for
+
     def _client(self, account_id):
+        if self._client_for is not None:
+            return self._client_for(account_id)
         from encoding_library.utils.vector_db import get_milvus_client
         return get_milvus_client(account_id)
 
-    def upsert(self, model, rows, *, revision=None, chunk_params=None):
-        raise NotImplementedError("cloud upserts go through the encoding server until UA-637")
+    def collections(self, account_id: str) -> list[dict]:
+        """Every shared collection on the customer's cluster: {name, type, model_type, model_name, meta}."""
+        from encoding_library.utils.model_registry import resolve_model
+
+        client = self._client(account_id)
+        out = []
+        for name in client.list_collections():
+            data_type = collection_data_type(name)
+            if data_type is None:
+                continue
+            meta = None
+            try:
+                meta = parse_description(client.describe_collection(name).get("description"))
+            except Exception as e:
+                logger.warning("Could not read metadata for collection '%s': %s", name, e)
+            model_type, model_name = resolve_model((meta or {}).get("model_type"), (meta or {}).get("model_name"))
+            out.append({"name": name, "type": data_type, "model_type": model_type, "model_name": model_name, "meta": meta or {}})
+        return out
+
+    def ensure_collection(self, client, type_token: str, model: str, dim: int, model_revision: Optional[str],
+                          chunk_params: Optional[dict]) -> str:
+        """The type's collection for the model, created with its metadata when
+        missing; CollectionStale when it exists at another revision or chunking."""
+        model_type, model_name = model_parts(model)
+        name = shared_collection_name(type_token, model_name)
+        description = collection_description(model_type, model_name, dim, model_revision, chunk_params)
+        if client.has_collection(name):
+            meta = parse_description(client.describe_collection(name).get("description"))
+            if not collection_matches(meta, model_revision, chunk_params):
+                raise CollectionStale(name, meta)
+            return name
+        schema, index_params = schema_for(client, type_token, dim, description)
+        try:
+            client.create_collection(collection_name=name, schema=schema, index_params=index_params)
+            logger.info("Created collection '%s' (dim=%d, revision=%s)", name, dim, model_revision)
+        except Exception:
+            # Lost a creation race (another push, the re-embed): the collection is there now.
+            if not client.has_collection(name):
+                raise
+        return name
+
+    def upsert(self, model, rows, *, model_revision=None, chunk_params=None, account_id: Optional[str] = None):
+        """Rows grouped by their data_type into the model's collections; every
+        chunk of the items they belong to is replaced."""
+        if not rows:
+            return 0
+        if not account_id:
+            account_id = rows[0]["account_id"]
+        client = self._client(account_id)
+        by_type: dict[str, list[dict]] = {}
+        for row in rows:
+            if row.get("data_type") not in GROUP_FIELDS:
+                raise ValueError(f"{row.get('data_type')!r} is not a cloud data type")
+            by_type.setdefault(row["data_type"], []).append(row)
+        written = 0
+        for type_token, typed in by_type.items():
+            dim = len(typed[0]["vector"])
+            name = self.ensure_collection(client, type_token, model, dim, model_revision, chunk_params)
+            items = sorted({str(r["item_id"]) for r in typed})
+            for start in range(0, len(items), DELETE_KEYS_PER_CALL):
+                client.delete(collection_name=name,
+                              filter=keyed_filter(account_id, item_field(type_token), items[start:start + DELETE_KEYS_PER_CALL]))
+            result = client.insert(collection_name=name, data=[record_for(type_token, r, account_id) for r in typed])
+            written += int((result or {}).get("insert_count", len(typed)))
+        return written
 
     def search(self, model, vector, *, account_id, top_k=10, data_types=None, item_ids=None,
                exclude_item_ids=None, min_score=None):
-        from encoding_library.utils.vector_db import customer_filter
         client = self._client(account_id)
         hits = client.search(collection_name=model, data=[vector], limit=top_k,
                              filter=customer_filter(account_id), output_fields=["*"])
@@ -33,8 +268,26 @@ class ZillizVectors:
             out.append({**entity, "score": score})
         return out
 
-    def delete(self, model, *, account_id, item_ids=None):
-        raise NotImplementedError("cloud deletes go through routes/notes.py until UA-637")
+    def delete(self, model, *, account_id, item_ids=None, data_type: Optional[str] = None):
+        """An account's rows of the model's collections: of `item_ids` (across every type, or
+        `data_type`'s), or all of them."""
+        client = self._client(account_id)
+        _, model_name = model_parts(model)
+        removed = 0
+        for collection in self.collections(account_id):
+            if collection["model_name"] != model_name or (data_type and collection["type"] != data_type):
+                continue
+            field = item_field(collection["type"])
+            if item_ids is None:
+                result = client.delete(collection_name=collection["name"], filter=customer_filter(account_id))
+                removed += int((result or {}).get("delete_count", 0))
+                continue
+            keys = sorted({str(i) for i in item_ids})
+            for start in range(0, len(keys), DELETE_KEYS_PER_CALL):
+                result = client.delete(collection_name=collection["name"],
+                                       filter=keyed_filter(account_id, field, keys[start:start + DELETE_KEYS_PER_CALL]))
+                removed += int((result or {}).get("delete_count", 0))
+        return removed
 
     def count(self, model, *, account_id):
         raise NotImplementedError("not needed in the cloud")

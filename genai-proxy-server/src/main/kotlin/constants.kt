@@ -1,5 +1,6 @@
 package com.genflowly
 
+import com.genflowly.models.EmbeddingVendor
 import kotlinx.serialization.Serializable
 
 object DynamoDBConstants {
@@ -500,6 +501,20 @@ const val SYSTEM_SCOPE = "SYSTEM"
 object EmbeddingConstants {
     const val MODEL_TYPE = "voyage"
     const val MODEL_NAME = "voyage-4-large"
+    /** What an OpenAI embedding key embeds with until the account chooses a model (AppConfig.embeddingDefaultModels overrides). */
+    const val OPENAI_MODEL_NAME = "text-embedding-3-small"
+
+    /** The embedding vendor a model name belongs to by its naming convention, or null for a name neither owns. */
+    fun vendorFor(modelName: String): EmbeddingVendor? = when {
+        modelName.startsWith("voyage") -> EmbeddingVendor.VOYAGE
+        modelName.startsWith("text-embedding") -> EmbeddingVendor.OPENAI
+        else -> null
+    }
+
+    fun defaultModelFor(vendor: EmbeddingVendor): String = when (vendor) {
+        EmbeddingVendor.OPENAI -> OPENAI_MODEL_NAME
+        else -> MODEL_NAME
+    }
 
     /**
      * Provider ("model_type") for an embedding model name. The customer

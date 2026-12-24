@@ -402,12 +402,12 @@ class PartService(
      * [listParts] does without the drafts. Semantic hits come from the
      * vector index, each part indexed once under its creator and matched by
      * the allow-list of the scope's part ids, so sharing takes effect with
-     * no index writes; latest versions not yet in the index (in flight, or
-     * committed by someone other than the creator) are keyword-matched and
-     * listed first. Content always comes from the Parts rows. A customer
-     * without a vector DB or embedding key gets
+     * no index writes. The index's search is hybrid (UA-637): words and
+     * vectors over the same chunks, fused, so a customer without an embedding
+     * key still searches by words. Content always comes from the Parts rows.
+     * A customer without a vector DB gets
      * [com.genflowly.providers.SearchNotConfiguredException] before anything
-     * is searched; other vector-index failures propagate.
+     * is searched; other index failures propagate.
      */
     suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse {
         val size = limit.coerceIn(1, MAX_PAGE)
@@ -416,19 +416,16 @@ class PartService(
         val q = query.trim()
         if (q.isEmpty()) return answer(inScope.take(size))
 
-        val matcher = KeywordMatcher(q)
-        val keyword = inScope.filter { (part, _) -> !part.syncedWithVectorDb && matcher.matches(part.name, part.text) }
         entitlements?.requireSearchable(customerId)
-        val semantic = if (inScope.isEmpty()) emptyList() else {
-            val byId = inScope.associateBy { it.first.id }
-            val vectors = retrieval ?: error("No retrieval server to search parts with")
-            vectors.search(
-                customerId, q, topN = size,
-                types = listOf(VECTOR_TYPE),
-                allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.first.id }),
-            ).mapNotNull { byId[it.key] }
-        }
-        return answer(KeywordMatcher.mergeKeywordFirst(semantic, keyword, size) { it.first.id })
+        if (inScope.isEmpty()) return answer(emptyList())
+        val byId = inScope.associateBy { it.first.id }
+        val vectors = retrieval ?: error("No retrieval server to search parts with")
+        val found = vectors.search(
+            customerId, q, topN = size,
+            types = listOf(VECTOR_TYPE),
+            allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.first.id }),
+        ).mapNotNull { byId[it.key] }.distinctBy { it.first.id }.take(size)
+        return answer(found)
     }
 
     /**

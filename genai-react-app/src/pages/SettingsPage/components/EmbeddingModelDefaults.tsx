@@ -18,12 +18,7 @@ import { EmbeddingModelLockedError, saveAIConfigPreferences } from '../../../ser
 import { getAiPreferences, mergeAiPreferences, subscribeAiPreferences } from '../../../stores/aiPreferencesStore'
 import { useEmbeddingVendorName } from '../../../hooks/useEmbeddingVendorName'
 import { useHasOwnKeys } from '../../../hooks/useHasOwnKeys'
-import {
-    PLATFORM_EMBEDDING_MODEL,
-    chosenEmbeddingModel,
-    embeddingVendorFor,
-    isEmbeddingModelUnusable,
-} from '../../../utils/embeddingModel'
+import { chosenEmbeddingModel, embeddingVendorFor, isEmbeddingModelUnusable } from '../../../utils/embeddingModel'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
 import styles from './EmbeddingModelDefaults.module.scss'
@@ -35,10 +30,11 @@ type PageState = 'notChosen' | 'locked' | 'unavailable'
 
 /**
  * Defaults › Embedding models: the one model that indexes and searches the
- * customer's data. It is chosen once, confirmed by typing LOCK, and read-only
- * after that. A locked model the key can no longer use may be chosen again;
- * the server allows exactly that case and answers 409 with the locked model
- * for any other change.
+ * customer's data, on every device. Until it is chosen the model follows the
+ * embedding key (its vendor's default). It is chosen once, confirmed by
+ * typing LOCK, and read-only after that. A locked model the key can no
+ * longer use may be chosen again; the server allows exactly that case and
+ * answers 409 with the locked model for any other change.
  */
 export function EmbeddingModelDefaults(): React.ReactElement {
     const { t } = useTranslation()
@@ -73,15 +69,15 @@ export function EmbeddingModelDefaults(): React.ReactElement {
         setSaving(true)
         try {
             const token = await getAccessTokenSilently()
-            await saveAIConfigPreferences(token, { aiConfigPreferences: { embeddingModelConversations: model } })
-            mergeAiPreferences({ embeddingModel: model, embeddingModelNotes: model })
+            await saveAIConfigPreferences(token, { aiConfigPreferences: { embeddingModel: model } })
+            mergeAiPreferences({ embeddingModel: model })
             resyncAccount()
             setConfirmOpen(false)
             showToast(t('settingsPage.embeddingModels.lockedToast', { model }))
         } catch (error) {
             if (error instanceof EmbeddingModelLockedError) {
                 const locked = error.lockedModel
-                mergeAiPreferences({ embeddingModel: locked, embeddingModelConversations: locked, embeddingModelNotes: locked })
+                mergeAiPreferences({ embeddingModel: locked })
                 setConfirmOpen(false)
                 showToast(t('settingsPage.embeddingModels.alreadyLockedToast', { model: locked }))
             } else {
@@ -105,7 +101,7 @@ export function EmbeddingModelDefaults(): React.ReactElement {
     )
     const chosenAt = preferences?.embeddingModelChosenAt
     const hint = {
-        notChosen: t('settingsPage.embeddingModels.inUse', { model: PLATFORM_EMBEDDING_MODEL }),
+        notChosen: t('settingsPage.embeddingModels.followsKey'),
         locked: chosenAt ? t('settingsPage.embeddingModels.chosenOn', { date: new Date(chosenAt).toLocaleDateString() }) : undefined,
         unavailable: t('settingsPage.embeddingModels.unavailableHint', { model: chosen }),
     }[state]

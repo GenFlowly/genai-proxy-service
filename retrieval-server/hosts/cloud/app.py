@@ -59,6 +59,7 @@ from routes.call_control import router as call_control_router
 from routes.realtime_secret import router as realtime_secret_router
 from routes.validate_key import router as validate_key_router
 from routes.vector_db_clusters import router as vector_db_clusters_router
+from routes.vectors import router as vectors_router
 from routes.voice import router as voice_router
 
 # Durable-runs bootstrap. Importing this constructs the DBOS singleton IF
@@ -188,6 +189,7 @@ app.include_router(connectors_router)
 app.include_router(voice_router)
 app.include_router(validate_key_router)
 app.include_router(vector_db_clusters_router)
+app.include_router(vectors_router)
 app.include_router(realtime_secret_router)
 app.include_router(call_control_router)
 # 404s unless MEMORY_DEBUG_ENDPOINT=1 (investigation windows only).

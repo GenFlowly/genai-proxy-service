@@ -136,11 +136,22 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     );
     CREATE INDEX coding_job_diffs_by_account ON coding_job_diffs (account_id);
     """),
+    # The account's embedding model (UA-637): a collection names its model_revision as the cloud's
+    # collections do, and the items whose cloud vectors the sidecar still has to delete wait here.
+    (5, """
+    ALTER TABLE vector_collections RENAME COLUMN revision TO model_revision;
+    CREATE TABLE vector_deletes (
+        account_id TEXT NOT NULL,
+        item_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, item_id)
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Our tables that hold account rows (vector tables are listed in vector_collections).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync")
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
+                  "vector_deletes")
 
 
 def prepare_file(path: str) -> None:

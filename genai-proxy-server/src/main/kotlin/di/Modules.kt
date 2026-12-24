@@ -166,6 +166,8 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
     single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }
     single { com.genflowly.providers.EngineKeysClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.providers.EngineVectorsClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.service.AccountEmbeddingModelService(get(), get(), get<AppConfig>().embeddingDefaultModels) }
     single { com.genflowly.service.DeviceKeyDeliveryService(get(), get(), get(), get()) }
     single { com.genflowly.service.LocalMcpServerService(get(), get()) }
     single {
@@ -222,7 +224,13 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.providers.SealingKeyProvider(get(), get<AppConfig>().sealingKmsKeyId) }
-    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(), refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials) }
+    single {
+        CustomerCredentialsService(
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
+            refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
+            accountEmbeddingModel = get(), engineVectors = get(),
+        )
+    }
     single {
         com.genflowly.service.CustomerToolsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl
@@ -356,7 +364,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
-    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }

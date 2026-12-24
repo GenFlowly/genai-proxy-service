@@ -68,13 +68,13 @@ describe('saveAIConfigService', () => {
             status: 400,
             statusText: 'Bad Request',
             json: jest.fn().mockResolvedValue({
-                error: "Unsupported embedding model(s): embeddingModelConversations='voyage-multimodal-3.5'."
+                error: "Unsupported embedding model(s): embeddingModel='voyage-multimodal-3.5'."
             })
         });
 
         // Act & Assert
         await expect(saveAIConfigPreferences(mockToken, mockRequest))
-            .rejects.toThrow("Unsupported embedding model(s): embeddingModelConversations='voyage-multimodal-3.5'.");
+            .rejects.toThrow("Unsupported embedding model(s): embeddingModel='voyage-multimodal-3.5'.");
     });
 
     test('a 409 names the embedding model that is already locked', async () => {
@@ -89,7 +89,7 @@ describe('saveAIConfigService', () => {
         });
 
         const error = await saveAIConfigPreferences(mockToken, {
-            aiConfigPreferences: { embeddingModelConversations: 'text-embedding-3-large' },
+            aiConfigPreferences: { embeddingModel: 'text-embedding-3-large' },
         }).catch(e => e);
 
         expect(error).toBeInstanceOf(EmbeddingModelLockedError);

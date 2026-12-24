@@ -2,11 +2,10 @@ import { chosenEmbeddingModel, embeddingVendorFor, isEmbeddingModelUnusable } fr
 import { EmbeddingVendor } from '../../services/embeddingKeysService'
 
 describe('embeddingModel helpers', () => {
-    test('the chosen model reads conversations, then the single field, then notes, ignoring blanks', () => {
+    test('the chosen model is the one field, blanks counting as none', () => {
         expect(chosenEmbeddingModel(null)).toBeNull()
-        expect(chosenEmbeddingModel({ embeddingModelConversations: ' ', embeddingModel: 'voyage-4-large' })).toBe('voyage-4-large')
-        expect(chosenEmbeddingModel({ embeddingModelNotes: 'text-embedding-3-small' })).toBe('text-embedding-3-small')
-        expect(chosenEmbeddingModel({ embeddingModelConversations: 'a', embeddingModel: 'b' })).toBe('a')
+        expect(chosenEmbeddingModel({ embeddingModel: ' ' })).toBeNull()
+        expect(chosenEmbeddingModel({ embeddingModel: ' voyage-4-large ' })).toBe('voyage-4-large')
     })
 
     test('the vendor follows the naming convention', () => {

@@ -12,8 +12,14 @@
   for nothing (throughput is the same at any batch).
 * The account's vendor model (Voyage, OpenAI) through the host's gateway.
 
-`index_params` is what an index stores with its vectors: model, revision and
-the chunker's parameters. A change in any of them is a re-embed.
+`index_params` is what an index stores with its vectors: the model, its
+`model_revision` and the chunker's parameters (the same names on the Mac's
+`vector_collections` row and in a Zilliz collection's description). A change
+in any of them is a re-embed.
+
+An account's model is named `<provider>/<model>` (`voyage/voyage-4-large`):
+the proxy resolves it from the account's embedding key and saved choice, and
+`for_account` builds the embedder for it on either host.
 """
 import json
 import logging
@@ -65,7 +71,7 @@ class GraniteEmbedder:
         revision = (manifest.get("source") or {}).get("revision")
         if manifest.get("id") != GRANITE_ID or revision != GRANITE_REVISION:
             raise ModelUnavailable(f"{manifest.get('id')}@{revision} is not the pinned {GRANITE_ID}@{GRANITE_REVISION}")
-        self.revision = revision
+        self.model_revision = revision
         self.dims = int(manifest.get("dims") or GRANITE_DIMS)
         self.max_tokens = min(MAX_TOKENS, int(manifest.get("maxTokens") or MAX_TOKENS))
         self.model_path = os.path.join(model_dir, *(manifest.get("variants") or {}).get(
@@ -144,7 +150,7 @@ class VendorEmbedder:
         self._gateway = gateway
         self._batch = batch
         self._api_key = api_key
-        self.revision = None
+        self.model_revision = None
         self.loaded = True
 
     @property
@@ -207,7 +213,25 @@ def from_models_dir(models_dir: Optional[str], *, load: bool = True) -> Optional
 
 
 def index_params(embedder) -> dict:
-    return {"model": embedder.model_id, "revision": embedder.revision, **chunker.PARAMS}
+    return {"model": embedder.model_id, "model_revision": embedder.model_revision, **chunker.PARAMS}
+
+
+def split_model_id(model_id: Optional[str]) -> Optional[tuple[str, str]]:
+    """(provider, model) of an account model id, or None for anything that isn't one."""
+    if not isinstance(model_id, str) or "/" not in model_id:
+        return None
+    provider, model = model_id.split("/", 1)
+    if provider not in _VENDOR_ROUTES or not model.strip():
+        return None
+    return provider, model.strip()
+
+
+def for_account(model_id: str, *, gateway=None, api_key: Optional[str] = None) -> "VendorEmbedder":
+    """The account's vendor embedder: through the Mac's gateway, or on the account's key in the cloud."""
+    parts = split_model_id(model_id)
+    if parts is None:
+        raise ValueError(f"{model_id!r} is not an account embedding model")
+    return VendorEmbedder(parts[0], parts[1], gateway=gateway, api_key=api_key)
 
 
 def embed_item(embedder, item_id: str, text: str, kind: str = "turn") -> list[dict]:

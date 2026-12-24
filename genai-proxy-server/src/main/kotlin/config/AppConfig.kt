@@ -70,6 +70,13 @@ data class AppConfig(
     val enginePathAll: Boolean = false,
     /** REFUSE_PLAINTEXT_TOOL_CREDENTIALS: "true" refuses tool keys that aren't sealed on the device (UA-593). */
     val refusePlaintextToolCredentials: Boolean = false,
+    /** SYNC_VECTORS_MAX_ROWS: the most vector rows one Mac push may carry (UA-637). */
+    val syncVectorsMaxRows: Int = DEFAULT_SYNC_VECTORS_MAX_ROWS,
+    /**
+     * EMBEDDING_DEFAULT_MODELS: the model an embedding key embeds with until the account chooses one, per
+     * provider ("voyage=voyage-4-large,openai=text-embedding-3-small"); EmbeddingConstants fills what is unset.
+     */
+    val embeddingDefaultModels: Map<String, String> = emptyMap(),
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -91,6 +98,7 @@ data class AppConfig(
         const val CLIENT_REACT_APP = "REACT_APP"
         const val DEFAULT_SYNC_BLOB_URL_SECONDS = 15L * 60
         const val CLIENT_ADMIN_PANEL = "ADMIN_PANEL"
+        const val DEFAULT_SYNC_VECTORS_MAX_ROWS = 200
 
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
@@ -122,6 +130,10 @@ data class AppConfig(
             enginePathAccounts = envList("ENGINE_PATH_ACCOUNTS"),
             enginePathAll = System.getenv("ENGINE_PATH_ALL")?.trim().equals("true", ignoreCase = true),
             refusePlaintextToolCredentials = System.getenv("REFUSE_PLAINTEXT_TOOL_CREDENTIALS")?.trim().equals("true", ignoreCase = true),
+            syncVectorsMaxRows = System.getenv("SYNC_VECTORS_MAX_ROWS")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_SYNC_VECTORS_MAX_ROWS,
+            embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
+                entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }
+            }.toMap(),
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

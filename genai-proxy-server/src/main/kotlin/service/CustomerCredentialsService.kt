@@ -58,7 +58,25 @@ class CustomerCredentialsService(
      * for 24 h on prod (UA-593); older iOS builds still send plain maps.
      */
     private val refusePlaintextCredentials: Boolean = false,
+    private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
+    private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
 ) {
+
+    /**
+     * An embedding key appeared or changed (UA-637): the account's vectors follow its model, re-embedded by
+     * the engine in the background on that key. Fire-and-forget; a failure only logs, the next change tries again.
+     */
+    private fun reembedAsync(customerId: String) {
+        val resolver = accountEmbeddingModel ?: return
+        val engine = engineVectors ?: return
+        appScope.launch {
+            runCatching {
+                val model = resolver.resolve(customerId) ?: return@runCatching
+                val reply = engine.reembed(customerId, model.id)
+                if (!reply.ok) logger.info { "Re-embed for $customerId on ${model.id} not started: ${reply.status}" }
+            }.onFailure { logger.warn(it) { "Re-embed after the embedding key change failed for $customerId" } }
+        }
+    }
 
     // ─── AI vendor API keys ───────────────────────────────────────────────────
 
@@ -109,6 +127,7 @@ class CustomerCredentialsService(
             // of it — is known before any embedding picker opens.
             if (vendor.name == com.genflowly.models.EmbeddingVendor.OPENAI.name) {
                 embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, com.genflowly.models.EmbeddingVendor.OPENAI)
+                reembedAsync(customerId)
             }
             com.genflowly.models.AIVendorAPIKeyStatus(
                 aiVendor = vendor,
@@ -334,6 +353,7 @@ class CustomerCredentialsService(
             // Discover which models THIS key can actually embed, so the model
             // picker is accurate by the time the customer opens it.
             embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, vendor)
+            reembedAsync(customerId)
             com.genflowly.models.EmbeddingKeyStatus(
                 vendor = vendor,
                 isAPIKeyValid = true,

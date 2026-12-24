@@ -687,15 +687,14 @@ class InstructionService(
      * ordered by similarity. Each instruction is indexed exactly once, under
      * its creator; visibility is enforced at query time by sending the
      * accessible instruction ids as the index's allow-list, so sharing and
-     * unsharing take effect on the next search with no index writes. Latest
-     * versions not yet in the vector index (embed in flight or failed, or
-     * a new version saved by a shared editor, which is never re-indexed) are
-     * keyword-matched instead and listed first. Hits are hydrated back from
-     * the accessible-latest set — content always comes from DDB; the index
-     * knows only chunk text and keys. A blank query returns all latest
-     * instructions. A customer without a vector DB or embedding key gets
-     * [com.genflowly.providers.SearchNotConfiguredException] before anything
-     * is searched; other vector-index failures propagate to the caller.
+     * unsharing take effect on the next search with no index writes. The
+     * index's search is hybrid (UA-637): words and vectors over the same
+     * chunks, fused, so a customer without an embedding key still searches
+     * by words. Hits are hydrated back from the accessible-latest set —
+     * content always comes from DDB; the index knows only chunk text and
+     * keys. A blank query returns all latest instructions. A customer without
+     * a vector DB gets [com.genflowly.providers.SearchNotConfiguredException]
+     * before anything is searched; other index failures propagate to the caller.
      */
     suspend fun searchInstructions(customerId: String, query: String): GetCustomerInstructionListResponse {
         val latestRows = accessibleInstructions(customerId, withParts = true)
@@ -710,16 +709,9 @@ class InstructionService(
             return GetCustomerInstructionListResponse(instructions = latest)
         }
 
-        val matcher = KeywordMatcher(q)
-        val keyword = latestRows
-            .filter { (row, _) ->
-                !row.syncedWithVectorDb &&
-                        matcher.matches(row.name, row.instructions, row.category, row.tags?.joinToString(" "))
-            }
-            .map { it.second }
         val accessibleById = latest.associateBy { it.id }
         customerEntitlementService.requireSearchable(customerId)
-        val semantic = retrievalServerClient
+        val found = retrievalServerClient
             .search(
                 customerId,
                 q,
@@ -728,9 +720,8 @@ class InstructionService(
                 allowedKeys = mapOf("instructions" to latest.map { it.id })
             )
             .mapNotNull { accessibleById[it.key] }
-        return GetCustomerInstructionListResponse(
-            instructions = KeywordMatcher.mergeKeywordFirst(semantic, keyword, SEMANTIC_SEARCH_TOP_N) { it.id }
-        )
+            .distinctBy { it.id }
+        return GetCustomerInstructionListResponse(instructions = found)
     }
 
     /**

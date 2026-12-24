@@ -34,6 +34,9 @@ _HOST: dict[str, str] = {
     "KEY_REPLACED_ELSEWHERE": "Your {vendor} key was replaced on {setOn} ({replacedAt}). The newer key is the one in use.",
     # The cloud couldn't re-wrap the account's keys for this Mac; the pull runs again later.
     "KEY_STORE_UNAVAILABLE": "Keys can't be read right now. Try again shortly.",
+    # The account's vector DB holds this content at another model revision or chunking (UA-637): the
+    # cloud re-embeds it in the background and the Mac's vectors go up once that is through.
+    "VECTORS_COLLECTION_STALE": "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.",
     # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
