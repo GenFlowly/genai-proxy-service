@@ -167,7 +167,8 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 **MCP host:**
 
-* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}], "askBeforeAgentUse"}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `askBeforeAgentUse` is the person's setting, with Electron's default already applied (on for a server that holds secrets). While it is on, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. A server without the field counts as on (`approvals.py`).
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
 **Keys:** there is no route. The sidecar never asks for a key.

@@ -43,6 +43,7 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
+        self.mcp_asks: dict[str, bool] = {"files": False}
         self.partitions: list = []
         self.run_active: list = []
         self.run_active_fails = False
@@ -213,9 +214,12 @@ def build_fake_host(token: bytes, script: Script):
     @app.get("/mcp/servers")
     async def servers(request: Request):
         script.partitions.append(request.headers.get("x-engine-partition"))
-        return {"servers": [{"id": "files", "name": "files", "tools": [
+        server = {"id": "files", "name": "files", "tools": [
             {"name": "read_file", "description": "Read a file", "inputSchema": {
-                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}]}
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
+        if "files" in script.mcp_asks:
+            server["askBeforeAgentUse"] = script.mcp_asks["files"]
+        return {"servers": [server]}
 
     @app.post("/mcp/servers/{server_id}/call")
     async def mcp_call(server_id: str, request: Request):

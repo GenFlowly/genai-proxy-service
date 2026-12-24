@@ -24,6 +24,8 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
     # The step's time limit ran out; the Mac app is told to stop the agent.
     "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {minutes}-minute time limit.",
+    # A call to a Mac-run server's tool that asks first wasn't approved; {tool} is "<server> · <tool>".
+    "TOOL_CALL_DENIED": "This step stopped because {tool} wasn't approved.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",

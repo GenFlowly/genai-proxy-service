@@ -332,6 +332,8 @@ def _account_tables(conn) -> list[str]:
 
 def host_mcp_record(server: dict) -> dict:
     """A Mac-run MCP server as a tool record: its tools are `<server>_<tool>`."""
+    from hosts.mac import approvals
+
     return {
         "toolId": f"host_mcp:{server.get('id')}",
         "name": server.get("name") or server.get("id"),
@@ -339,4 +341,5 @@ def host_mcp_record(server: dict) -> dict:
         "status": "active",
         "serverId": server.get("id"),
         "discoveredTools": server.get("tools") or [],
+        approvals.FIELD: approvals.asks_before_use(server),
     }

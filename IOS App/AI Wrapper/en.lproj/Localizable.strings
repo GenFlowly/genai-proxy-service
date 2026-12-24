@@ -2680,6 +2680,7 @@
 "serverMessages.CODING_AGENT_ONE_MODEL" = "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.";
 "serverMessages.CODING_AGENT_DISCONNECTED" = "The Mac app stopped responding while the coding agent worked.";
 "serverMessages.CODING_AGENT_TIME_LIMIT" = "The coding agent didn't finish within its {{minutes}}-minute time limit.";
+"serverMessages.TOOL_CALL_DENIED" = "This step stopped because {{tool}} wasn't approved.";
 "serverMessages.CODING_AGENT_MODEL_UNKNOWN" = "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.";
 "serverMessages.CODING_AGENT_UNSUPPORTED_VERSION" = "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.";
 "serverMessages.CODING_AGENT_IN_FLOW_STEP" = "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.";
