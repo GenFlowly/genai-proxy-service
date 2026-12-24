@@ -47,7 +47,11 @@ class Adapter(Protocol):
     """What one kind of item tells the versioning system about itself. Optional
     hooks, read with getattr: `discarded(storage, account_id, item_id, published)`
     (a new item's draft was discarded: the item goes), `published_for_system`
-    and `republish` (a change the system makes, e.g. a part re-rendered)."""
+    and `republish` (a change the system makes, e.g. a part re-rendered),
+    `after_commit(storage, account_id, item_id, version)` (work that follows a
+    commit, outside its writes) and `legacy_versions(storage, account_id,
+    item_id, published)` (the versions it had before this system kept them, as
+    dicts of version, ownerId, authorId, createdAt, snapshot)."""
     type: str
 
     def published(self, storage, account_id: str, item_id: str) -> Optional[Published]: ...
@@ -129,7 +133,7 @@ def draft_ids(storage, account_id: str, type_: str) -> dict[str, dict]:
 
 def put_version(storage, account_id: str, type_: str, item_id: str, *, version: int, owner_id: str, author_id: str,
                 reason: str, snapshot, created_at: Optional[str] = None, message: Optional[str] = None,
-                details: Optional[dict] = None) -> dict:
+                details: Optional[dict] = None, author_name: Optional[str] = None) -> dict:
     row = {"versionKey": version_key(type_, item_id, version), "entityKey": entity_key(type_, item_id),
            "type": type_, "entityId": item_id, "version": int(version), "ownerId": owner_id, "authorId": author_id,
            "createdAt": created_at or common.now_iso(), "reason": reason,
@@ -138,6 +142,8 @@ def put_version(storage, account_id: str, type_: str, item_id: str, *, version: 
         row["message"] = message
     if details:
         row["details"] = {k: str(v) for k, v in details.items()}
+    if author_name:
+        row["authorName"] = author_name
     storage.put_item(account_id, TABLE, row)
     return row
 
@@ -229,9 +235,14 @@ def adopt(storage, account_id: str, adp, item_id: str, published: Published) -> 
     system touches an item it didn't keep versions of, so numbers only go up."""
     if published.version == 0 or get_version(storage, account_id, adp.type, item_id, published.version):
         return
-    put_version(storage, account_id, adp.type, item_id, version=published.version, owner_id=published.owner_id,
-                author_id=published.owner_id, reason=BASELINE, snapshot=published.snapshot,
-                created_at=published.created_at)
+    legacy = getattr(adp, "legacy_versions", None)
+    rows = legacy(storage, account_id, item_id, published) if legacy else None
+    for row in rows or [{"version": published.version, "ownerId": published.owner_id, "authorId": published.owner_id,
+                         "createdAt": published.created_at, "snapshot": published.snapshot}]:
+        if get_version(storage, account_id, adp.type, item_id, row["version"]) is None:
+            put_version(storage, account_id, adp.type, item_id, version=row["version"], owner_id=row["ownerId"],
+                        author_id=row["authorId"], reason=BASELINE, snapshot=row["snapshot"],
+                        created_at=row.get("createdAt"))
 
 
 def _normalized_text(adp, snapshot) -> str:
