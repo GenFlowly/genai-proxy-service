@@ -276,7 +276,7 @@ private struct StepLlmApiKey: View {
         defer { busy = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVendorApiKey(token: token, aiVendor: vendor, apiKey: key)
+            let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: key)
             if response.apiKeyStatus.updateSuccessful == true {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
@@ -369,6 +369,7 @@ private struct StepZillizConfig: View {
             let accessToken = try await auth.getAccessTokenSilently()
             let response = try await StoreConfigService.storeVectorDBConfig(
                 token: accessToken,
+                customerId: auth.customerId,
                 request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpointValue, token: tokenValue)
             )
             if response.configStatus.updateSuccessful == true {
@@ -460,11 +461,11 @@ private struct StepVoyageApiKey: View {
         do {
             let token = try await auth.getAccessTokenSilently()
             if !key.isEmpty {
-                let status = try await EmbeddingService.storeKey(token: token, vendor: EmbeddingVendor.voyage, apiKey: key)
+                let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: EmbeddingVendor.voyage, apiKey: key)
                 guard status.updateSuccessful == true else { return fail(status) }
             }
             if !hfToken.isEmpty {
-                let status = try await EmbeddingService.storeKey(token: token, vendor: EmbeddingVendor.huggingFace, apiKey: hfToken)
+                let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: EmbeddingVendor.huggingFace, apiKey: hfToken)
                 guard status.updateSuccessful == true else { return fail(status) }
             }
             onNext()
