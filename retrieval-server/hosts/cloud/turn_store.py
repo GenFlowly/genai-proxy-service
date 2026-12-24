@@ -123,6 +123,22 @@ class DynamoTurnStore:
         except self._db().meta.client.exceptions.ConditionalCheckFailedException:
             pass
 
+    def add_usage(self, account_id, rollup):
+        table = self._db().Table(os.getenv("CUSTOMER_API_USAGE_TABLE", "CustomerAIUsage"))
+        for row in rollup:
+            names = {"#cat": "category", "#ven": "vendor", "#d3": "dim3"}
+            values = {":cat": "llm", ":ven": row["vendor"], ":d3": row["model"]}
+            adds = []
+            for i, (attribute, value) in enumerate(row["add"].items()):
+                names[f"#a{i}"] = attribute
+                values[f":a{i}"] = _dynamo(value)
+                adds.append(f"#a{i} :a{i}")
+            table.update_item(
+                Key={"customerId": account_id, "usageDate": row["key"]},
+                UpdateExpression="SET #cat = :cat, #ven = :ven, #d3 = :d3 ADD " + ", ".join(adds),
+                ExpressionAttributeNames=names, ExpressionAttributeValues=values,
+            )
+
     def catalog_rates(self, vendor: str, model: str):
         """The admin's AIModelCatalog rates, cached for a few minutes."""
         from turn_semantics.ids import vendor_name

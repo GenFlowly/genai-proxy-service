@@ -40,6 +40,14 @@ class CloudTurnStoreTest(unittest.TestCase):
         call = self.tables["Conversation"].update_item.call_args.kwargs
         self.assertIn("attribute_not_exists(#t)", call["ConditionExpression"])
 
+    def test_usage_is_added_atomically_to_the_proxys_row(self):
+        self.store.add_usage("cust-1", [{"key": "2026-12-23#llm#OPENAI#m", "vendor": "OPENAI", "model": "m",
+                                         "add": {"requestCount": 1, "costUsd": 0.25}}])
+        call = self.tables["CustomerAIUsage"].update_item.call_args.kwargs
+        self.assertEqual(call["Key"], {"customerId": "cust-1", "usageDate": "2026-12-23#llm#OPENAI#m"})
+        self.assertEqual(call["UpdateExpression"], "SET #cat = :cat, #ven = :ven, #d3 = :d3 ADD #a0 :a0, #a1 :a1")
+        self.assertEqual(call["ExpressionAttributeValues"][":a1"], Decimal("0.25"))
+
     def test_the_catalog_rates_read_once_per_model(self):
         self.tables["AIModelCatalog"] = MagicMock()
         self.tables["AIModelCatalog"].get_item.return_value = {"Item": {"inputCostPerMTok": Decimal("1.5")}}

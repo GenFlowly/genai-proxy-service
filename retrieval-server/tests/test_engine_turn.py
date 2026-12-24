@@ -20,7 +20,8 @@ class MemoryStorage:
         self.rows: dict[tuple, dict] = {}
 
     def _pk(self, table, key):
-        return key["conversationId"] if table == "Conversation" else key["messageId"]
+        from ports.storage import TABLE_KEYS
+        return key[TABLE_KEYS[table]]
 
     def get_item(self, account_id, table, key):
         return self.rows.get((account_id, table, self._pk(table, key)))
@@ -37,6 +38,28 @@ class MemoryStorage:
     def conversation_messages(self, account_id, conversation_id):
         return [r for (a, t, _), r in self.rows.items() if a == account_id and t == "Message"
                 and r["conversationId"] == conversation_id]
+
+
+class UsageRollupTest(unittest.TestCase):
+    def test_a_helper_share_goes_to_its_own_models_row_and_the_rest_to_the_turns(self):
+        from turn_semantics.usage import llm_rollup
+
+        reply = {"aiConfig": [{"aiVendor": "OPENAI", "model": "gpt-5.4-nano"}], "inputTokens": 3_000_000,
+                 "outputTokens": 1_000_000, "totalTokens": 4_000_000, "costUsd": 23.0}
+        shares = [{"vendor": "OPENAI", "model": "gpt-5.4-nano", "input_tokens": 2_000_000, "output_tokens": 500_000, "cost_usd": 3.0},
+                  {"vendor": "xai", "model": "grok-4.3", "input_tokens": 1_000_000, "output_tokens": 500_000, "cost_usd": 20.0}]
+        helper, own = llm_rollup(reply, shares, "2026-12-23")
+        self.assertEqual(helper["key"], "2026-12-23#llm#xai#grok-4.3")
+        self.assertEqual((helper["add"]["costUsd"], helper["add"]["totalTokens"]), (20.0, 1_500_000))
+        self.assertNotIn("requestCount", helper["add"])
+        self.assertEqual(own["key"], "2026-12-23#llm#OPENAI#gpt-5.4-nano")
+        self.assertEqual((own["add"]["requestCount"], own["add"]["costUsd"], own["add"]["inputTokens"],
+                          own["add"]["totalTokens"]), (1, 3.0, 2_000_000, 2_500_000))
+
+    def test_a_reply_without_tokens_adds_nothing(self):
+        from turn_semantics.usage import llm_rollup
+
+        self.assertEqual(llm_rollup({"aiConfig": [{"aiVendor": "OPENAI", "model": "m"}]}, [], "2026-12-23"), [])
 
 
 class ScriptedRun:
@@ -124,6 +147,19 @@ class EngineTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lastReplyAt", conversation)
         self.assertEqual(self.started[0][1]["conversation_history"], [])
         self.assertEqual(self.started[0][1]["turn_id"], started.message_id)
+
+    async def test_the_reply_adds_to_the_days_usage_row_of_its_model(self):
+        events = [{"content": "Hi."}, {"usage": {"input_tokens": 1_000_000, "output_tokens": 500_000,
+                                                 "total_tokens": 1_500_000, "extra": {"web_search_requests": 2}}},
+                  {"status": "completed", "run_id": "r1"}]
+        await self._turn(body("hi"), events, "r1")
+        await self._turn(body("hi again"), events, "r2")
+        rows = [r for (a, t, _), r in self.storage.rows.items() if t == "CustomerAIUsage"]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertTrue(row["usageKey"].endswith("#llm#OPENAI#gpt-5.4-nano"))
+        self.assertEqual((row["requestCount"], row["inputTokens"], row["costUsd"]), (2, 2_000_000, 4.0))
+        self.assertEqual(row["extra.web_search_requests"], 4)
 
     async def test_a_follow_up_chains_off_the_reply_and_sends_the_thread(self):
         first = await self._turn(body("Capital of Portugal?"), [

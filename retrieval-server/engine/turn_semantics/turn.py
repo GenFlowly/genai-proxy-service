@@ -15,8 +15,8 @@ Not here yet, so a turn on this path still differs from the Kotlin one in
 these: personas and instructions are passed through by id only (no system
 prompt resolution), memory is off, snapshots are read but never folded (no
 CONTEXT_SNAPSHOT agent), titles fall back to the first prompt (no title
-agent), no memory extraction, no usage rollup, and only the account's own
-conversations can be continued (no shared-edit ones).
+agent), no memory extraction, no PAYGO cap or developer-key usage, and only
+the account's own conversations can be continued (no shared-edit ones).
 """
 import asyncio
 import datetime
@@ -75,6 +75,9 @@ class TurnStore(Protocol):
 
     def set_title(self, account_id: str, conversation_id: str, title: str) -> None: ...
 
+    def add_usage(self, account_id: str, rollup: list[dict]) -> None:
+        """Adds usage.llm_rollup's numbers to the account's CustomerAIUsage rows."""
+
 
 def now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
@@ -130,6 +133,16 @@ class PortTurnStore:
 
     def set_title(self, account_id, conversation_id, title):
         self._edit(account_id, conversation_id, lambda row: {} if row.get("title") else {"title": title})
+
+    def add_usage(self, account_id, rollup):
+        for row in rollup:
+            key = {"usageKey": row["key"]}
+            current = self.storage.get_item(account_id, "CustomerAIUsage", key) or {
+                "usageKey": row["key"], "usageDate": row["key"], "category": "llm", "vendor": row["vendor"],
+                "dim3": row["model"]}
+            for attribute, value in row["add"].items():
+                current[attribute] = (current.get(attribute) or 0) + value
+            self.storage.put_item(account_id, "CustomerAIUsage", current)
 
 
 @dataclass
@@ -598,12 +611,30 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
         if status == "cancelled" or answered or collected.error is not None:
             item = reply_item(turn, collected, status, rates or cost.bundled_rates)
             await asyncio.to_thread(store.put_message, turn.account_id, item)
+            try:
+                from turn_semantics.usage import llm_rollup
+
+                shares = _shares_of(item)
+                await asyncio.to_thread(store.add_usage, turn.account_id, llm_rollup(item, shares, now_iso()[:10]))
+            except Exception:
+                logger.warning("Usage of reply %s not recorded", turn.response_message_id, exc_info=True)
             await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
                                     {turn.ai_vendor}, status != "cancelled")
     finally:
         if turn.pending_entry:
             await asyncio.to_thread(store.remove_pending_run, turn.account_id, turn.conversation_id, turn.pending_entry)
     return {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
+
+
+def _shares_of(item: dict) -> list[dict]:
+    """The cost shares a reply row carries (usageByModelJson) back in cost.turn_cost's form."""
+    try:
+        rows_ = json.loads(item.get("usageByModelJson") or "[]")
+    except ValueError:
+        return []
+    return [{"vendor": r["aiVendor"], "model": r["model"], "input_tokens": r.get("inputTokens", 0),
+             "output_tokens": r.get("outputTokens", 0), "cache_read_tokens": r.get("tokensReadFromCache", 0),
+             "cost_usd": r.get("costUsd")} for r in rows_]
 
 
 async def finalized(store: TurnStore, turn: Turn) -> dict:
