@@ -15,21 +15,29 @@ import { getAiPreferences, mergeAiPreferences } from '../stores/aiPreferencesSto
 import { queryClient } from '../queryClient'
 import { TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { vendorKeyAad } from '../utils/credentialSealing'
+import { forgetSealingKey, sealForAccount } from './keySealing'
 
+/**
+ * The key is sealed in this browser for the account and vendor, so the request never carries it
+ * in plain text; in the Mac app it goes to the Mac as typed, which keeps or seals it itself.
+ */
 export async function storeCustomerVendorApiKey(
     token: string,
     payload: StoreCustomerVendorApiKeyRequest
 ): Promise<StoreCustomerVendorApiKeyResponse> {
+    const sealed = await sealForAccount(token, payload.apiKey, customerId => vendorKeyAad(customerId, payload.aiVendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeCustomerVendorApiKey, {
         method: HttpMethod.POST,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(sealed ? { aiVendor: payload.aiVendor, sealed } : payload),
     })
 
     if (!response.ok) {
+        forgetSealingKey()
         throw await serverMessageErrorFrom(response, `Failed to save key for ${payload.aiVendor}`)
     }
 
