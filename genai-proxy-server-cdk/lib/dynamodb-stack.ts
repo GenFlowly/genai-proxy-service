@@ -11,7 +11,7 @@ export interface DynamoDBStackProps extends cdk.StackProps {
 
 export class DynamoDBStack extends cdk.Stack {
 
-    public readonly dynamoDbTableList: dynamodb.Table[] = []
+    public readonly dynamoDbTableList: dynamodb.ITable[] = []
 
     constructor(scope: Construct, id: string, props: DynamoDBStackProps) {
         super(scope, id, props);
@@ -60,9 +60,9 @@ export class DynamoDBStack extends cdk.Stack {
             sortKey: { name: 'aiVendor', type: dynamodb.AttributeType.STRING },
         };
 
-        // System-wide (not per-customer) AI vendor API keys, managed from the
-        // admin panel. PK=aiVendor only, so the proxy can fetch the key for a
-        // vendor with a single O(1) GetItem. apiKey is stored KMS-encrypted.
+        // The old one-key-per-vendor platform key table SystemApiKeys replaced.
+        // Nothing reads it since UA-510 and it still holds the old unbound copies
+        // of two platform keys, so it is deleted in two deploys (below).
         const systemVendorApiKeyTableProps: CreateTableProps = {
             tableName: 'SystemVendorApiKeys',
             partitionKey: {
@@ -1180,7 +1180,17 @@ export class DynamoDBStack extends cdk.Stack {
 
         const customerTable = createDefaultDynamoDbTable(this, createCustomerTableProps);
         const customerApiKeyTable = createDefaultDynamoDbTable(this, createCustomerApiKeyTableProps);
+        // Deploy 1 of 2: CloudFormation may delete the table (point-in-time
+        // recovery keeps a 35-day backup of it), its ARN export stays for the
+        // FlyioIamStack deployed before this one, and its slot in the grant
+        // list names it by name, so no other table moves between policies.
+        // Deploy 2 removes the table and the pinned export, which deletes it.
         const systemVendorApiKeyTable = createDefaultDynamoDbTable(this, systemVendorApiKeyTableProps);
+        systemVendorApiKeyTable.applyRemovalPolicy(cdk.RemovalPolicy.DESTROY);
+        this.exportValue(systemVendorApiKeyTable.tableArn);
+        const systemVendorApiKeyGrantSlot = dynamodb.Table.fromTableName(
+            this, 'SystemVendorApiKeysGrantSlot', systemVendorApiKeyTableProps.tableName,
+        );
         const aiModelCatalogTable = createDefaultDynamoDbTable(this, aiModelCatalogTableProps);
         const customerApiUsageTable = createDefaultDynamoDbTable(this, customerApiUsageTableProps);
         const conversationTable = createDefaultDynamoDbTable(this, conversationTableProps);
@@ -1233,7 +1243,7 @@ export class DynamoDBStack extends cdk.Stack {
         // fixed-size groups, one managed policy per group, so appending never
         // moves a table between policies.
         this.dynamoDbTableList.push(
-            customerTable, customerApiKeyTable, systemVendorApiKeyTable, aiModelCatalogTable, customerApiUsageTable,
+            customerTable, customerApiKeyTable, systemVendorApiKeyGrantSlot, aiModelCatalogTable, customerApiUsageTable,
             conversationTable, messageTable, customerPreferencesTable,
             customerVectorDBConfigTable, customerEmbeddingModelsTable, customerSupabaseConfigTable, instructionsTable,
             customerGraphNodesTable, customerGraphsTable,
