@@ -1,7 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
-import { serverMessageText } from '../utils/serverMessage'
+import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageText } from '../utils/serverMessage'
 import { SealedCredential, SealingPublicKey, sealCredentials } from '../utils/credentialSealing'
 
 // Mirrors genai-proxy-server models/api/CustomerTool.kt and the CustomerTools
@@ -317,13 +317,16 @@ export function parseJsonField<T>(raw: string | undefined | null, fallback: T): 
  * `ErrorResponse { error }` — else a status-line fallback.
  */
 export async function errorFrom(response: Response, fallback: string): Promise<Error> {
-    let detail = ''
+    let raw = ''
     try {
-        detail = (await response.text()).trim()
-        const parsed = JSON.parse(detail)
-        if (parsed && typeof parsed === 'object') detail = serverMessageText(parsed, detail)
-    } catch { /* not JSON, or the body could not be read */ }
-    return new Error(detail || `${fallback}: ${response.status} ${response.statusText}`)
+        raw = (await response.text()).trim()
+    } catch { /* the body could not be read */ }
+    let body: unknown = null
+    try {
+        body = JSON.parse(raw)
+    } catch { /* not JSON: the raw text, as the server sent it */ }
+    if (body && typeof body === 'object') return serverMessageErrorWith(body as ServerMessage, response, fallback)
+    return raw ? new ServerMessageError(raw, response.status) : serverMessageErrorWith(null, response, fallback)
 }
 
 /** Every tool the customer has defined, draft ones included. */
@@ -465,7 +468,7 @@ async function sealingKey(token: string): Promise<SealingKeyResponse> {
                 headers: { Authorization: `Bearer ${token}` },
             })
             if (response.status === 404) {
-                throw new Error(serverMessageText({ error: SEALING_UNAVAILABLE_TEXT, code: SEALING_UNAVAILABLE }, SEALING_UNAVAILABLE_TEXT))
+                throw new ServerMessageError(serverMessageText({ error: SEALING_UNAVAILABLE_TEXT, code: SEALING_UNAVAILABLE }, SEALING_UNAVAILABLE_TEXT), response.status, SEALING_UNAVAILABLE)
             }
             if (!response.ok) throw await errorFrom(response, 'Get sealing key failed')
             return (await response.json()) as SealingKeyResponse
@@ -484,7 +487,7 @@ async function storedBody(
     if (!credentials) return payload
     const key = await sealingKey(token)
     if ('local' in key) return payload
-    if (!customerId) throw new Error('Please log in first.')
+    if (!customerId) throw new ServerMessageError(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'connectors' } }), 401, 'LOGIN_REQUIRED', { feature: 'connectors' })
     return { ...rest, sealed: await sealCredentials(credentials, customerId, payload.toolType, key) }
 }
 

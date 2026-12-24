@@ -332,6 +332,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       h.identity.set(SIGNED_IN);
       await synced(h);
       expect(h.engine.status().offer).toMatchObject({ connectors: 2, conversations: 0 });
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'GitHub', replaces: false }]);
       expect(h.engine.status().local).toEqual({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 2 });
       h.engine.dismissAttachOffer();
       await h.engine.syncNow();

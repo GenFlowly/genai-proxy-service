@@ -1,18 +1,23 @@
+import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageOf } from '../utils/serverMessage'
+
 export type SearchErrorCode = 'SEARCH_NOT_CONFIGURED' | 'SEARCH_UNAVAILABLE'
 export type SearchSetupReason = 'VECTOR_DB_NOT_CONFIGURED' | 'EMBEDDING_KEY_MISSING'
 
 /**
  * A search the API couldn't run. When notConfigured, retrying won't help
- * until the customer adds the setting named by reason.
+ * until the customer adds the setting named by reason. Its message is the
+ * server message's text; `code` is any code the server sent, a host's
+ * refusal among them.
  */
-export class SearchError extends Error {
+export class SearchError extends ServerMessageError {
     constructor(
         message: string,
-        readonly status: number,
-        readonly code?: SearchErrorCode,
-        readonly reason?: SearchSetupReason
+        status: number,
+        code?: SearchErrorCode | string,
+        readonly reason?: SearchSetupReason,
+        params?: Record<string, string>
     ) {
-        super(message)
+        super(message, status, code, params)
         this.name = 'SearchError'
     }
 
@@ -22,13 +27,9 @@ export class SearchError extends Error {
 }
 
 export async function searchErrorFrom(response: Response, label: string): Promise<SearchError> {
-    let body: { code?: SearchErrorCode; reason?: SearchSetupReason } = {}
-    try {
-        body = (await response.json()) ?? {}
-    } catch {
-        // Not every failure carries a JSON body (gateways, older servers).
-    }
-    return new SearchError(`${label}: ${response.status} ${response.statusText}`, response.status, body.code, body.reason)
+    const body = (await serverMessageOf(response)) as (ServerMessage & { reason?: SearchSetupReason }) | null
+    const { message, code, params } = serverMessageErrorWith(body, response, label)
+    return new SearchError(message, response.status, code, body?.reason, params)
 }
 
 export function isSearchNotConfigured(error: unknown): error is SearchError {

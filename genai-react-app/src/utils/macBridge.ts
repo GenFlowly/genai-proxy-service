@@ -568,6 +568,14 @@ export interface MacAttachOffer {
     parts: number
     /** Absent from a Mac app older than connectors that sync (P-UA-41). */
     connectors?: number
+    /** The keys that go up once it syncs; absent from a Mac app older than I-9. */
+    keys?: MacAttachKey[]
+}
+
+/** A key the attach sends up: the connector it is for, and whether it replaces the account's key of that name. */
+export interface MacAttachKey {
+    name: string
+    replaces: boolean
 }
 
 export interface MacSyncStatus {
@@ -663,7 +671,7 @@ export type MacEngineState =
 export interface MacEngineBridge {
     engineState(): Promise<MacEngineState>
     onEngine(handler: (state: MacEngineState) => void): () => void
-    /** Writes a diagnostics file with the logs, keys taken out, and shows it in Finder; true when written. */
+    /** Zips the logs, keys taken out, where the person picks in the save panel, and shows it in Finder; true when written. */
     exportDiagnostics(): Promise<boolean>
     /** Starts the engine again after a failure a retry can mend (a download, a damaged package, crashes). Missing in Mac apps before it. */
     retryEngine?(): Promise<void>
@@ -674,4 +682,47 @@ export function engineBridge(): MacEngineBridge | null {
     const bridge = macBridge() as (MacBridge & Partial<MacEngineBridge>) | null
     const has = bridge && ['engineState', 'onEngine', 'exportDiagnostics'].every(name => typeof bridge[name as keyof MacEngineBridge] === 'function')
     return has ? (bridge as MacBridge & MacEngineBridge) : null
+}
+
+/**
+ * Whether this Mac reaches the internet and our cloud, as the Mac app's probe finds it
+ * (desktop-app/src/main/connectivity.ts): `internet` false is no internet at all; `cloud` false
+ * with the internet up is our cloud alone out of reach, which only pauses sync.
+ */
+export interface MacConnectivity {
+    internet: boolean
+    cloud: boolean
+}
+
+export interface MacConnectivityBridge {
+    connectivity(): Promise<MacConnectivity>
+    onConnectivity(handler: (state: MacConnectivity) => void): () => void
+}
+
+/** The Mac app's connectivity probe, or null on the website and in a Mac app without one. */
+export function connectivityBridge(): MacConnectivityBridge | null {
+    const bridge = macBridge() as (MacBridge & Partial<MacConnectivityBridge>) | null
+    const has = bridge && typeof bridge.connectivity === 'function' && typeof bridge.onConnectivity === 'function'
+    return has ? (bridge as MacBridge & MacConnectivityBridge) : null
+}
+
+/** Send crash reports (UA-627): the Mac app's switch, and its way out for the page's own reports. */
+export interface MacCrashReportsBridge {
+    crashReports(): Promise<boolean>
+    setCrashReports(on: boolean): Promise<boolean>
+    /** One envelope the page's crash reporting made; the Mac app scrubs it and sends it on while the switch is on. */
+    sendCrashReport(envelope: string): Promise<number>
+}
+
+/** The crash reports bridge, or null on the website and in a Mac app before it. */
+export function crashReportsBridge(): MacCrashReportsBridge | null {
+    const bridge = macBridge() as (MacBridge & Partial<MacCrashReportsBridge>) | null
+    const has = bridge && ['crashReports', 'setCrashReports', 'sendCrashReport'].every(name => typeof bridge[name as keyof MacCrashReportsBridge] === 'function')
+    return has ? (bridge as MacBridge & MacCrashReportsBridge) : null
+}
+
+/** Export diagnostics (UA-627): the logs zipped where the person picks; false when they cancel. Null on the website. */
+export function diagnosticsBridge(): Pick<MacEngineBridge, 'exportDiagnostics'> | null {
+    const bridge = macBridge() as (MacBridge & Partial<MacEngineBridge>) | null
+    return bridge && typeof bridge.exportDiagnostics === 'function' ? (bridge as Pick<MacEngineBridge, 'exportDiagnostics'>) : null
 }

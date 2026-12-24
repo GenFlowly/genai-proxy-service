@@ -55,7 +55,7 @@ export default function MemoryDetailPage(): React.ReactElement {
     const usageQuery = useMemoryUsage(memoryId, !isNarrow)
     const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data])
     const names = useMemo(() => projectNames(projects), [projects])
-    const counts = useMemo(() => memoryCounts(memoriesQuery.data ?? []), [memoriesQuery.data])
+    const counts = useMemo(() => memoryCounts(memoriesQuery.data?.memories ?? []), [memoriesQuery.data])
     const detail = detailQuery.data
     const memory = detail?.memory
 

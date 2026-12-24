@@ -8,9 +8,12 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 
 ```json
 {"token": "<base64 of 32 random bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
- "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>"}
+ "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>",
+ "crashReports": true, "wokeFromSleep": false}
 ```
 
+* `crashReports` is the person's "Send crash reports" setting at launch (Settings › Privacy). Absent counts as off.
+* `wokeFromSleep` is true on the launch that follows a sleep which parked the sidecar mid-run (see Sleep). Absent counts as false.
 * Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
 * Other exit codes:
@@ -76,12 +79,48 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
 | `GET /engine/version` | `{"version"}` |
 | `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
-| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints and `blobs/<accountId>/`; the counts |
+| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints, `blobs/<accountId>/` and `blobs/customers/<accountId>/`; the counts |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `{"results": [{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]}` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
+| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build), memories, and the agent-data notes (`notes`), grouped by item, best first |
+| `GET /api/v1/instructions/search?q=` | `{"instructions": [...]}`: the latest version of each, best first, at most 25; a blank `q` lists them all |
+| `GET /api/v1/parts/search?q=&scope=&limit=` | `{"parts": [...]}` of `scope` mine (default) or all; shared and library are the cloud's and answer empty |
+| `GET /engine/search/status` | the indexer: `{"phase", "pausedBy", "chunks": {"indexed", "total", "byKind"}, "model", "progress", "lastIndexedAt", "lastError"}` |
+| `POST /engine/search/pause` | `{"reasons": ["battery" \| "job" \| "user", ...]}`, the whole set; the status |
+| `POST /engine/search/reindex` | every row of the store checked against the index; `{"changed", "removed"}` |
+| `GET /engine/search/revs?kind=turn\|note` | `{"revs": {"<kind>:<id>": "<rev>"}}`: the agent-data documents held, with the rev Electron sent |
+| `POST /engine/search/documents` | `{"kind", "documents": [{"rev", "text", "workspaceId", "vendor", "createdAt", "title"?, "conversationId" + "seq" (turn) \| "path" (note)}]}`; `{"changed", "skipped", "refused"}` |
+| `POST /engine/search/keep` | `{"kind", "ids": ["<conversation>:<seq>" \| "<path>"]}`: the others of the kind go; `{"removed"}` |
+| `POST /engine/search/query` | `{"q", "kinds"?, "workspaceIds"?, "limit"?}` over the agent-data folder; `{"mode", "hits": [{"kind", "sourceId", "sourceRef", "workspaceId", "vendor", "createdAt", "text", "chunk", "score", "keywordRank", "vectorRank"}]}` |
+
+| `GET POST DELETE /api/v1/memories`, `GET PUT DELETE /api/v1/memories/{id}`, `POST …/move`, `POST …/copy`, `GET …/usage`, `GET …/inference/{runId}` | the proxy's memory routes and shapes (MemoryActivity.kt); refusals with its MemoryMessage codes |
+| `GET /api/v1/conversation/learned-facts?conversationId=&messageId=` | `{"status": "pending"}` until the reply is learned from, then `{"status": "done", "facts": [...]}`; without a vendor key on this Mac the list and a `done` answer carry `"notice": {"code": "MEMORY_NEEDS_KEY"}`, which the page shows |
+
+**Routers:** `routes/__init__.py` lists the `/api/v1` router modules, one per line, alphabetical; `api.py` includes them in that order. Any other `/api/v1` path, or a served path with another method, answers 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`: Electron's relay then answers the call itself, with its route table, until this engine serves the route. A refusal raised with a code (`HTTPException(detail={"code": ...})`) answers that body itself, never FastAPI's `{"detail": ...}`. The relay's view of these answers is the golden file `desktop-app/test/facade/fixtures/relay.golden.json` (`tests/test_relay_contract.py`).
+
+**Attachments** (`routes/attachments.py`, UA-622): the proxy's routes with same-origin URLs in place of presigned S3 ones, the bytes in `blobs/` under the cloud's own key, `customers/<partition>/attachments/<attachmentId>`, where `generate_pdf` puts its files too.
+
+| Route | Answer |
+| -- | -- |
+| `POST /api/v1/attachments` | `{fileName, mediaType?, sizeBytes}` → `{attachmentId, s3Key, mediaType, uploadUrl}`; the type normalised as the proxy does (a passive image type or `application/pdf`, else `application/octet-stream`); 400 `ATTACHMENT_SIZE_TOO_SMALL`, `ATTACHMENT_UPLOAD_PDF_TOO_LARGE` (10 MiB), `ATTACHMENT_INVALID` |
+| `PUT /api/v1/attachments/{id}/content` | the bytes with `Content-Type` the answer's `mediaType`: once, for the partition that presigned it, within 15 minutes (403 `ATTACHMENT_INVALID` otherwise), a PDF's real size checked again |
+| `GET /api/v1/attachments/url?attachmentId=` | `{attachmentId, url}`, the content route; 404 `ATTACHMENT_NOT_FOUND` |
+| `GET /api/v1/attachments/{id}/content` | the bytes, typed by their magic number, `nosniff`, `CSP: sandbox`; an untyped file as a download |
+
+**Voice** (`routes/voice.py`, UA-621): the proxy's Realtime routes for a WebRTC call the page holds, every vendor call through the gateway with the partition's OpenAI key; the page's SDP offer comes here too, so its CSP stays `connect-src 'self'`.
+
+| Route | Answer |
+| -- | -- |
+| `POST /api/v1/voice/client-secret` | `{model, instructions, voice?, inputTranscriptionModel?}` → `{value, expiresAt, model}`; transcription is best effort (retried once without it); 400 `VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED`, 422 `VOICE_NO_OPENAI_KEY` or `VOICE_CLIENT_SECRET_FAILED` |
+| `POST /api/v1/voice/calls` | `{sdp, model, instructions, voice?}` → `{sdp, callId}`: the vendor's answer and the call's id from its `Location`; 502 `VOICE_CALL_FAILED` |
+| `POST /api/v1/voice/calls/attach` | `{callId, sessionUpdate?}`: the call's sideband, a WebSocket to the same session through the gateway (`voice/call_control.py`), usage counted from every `response.done`; a function call gets the no-webhook answer |
+| `POST /api/v1/voice/calls/events` | `{callId, events}`: `session.update`, `conversation.item.create`/`delete`, `response.create`/`cancel` only |
+| `POST /api/v1/voice/calls/status`, `/detach` | `{callId}` → `{attached, usage, tool_calls_relayed, …}`; a call of another partition is unknown |
+
+**Item routes** (`routes/`, the engine's `items` package): every other `/api/v1` route the engine answers, in the proxy's shapes, the partition from `X-Identity`. A path no module answers is 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`, so the app answers it itself or forwards it. What the engine does not answer: what reaches the network or a key value (`POST /connectors/mcp/discover`, `POST /connectors/openapi/preview`, and the value half of `POST /tool-credentials`: the app keeps the value in its vault and sends the engine `{toolType, authType, settings}` only; a body with `credentials` or `sealed` is refused), what involves other people (`/instruction/share`, `/instruction/shared`, `/parts?scope=shared|library|all`, `/parts/share`, `/parts/shared`; `/instructions/search` and `/parts/search` are this engine's, see above), `/versioning/memories/...`, `PUT|DELETE /request-agents/{type}`, the account's usage (`GET /usage/*`), the blocked people (`GET /blocks`), and the coding job records the runner keeps (`GET /coding-jobs/{id}`, `/diff`). Electron's relay holds the same list (`LEFT_TO_APP`, `desktop-app/src/facade/routes.ts`) and answers these without asking; any other route that answers `ENGINE_ROUTE_UNKNOWN` is a gap Electron logs as an error. Electron may add `X-Device: {"id", "name"}` (this Mac) to name it in the connector list's `macs`.
 
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
@@ -101,7 +140,15 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 
 * The turn's own checks are the engine's (`engine/turn_semantics`), the same codes the proxy sends: 400 for a bad request (for example `GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL`), and 403 `CONVERSATION_WRITE_FORBIDDEN` for a conversation that isn't the account's.
 * 400 `INVALID_BODY`.
-* 404 `ATTACHMENT_NOT_FOUND` for an attachment key outside `<partition>/`, `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
+* A turn's own attachments are checked as the proxy's `GenerationRequestValidator` checks them (400 `GENERATION_TOO_MANY_ATTACHMENTS`, `GENERATION_TOO_MANY_PDFS`, `GENERATION_ATTACHMENT_NOT_OWNED` for a key outside `customers/<partition>/`, `GENERATION_ATTACHMENT_TYPE_UNSUPPORTED`, `GENERATION_ATTACHMENT_NOT_UPLOADED`, `GENERATION_ATTACHMENT_NOT_PDF`, `GENERATION_PDF_TOO_LARGE`).
+* 404 `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
+* 400 `MAC_VENDOR_KEY_MISSING` `{vendor}` (the vendor's display name) before anything is written, when the turn's model or one of its agent's LLM steps runs on a vendor this Mac has no key for (`GET /host/keys`). A turn of only Coding agent steps needs no key.
+
+**Try it (`POST /api/v1/agents/{graphId}/test-runs`):** the editor's run of an agent, as the cloud starts one (generate-text-stream with `testRun`): it runs the person's draft of the agent when there is one (`turn_semantics.turn.test_run_snapshot`, `items.agents.draft_to_run`), else the published version, and once it ends it is kept with the agent (`items.agents.save_test_run`, the proxy's `SavedTestRunDetail`: the run with the version it ran and whether that was the draft, the response, the activity log), so `GET .../test-runs` lists it.
+
+**Titles (UA-617):** with a key, a new conversation's first-prompt title is replaced by the model's once the first reply is in (the primary vendor's configured model, else the turn's), unless it was renamed meanwhile. Without a key the first prompt stays.
+
+**Sleep:** on powerMonitor `suspend` with a run live, Electron SIGKILLs the sidecar (`EngineSupervisor.sleep()`), so the run stops at its last DBOS step and checkpoint instead of failing on a vendor connection that dies while the Mac sleeps. On `resume` it starts the sidecar again (`wake()`) with `wokeFromSleep` in the launch line; the run is recovered and the page's reattach (`/runs/{id}/stream`) carries the reply on. Before the recovery, every run still going (not one parked on the person) gets two activity events in its stream, a finished step on the node `__run__` named by the code `RUN_PAUSED_FOR_SLEEP` with the summary `RUN_RESUMED_AFTER_SLEEP` (`activity.schema.run_notice`; `name_code` and `summary_code` on the events), which the thinking panel shows in the apps' words. Without a live run nothing happens.
 
 ## Host socket routes (Electron serves, the sidecar calls)
 
@@ -133,7 +180,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 | Vendor | Endpoints |
 | -- | -- |
-| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime` (WebSocket, voice) |
+| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime/client_secrets` and `/v1/realtime/calls` (multipart: `sdp`, `session`) for voice; `/v1/realtime?call_id=` (WebSocket, a voice call's sideband) |
 | anthropic | `/v1/messages` (streams as SSE) |
 | google | `/v1beta/models/{model}:generateContent`, `/v1beta/models/{model}:streamGenerateContent` (with `?alt=sse`); the Gemini Live WebSocket path |
 | xai, mistral, deepseek, together_ai, nvidia_nim | `/v1/chat/completions` |
@@ -152,6 +199,13 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * Electron holds a powerSaveBlocker against idle sleep while the count is above zero.
 * The call is best effort: a failed call is logged and never fails a run.
 
+**Crash reports:** `POST /host/crash-report`, the body one Sentry envelope (`application/x-sentry-envelope`), signed with the context's partition or `local`. Answers 202.
+
+* The sidecar sends one only when the launch line's `crashReports` is true. It has no DSN and no network: `crash_reports.py` runs sentry-sdk with this route as its transport.
+* Only error events go: uncaught exceptions and ERROR log records. There are no traces, sessions, breadcrumbs, local variables or source lines.
+* Each event is scrubbed before it is sent. Request, user, host name, extras and contexts other than os and runtime are dropped. An exception's text goes only when it is a message code. A log record goes as its template, without its arguments. Paths are made relative to the engine or to `~`, and every string goes through the log redaction.
+* Electron scrubs the event again and sends it on with its own SDK while the setting is on, else drops it.
+
 **Coding runner:**
 
 * `POST /coding/jobs` with the job record: `{jobId, runId, nodeId, status, settings, prompt, preferences, lastSeq, createdAt, startedAt, endedAt, errorCode}`, the shape `coding_jobs.job_view` gives the runner today. Answers `{"jobId"}`.
@@ -165,12 +219,27 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * `POST /coding/jobs/{id}/stop`: the run was stopped, or the step's time limit ran out.
 * `GET /coding/jobs/{id}`: the record and its diff.
 
+* The job record's `preferences` carry `conversationId`, `projectId` and `agentId` (where the person's saved level is looked up and saved; the runner resolves the level itself) and, when the Mac's composer picked a folder for the turn, `workspace`. A step whose agent says `"workspace": "{workspace}"` (the bundled Code agents) works in that folder; without one, the runner takes the conversation's last folder, or asks for one under a name of the conversation's own.
+* A run whose graph has no step writing `generated_response` answers with its last Coding agent step's whole answer (`scratch.coding_reply`), as a Code agent's turn is answered by its coding agent.
+
+**Agents Electron holds:** `GET /agents/{graphId}`, signed with the run's partition, answers `{"graph": <CustomerGraphs record with customerId>, "nodes": [...]}` or 404. The storage port asks for it when neither the partition nor System has the agent in `engine.sqlite`: the bundled Code agents (`desktop-app/resources/agents`, owned by System) and, until the item layer keeps them here, the Code agents the Build store holds (`hosts/mac/agents.py`).
+
 **MCP host:**
 
-* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}], "askBeforeAgentUse"}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `askBeforeAgentUse` is the person's setting, with Electron's default already applied (on for a server that holds secrets). While it is on, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. A server without the field counts as on (`approvals.py`).
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
-**Keys:** there is no route. The sidecar never asks for a key.
+**Keys (UA-615):** values go in, never out. The sidecar never asks for a key's value. The page's Settings save a key through the sidecar's `/store-api-key` and the other key routes; the sidecar hands the value on at once and keeps only its name.
+
+* `GET /host/keys` returns `{"keys": [{"namespace", "vendor"}]}`: the names the vault holds for the partition (`X-Engine-Partition`), staged ones left out. The sidecar caches it for 2 seconds; it answers whether a key exists (the credentials port's `has_key`, the model list, /onboard).
+* `PUT /host/keys/{namespace}/{vendor}` with `{"value", "staged"?}` keeps a value under `<partition>/<vendor>` (`<partition>/<vendor>#staged` when staged). Namespaces: `llm`, `embedding`, `vectordb`, `search`. Vendors: `[a-z0-9_]{1,40}`. Values: at most 16 KiB. Answers `{"stored": true}`, or 503 `KEY_STORE_UNAVAILABLE` when the Keychain can't lock it.
+* `POST /host/keys/{namespace}/{vendor}/promote` makes the staged value the key: `{"promoted": bool}`.
+* `DELETE /host/keys/{namespace}/{vendor}` removes the key, `?staged=1` the staged one: `{"deleted": true}`.
+* A vendor call with `x-engine-key-slot: staged` goes out on the staged key, with no fallback to the key in use. The key check uses it: a new key is staged, checked with one cheap call, then promoted or removed, so a refused key never replaces a working one.
+* Electron adds every value it is handed to the log's scrub list. A log line names the namespace and the vendor, never the value.
+
+Vault names: `llm/<gateway vendor>` (openai, anthropic, google, xai, ...; an OpenAI key also serves embeddings), `embedding/voyage`, `embedding/huggingface`, `vectordb/<vendor>`, `search/tavily`.
 
 ## Storage
 
@@ -185,12 +254,29 @@ Rules:
 * Every data table of ours has `account_id`.
 * Our schema migrates forward only. A file from a newer engine is refused.
 * Attachments and generated files are in `<dataDir>/blobs/`.
+* The Build store the app kept before (`agent-data/index.sqlite`) comes in once: at the first launch the app copies it to `<dataDir>/import/build-store.sqlite` (it makes `import/` once and never copies again); at boot the sidecar writes its rows as items, keeping ids and partitions, in one transaction with the `build_store_imported` mark, then deletes the copy (`build_import.py`).
 * Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
 * There is no resume timeout on the Mac.
 * DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:
   * With the same runs format, the run is adopted: it keeps its run id and is recovered from its recorded steps.
   * Otherwise it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
 * A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
+
+Search (`search.py`, I-9 rules 29 to 31):
+
+* One index over the store's Chat and Build messages, instructions (latest version), parts (latest version) and memories (`MEM#` rows), and the agent-data folder's turns and notes, which Electron sends (`/engine/search/documents`) under the partition `agent-data`: searched under every partition of this Mac, never attached, removed or synced with one.
+* A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port; `search.register_source(table, extractor)` for another table). At start every row is checked against the index.
+* Tables `search_docs` and `search_chunks` (both with `account_id`), an FTS5 word index (unicode61, `_` a token character) and an FTS5 trigram index over each chunk's identifiers, both external-content over `search_chunks`; vectors in the vectors port's table for the model. They carry their own version (`engine_meta.search_schema`): derived data, rebuilt from the store.
+* A query runs the word index (all words, the last a prefix, bm25), then the trigram index, and cosine over the vectors, fused by reciprocal rank (k = 60). Keyword search works as soon as a document is chunked; the answer says `semantic` once vectors are in.
+* Vectors are made in the background one chunk at a time, newest first, and stand still while a run of the sidecar is working, or Electron says the Mac is on battery, a coding job runs or the person paused it. Chunking goes on meanwhile.
+* The engine's knowledge search, the memory node's recall and `search_memories` use the index through `ports.search` (`LocalSearchPort`).
+
+Memory (`memory.py`, I-9 rule 32):
+
+* CustomerMemory rows of the storage port: `MEM#` the memories (what the MEMORY node reads), `MEMOP#<ms>#<uuid>` the change log as operations (CREATE, SET_TEXT, SET_PLACEMENTS, DELETE, each with the version after it and its cause), `MEMUSE#` the replies a memory went into, `MEMRUN#` the extraction runs, `MEMMARK#` how much of a conversation was learned from. Deleting a memory removes its rows and history and leaves one DELETE operation, for sync.
+* A turn gets memories when the request's `useLearnedPreferences` isn't false, the account's Use in replies is on and the AI-data consent is given (`turn_semantics.turn.memory_gate`); recall goes through `ports.search`.
+* After a Chat or Build reply is written (`turn_semantics.turn.turn_finished`), the conversation is learned from with the turn's own model through the gateway, or, for a coding turn, the model of the account's newest answered LLM reply: the first exchange, then every two more, and a turn below that after `MEMORY_FLUSH_DELAY_SEC` (30 s). The prompts are the proxy's (`prompts/`, a test keeps them equal). No key, a failed call or learning switched off: nothing is learned and the reply's learned facts say so (empty).
+* Other modules plug in with `register_settings`, `register_consent`, `register_projects` and `register_model_picker`; unset, the switches are on, consent is taken as given, every project exists and the turn's model is used.
 
 Embeddings:
 
@@ -204,7 +290,10 @@ Embeddings:
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
+* `search.py`: the index and its indexer, and `ports.search`. `memory.py`: memories, their change log and learning.
+* `routes/`: the `/api/v1` routers (`routes/memory.py`, `routes/search.py`, `routes/attachments.py`, `routes/voice.py`, ...), listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
+* `approvals.py`: a Mac-run server's "ask before an agent uses its tools". `crash_reports.py`: crash and error reports through the host socket.
 * `bootstrap.py`: wiring. `__main__.py`: the process.
 * The Mac tree is `requirements.txt` / `requirements.lock.txt` in this folder. It excludes boto3, pymilvus and the Postgres pool and saver, and is installed with `pip install --no-deps -r requirements.lock.txt`.
 

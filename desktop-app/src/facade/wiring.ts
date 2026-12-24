@@ -6,10 +6,9 @@ import { generateHandlers } from './handlers/generate';
 import { jobHandlers } from './handlers/jobs';
 import { refuse } from './handlers/replies';
 import { runHandlers } from './handlers/runs';
-import { LocalSearch, searchHandlers } from './handlers/search';
 import type { LocalOrchestrator } from './orchestrator/orchestrator';
 import type { HandlerRegistry } from './registry';
-import type { KnownIds } from './routes';
+import { ENGINE_APP_HANDLERS, KnownIds } from './routes';
 import type { Handler, RouteParams } from './types';
 
 /**
@@ -52,10 +51,11 @@ export interface WiringOptions extends HandlerOptions {
    */
   orchestrator?: LocalOrchestrator;
   /**
-   * The local search (UA-473): with it the Build space's search route is answered here from the
-   * chunk index; without it the route answers 501, as before a search service was wired.
+   * The engine sidecar's relay (UA-610): given, the sidecar answers the page's calls, and only the
+   * handlers of what it leaves to the app (routes.ts ENGINE_APP_HANDLERS) are registered; the route
+   * table's `engine.relay` lines answer with it. Left out, every handler is (no engine runs).
    */
-  search?: LocalSearch;
+  engine?: Handler;
 }
 
 /**
@@ -65,10 +65,10 @@ export interface WiringOptions extends HandlerOptions {
  * handlers don't cover: the local profile and onboarding, `empties.ok` and `empties.blocks`; where
  * both have a name, the store's wins, since it branches on the path. The coding job record routes
  * answer from the store; the generate and run routes from the orchestrator, when there is one.
- * Returns the names registered.
+ * With the engine's relay, only the handlers of what the engine leaves to the app. Returns the names registered.
  */
 export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, options: WiringOptions = {}): string[] {
-  const { orchestrator, search, ...handlerOptions } = options;
+  const { orchestrator, engine, ...handlerOptions } = options;
   const built = buildHandlers(store, {
     ...handlerOptions,
     ...(orchestrator && {
@@ -76,7 +76,7 @@ export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, 
       activeRun: handlerOptions.activeRun ?? ((conversationId) => orchestrator.activeRun(conversationId)),
     }),
   });
-  const wired: Record<string, Handler> = { ...built, ...jobHandlers(store), ...(orchestrator && { ...generateHandlers(orchestrator), ...runHandlers(orchestrator) }), ...(search && searchHandlers(store, search)) };
+  const wired: Record<string, Handler> = { ...built, ...jobHandlers(store), ...(orchestrator && { ...generateHandlers(orchestrator), ...runHandlers(orchestrator) }), ...(engine && { 'engine.relay': engine }) };
   for (const [routeName, handlerName] of Object.entries(ROUTE_ALIASES)) {
     const handler = built[handlerName];
     if (!handler) throw new Error(`The route table expects ${routeName}, but no handler is published as ${handlerName}.`);
@@ -88,8 +88,9 @@ export function wireBuildHandlers(registry: HandlerRegistry, store: BuildStore, 
   for (const [name, handler] of Object.entries(hostEmptyHandlers())) {
     if (!(name in wired) && !registry.has(name)) wired[name] = handler;
   }
-  registry.registerAll(wired);
-  return Object.keys(wired).sort();
+  const registered = engine ? Object.fromEntries(Object.entries(wired).filter(([name]) => ENGINE_APP_HANDLERS.has(name))) : wired;
+  registry.registerAll(registered);
+  return Object.keys(registered).sort();
 }
 
 /**

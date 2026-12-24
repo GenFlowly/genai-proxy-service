@@ -6,7 +6,8 @@ import { ActivityEvent, isActivityEvent } from "@genflowly/component-library";
 import { AttachmentRef } from "../models/attachment.models";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { timeReply } from "../observability/sentry";
-import { ServerMessage, serverMessageOf, serverMessageText, translatedActivity } from '../utils/serverMessage';
+import { ServerMessage, ServerMessageError, serverMessageOf, serverMessageText, translatedActivity } from '../utils/serverMessage';
+import { isHostRefusal } from '../stores/hostRefusalStore';
 import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
 /** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
@@ -87,18 +88,12 @@ function streamError(message: ServerMessage): StreamGenerationError {
 }
 
 /**
- * The host's refusals of a turn under a host identity: the account is needed, or the server
- * can't be reached. Neither ends a session, since the page holds none; each is shown as written.
- */
-const HOST_REFUSAL_CODES = ['LOGIN_REQUIRED', 'OFFLINE'];
-
-/**
  * The session is over: a 401 that is no host refusal, or a 403 that names no server message
  * code. A 403 that does is the server refusing this turn (a conversation the person can't
  * write to), shown like any other failure.
  */
 async function isSessionFailure(response: Response): Promise<boolean> {
-    if (response.status === 401) return !HOST_REFUSAL_CODES.includes((await serverMessageOf(response))?.code ?? '');
+    if (response.status === 401) return !isHostRefusal(await serverMessageOf(response));
     return response.status === 403 && !(await serverMessageOf(response))?.code;
 }
 
@@ -246,6 +241,8 @@ export async function generateTextStream(
             },
             body: JSON.stringify(request),
             signal,
+            // The reply card shows a refusal of the turn; no notice beside it.
+            notice: false,
         });
 
         if (await isSessionFailure(response)) {
@@ -259,6 +256,7 @@ export async function generateTextStream(
             // real reason instead of a generic status line when it's available
             let reason = '';
             let code: unknown;
+            let params: Record<string, string> | undefined;
             let paygoRefusal = false;
             try {
                 const body = await response.text();
@@ -266,6 +264,7 @@ export async function generateTextStream(
                     const parsed = JSON.parse(body);
                     reason = serverMessageText(parsed);
                     code = parsed?.code;
+                    params = parsed?.params ?? undefined;
                     paygoRefusal = recordPaygoRefusal(parsed);
                 } catch {
                     reason = body;
@@ -274,12 +273,15 @@ export async function generateTextStream(
                 // Body unreadable — fall back to status text only
             }
             reason = (reason || '').trim();
+            const coded = typeof code === 'string' ? code : undefined;
             // Written for the person who sent it, so it needs no status code.
-            if ((code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal || HOST_REFUSAL_CODES.includes(String(code))) && reason) throw new Error(reason);
-            throw new Error(
+            const asWritten = code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal || isHostRefusal({ code: coded });
+            if (asWritten && reason) throw new ServerMessageError(reason, response.status, coded, params);
+            throw new ServerMessageError(
                 reason
                     ? `${reason} (HTTP ${response.status})`
-                    : `Text generation failed: ${response.status} ${response.statusText}`
+                    : `Text generation failed: ${response.status} ${response.statusText}`,
+                response.status, coded, params,
             );
         }
 

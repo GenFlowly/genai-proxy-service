@@ -10,7 +10,7 @@ import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
-import { lacksAccount } from './utils/macBridge'
+import { isHostIdentity } from './utils/macBridge'
 import ChatPage from './pages/ChatPage'
 import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -37,6 +37,8 @@ import { AppMenuOverlay } from './components/sections/L1Menu/AppMenuOverlay'
 import AppFooter from './components/AppFooter/AppFooter'
 import ServiceWorkerUpdateNotifier from './components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier'
 import CodingAgentModelGuard from './components/common/CodingAgentModelGuard/CodingAgentModelGuard'
+import { HostRefusalNotice } from './components/common/HostRefusalNotice/HostRefusalNotice'
+import { ConnectivityNotice } from './components/common/ConnectivityNotice/ConnectivityNotice'
 
 import { AIProvider } from './context/AIContext'
 import { ConversationProvider } from './context/ConversationContext'
@@ -49,15 +51,13 @@ import { SentryRoutes } from './observability/SentryRoutes'
  * The site's root. Signed out it is the landing page; signed in (the Auth0 session is enough, so
  * the landing page never flashes while /onboard is in flight) it is the chat, with the L2 Menu
  * open on phones. The Mac app starts here and finishes its sign-in here, and keeps going to the
- * chat whatever its sign-in state: its window is never a marketing page. A host without an
- * account (this Mac alone, or an account the server can't reach) goes to Build instead, the
- * page that runs there: Chat would only ask for the account.
+ * chat whatever its identity, This Mac too: its window is never a marketing page.
  */
 function HomeRoute(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
     const { isSessionAuthenticated, hostIdentity } = useAuth()
     useDocumentTitle([])
-    if (lacksAccount(hostIdentity)) return <Navigate to={spacePath('build')} replace />
+    if (isHostIdentity(hostIdentity)) return <Navigate to={spacePath('chat')} replace />
     if (isDesktopApp(navigator.userAgent)) return <Navigate to={spacePath('chat')} replace />
     if (isSessionAuthenticated) {
         return <Navigate to={spacePath('chat')} replace state={isNarrow ? OPEN_L2_MENU_STATE : undefined} />
@@ -86,8 +86,9 @@ function NewChatRoute(): React.ReactElement {
 export default function AppContent(): React.ReactElement | null {
     const {
         isLoading, isOnboarding, isAuthenticated, onboardingCompleted, completeOnboarding,
-        aiDataConsentRequired, acceptAiDataConsent, logout,
+        aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity,
     } = useAuth()
+    const onThisMac = isHostIdentity(hostIdentity)
     const { isNarrow } = useResponsiveBreakpoints()
     const navigate = useNavigate()
     const { pathname } = useLocation()
@@ -106,7 +107,8 @@ export default function AppContent(): React.ReactElement | null {
         return (
             <AiDataConsentScreen
                 onAgree={acceptAiDataConsent}
-                onDecline={() => logout({ returnTo: window.location.origin })}
+                onDecline={hostIdentity?.mode === 'local' ? undefined : () => logout({ returnTo: window.location.origin })}
+                onThisMac={onThisMac}
             />
         )
     }
@@ -119,7 +121,7 @@ export default function AppContent(): React.ReactElement | null {
             await completeOnboarding()
             if (isNarrow) navigate(spacePath('chat'), { state: OPEN_L2_MENU_STATE })
         }
-        return <OnboardingWizard onDone={finishOnboarding} />
+        return <OnboardingWizard onDone={finishOnboarding} onThisMac={onThisMac} />
     }
 
     return (
@@ -127,6 +129,8 @@ export default function AppContent(): React.ReactElement | null {
             <ToastProvider>
                 <ServiceWorkerUpdateNotifier />
                 <MacAppUpdates />
+                <HostRefusalNotice />
+                <ConnectivityNotice />
                 <AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>

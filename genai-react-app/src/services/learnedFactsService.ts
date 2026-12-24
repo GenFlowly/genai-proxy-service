@@ -3,14 +3,18 @@ import { endpoints } from "../config/endpoints";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { LearnedFact } from "../models/conversation.models";
 import { deleteAllMemories, deleteMemory } from "./memoriesService";
+import { ServerMessage, serverMessageErrorFrom } from "../utils/serverMessage";
 
 /**
  * Result of the async memory-extraction pipeline for one assistant message.
- * `pending` means extraction hasn't finished yet — poll again later.
+ * `pending` means extraction hasn't finished yet — poll again later. `notice`
+ * is what the server says about the facts when there are none to come
+ * (MEMORY_NEEDS_KEY on a Mac with no key).
  */
 export interface LearnedFactsResult {
     status: 'pending' | 'done';
     facts: LearnedFact[];
+    notice?: ServerMessage | null;
 }
 
 /**
@@ -30,13 +34,14 @@ export async function getLearnedFacts(
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch learned facts: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch learned facts');
     }
 
     const data = await response.json();
     return {
         status: data.status === 'pending' ? 'pending' : 'done',
         facts: Array.isArray(data.facts) ? data.facts : [],
+        ...(data.notice && typeof data.notice === 'object' && { notice: data.notice as ServerMessage }),
     };
 }
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 from typing import Any
@@ -19,8 +20,9 @@ logger = logging.getLogger(__name__)
 _CACHE_MAX_SIZE = 128
 
 # customer_id -> (graph_identity, compiled_graph, max_iterations). The identity
-# is (graphId, latestVersion): a mismatch means the customer's resolved graph
-# changed (edit, fork, or a new System publish) and forces a rebuild. No TTL —
+# is (graphId, latestVersion, digest of the record and steps): a mismatch means
+# the customer's resolved graph changed (edit, fork, or a new System publish)
+# and forces a rebuild. No TTL —
 # identity mismatch is the refresh trigger; the bound alone caps memory.
 _graph_cache = BoundedCache(_CACHE_MAX_SIZE)
 
@@ -271,9 +273,17 @@ def build_durable_graph_for_customer(graph_record: dict, nodes: list[dict], chec
     return compiled, max_iterations
 
 
+def _identity(graph_record: dict, nodes: list[dict]) -> tuple:
+    """What a cached compilation was built from: the graph and its version, and a
+    digest of the record and its steps, so an edit that keeps the version (a Code
+    agent the Mac app holds, edited in place) builds again too."""
+    digest = hashlib.sha256(json.dumps([graph_record, nodes], sort_keys=True, default=str).encode()).hexdigest()
+    return graph_record.get("graphId"), int(graph_record.get("latestVersion") or 0), digest
+
+
 def get_or_build_graph(customer_id: str, graph_record: dict, nodes: list[dict]) -> tuple[Any, int]:
     """Return (compiled_graph, max_iterations), building and caching if needed."""
-    identity = (graph_record.get("graphId"), int(graph_record.get("latestVersion") or 0))
+    identity = _identity(graph_record, nodes)
     cached = _graph_cache.get(customer_id)
     if cached is None or cached[0] != identity:
         compiled, max_iterations = build_graph_for_customer(graph_record, nodes)
@@ -289,7 +299,7 @@ def get_or_build_durable_graph(
     separately so the durable and stateless compilations don't evict each other.
     The checkpointer is the process singleton (durable_runtime), stable across
     calls, so it isn't part of the cache key."""
-    identity = (graph_record.get("graphId"), int(graph_record.get("latestVersion") or 0))
+    identity = _identity(graph_record, nodes)
     cached = _durable_graph_cache.get(customer_id)
     if cached is None or cached[0] != identity:
         compiled, max_iterations = build_durable_graph_for_customer(graph_record, nodes, checkpointer)

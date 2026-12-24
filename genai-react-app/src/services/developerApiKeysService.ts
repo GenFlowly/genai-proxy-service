@@ -6,6 +6,7 @@ import {
     DeveloperApiKeyCreatedResponse,
     ListDeveloperApiKeysResponse,
 } from '../models/developerApiKeys.models'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /**
  * Creates a developer API key. The full key is only present in this response —
@@ -25,7 +26,7 @@ export async function createDeveloperApiKey(
     })
 
     if (!response.ok) {
-        throw new Error(`Failed to create API key: ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Failed to create API key')
     }
 
     return await response.json()
@@ -42,7 +43,7 @@ export async function listDeveloperApiKeys(
     })
 
     if (!response.ok) {
-        throw new Error(`Failed to load API keys: ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Failed to load API keys')
     }
 
     return await response.json()
@@ -60,6 +61,6 @@ export async function revokeDeveloperApiKey(
     })
 
     if (!response.ok) {
-        throw new Error(`Failed to revoke API key: ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Failed to revoke API key')
     }
 }

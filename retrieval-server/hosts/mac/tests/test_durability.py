@@ -488,3 +488,45 @@ class ConcurrencyTest(_Durable):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SleepTest(_Durable):
+    def test_a_run_the_mac_slept_through_says_so_once_in_its_stream_and_still_finishes(self):
+        """UA-617: the wake launch (`wokeFromSleep`) notes the pause on every run still going."""
+        self.script.hold["SLOW"] = 6.0
+        run = self.turn("sleep through me")
+        deadline = time.time() + 30
+        while self.calls("SLOW") < 1 and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(1.0)
+        self.sidecar.kill9()
+        self.script.hold["SLOW"] = 0.5
+        self.sidecar.spawn(self.sidecar.launch_line(wokeFromSleep=True))
+        self.sidecar.wait_ready()
+        parked = self.parked(run, timeout=60)
+        notices = [r["event"]["activity"] for r in self.events(run)
+                   if r["event"].get("activity", {}).get("node") == "__run__"]
+        self.assertEqual([(n["type"], n["name_code"], n["summary_code"]) for n in notices],
+                         [("step.start", "RUN_PAUSED_FOR_SLEEP", "RUN_RESUMED_AFTER_SLEEP"),
+                          ("step.end", "RUN_PAUSED_FOR_SLEEP", "RUN_RESUMED_AFTER_SLEEP")])
+        self.assertEqual((notices[1]["kind"], notices[1]["outcome"], notices[1]["name"], notices[1]["summary"]),
+                         ("llm", "output", "Paused while this Mac slept", "Picking up where it left off."))
+        self.assertLess(notices[1]["at"], 10 ** 7)
+        self.assertTrue(all(r["seq"] < parked["seq"] for r in self.events(run)
+                            if r["event"].get("activity", {}).get("node") == "__run__"))
+        with self.sidecar.client(timeout=10) as c:
+            with c.stream("GET", f"/api/v1/runs/{run}/stream", headers={"X-Identity": IDENTITY}) as response:
+                frames = []
+                for line in response.iter_lines():
+                    if line.strip():
+                        frames.append(json.loads(line))
+                    if any(f["t"] == "ai" for f in frames):
+                        break
+        self.assertEqual([f["v"]["name_code"] for f in frames if f["t"] == "ac" and f["v"].get("node") == "__run__"],
+                         ["RUN_PAUSED_FOR_SLEEP", "RUN_PAUSED_FOR_SLEEP"])
+        self.sidecar.kill9()
+        self.sidecar.start()
+        self.assertEqual(sum(1 for r in self.events(run) if r["event"].get("activity", {}).get("node") == "__run__"), 2)
+        self.resume(run)
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        self.no_lock_errors()

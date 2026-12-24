@@ -6,16 +6,15 @@ import { Agent } from '../models/agents.models'
 import { applyAgentToCaches } from './agentsService'
 import { getCustomerInstructions } from './instructionService'
 import { upsertInstruction } from '../stores/instructionsStore'
-import { serverMessageText, translatedIssue } from '../utils/serverMessage'
+import { serverMessageText, translatedIssue, serverMessageErrorFrom } from '../utils/serverMessage'
 
 const headers = (token: string) => ({
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
 })
 
-async function failure(response: Response, what: string): Promise<Error> {
-    const body = await response.json().catch(() => null)
-    return new Error(serverMessageText(body, `${what} failed: ${response.status} ${response.statusText}`))
+function failure(response: Response, what: string): Promise<Error> {
+    return serverMessageErrorFrom(response, `${what} failed`)
 }
 
 /** The editor's agent, saved or not, as spec text, with the node each step id stands for. */

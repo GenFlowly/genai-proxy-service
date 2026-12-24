@@ -108,8 +108,11 @@ def get_control(call_id: str, customer_id: str) -> CallControl | None:
 
 async def attach(call_id: str, api_key: str, customer_id: str,
                  session_update: dict | None,
-                 webhook_url: str | None, webhook_secret: str | None) -> CallControl:
-    """Opens the control WebSocket for a live call and starts its reader."""
+                 webhook_url: str | None, webhook_secret: str | None,
+                 connect=None) -> CallControl:
+    """Opens the control WebSocket for a live call and starts its reader.
+    `connect(call_id)` opens it another way (the Mac's, through its gateway,
+    which holds the key); `api_key` is then unused."""
     await _sweep()
     existing = _registry.get(call_id)
     if existing is not None and not existing.closed:
@@ -118,12 +121,15 @@ async def attach(call_id: str, api_key: str, customer_id: str,
         existing.touch()
         return existing  # idempotent re-attach
 
-    url = f"{REALTIME_URL}?call_id={call_id}"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    try:
-        ws = await websockets.connect(url, additional_headers=headers, max_size=None)
-    except TypeError:  # websockets < 13
-        ws = await websockets.connect(url, extra_headers=headers, max_size=None)
+    if connect is not None:
+        ws = await connect(call_id)
+    else:
+        url = f"{REALTIME_URL}?call_id={call_id}"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        try:
+            ws = await websockets.connect(url, additional_headers=headers, max_size=None)
+        except TypeError:  # websockets < 13
+            ws = await websockets.connect(url, extra_headers=headers, max_size=None)
 
     control = CallControl(call_id, customer_id, ws, webhook_url, webhook_secret)
     _registry[call_id] = control

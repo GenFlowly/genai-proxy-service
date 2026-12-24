@@ -248,6 +248,21 @@ def step_route(at: Optional[int], node: str, name: str, path: str, to: Optional[
     return _event(STEP_ROUTE, at, node=node, name=name, path=path, to=to, to_name=to_name, **extra)
 
 
+# A run notice's node: a line of the story about the run itself, no step of the agent's graph.
+RUN_NOTICE_NODE = "__run__"
+
+
+def run_notice(at: Optional[int], step_id: str, code: str, text: str, detail_code: str, detail: str) -> list[dict]:
+    """What happened to the run itself, as one finished llm step the panels
+    already show: `name` is the English of `name_code`, `summary` the English
+    of `summary_code`, and the apps translate both by their code
+    (serverMessages.<CODE>). Used for the Mac's pause for sleep."""
+    fields = {"name_code": code, "summary_code": detail_code}
+    return [step_start(at, step_id, KIND_LLM, RUN_NOTICE_NODE, text, **fields),
+            step_end(at, step_id, KIND_LLM, RUN_NOTICE_NODE, text, None, outcome=OUTCOME_OUTPUT, summary=detail,
+                     **fields)]
+
+
 def turn_end(at: Optional[int], duration_ms: Optional[int], outcome: str,
              cited: Optional[list] = None) -> dict:
     """`cited`: the source indices the final answer cites, present when the

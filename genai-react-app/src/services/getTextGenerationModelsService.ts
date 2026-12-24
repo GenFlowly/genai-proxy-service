@@ -5,6 +5,7 @@ import {
     GetTextGenerationModelsResponse,
 } from '../models/getTextGenerationModels.models'
 import { fetchWithRetry } from "../utils/apiUtils";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 export async function getTextGenerationModels(
     token: string,
@@ -23,7 +24,7 @@ export async function getTextGenerationModels(
     })
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch models: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Failed to fetch models')
     }
 
     const data = (await response.json()) as GetTextGenerationModelsResponse

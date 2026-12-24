@@ -121,7 +121,7 @@ describe('AIVendorWidget', () => {
         render(withQueryClient(<AIVendorWidget />));
 
         expect(screen.queryByTestId(`vendor-toggle-${AIVendor.OPENAI}`)).not.toBeInTheDocument();
-        expect(screen.getByText('No API keys set')).toBeInTheDocument();
+        expect(screen.getByText('Add a key')).toBeInTheDocument();
     });
 
     test('asks a signed-out user to log in instead of reporting missing keys', () => {
@@ -142,7 +142,7 @@ describe('AIVendorWidget', () => {
         render(withQueryClient(<AIVendorWidget />));
 
         expect(screen.getByText('Please log in first.')).toBeInTheDocument();
-        expect(screen.queryByText('No API keys set')).not.toBeInTheDocument();
+        expect(screen.queryByText('Add a key')).not.toBeInTheDocument();
         expect(screen.getByTestId('refresh-models-button')).toHaveAttribute('aria-label', 'Please log in first.');
         expect(screen.getByTestId('save-models-button')).toHaveAttribute('aria-label', 'Please log in first.');
     });

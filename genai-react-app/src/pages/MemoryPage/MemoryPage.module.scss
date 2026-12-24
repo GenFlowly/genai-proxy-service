@@ -121,6 +121,13 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     color: $color-text-muted;
 }
 
+.notice {
+    margin: 0 0 1rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: $color-text-muted;
+}
+
 // ── Memory cards ─────────────────────────────────────────────────────────────
 
 

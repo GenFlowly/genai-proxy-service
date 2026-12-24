@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, AgentTryIt, DEFAULT_STEP_CHOICES, Icon, PillButton, RunRequestDock, TextContainer, codingAgentNodeTypes, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
-import type { CodingAgentModels, CompareRun, StepChoice } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, Icon, PillButton, RunRequestDock, TextContainer, codingAgentNodeTypes, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
+import type { CodingAgentModels, CompareRun } from '@genflowly/component-library'
 import type {
     AgentGraph,
     AgentSpecApi,
@@ -40,7 +40,7 @@ import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
 import { AIVendor, catalogIdFor } from '../../../constants/vendors'
 import { ICONS } from '../../../constants/icons'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
-import { codingModelsSource, folderChooser, lacksAccount } from '../../../utils/macBridge'
+import { codingModelsSource, folderChooser } from '../../../utils/macBridge'
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
 import {
     AGENT_CATEGORIES,
@@ -255,9 +255,8 @@ export default function GraphAgentEditorPage() {
     const initialStepId = searchParams.get('step')
     const focusTryIt = searchParams.get('tryIt') === '1'
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
-    const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList, hostIdentity } = useAuth()
+    const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList } = useAuth()
     // This Mac, or an account the server can't reach: only a Coding agent step runs here, so an agent is a Code agent.
-    const needsAccount = lacksAccount(hostIdentity)
     const isDesktop = useIsDesktop()
     const isNew = !graphId || graphId === 'new'
 
@@ -296,7 +295,7 @@ export default function GraphAgentEditorPage() {
     // last one brings it back.
     const pickedCategory = agent ? pickedCategoryOf(draftCategoryChoice, agent) : newAgentCategory
     const hasCodingStep = hasCodingAgentStep(draft ?? openDraft ?? agent ?? { nodes: [] })
-    const draftCategory: AgentCategory = hasCodingStep || needsAccount ? 'CODE' : pickedCategory
+    const draftCategory: AgentCategory = hasCodingStep ? 'CODE' : pickedCategory
     const categoryRef = useRef({ draft: draftCategory, published: publishedCategory, picked: pickedCategory })
     categoryRef.current = { draft: draftCategory, published: publishedCategory, picked: pickedCategory }
     const autosave = useDraftAutosave<AgentSnapshot>({
@@ -821,23 +820,12 @@ export default function GraphAgentEditorPage() {
         [t],
     )
 
-    // With a Coding agent step, or without the account, the select holds Code alone, so it can't change; otherwise Code isn't offered.
+    // With a Coding agent step the select holds Code alone, so it can't change; otherwise Code isn't offered.
     const categoryOptions = useMemo(
-        () => (hasCodingStep || needsAccount ? (['CODE'] as AgentCategory[]) : AGENT_CATEGORIES.filter(c => c !== 'CODE'))
+        () => (hasCodingStep ? (['CODE'] as AgentCategory[]) : AGENT_CATEGORIES.filter(c => c !== 'CODE'))
             .map(c => ({ value: c, label: categoryLabel(c) })),
-        [hasCodingStep, needsAccount, categoryLabel],
+        [hasCodingStep, categoryLabel],
     )
-
-    // Without the account the palette offers the Coding agent step alone; the other kinds stay listed, with what they wait for.
-    const stepChoices = useMemo<StepChoice[] | undefined>(() => {
-        if (!needsAccount) return undefined
-        const signIn = hostIdentity?.mode === 'local'
-        const badge = t(signIn ? 'sidebar.agentPickerWidget.signInBadge' : 'sidebar.agentPickerWidget.offlineBadge')
-        const hint = t(signIn ? 'agentsPage.graphEditorPage.stepNeedsSignIn' : 'agentsPage.graphEditorPage.stepNeedsServer')
-        return DEFAULT_STEP_CHOICES.map(choice => (choice.nodeType === CODING_AGENT_NODE_TYPE
-            ? choice
-            : { ...choice, disabled: true, label: `${choice.label} · ${badge}`, description: hint }))
-    }, [needsAccount, hostIdentity, t])
 
     // In the Mac app, a Coding agent step's Model lists what each CLI on this Mac lists (UA-561),
     // starting from the lists read last so a reopened editor doesn't flash the built-in ones.
@@ -1007,7 +995,6 @@ export default function GraphAgentEditorPage() {
                         vendors={vendors}
                         getModelsForVendor={getModelsForVendor}
                         nodeTypes={nodeTypes}
-                        stepChoices={stepChoices}
                         banner={folderBar}
                         readOnly={isReadOnly}
                         saving={saving}

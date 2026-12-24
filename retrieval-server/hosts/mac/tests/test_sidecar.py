@@ -105,6 +105,20 @@ class SidecarTest(unittest.TestCase):
         with self.sidecar.client() as c:
             response = c.post("/api/v1/generate-text-stream", json={})
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"code": "ENGINE_IDENTITY_MISSING"})
+
+    def test_a_path_no_module_answers_is_a_code_the_relay_falls_back_on(self):
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            with self.sidecar.client() as c:
+                response = c.request(method, "/api/v1/no-such-route/x?y=1")
+            self.assertEqual((response.status_code, response.json()), (404, {"code": "ENGINE_ROUTE_UNKNOWN"}), method)
+
+    def test_a_search_path_is_not_taken_for_an_item_of_that_name(self):
+        # /parts/search must reach the search module, not /parts/{part_id} with "search" as the id (I-9 phase 3 verification).
+        response = self.sidecar.get("/api/v1/parts/search", params={"scope": "nope"}, headers={"X-Identity": IDENTITY})
+        self.assertEqual(response.json()["code"], "PART_SCOPE_UNKNOWN")
+        response = self.sidecar.get("/api/v1/instructions/search", params={"q": "hello"}, headers={"X-Identity": IDENTITY})
+        self.assertEqual(response.status_code, 200, response.text)
 
     def test_a_chat_turn_streams_the_proxys_frames_and_stores_the_reply(self):
         self.script.answers["What is the capital of Portugal"] = "Lisbon is the capital."
@@ -162,9 +176,9 @@ class SidecarTest(unittest.TestCase):
     def test_an_attachment_of_another_account_is_refused(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "mac",
                 "prompt": {"prompt": "look", "attachments": [
-                    {"attachmentId": "a1", "s3Key": "cust-9/C1/a.png", "mediaType": "image/png"}]}}
+                    {"attachmentId": "a1", "s3Key": "customers/cust-9/attachments/a1", "mediaType": "image/png"}]}}
         response = self.sidecar.post("/api/v1/generate-text-stream", json=body)
-        self.assertEqual((response.status_code, response.json()["code"]), (404, "ATTACHMENT_NOT_FOUND"))
+        self.assertEqual((response.status_code, response.json()["code"]), (400, "GENERATION_ATTACHMENT_NOT_OWNED"))
 
     def test_an_unknown_conversation_is_refused_as_the_proxy_refuses_it(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"},
@@ -231,6 +245,9 @@ class LaunchTest(unittest.TestCase):
         finally:
             first.stop()
             host.stop()
+            # A graceful stop leaves no traceback behind: crash reports are flushed before DBOS takes the executor.
+            self.assertNotIn("Traceback", first.logs())
+            self.assertNotIn("shutdown failed", first.logs())
             cleanup(base)
 
 

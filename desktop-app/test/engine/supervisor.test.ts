@@ -138,6 +138,21 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(states.map((s) => s.kind)).toEqual(['installing', 'starting', 'ready', 'degraded', 'ready']);
   });
 
+  it('tells the sidecar the crash report setting at each launch, and reports a crash but not a planned restart (UA-627)', async () => {
+    let on = true;
+    const crashes: (string | number | null)[][] = [];
+    const engine = make({ crashReports: () => on, onCrash: (code, signal) => crashes.push([code, signal]) });
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    on = false;
+    process.kill(engine.pid!, 'SIGKILL');
+    await waitFor(() => engine.state.kind === 'ready' && fakeStarts(dataDir).length === 2);
+    expect(fakeStarts(dataDir).map((s) => s.crashReports)).toEqual([true, false]);
+    expect(crashes).toEqual([[null, 'SIGKILL']]);
+    await engine.stop();
+    expect(crashes).toHaveLength(1);
+  });
+
   it('five forced crashes in the window land in failed, the waits 1 s, 5 s, then 30 s scaled', async () => {
     setKnobs(dataDir, { crashOnStart: true });
     const engine = make();
@@ -240,6 +255,31 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(fs.existsSync(path.join(userData, 'engine', 'sidecar.pid'))).toBe(false);
   });
 
+  it('starts with a profile too long for a socket path: the sockets go to the temporary folder and the pid file still has its folder', async () => {
+    userData = path.join(root, 'a-profile-whose-path-is-long-enough-that-no-socket-fits-under-it-'.repeat(2));
+    dataDir = path.join(userData, 'engine-data');
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    expect(engine.apiSocket!.startsWith(userData)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'engine', 'sidecar.pid'), 'utf8')).pid).toBe(engine.pid);
+  });
+
+  it('lets every call waiting for the sidecar through once it is ready, and none while it installs, fails or takes too long', async () => {
+    const engine = make();
+    expect(await engine.whenReady(1_000)).toBe(false);
+    const started = engine.start();
+    await waitFor(() => engine.state.kind === 'starting');
+    const waiting = [engine.whenReady(20_000), engine.whenReady(20_000), engine.whenReady(20_000)];
+    await started;
+    expect(await Promise.all(waiting)).toEqual([true, true, true]);
+    expect(await engine.whenReady(0)).toBe(true);
+    await engine.stop();
+    const slow = make({ prepare: () => new Promise(() => undefined) });
+    void slow.start();
+    expect(await slow.whenReady(50)).toBe(false);
+  });
+
   it('kills an orphan a crashed app left behind before it starts the next', async () => {
     fs.mkdirSync(path.join(userData, 'engine'), { recursive: true });
     const python = path.join(engineDir, 'bin', 'python3.11');
@@ -248,6 +288,21 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     fs.writeFileSync(path.join(userData, 'engine', 'sidecar.pid'), JSON.stringify({ pid: orphan.pid, python }));
     const exited = new Promise<void>((resolve) => orphan.once('exit', () => resolve()));
     const engine = make({ commandOf: async (pid) => (pid === orphan.pid ? `/bin/sh ${python} -m hosts.mac` : null) });
+    await engine.start();
+    await exited;
+    expect(lines.join('\n')).toContain('engine orphan killed');
+    await waitFor(() => engine.state.kind === 'ready');
+  });
+
+  it("kills an orphan whose venv interpreter re-exec'd into another binary, by the command the pid file recorded once it ran", async () => {
+    fs.mkdirSync(path.join(userData, 'engine'), { recursive: true });
+    const python = path.join(engineDir, 'bin', 'python3.11');
+    const orphan = spawn(python, ['-m', 'hosts.mac'], { cwd: engineDir, stdio: ['pipe', 'ignore', 'ignore'] });
+    await waitFor(() => orphan.pid);
+    const framework = '/opt/homebrew/Frameworks/Python.framework/Resources/Python.app/Contents/MacOS/Python -m hosts.mac';
+    fs.writeFileSync(path.join(userData, 'engine', 'sidecar.pid'), JSON.stringify({ pid: orphan.pid, python: '/repo/.venv-mac/bin/python', command: framework }));
+    const exited = new Promise<void>((resolve) => orphan.once('exit', () => resolve()));
+    const engine = make({ commandOf: async (pid) => (pid === orphan.pid ? framework : null) });
     await engine.start();
     await exited;
     expect(lines.join('\n')).toContain('engine orphan killed');
@@ -287,6 +342,38 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     engine.runActive(false);
     expect(blocks).toEqual({ started: 1, stopped: 1 });
     expect(engine.runIsActive).toBe(false);
+  });
+
+  it('parks a live run for the Mac\'s sleep: the sidecar stops, then starts again on wake to recover it (UA-617)', async () => {
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    const pid = engine.pid!;
+    engine.runActive(true);
+    expect(await engine.sleep()).toBe(true);
+    expect(engine.isParked).toBe(true);
+    expect(engine.pid).toBeNull();
+    expect(engine.state.kind).toBe('starting');
+    expect(blocks).toEqual({ started: 1, stopped: 1 });
+    expect(() => process.kill(pid, 0)).toThrow();
+    await engine.wake();
+    await waitFor(() => engine.state.kind === 'ready');
+    expect(engine.isParked).toBe(false);
+    expect(fakeStarts(dataDir).map((s) => s.wokeFromSleep)).toEqual([false, true]);
+    expect(lines.join('\n')).toContain('engine parked for sleep');
+    expect(lines.join('\n')).not.toContain('engine restarting');
+  });
+
+  it('leaves the sidecar running through a sleep without a live run, and a wake then changes nothing', async () => {
+    const engine = make();
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    const pid = engine.pid;
+    expect(await engine.sleep()).toBe(false);
+    await engine.wake();
+    expect(engine.pid).toBe(pid);
+    expect(engine.state.kind).toBe('ready');
+    expect(fakeStarts(dataDir)).toHaveLength(1);
   });
 
   it('a sidecar that stops answering health is killed and restarted', async () => {

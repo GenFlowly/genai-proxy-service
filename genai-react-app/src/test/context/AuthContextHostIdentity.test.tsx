@@ -45,6 +45,7 @@ function Probe(): React.ReactElement {
             <div data-testid="mode">{auth.hostIdentity?.mode ?? 'none'}</div>
             <div data-testid="user">{auth.user ? `${auth.user.sub}|${auth.user.name}|${auth.user.email}|${auth.user.picture ?? ''}` : 'no-user'}</div>
             <div data-testid="customer">{auth.customerId ?? 'no-customer'}</div>
+            <div data-testid="can-share">{String(auth.entitlements.canShare)}</div>
             <div data-testid="token">{token}</div>
             <button data-testid="get-token" onClick={() => { void auth.getAccessTokenSilently().then(setToken) }}>token</button>
             <button data-testid="login" onClick={() => { void auth.loginWithRedirect() }}>login</button>
@@ -109,6 +110,17 @@ describe('AuthContext under a host identity', () => {
         await waitFor(() => expect(screen.getByTestId('token')).toHaveTextContent(HOST_TOKEN_MARKER))
         expectNoAuth0Calls()
         expect(screen.getByTestId('user').textContent).toContain(user.split('|')[0])
+    })
+
+    test.each<[string, HostIdentity, string]>([
+        ['local', LOCAL_IDENTITY, 'false'],
+        ['cached', CACHED, 'false'],
+        ['signedIn', SIGNED_IN, 'true'],
+    ])('%s: sharing is offered only with an account the cloud can reach', async (_mode, identity, canShare) => {
+        installIdentityBridge(identity)
+        renderProbe()
+        await waitFor(() => expect(screen.getByTestId('strict')).toHaveTextContent('AUTHED'))
+        expect(screen.getByTestId('can-share')).toHaveTextContent(canShare)
     })
 
     test("the host's name and picture show where the account has none", async () => {

@@ -1,12 +1,13 @@
 import { ChildProcess, execFile, spawn as nodeSpawn, SpawnOptions } from 'child_process';
 import fs from 'fs';
+import type http from 'http';
 import path from 'path';
 import type { LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
 import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
-import { engineRequest, EngineReply, EngineRequest } from './unixHttp';
+import { engineRequest, EngineReply, EngineRequest, openRequest } from './unixHttp';
 
 /**
  * Where the sidecar stands (UA-605, I-9 rule 13), as the facade and the page see it.
@@ -46,6 +47,8 @@ export class EngineUnavailableError extends Error {
 export interface PreparedEngine {
   root: string;
   packaged: boolean;
+  /** The interpreter, when it isn't the package's own bin/python3.11: a source tree's venv (unpackaged apps only). */
+  python?: string;
 }
 
 /** How a process is started: what the sandbox wraps (sandbox.ts). */
@@ -103,6 +106,10 @@ export interface SupervisorOptions {
   quitGraceMs?: number;
   /** Whether the Mac is online now; a download that failed is tried again only then. Online when left out. */
   online?(): boolean;
+  /** The "Send crash reports" setting, read at each launch. Off when left out. */
+  crashReports?(): boolean;
+  /** The sidecar ended without being asked to (a crash, a kill), with its code or signal. */
+  onCrash?(code: number | null, signal: NodeJS.Signals | null): void;
   /** The waits between tries of a download that failed. */
   downloadRetryMs?: readonly number[];
 }
@@ -131,6 +138,11 @@ function psField(field: 'rss' | 'command', pid: number): Promise<string | null> 
       resolve(error || !text ? null : text);
     });
   });
+}
+
+/** The interpreter the sidecar runs on: the package's own, or a source tree's venv. */
+function interpreter(engine: PreparedEngine): string {
+  return engine.python ?? path.join(engine.root, PYTHON);
 }
 
 function alive(pid: number): boolean {
@@ -164,6 +176,9 @@ export class EngineSupervisor {
   private healthFailures = 0;
   private lastHealth: EngineHealth | null = null;
   private runLive = false;
+  private parked = false;
+  private parking: Promise<void> | null = null;
+  private wakingFromSleep = false;
   private blocker: number | null = null;
   private healthTimer: unknown = null;
   private watchdogTimer: unknown = null;
@@ -233,6 +248,35 @@ export class EngineSupervisor {
     const { sockets, launchToken } = this;
     if (!sockets || !launchToken) throw new Error('The engine is not running.');
     return engineRequest(sockets.api, launchToken, request);
+  }
+
+  /** An authenticated request to the api socket whose answer is handed over as it comes; throws while there is no launch. */
+  open(request: EngineRequest, onResponse: (res: http.IncomingMessage) => void): http.ClientRequest {
+    const { sockets, launchToken } = this;
+    if (!sockets || !launchToken) throw new Error('The engine is not running.');
+    return openRequest(sockets.api, launchToken, request, onResponse);
+  }
+
+  /** True once the sidecar is ready, within `ms`; false at once while it installs or once it failed or is off. */
+  whenReady(ms: number): Promise<boolean> {
+    const waitable = (state: EngineState) => state.kind === 'starting' || state.kind === 'degraded';
+    if (this.current.kind === 'ready') return Promise.resolve(true);
+    if (!waitable(this.current) || ms <= 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ready: boolean) => {
+        if (done) return;
+        done = true;
+        this.timers.clearTimeout(timer);
+        unsubscribe();
+        resolve(ready);
+      };
+      const unsubscribe = this.onState((state) => {
+        if (state.kind === 'ready') finish(true);
+        else if (!waitable(state)) finish(false);
+      });
+      const timer = this.timers.setTimeout(() => finish(false), ms);
+    });
   }
 
   async start(): Promise<void> {
@@ -310,8 +354,45 @@ export class EngineSupervisor {
     return this.runLive;
   }
 
-  /** Ends the sidecar for good: SIGTERM, then SIGKILL after the grace; the host socket and the socket folder go. */
-  async stop(): Promise<void> {
+  /**
+   * The Mac is going to sleep (powerMonitor `suspend`, I-9 rule 24). With a run live, the sidecar is
+   * stopped, so its runs are parked at their last checkpoint: on wake they are recovered from their
+   * DBOS steps and LangGraph checkpoints, and the page's reattach picks the reply up, instead of the
+   * turn failing on a vendor connection that died while the Mac slept. Nothing changes without a
+   * live run. True when it parked.
+   */
+  async sleep(): Promise<boolean> {
+    if (!this.runLive || !this.child || this.stopping || this.parking) return false;
+    this.options.log('engine parked for sleep');
+    // At once: macOS freezes the app moments after `suspend`, and the run must stop at a checkpoint, not mid-shutdown.
+    this.parking = this.stop(true).then(() => {
+      this.parked = true;
+      this.set({ kind: 'starting' });
+    });
+    await this.parking;
+    return true;
+  }
+
+  /** The Mac woke (powerMonitor `resume`): a parked sidecar starts again and recovers its runs; a failed one is retried. */
+  async wake(): Promise<void> {
+    if (this.parking) await this.parking;
+    this.parking = null;
+    if (!this.parked) return this.retry();
+    this.parked = false;
+    this.wakingFromSleep = true;
+    this.options.log('engine woke');
+    await this.start();
+  }
+
+  get isParked(): boolean {
+    return this.parked;
+  }
+
+  /**
+   * Ends the sidecar for good: SIGTERM, then SIGKILL after the grace; the host socket and the socket
+   * folder go. `now` skips the grace (a SIGKILL is safe: runs recover from their checkpoints).
+   */
+  async stop(now = false): Promise<void> {
     this.stopping = true;
     this.clearTimers();
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
@@ -319,7 +400,7 @@ export class EngineSupervisor {
     const child = this.child;
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
-      this.signal(child, 'SIGTERM');
+      this.signal(child, now ? 'SIGKILL' : 'SIGTERM');
       const killed = await Promise.race([exited.then(() => false), new Promise<boolean>((resolve) => this.timers.setTimeout(() => resolve(true), this.options.quitGraceMs ?? QUIT_GRACE_MS))]);
       if (killed) {
         this.options.log('engine did not stop: killed');
@@ -353,7 +434,7 @@ export class EngineSupervisor {
       const { kind, ...rest } = state;
       this.options.log('engine', { state: kind, ...(rest as LogFields) });
     }
-    for (const listener of this.listeners) listener(state);
+    for (const listener of [...this.listeners]) listener(state);
   }
 
   private signal(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -369,23 +450,31 @@ export class EngineSupervisor {
     return path.join(engineHome(this.options.userData), PID_FILE);
   }
 
+  /** The pid file, in the engine's home, which a launch whose sockets went to the temporary folder (a long profile path) never made. */
+  private writePidFile(record: { pid: number; python: string; command?: string }): void {
+    fs.mkdirSync(engineHome(this.options.userData), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(this.pidFile(), JSON.stringify(record), { mode: 0o600 });
+  }
+
   /**
    * The sidecar a crashed app left running, killed: the pid file names it, and it is killed only
    * while that pid still runs our interpreter with the host module, never a process that reused it.
    */
   private async killOrphan(): Promise<void> {
-    let recorded: { pid?: unknown; python?: unknown };
+    let recorded: { pid?: unknown; python?: unknown; command?: unknown };
     try {
-      recorded = JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as { pid?: unknown; python?: unknown };
+      recorded = JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as { pid?: unknown; python?: unknown; command?: unknown };
     } catch {
       return;
     }
     const pid = typeof recorded.pid === 'number' ? recorded.pid : null;
     const python = typeof recorded.python === 'string' ? recorded.python : null;
+    const seen = typeof recorded.command === 'string' ? recorded.command : null;
     fs.rmSync(this.pidFile(), { force: true });
     if (!pid || !python || pid === process.pid) return;
     const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(pid);
-    if (!command || !command.includes(python) || !command.includes(HOST_MODULE)) return;
+    // A venv's interpreter can re-exec into another binary (a framework build's Python.app), so the command seen once it ran counts too.
+    if (!command || !command.includes(HOST_MODULE) || (!command.includes(python) && command !== seen)) return;
     this.options.log('engine orphan killed', { pid });
     try {
       this.killImpl(pid, 'SIGKILL');
@@ -410,7 +499,7 @@ export class EngineSupervisor {
       // and CPython reads none of it once a cache prefix is set; a development tree gets the prefix.
       ...(!engine.packaged && { PYTHONPYCACHEPREFIX: path.join(this.options.dataDir, 'pycache') }),
     };
-    const spec: SpawnSpec = { command: path.join(engine.root, PYTHON), args: ['-m', HOST_MODULE], cwd: engine.root, env };
+    const spec: SpawnSpec = { command: interpreter(engine), args: ['-m', HOST_MODULE], cwd: engine.root, env };
     return this.options.sandbox ? this.options.sandbox(spec, sockets, engine) : spec;
   }
 
@@ -457,7 +546,7 @@ export class EngineSupervisor {
       this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
       if (child.pid === undefined) end(null, null);
     });
-    if (child.pid) fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python: path.join(engine.root, PYTHON) }), { mode: 0o600 });
+    if (child.pid) this.writePidFile({ pid: child.pid, python: interpreter(engine) });
     const launch: LaunchMessage = {
       token,
       apiSocket: sockets.api,
@@ -465,7 +554,10 @@ export class EngineSupervisor {
       dataDir: this.options.dataDir,
       modelsDir: this.options.modelsDir,
       engineVersion: this.options.version,
+      crashReports: this.options.crashReports?.() ?? false,
+      ...(this.wakingFromSleep && { wokeFromSleep: true }),
     };
+    this.wakingFromSleep = false;
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(`${JSON.stringify(launch)}\n`);
     this.options.log('engine launched', { pid: child.pid ?? null, packaged: engine.packaged });
@@ -540,7 +632,16 @@ export class EngineSupervisor {
     }
   }
 
+  /** The pid file gains the command the sidecar runs as, read once it answers: what an orphan check compares. */
+  private async recordCommand(child: ChildProcess, python: string): Promise<void> {
+    if (!child.pid) return;
+    const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(child.pid);
+    if (!command || this.child !== child) return;
+    this.writePidFile({ pid: child.pid, python, command });
+  }
+
   private ready(generation: number, health: EngineHealth): void {
+    if (this.child && this.engine) void this.recordCommand(this.child, interpreter(this.engine)).catch(() => undefined);
     if (this.startTimer !== null) this.timers.clearTimeout(this.startTimer);
     this.startTimer = null;
     this.lastHealth = health;
@@ -635,6 +736,7 @@ export class EngineSupervisor {
     }
     const planned = this.plannedRestart;
     const failure = this.restartFailed ?? 'ENGINE_CRASHED';
+    if (!planned) this.options.onCrash?.(code, signal);
     void this.teardown().then(() => {
       this.runActive(false);
       if (this.stopping || this.generation !== generation) return;

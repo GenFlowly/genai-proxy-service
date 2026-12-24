@@ -1,3 +1,4 @@
+import { getHostRefusal } from '../../stores/hostRefusalStore';
 import { generateTextStream, readNdjsonStream, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
@@ -67,6 +68,7 @@ describe('generateTextStreamService', () => {
                 'Authorization': `Bearer ${mockToken}`,
             },
             body: JSON.stringify(mockGenerateTextStreamRequest),
+            notice: false,
         });
 
         // Assert Metadata
@@ -447,7 +449,7 @@ describe('generateTextStreamService', () => {
 
     test.each([
         ['LOGIN_REQUIRED', 'llm-steps', 'Sign in to use agents with LLM steps.'],
-        ['OFFLINE', 'chat', "You're offline, and Chat needs the server."],
+        ['OFFLINE', 'chat', "Unbiase AI can't be reached right now, and Chat needs it."],
     ])("generateTextStream shows the host's 401 %s as its text, without ending the session", async (code, feature, text) => {
         mockFetchWithRetry.mockResolvedValue(refused(401, 'Unauthorized', JSON.stringify({ error: code, code, params: { feature } })));
 
@@ -700,12 +702,19 @@ describe('readNdjsonStream, resuming a durable run', () => {
             .rejects.toThrow(/^Connection to the retrieval server was lost mid-response\.$/);
     });
 
+    test('an unreachable model provider shows on the reply, in the app\'s words, and is no notice (UA-625)', async () => {
+        const frame = '{"t":"done","status":"error","m":"x","c":"VENDOR_UNREACHABLE"}';
+        await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
+            .rejects.toThrow(/^Your model provider couldn't be reached\. Check the connection and try again\.$/);
+        expect(getHostRefusal()).toBeNull();
+    });
+
     test("the host's refusal in a done frame names the feature in the app's words, never the code", async () => {
         const frame = '{"t":"done","status":"error","m":"LOGIN_REQUIRED","c":"LOGIN_REQUIRED","p":{"feature":"llm-steps"}}';
         await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
             .rejects.toThrow(/^Sign in to use agents with LLM steps\.$/);
         const offline = '{"t":"err","v":"OFFLINE","c":"OFFLINE","p":{"feature":"web-search"}}';
         await expect(readNdjsonStream(responseOf([offline]), { onDelta: jest.fn() }))
-            .rejects.toThrow(/^You're offline, and web search needs the server\.$/);
+            .rejects.toThrow(/^Unbiase AI can't be reached right now, and web search needs it\.$/);
     });
 });

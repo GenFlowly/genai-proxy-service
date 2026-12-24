@@ -12,7 +12,7 @@ import {
     memoriesCache,
     moveMemory,
 } from '../../services/memoriesService'
-import { CustomerMemory } from '../../models/memory.models'
+import { CustomerMemory, GetMemoriesResponse } from '../../models/memory.models'
 
 const mockFetch = jest.fn()
 jest.mock('../../utils/apiUtils', () => ({ fetchWithRetry: (...args: unknown[]) => mockFetch(...args) }))
@@ -26,7 +26,7 @@ const respond = (status: number, body: unknown = {}) =>
     mockFetch.mockResolvedValueOnce({ ok: status < 300, status, statusText: `HTTP ${status}`, json: async () => body })
 
 function seed(list: CustomerMemory[]) {
-    queryClient.setQueryData([MEMORIES_QUERY_KEY, 'CU1'], list)
+    queryClient.setQueryData([MEMORIES_QUERY_KEY, 'CU1'], { memories: list, notice: null })
     memoriesCache.save('CU1', list)
 }
 
@@ -40,11 +40,14 @@ beforeEach(() => {
 describe('memoriesService', () => {
     test('lists memories with bearer auth and tolerates a missing array', async () => {
         respond(200, { memories: [memory('MEM#a')] })
-        expect(await getMemories('tok')).toHaveLength(1)
+        expect((await getMemories('tok')).memories).toHaveLength(1)
         expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer tok')
 
         respond(200, {})
-        expect(await getMemories('tok')).toEqual([])
+        expect(await getMemories('tok')).toEqual({ memories: [], notice: null })
+
+        respond(200, { memories: [], notice: { code: 'MEMORY_NEEDS_KEY' } })
+        expect((await getMemories('tok')).notice).toEqual({ code: 'MEMORY_NEEDS_KEY' })
     })
 
     test('a refusal carries its status and the server message', async () => {
@@ -74,7 +77,7 @@ describe('memoriesService', () => {
         const [url, init] = mockFetch.mock.calls[0]
         expect(url).toMatch(/\/memories\/MEM%23a\/move$/)
         expect(JSON.parse(init.body)).toEqual({ fromProjectId: null, toProjectId: 'PRJa', kind: 'EPISODIC' })
-        expect(queryClient.getQueryData<CustomerMemory[]>([MEMORIES_QUERY_KEY, 'CU1'])![0]).toEqual(moved)
+        expect(queryClient.getQueryData<GetMemoriesResponse>([MEMORIES_QUERY_KEY, 'CU1'])!.memories[0]).toEqual(moved)
         expect(memoriesCache.load('CU1')![0]).toEqual(moved)
         expect(queryClient.getQueryState([MEMORY_DETAIL_QUERY_KEY, 'MEM#a'])?.isInvalidated).toBe(true)
     })

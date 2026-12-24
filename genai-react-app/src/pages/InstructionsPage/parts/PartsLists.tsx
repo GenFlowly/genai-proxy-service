@@ -13,7 +13,7 @@ import { listParts, searchParts } from '../../../services/partService'
 import { ServerMessageError } from '../../../utils/serverMessage'
 import { NEW_INSTRUCTION_PATH, NEW_PART_PATH, instructionPath, partPath } from '../instructionPaths'
 import { readerVisibility } from '../partInfo'
-import { AccountHint, useAccountHint } from '../hostAccess'
+import { AccountHint, useAccountHint } from '../../../components/common/AccountHint/AccountHint'
 import pageStyles from '../InstructionsPage.module.scss'
 import styles from './PartPages.module.scss'
 

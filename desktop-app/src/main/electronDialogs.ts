@@ -1,4 +1,5 @@
-import { BrowserWindow, dialog, OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
+import path from 'path';
 import { JobDialogs } from '../runner/jobLoop';
 import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
@@ -72,6 +73,21 @@ export class ElectronJobDialogs implements JobDialogs {
     };
     const chosen = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+  }
+
+  /** Where Export diagnostics writes its zip, from the save panel on the app window; null when the person cancels. */
+  async saveDiagnostics(window: BrowserWindow | null, defaultName: string): Promise<string | null> {
+    if (this.testFolder) return path.join(this.testFolder, defaultName);
+    if (this.presence.hidden) return null;
+    const options: SaveDialogOptions = {
+      title: 'Export diagnostics',
+      defaultPath: path.join(app.getPath('downloads'), defaultName),
+      buttonLabel: 'Export',
+      filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    };
+    const chosen = window && !window.isDestroyed() ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
+    return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
   }
 
   /** A local MCP server's missing secret, typed once; null when the person leaves the server out. */

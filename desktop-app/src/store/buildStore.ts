@@ -210,6 +210,8 @@ export interface LocalMcpServer {
   toolsReportedAt: string | null;
   /** The Macs the account says hold all its secrets, as the last pull had them. */
   macs: MacRef[];
+  /** An agent asks before it uses this server's tools; unless the person chose, on when it holds secrets. */
+  askBeforeAgentUse: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -220,6 +222,8 @@ export interface NewLocalMcpServer {
   command: string;
   args: string[];
   secretNames: string[];
+  /** Left out: the person hasn't chosen, so the default applies; on a change, what was chosen stays. */
+  askBeforeAgentUse?: boolean;
 }
 
 /** A tool an MCP connector offers, as the person approved it: what a run is told, whatever the server says later. */
@@ -804,6 +808,10 @@ function preferenceFrom(row: Row): CodingPreference {
   };
 }
 
+function askColumn(ask: boolean | undefined): number | null {
+  return ask === undefined ? null : ask ? 1 : 0;
+}
+
 function serverFrom(row: Row): LocalMcpServer {
   return {
     id: String(row.id),
@@ -815,6 +823,9 @@ function serverFrom(row: Row): LocalMcpServer {
     tools: jsonList<LocalMcpTool>(row.tools_json),
     toolsReportedAt: str(row.tools_reported_at),
     macs: jsonList<MacRef>(row.macs_json),
+    askBeforeAgentUse: row.ask_before_agent_use === null || row.ask_before_agent_use === undefined
+      ? jsonList<string>(row.secret_names_json).length > 0
+      : Number(row.ask_before_agent_use) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -1042,6 +1053,11 @@ export class BuildStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /** A consistent copy of the whole store in a new file (VACUUM INTO), for the engine's one-time import. */
+  snapshotTo(file: string): void {
+    this.db.exec(`vacuum into '${file.replace(/'/g, "''")}'`);
   }
 
   /** The time now, UTC ISO-8601, from the store's clock: the one every row is stamped with, so a time a handler writes orders with the rows' own. */
@@ -1639,8 +1655,8 @@ export class BuildStore {
   createLocalServer(partition: Partition, input: NewLocalMcpServer): LocalMcpServer {
     const now = this.stamp();
     const id = input.id ?? this.newId();
-    this.db.prepare(`insert into build_local_mcp_servers (id, account_id, name, command, args_json, secret_names_json, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, partition, input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), now, now);
+    this.db.prepare(`insert into build_local_mcp_servers (id, account_id, name, command, args_json, secret_names_json, ask_before_agent_use, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, partition, input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), askColumn(input.askBeforeAgentUse), now, now);
     this.touched(partition);
     return this.localServer(partition, id)!;
   }
@@ -1664,9 +1680,11 @@ export class BuildStore {
     const old = this.localServer(partition, id);
     if (!old) return null;
     const sameProgram = old.command === input.command && JSON.stringify(old.args) === JSON.stringify(input.args);
-    this.db.prepare(`update build_local_mcp_servers set name = ?, command = ?, args_json = ?, secret_names_json = ?, tools_json = ?, tools_reported_at = ?, updated_at = ?, pending_sync = 1
+    this.db.prepare(`update build_local_mcp_servers set name = ?, command = ?, args_json = ?, secret_names_json = ?, tools_json = ?, tools_reported_at = ?,
+      ask_before_agent_use = coalesce(?, ask_before_agent_use), updated_at = ?, pending_sync = 1
       where account_id = ? and id = ?`)
-      .run(input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), sameProgram ? JSON.stringify(old.tools) : '[]', sameProgram ? old.toolsReportedAt : null, this.stamp(), partition, id);
+      .run(input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), sameProgram ? JSON.stringify(old.tools) : '[]', sameProgram ? old.toolsReportedAt : null,
+        askColumn(input.askBeforeAgentUse), this.stamp(), partition, id);
     this.touched(partition);
     return this.localServer(partition, id);
   }

@@ -1,0 +1,58 @@
+{
+  "vendorDefaultModels": {
+    "OPENAI": "gpt-5.6-sol",
+    "CLAUDE": "claude-haiku-4-5",
+    "GEMINI": "gemini-2.5-flash"
+  },
+  "vendorLowCostModels": {
+    "OPENAI": "gpt-5.4-nano",
+    "CLAUDE": "claude-haiku-4-5",
+    "GEMINI": "gemini-2.5-flash"
+  },
+  "defaults": [
+    {
+      "requestType": "INSTRUCTION_PERSONA",
+      "mapKey": "InstructionRequestDefault",
+      "outputFormat": "JSON",
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5" },
+      "systemPromptResource": "config/prompts/instruction-persona.system.txt",
+      "userMessageResource": "config/prompts/instruction-persona.user.txt"
+    },
+    {
+      "requestType": "CONVERSATION_TITLE",
+      "mapKey": "TitleCreatorDefault",
+      "outputFormat": "TEXT",
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5.6-sol" },
+      "systemPromptResource": "config/prompts/title-creator.system.txt",
+      "userMessageResource": "config/prompts/title-creator.user.txt"
+    },
+    {
+      "requestType": "NOTE_TITLE",
+      "mapKey": "TitleCreatorDefault",
+      "outputFormat": "TEXT",
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5.6-sol" },
+      "systemPromptResource": "config/prompts/title-creator.system.txt",
+      "userMessageResource": "config/prompts/title-creator.user.txt"
+    },
+    {
+      "requestType": "MEMORY_EXTRACTION",
+      "mapKey": "MemoryExtractionDefault",
+      "outputFormat": "JSON",
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5" },
+      "maxTokens": 4000,
+      "thinkingLevel": "none",
+      "systemPromptResource": "config/prompts/memory-extraction.system.txt",
+      "userMessageResource": "config/prompts/memory-extraction.user.txt"
+    },
+    {
+      "requestType": "CONTEXT_SNAPSHOT",
+      "mapKey": "ContextSnapshotDefault",
+      "outputFormat": "JSON",
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5.4-nano" },
+      "maxTokens": 6000,
+      "thinkingLevel": "none",
+      "systemPromptResource": "config/prompts/context-snapshot.system.txt",
+      "userMessageResource": "config/prompts/context-snapshot.user.txt"
+    }
+  ]
+}

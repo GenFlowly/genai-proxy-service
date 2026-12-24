@@ -12,7 +12,6 @@ enum class SyncMessage(
     SYNC_UNKNOWN_PARENT("Message '{id}' names a parent the server doesn't have yet. Pull first, then push it again."),
     SYNC_UNKNOWN_CONVERSATION("Message '{id}' belongs to a conversation the server doesn't have."),
     SYNC_UNKNOWN_AGENT("Conversation '{id}' names an agent the server doesn't know."),
-    SYNC_AGENT_NOT_CODING("Agent '{id}' has a step that isn't a Coding agent step; only coding agents sync from the Mac."),
     SYNC_AGENT_INVALID("Agent '{id}' can't be imported: {detail}"),
     SYNC_UNKNOWN_PART("Instruction '{id}' places a part the server doesn't have ('{partId}'). Pull, then push it again."),
     SYNC_FORBIDDEN("'{id}' in {table} isn't yours to change or delete."),

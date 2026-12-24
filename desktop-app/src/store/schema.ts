@@ -383,6 +383,12 @@ export const MIGRATIONS: Migration[] = [
       ...['build_connectors', 'build_local_mcp_servers', 'build_coding_preferences'].map((table) => `alter table ${table} add column sync_refused text`),
     ],
   },
+  {
+    // Whether an agent asks before it uses a Mac-run server's tools (UA-626): null until the person
+    // chooses, which means on for a server that holds secrets.
+    version: 6,
+    statements: [`alter table build_local_mcp_servers add column ask_before_agent_use integer`],
+  },
 ];
 
 export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

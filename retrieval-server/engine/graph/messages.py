@@ -24,6 +24,16 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
     # The step's time limit ran out; the Mac app is told to stop the agent.
     "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {minutes}-minute time limit.",
+    # A call to a Mac-run server's tool that asks first wasn't approved; {tool} is "<server> · <tool>".
+    "TOOL_CALL_DENIED": "This step stopped because {tool} wasn't approved.",
+    # The Mac host has no route for an /api path (yet): the page shows it rather than a blank.
+    "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
+    # A turn or an agent step needs a vendor this Mac has no key for; Settings has the keys.
+    "MAC_VENDOR_KEY_MISSING": "This needs a {vendor} key on this Mac. Add it in Settings.",
+    # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
+    "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
+    # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
+    "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",
@@ -63,6 +73,13 @@ _HOST: dict[str, str] = {
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
     # The Mac's engine: an account's data can't be moved or removed while runs go on.
     "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+    # The Mac slept mid-run: the run stopped at its last checkpoint and went on after the wake. The
+    # thinking panel shows the two as a step's name and its detail (activity.schema.run_notice).
+    "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
+    "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",
+    # The Mac's engine learns from chats with the person's own key; without one, the Memory page and
+    # a reply's learned facts say so instead of showing nothing.
+    "MEMORY_NEEDS_KEY": "Memory needs an API key on this Mac to learn from your chats. Add one in Settings.",
     # An attached image couldn't be prepared for the model.
     "ATTACHMENT_EMPTY": "The attached file is empty.",
     "ATTACHMENT_EMPTY_DECLARED": "The attached file is empty (declared {mediaType}).",
@@ -201,7 +218,7 @@ _HOST: dict[str, str] = {
         "Re-connect it to approve the current list."
     ),
 }
-assert not _HOST.keys() & ENGLISH.keys(), sorted(_HOST.keys() & ENGLISH.keys())
+assert all(ENGLISH.get(k, v) == v for k, v in _HOST.items()), sorted(k for k in _HOST if ENGLISH.get(k, _HOST[k]) != _HOST[k])
 ENGLISH.update(_HOST)
 
 

@@ -65,6 +65,8 @@ def _cited_web_sources(sources: list, answer: str) -> Optional[list]:
 # type+message, which is vendor-agnostic: litellm, langchain and the native
 # SDKs all put these markers somewhere in the exception.
 _LLM_ERROR_KINDS = [
+    # The Mac's gateway answers 502 with these codes when the vendor can't be reached.
+    (("vendor_unreachable", "vendor_tls"), "vendor_unreachable", "VENDOR_UNREACHABLE"),
     (("ratelimit", "rate limit", "resource_exhausted", "too many requests", "429",
       "quota", "insufficient balance", "exceeded_current_quota"),
      "rate_limit", "TURN_RATE_LIMIT"),
@@ -142,6 +144,8 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
         if any(n in low for n in needles):
             kind, code = k, c
             break
+    if code == "VENDOR_UNREACHABLE":
+        return kind, messages.payload(code, {"provider": provider})
     detail = _extract_provider_detail(str(e))
     return kind, messages.payload(code, {"provider": provider}, detail or None)
 

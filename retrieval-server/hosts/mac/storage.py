@@ -14,8 +14,11 @@ logger = logging.getLogger(__name__)
 
 SYSTEM_ACCOUNT = "System"
 _MEMORY_PREFIX = "MEM#"
-_USAGE_PREFIX = "USE#"
+_USAGE_PREFIX = "MEMUSE#"
 _database = None
+# Tables of other modules with account rows: name -> the key column below the
+# account. A partition's attach and removal cover them (hosts.mac.search's).
+KEYED_ACCOUNT_TABLES: dict[str, str] = {}
 
 
 def open_database(path: str):
@@ -47,6 +50,19 @@ class SqliteStorage:
         self.mcp = mcp
         self.vectors = vectors
         self.blobs = blobs
+        self._listeners: list = []
+
+    def add_listener(self, listener) -> None:
+        """listener(account_id, table, pk) after every item written or deleted
+        through the port. It must be cheap and must not raise."""
+        self._listeners.append(listener)
+
+    def _changed(self, account_id: str, table: str, pk: str) -> None:
+        for listener in self._listeners:
+            try:
+                listener(account_id, table, pk)
+            except Exception:
+                logger.warning("A storage listener failed", exc_info=True)
 
     # --- generic items -------------------------------------------------------
     def get_item(self, account_id, table, key):
@@ -56,10 +72,12 @@ class SqliteStorage:
 
     def put_item(self, account_id, table, item):
         body = {**item, "customerId": account_id}
+        pk = _key_of(table, item)
         self.db.conn().execute(
             "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, tbl, pk)"
             " DO UPDATE SET body = excluded.body, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
-            (account_id, table, _key_of(table, item), json.dumps(body, default=str)))
+            (account_id, table, pk, json.dumps(body, default=str)))
+        self._changed(account_id, table, pk)
 
     def update_item(self, account_id, table, key, changes):
         pk = _key_of(table, key)
@@ -75,11 +93,16 @@ class SqliteStorage:
                          (json.dumps(body, default=str), account_id, table, pk))
             return body
 
-        return self.db.write(update)
+        body = self.db.write(update)
+        if body is not None:
+            self._changed(account_id, table, pk)
+        return body
 
     def delete_item(self, account_id, table, key):
+        pk = _key_of(table, key)
         self.db.conn().execute("DELETE FROM items WHERE account_id = ? AND tbl = ? AND pk = ?",
-                               (account_id, table, _key_of(table, key)))
+                               (account_id, table, pk))
+        self._changed(account_id, table, pk)
 
     def query(self, account_id, table, *, prefix: Optional[str] = None, limit: Optional[int] = None,
               newest_first: bool = False):
@@ -135,7 +158,9 @@ class SqliteStorage:
         for owner in (partition.current(), SYSTEM_ACCOUNT):
             if owner and (found := self._graph(owner, graph_id)) is not None:
                 return found
-        return None
+        from hosts.mac import agents
+
+        return agents.from_host(graph_id)
 
     def instruction_text(self, instruction_id, version):
         rows = self.db.conn().execute(
@@ -241,9 +266,10 @@ class SqliteStorage:
                                  " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
                                        " WHERE account_id = ?", (to_account, to_account, from_account))
-                elif table.startswith("vec_"):
-                    conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND id IN"
-                                 f" (SELECT id FROM {table} WHERE account_id = ?)", (to_account, from_account))
+                elif table.startswith("vec_") or table in KEYED_ACCOUNT_TABLES:
+                    key = KEYED_ACCOUNT_TABLES.get(table, "id")
+                    conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
+                                 f" (SELECT {key} FROM {table} WHERE account_id = ?)", (to_account, from_account))
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
                                        (to_account, from_account))
                 else:
@@ -287,7 +313,7 @@ class SqliteStorage:
             self._forget_vectors()
         out["workflows"] = len(ids)
         if self.blobs is not None:
-            out["blobs"] = self.blobs.remove_prefix(account_id)
+            out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
         return out
 
     def _forget_vectors(self) -> None:
@@ -326,12 +352,15 @@ def _account_tables(conn) -> list[str]:
     from hosts.mac.db import ACCOUNT_TABLES
 
     tables = list(ACCOUNT_TABLES)
+    tables += [t for t in KEYED_ACCOUNT_TABLES if _has_table(conn, t)]
     tables += [r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]
     return tables
 
 
 def host_mcp_record(server: dict) -> dict:
     """A Mac-run MCP server as a tool record: its tools are `<server>_<tool>`."""
+    from hosts.mac import approvals
+
     return {
         "toolId": f"host_mcp:{server.get('id')}",
         "name": server.get("name") or server.get("id"),
@@ -339,4 +368,5 @@ def host_mcp_record(server: dict) -> dict:
         "status": "active",
         "serverId": server.get("id"),
         "discoveredTools": server.get("tools") or [],
+        approvals.FIELD: approvals.asks_before_use(server),
     }

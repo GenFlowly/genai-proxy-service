@@ -14,6 +14,8 @@ the decision each answer comes to. The apps test against copies of it.
 from dataclasses import dataclass
 from typing import Optional
 
+from graph import messages
+
 APPROVAL = "approval"
 TOOL_APPROVAL = "tool_approval"
 TYPES = (APPROVAL, TOOL_APPROVAL)
@@ -37,6 +39,11 @@ def feedback_key(node_id: str) -> str:
 def changes_message(note: str) -> str:
     """The person's message a Send back step gets after its last response."""
     return f"Please change this: {note}"
+
+
+class ToolCallDenied(messages.CodedMessage, RuntimeError):
+    """A call to a tool whose owner asks before every agent call wasn't
+    approved: the step ends with this message."""
 
 
 @dataclass(frozen=True)
@@ -67,7 +74,7 @@ def approval_request(*, node: str, name: str, question: str, shown_node: str, sh
 
 
 def tool_approval_request(*, node: str, name: str, call_id: str, tool: str, label: str,
-                          args: dict, index: int, count: int) -> dict:
+                          args: dict, index: int, count: int, can_change: bool = True) -> dict:
     """A gated tool call's request: `args` exactly as the model sent them, which
     is what runs if it's approved. `index` of `count` calls this round ask."""
     return {
@@ -80,7 +87,7 @@ def tool_approval_request(*, node: str, name: str, call_id: str, tool: str, labe
         "args": args,
         "index": index,
         "count": count,
-        "can_change": True,
+        "can_change": can_change,
     }
 
 

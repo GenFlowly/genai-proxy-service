@@ -40,7 +40,7 @@ export function keyStatusText(status: { code?: string | null; params?: Record<st
 }
 
 /** Params that carry a UTC instant (ISO-8601), shown in the person's local time. */
-const INSTANT_PARAMS = ['resetsAt']
+const INSTANT_PARAMS = ['resetsAt', 'replacedAt']
 
 /** Params that name a feature by its code (`llm-steps`), shown by the app's name for it. */
 const FEATURE_PARAMS = ['feature']
@@ -103,12 +103,26 @@ interface ActivityErrorCode {
     error_detail?: string | null
 }
 
-/** The activity event with a failed step's or branch's `error` in the app's wording. */
+/** The codes a step about the run itself (activity.schema.run_notice) names its `name` and `summary` by. */
+interface ActivityNoticeCode {
+    name_code?: string | null
+    summary_code?: string | null
+}
+
+/**
+ * The activity event in the app's wording: a failed step's or branch's `error` by its code, and a
+ * run notice's `name` and `summary` by theirs.
+ */
 export function translatedActivity(event: ActivityEvent): ActivityEvent {
-    if (event.type !== 'step.end' && event.type !== 'step.branch') return event
-    const { error_code: code, error_params: params, error_detail: detail } = event as ActivityErrorCode
-    if (!code) return event
-    return { ...event, error: serverMessageText({ error: event.error, code, params, detail }) }
+    if (event.type !== 'step.start' && event.type !== 'step.end' && event.type !== 'step.branch') return event
+    let out = event
+    const { name_code: nameCode, summary_code: summaryCode } = event as ActivityNoticeCode
+    if (nameCode && 'name' in out) out = { ...out, name: serverMessageText({ error: out.name, code: nameCode }) }
+    if (summaryCode && out.type === 'step.end') out = { ...out, summary: serverMessageText({ error: out.summary, code: summaryCode }) }
+    if (out.type === 'step.start') return out
+    const { error_code: code, error_params: params, error_detail: detail } = out as ActivityErrorCode
+    if (!code) return out
+    return { ...out, error: serverMessageText({ error: out.error, code, params, detail }) }
 }
 
 /** A refused request: the text to show for it, the HTTP status, and the server's code and params. */
@@ -121,19 +135,28 @@ export class ServerMessageError extends Error {
 
 /** The error for a failed response: its server message's text, else `fallback` with the status. */
 export async function serverMessageErrorFrom(response: Response, fallback: string): Promise<ServerMessageError> {
-    const body = await serverMessageOf(response)
+    return serverMessageErrorWith(await serverMessageOf(response), response, fallback)
+}
+
+/** [serverMessageErrorFrom] for a response whose body was already read: `body` is what it held. */
+export function serverMessageErrorWith(
+    body: ServerMessage | null | undefined,
+    response: Pick<Response, 'status' | 'statusText'>,
+    fallback: string,
+): ServerMessageError {
+    const message = body && typeof body === 'object' ? body : null
     return new ServerMessageError(
-        serverMessageText(body, `${fallback}: ${response.status} ${response.statusText}`),
+        serverMessageText(message, `${fallback}: ${response.status} ${response.statusText}`),
         response.status,
-        typeof body?.code === 'string' ? body.code : undefined,
-        body?.params ?? undefined,
+        typeof message?.code === 'string' ? message.code : undefined,
+        message?.params ?? undefined,
     )
 }
 
 /** The server message in a failed response's JSON body, if it has one. */
 export async function serverMessageOf(response: Response): Promise<ServerMessage | null> {
     try {
-        const body = await response.clone().json()
+        const body = await (typeof response.clone === 'function' ? response.clone() : response).json()
         return body && typeof body === 'object' ? (body as ServerMessage) : null
     } catch {
         // Not every failure carries a JSON body (gateways, older servers).

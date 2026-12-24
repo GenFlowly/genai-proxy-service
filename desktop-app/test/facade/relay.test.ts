@@ -1,0 +1,448 @@
+import fs from 'fs';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import path from 'path';
+import { newToken } from '../../src/engine/auth';
+import { authedServer, closeServer, listenOn, openRequest, requestPartition } from '../../src/engine/unixHttp';
+import { emptyHandlers } from '../../src/facade/empties';
+import { createFacade, EngineGate, FacadeOptions } from '../../src/facade/facade';
+import { HandlerRegistry } from '../../src/facade/registry';
+import { EngineLink, ROUTE_UNKNOWN } from '../../src/facade/relay';
+import { json } from '../../src/facade/respond';
+import { buildRoutes } from '../../src/facade/routes';
+import { vaultHalf } from '../../src/facade/vaultHalf';
+import { HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
+
+const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
+const CACHED: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
+const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel', email: 'n@example.com' } };
+const ORIGIN = 'unbiase-app://app';
+const ACCESS = ['acc', 'ess', 'tok3n'].join('-');
+
+interface GoldenCase {
+  name: string;
+  method: string;
+  path: string;
+  identity: boolean;
+  body?: unknown;
+  answer: { status: number; contentType: string; body: unknown };
+}
+
+/** What the real sidecar answered these calls (hosts/mac/tests/test_relay_contract.py writes it). */
+const GOLDEN = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'relay.golden.json'), 'utf8')) as GoldenCase[];
+
+interface Seen {
+  method: string;
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  partition: string | null;
+  body: Buffer;
+}
+
+/** A stand-in for the sidecar's api socket: the token handshake, the golden's answers, and a stream on /api/v1/test/stream. */
+class FakeSidecar {
+  readonly token = newToken();
+  readonly socket: string;
+  readonly seen: Seen[] = [];
+  closedStreams = 0;
+  private readonly server: http.Server;
+
+  constructor(dir: string) {
+    this.socket = path.join(dir, 'api.sock');
+    this.server = authedServer({
+      token: this.token,
+      onRequest: (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          const seen = { method: req.method ?? '', url: req.url ?? '', headers: req.headers, partition: requestPartition(req), body: Buffer.concat(chunks) };
+          this.seen.push(seen);
+          this.answer(seen, res);
+        });
+      },
+    });
+  }
+
+  start(): Promise<void> {
+    return listenOn(this.server, this.socket);
+  }
+
+  stop(): Promise<void> {
+    return closeServer(this.server);
+  }
+
+  private answer(seen: Seen, res: http.ServerResponse): void {
+    if (seen.url === '/api/v1/test/stream') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'x-conversation-id': 'c-engine' });
+      res.write(' ');
+      let n = 0;
+      const tick = setInterval(() => {
+        if (res.destroyed) return;
+        res.write(`${JSON.stringify({ t: 'c', v: `w${n}`, s: n + 1 })}\n`);
+        if (++n === 3) {
+          clearInterval(tick);
+          res.end(`${JSON.stringify({ t: 'done', status: 'ok', s: 4 })}\n`);
+        }
+      }, 20);
+      res.on('close', () => {
+        clearInterval(tick);
+        if (n < 3) this.closedStreams += 1;
+      });
+      return;
+    }
+    if (seen.url === '/api/v1/test/hold') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write(' ');
+      res.on('close', () => { this.closedStreams += 1; });
+      return;
+    }
+    if (seen.url === '/api/v1/tool-credentials' && seen.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ toolCredentialStatus: { toolType: JSON.parse(seen.body.toString('utf8')).toolType, connected: true } }));
+      return;
+    }
+    if (seen.url.startsWith('/api/v1/tool-credentials/') && seen.method === 'DELETE') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (seen.url === '/api/v1/connectors' && seen.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ connectors: [
+        { id: 'linear', kind: 'mcp', label: 'Linear', credentialRef: 'linear_key', macs: [{ id: 'mac-other', name: 'Other' }] },
+        { id: 'pets', kind: 'openapi', label: 'Pets', credentialRef: 'pets_key', macs: [{ id: 'mac-1', name: 'Mine' }] },
+        { id: 'files', kind: 'local', label: 'Files', credentialRef: '', local: { secretNames: ['TOKEN'] }, macs: [] },
+      ] }));
+      return;
+    }
+    if (seen.url === '/api/v1/attachments/blob/local/a.png') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ bytes: seen.body.length, first: seen.body[0], last: seen.body[seen.body.length - 1] }));
+      return;
+    }
+    const sent = seen.body.length ? seen.body.toString('utf8') : undefined;
+    const golden = GOLDEN.find((c) => c.method === seen.method && c.path === seen.url && c.identity === !!seen.headers['x-identity'] && (c.body === undefined ? sent === undefined : JSON.stringify(c.body) === sent));
+    if (!golden) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: ROUTE_UNKNOWN }));
+      return;
+    }
+    const body = typeof golden.answer.body === 'string' ? golden.answer.body : JSON.stringify(golden.answer.body);
+    res.writeHead(golden.answer.status, { 'content-type': golden.answer.contentType });
+    res.end(body);
+  }
+}
+
+describe('the relay to the engine sidecar (UA-610)', () => {
+  let dir: string;
+  let sidecar: FakeSidecar;
+  let api: http.Server;
+  let apiOrigin: string;
+  const apiSeen: { method: string; url: string; body: string }[] = [];
+  let gate: EngineGate | null = null;
+  let becomesReady: number | null = null;
+  let identity: HostIdentity = LOCAL;
+  const fellBack: string[] = [];
+  const logged: { event: string; fields: Record<string, unknown> }[] = [];
+  const registry = new HandlerRegistry();
+  registry.registerAll(emptyHandlers());
+  registry.register('conversations.list', async (request) => json({ from: 'typescript', space: request.query.get('space') }));
+
+  const link = (): EngineLink => ({
+    gate: () => gate,
+    ready: async (ms) => {
+      if (becomesReady === null || becomesReady > ms) return false;
+      await new Promise((resolve) => setTimeout(resolve, becomesReady!));
+      gate = null;
+      return true;
+    },
+    open: (request, onResponse) => openRequest(sidecar.socket, sidecar.token, request, onResponse),
+  });
+
+  const options = (): FacadeOptions => ({
+    routes: buildRoutes(),
+    registry,
+    identity: () => identity,
+    token: async () => ACCESS,
+    onboardClaims: () => ({ sub: 'auth0|cus_1', name: 'Neel' }),
+    apiOrigin,
+    fetch: (url, init) => fetch(url, init),
+    log: (event, fields) => logged.push({ event, fields: fields as Record<string, unknown> }),
+    relay: link(),
+    relayWaitMs: 200,
+    relayed: (method, route, by) => { if (by === 'table') fellBack.push(`${method} ${route}`); },
+  });
+
+  const call = (method: string, pathAndQuery: string, init: { body?: BodyInit; headers?: Record<string, string> } = {}) =>
+    createFacade(options())(new Request(`${ORIGIN}/api${pathAndQuery}`, {
+      method,
+      headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
+      ...(init.body !== undefined && { body: init.body }),
+    }));
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join('/tmp', 'rly-'));
+    sidecar = new FakeSidecar(dir);
+    await sidecar.start();
+    api = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        apiSeen.push({ method: req.method ?? '', url: req.url ?? '', body });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"from":"cloud"}');
+      });
+    });
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+    apiOrigin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await sidecar.stop();
+    api.closeAllConnections();
+    await new Promise<void>((resolve) => api.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    sidecar.seen.length = 0;
+    apiSeen.length = 0;
+    fellBack.length = 0;
+    logged.length = 0;
+    gate = null;
+    becomesReady = null;
+    identity = LOCAL;
+  });
+
+  it.each(GOLDEN.filter((c) => c.identity && c.answer.body !== null && (c.answer.body as { code?: string }).code !== ROUTE_UNKNOWN).map((c) => [c.name, c] as const))(
+    'passes the sidecar\'s answer through as the golden recorded it: %s', async (_name, golden) => {
+      const response = await call(golden.method, golden.path.replace(/^\/api/, ''), golden.body !== undefined ? { body: JSON.stringify(golden.body) } : {});
+      expect(response.status).toBe(golden.answer.status);
+      expect(response.headers.get('content-type')).toContain(golden.answer.contentType);
+      expect(await response.json()).toEqual(golden.answer.body);
+      expect(sidecar.seen).toHaveLength(1);
+      expect(fellBack).toEqual([]);
+    });
+
+  it('sends who the call is for and the partition, the page\'s headers but its marker, and nothing the page claims about the engine', async () => {
+    identity = CACHED;
+    await call('POST', '/v1/generations/cancel?responseMessageId=m-none', { headers: { 'x-identity': '{"mode":"local","partition":"local"}', 'x-engine-auth': 'f'.repeat(64), cookie: 'a=b' } });
+    const [seen] = sidecar.seen;
+    expect(seen.url).toBe('/api/v1/generations/cancel?responseMessageId=m-none');
+    expect(JSON.parse(String(seen.headers['x-identity']))).toEqual({ mode: 'cached', partition: 'cus_1', user: { id: 'cus_1', name: 'Neel', email: null } });
+    expect(seen.partition).toBe('cus_1');
+    expect(seen.headers.authorization).toBeUndefined();
+    expect(seen.headers.cookie).toBeUndefined();
+    expect(seen.headers['x-trace']).toBe('kept');
+  });
+
+  it('answers a route the sidecar does not serve from the route table, and says which route fell back, without ids', async () => {
+    const response = await call('GET', '/v1/conversations?space=build');
+    expect(await response.json()).toEqual({ from: 'typescript', space: 'build' });
+    expect(sidecar.seen.map((s) => s.url)).toEqual(['/api/v1/conversations?space=build']);
+    expect(fellBack).toEqual(['GET /v1/conversations']);
+    await call('DELETE', '/v1/conversation/c-secret-1');
+    expect(fellBack).toEqual(['GET /v1/conversations', 'DELETE /v1/conversation/:conversationId']);
+    expect(JSON.stringify(logged.filter((l) => l.event === 'facade fallback'))).not.toContain('c-secret-1');
+  });
+
+  describe('a connector key through the relay (UA-613)', () => {
+    const vaulted = new Map<string, Record<string, string>>();
+    const secretsHeld = new Set<string>();
+    const vault = () => vaultHalf({
+      keys: { set: async (ref, credentials) => { vaulted.set(ref, credentials); }, delete: async (ref) => { vaulted.delete(ref); }, has: (ref) => vaulted.has(ref) },
+      localSecrets: { has: async (serverId, name) => secretsHeld.has(`${serverId}/${name}`) },
+      device: { id: 'mac-1', name: 'Mine' },
+    });
+    const send = (method: string, target: string, body?: unknown) => createFacade({ ...options(), vault: vault() })(new Request(`${ORIGIN}/api${target}`, {
+      method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
+    }));
+    beforeEach(() => { vaulted.clear(); secretsHeld.clear(); });
+
+    it('keeps the value in the vault and sends the sidecar the name and settings only', async () => {
+      const value = ['sk', 'live', 'Zx81'].join('-');
+      const answer = await send('POST', '/v1/tool-credentials', { toolType: 'pets_key', authType: 'api_key', credentials: { api_key: value }, settings: { region: 'eu' } });
+      expect(answer.status).toBe(200);
+      expect(vaulted.get('pets_key')).toEqual({ api_key: value });
+      expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'pets_key', authType: 'api_key', settings: { region: 'eu' } });
+      expect(sidecar.seen[0].body.toString('utf8')).not.toContain(value);
+    });
+
+    it('refuses a sealed body and settings for a key this Mac lacks, without asking the sidecar; WEB_SEARCH goes to it as it came', async () => {
+      expect([(await send('POST', '/v1/tool-credentials', { toolType: 'x', sealed: { c: 'x' } })).status]).toEqual([400]);
+      const missing = await send('POST', '/v1/tool-credentials', { toolType: 'x', settings: { a: 'b' } });
+      expect([missing.status, (await missing.json()).code]).toEqual([409, 'KEY_VENDOR_KEY_MISSING']);
+      expect(sidecar.seen).toEqual([]);
+      const search = { toolType: 'WEB_SEARCH', credentials: { api_key: 'tvly-1' } };
+      await send('POST', '/v1/tool-credentials', search);
+      expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual(search);
+      expect(vaulted.size).toBe(0);
+    });
+
+    it('a removal takes the vault\'s copy too', async () => {
+      vaulted.set('pets_key', { api_key: 'v' });
+      expect((await send('DELETE', '/v1/tool-credentials/pets_key')).status).toBe(204);
+      expect(vaulted.has('pets_key')).toBe(false);
+      expect(sidecar.seen.map((s) => `${s.method} ${s.url}`)).toEqual(['DELETE /api/v1/tool-credentials/pets_key']);
+    });
+
+    it('lays "Connected on this Mac" from the vault over the sidecar\'s list, and names this Mac to it', async () => {
+      vaulted.set('linear_key', { api_key: 'v' });
+      secretsHeld.add('files/TOKEN');
+      const { connectors } = await (await send('GET', '/v1/connectors')).json();
+      expect(connectors.map((c: { id: string; macs: { id: string }[] }) => [c.id, c.macs.map((m) => m.id)])).toEqual([
+        ['linear', ['mac-other', 'mac-1']], ['pets', []], ['files', ['mac-1']],
+      ]);
+      expect(JSON.parse(String(sidecar.seen[0].headers['x-device']))).toEqual({ id: 'mac-1', name: 'Mine' });
+    });
+  });
+
+  it('logs a fallback as an error', async () => {
+    await call('GET', '/v1/conversations?space=build');
+    expect(logged.find((l) => l.event === 'facade fallback')?.fields).toEqual({ level: 'error', method: 'GET', route: '/v1/conversations' });
+  });
+
+  it('answers what the sidecar leaves to the app from the route table without asking it (LEFT_TO_APP)', async () => {
+    const left: string[] = [];
+    const facade = createFacade({ ...options(), relayed: (method, route, by) => { if (by === 'app') left.push(`${method} ${route}`); } });
+    const ask = (method: string, target: string) => facade(new Request(`${ORIGIN}/api${target}`, { method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` }, ...(method !== 'GET' && method !== 'DELETE' && { body: '{}' }) }));
+    expect((await ask('GET', '/v1/usage/llm?from=a&to=b')).status).toBe(200);
+    expect((await ask('GET', '/v1/blocks')).status).toBe(200);
+    expect((await ask('GET', '/v1/parts?scope=library')).status).toBe(401);
+    expect((await ask('PUT', '/v1/request-agents/TITLE')).status).toBe(401);
+    expect((await ask('POST', '/v1/connectors/mcp/discover')).status).toBe(501);
+    expect((await ask('GET', '/v1/versioning/memories/m1/versions')).status).toBe(501);
+    expect(sidecar.seen).toEqual([]);
+    expect(left).toEqual(['GET /v1/usage/*', 'GET /v1/blocks', 'GET /v1/parts', 'PUT /v1/request-agents/*', 'POST /v1/connectors/mcp/discover', 'GET /v1/versioning/:type/:entityId/versions']);
+    await ask('GET', '/v1/parts');
+    await ask('GET', '/v1/request-agents');
+    expect(sidecar.seen.map((s) => s.url)).toEqual(['/api/v1/parts', '/api/v1/request-agents']);
+  });
+
+  it('a route not in the table that the sidecar does not serve is forwarded as before, for an account; refused as This Mac', async () => {
+    identity = SIGNED_IN;
+    const forwarded = await call('GET', '/v1/brand-new?x=1');
+    expect(await forwarded.json()).toEqual({ from: 'cloud' });
+    expect(fellBack).toEqual(['GET /v1/*']);
+    identity = LOCAL;
+    const refused = await call('GET', '/v1/brand-new');
+    expect(refused.status).toBe(401);
+    expect((await refused.json()).code).toBe('LOGIN_REQUIRED');
+  });
+
+  it('streams the sidecar\'s turn as it comes, and a page that stops reading ends the call to the sidecar', async () => {
+    const response = await call('POST', '/v1/test/stream', { body: '{}' });
+    expect(response.headers.get('x-conversation-id')).toBe('c-engine');
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toBe(' ');
+    let text = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    expect(text.trim().split('\n').map((l) => JSON.parse(l).t)).toEqual(['c', 'c', 'c', 'done']);
+
+    const held = await call('GET', '/v1/test/hold');
+    const holding = held.body!.getReader();
+    await holding.read();
+    await holding.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sidecar.closedStreams).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a stream the page cancels while the sidecar still ends it throws nothing in the main process', async () => {
+    const uncaught: unknown[] = [];
+    const hear = (error: unknown) => uncaught.push(error);
+    process.on('uncaughtException', hear);
+    try {
+      for (let i = 0; i < 5; i++) {
+        const response = await call('POST', '/v1/test/stream', { body: '{}' });
+        const reader = response.body!.getReader();
+        await reader.read();
+        await new Promise((resolve) => setTimeout(resolve, 70));
+        await reader.cancel();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    } finally {
+      process.off('uncaughtException', hear);
+    }
+    expect(uncaught).toEqual([]);
+  });
+
+  it('passes a binary body through byte for byte', async () => {
+    const bytes = Buffer.from(Array.from({ length: 70_000 }, (_, i) => i % 256));
+    const response = await call('PUT', '/v1/attachments/blob/local/a.png', { body: bytes, headers: { 'content-type': 'image/png' } });
+    expect(await response.json()).toEqual({ bytes: 70_000, first: 0, last: (70_000 - 1) % 256 });
+    expect(sidecar.seen[0].headers['content-type']).toBe('image/png');
+    expect(Buffer.compare(sidecar.seen[0].body, bytes)).toBe(0);
+  });
+
+  it('waits a short while for a sidecar that is starting, then answers ENGINE_STARTING with Retry-After; a failed one ENGINE_FAILED at once', async () => {
+    gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
+    becomesReady = 50;
+    const waited = await call('GET', '/v1/generations/cancel');
+    expect(waited.status).not.toBe(503);
+    expect(sidecar.seen).toHaveLength(1);
+
+    gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
+    becomesReady = null;
+    const starting = await call('GET', '/v1/conversations?space=build');
+    expect(starting.status).toBe(503);
+    expect(starting.headers.get('retry-after')).toBe('2');
+    expect(await starting.json()).toMatchObject({ code: 'ENGINE_STARTING', params: { retryAfterMs: '1500' } });
+
+    gate = { code: 'ENGINE_FAILED', retryAfterMs: null };
+    const failed = await call('POST', '/v1/generate-text-stream', { body: '{}' });
+    expect(failed.status).toBe(503);
+    expect((await failed.json()).code).toBe('ENGINE_FAILED');
+    expect(sidecar.seen).toHaveLength(1);
+  });
+
+  it('a sidecar socket that is gone answers ENGINE_STARTING, never a crash of the facade', async () => {
+    const facade = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse) } });
+    const response = await facade(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+    expect(response.status).toBe(503);
+    expect((await response.json()).code).toBe('ENGINE_STARTING');
+    const throwing = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: () => { throw new Error('The engine is not running.'); } } });
+    expect((await throwing(new Request(`${ORIGIN}/api/v1/conversations`))).status).toBe(503);
+  });
+
+  it('keeps the release feed, the cloud-only routes and the signed-in account\'s onboard and profile in Electron', async () => {
+    const feed = await call('GET', '/v1/desktop/releases');
+    expect(await feed.json()).toEqual({ from: 'cloud' });
+    for (const [method, route] of [['POST', '/v1/conversation/share?conversationId=c'], ['GET', '/v1/users/search?q=a'], ['GET', '/v1/developer/api-keys'], ['DELETE', '/v1/account'], ['GET', '/v1/blocks/x']]) {
+      const refused = await call(method, route);
+      expect([refused.status, (await refused.json()).code]).toEqual([401, 'LOGIN_REQUIRED']);
+    }
+    identity = CACHED;
+    const offline = await call('GET', '/v1/parts/shared');
+    expect([offline.status, (await offline.json()).code]).toEqual([503, 'OFFLINE']);
+    expect(sidecar.seen).toEqual([]);
+
+    identity = SIGNED_IN;
+    await call('POST', '/v1/onboard', { body: JSON.stringify({ sub: 'cus_1', locale: 'en' }) });
+    await call('GET', '/v1/profile');
+    expect(sidecar.seen).toEqual([]);
+    expect(apiSeen.map((s) => `${s.method} ${s.url}`)).toEqual(['GET /api/v1/desktop/releases', 'POST /api/v1/onboard', 'GET /api/v1/profile']);
+    expect(JSON.parse(apiSeen[1].body)).toEqual({ locale: 'en', sub: 'auth0|cus_1', name: 'Neel', client: 'REACT_APP' });
+  });
+
+  it('as This Mac the onboard and the profile go to the sidecar; the live site never does', async () => {
+    await call('POST', '/v1/onboard', { body: '{}' });
+    await call('GET', '/v1/profile');
+    expect(sidecar.seen.map((s) => s.url)).toEqual(['/api/v1/onboard', '/api/v1/profile']);
+    identity = { mode: 'none' };
+    sidecar.seen.length = 0;
+    await call('GET', '/v1/conversations?space=build');
+    expect(sidecar.seen).toEqual([]);
+  });
+
+  it('logs a relayed call as class engine, never its query', async () => {
+    await call('POST', '/v1/generations/cancel?responseMessageId=m-none');
+    const line = logged.find((l) => l.event === 'facade');
+    expect(line?.fields).toMatchObject({ method: 'POST', path: '/v1/generations/cancel', class: 'engine', status: 200 });
+    expect(JSON.stringify(logged)).not.toContain('m-none');
+  });
+});

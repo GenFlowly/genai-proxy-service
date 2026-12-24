@@ -4,6 +4,7 @@ import { fetchWithRetry } from '../utils/apiUtils'
 import { APIKeyStatus } from '../models/storeCustomerVendorAPIKeys.models'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 // The probed embedding-model catalog is derived from which keys exist — any
 // key change makes it stale, so mutations invalidate it here, never at the
@@ -65,7 +66,7 @@ export async function getEmbeddingKeys(token: string): Promise<GetEmbeddingKeysR
     })
 
     if (!response.ok) {
-        throw new Error(`Get embedding keys failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get embedding keys failed')
     }
 
     return (await response.json()) as GetEmbeddingKeysResponse
@@ -85,7 +86,7 @@ export async function getEmbeddingModels(token: string): Promise<GetEmbeddingMod
     })
 
     if (!response.ok) {
-        throw new Error(`Get embedding models failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get embedding models failed')
     }
 
     return (await response.json()) as GetEmbeddingModelsResponse
@@ -107,7 +108,7 @@ export async function storeEmbeddingKey(
     })
 
     if (!response.ok) {
-        throw new Error(`Store embedding key failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Store embedding key failed')
     }
 
     invalidateEmbeddingModelsQuery()
@@ -128,7 +129,7 @@ export async function deleteEmbeddingKey(token: string, vendor: EmbeddingVendor)
     })
 
     if (!response.ok) {
-        throw new Error(`Delete embedding key failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Delete embedding key failed')
     }
 
     invalidateEmbeddingModelsQuery()

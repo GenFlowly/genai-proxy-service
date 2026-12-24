@@ -40,6 +40,10 @@ export interface FakeStart {
   cwd: string;
   env: string[];
   tokenLeaked: boolean;
+  /** The launch line's crashReports. */
+  crashReports?: boolean;
+  /** The launch line's wokeFromSleep, false when absent. */
+  wokeFromSleep?: boolean;
 }
 
 /** Every start the fake recorded in the data folder, oldest first. */

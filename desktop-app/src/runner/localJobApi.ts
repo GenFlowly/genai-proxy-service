@@ -1,4 +1,5 @@
 import type { HeldConnectors } from '../connectors/held';
+import { ItemSource, storeItems } from '../engine/items';
 import type { BuildStore, Job as JobRecord, JobQuestion, McpServerRef, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { ApiReply, RunnerApi } from './api';
@@ -72,6 +73,8 @@ export interface LocalJobApiOptions {
   log?: (event: string, fields?: Record<string, string | number | boolean | null | undefined>) => void;
   /** The connectors this Mac holds (P-UA-41): ticked in the run dialog, they are the run's, called from the app. */
   connectors?: HeldConnectors;
+  /** Where the Mac-run servers and the saved levels are (engine/items.ts): the engine's while it runs; the Build store when left out. */
+  items?: Pick<ItemSource, 'load' | 'localServer' | 'savePreference'>;
 }
 
 /** A reply the server would give, by code. */
@@ -106,12 +109,14 @@ export class LocalJobApi implements JobApi {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly log: NonNullable<LocalJobApiOptions['log']>;
   private readonly connectors: HeldConnectors | undefined;
+  private readonly items: Pick<ItemSource, 'load' | 'localServer' | 'savePreference'>;
 
   constructor(private readonly store: BuildStore, options: LocalJobApiOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()));
     this.log = options.log ?? (() => undefined);
     this.connectors = options.connectors;
+    this.items = options.items ?? storeItems(store);
   }
 
   // The orchestrator's side
@@ -268,6 +273,7 @@ export class LocalJobApi implements JobApi {
     if (ticked.length) {
       const preferences = (record.preferences ?? {}) as { source?: string };
       if ((preferences.source ?? 'none') !== 'none') return message(409, 'CODING_MCP_SERVERS_ALREADY_SAVED');
+      await this.items.load(partition);
       const servers = this.serversFor(partition, ticked);
       this.store.updateJob(partition, jobId, { preferences: { ...preferences, mcpServers: servers } });
       reply = { status: 200, body: { mcpServers: servers } };
@@ -335,7 +341,7 @@ export class LocalJobApi implements JobApi {
   async savePreference(scope: 'chat' | 'project' | 'agent', id: string, level: string, mcpServers?: { kind: string; id: string }[]): Promise<ApiReply> {
     const partition = this.current ?? LOCAL_PARTITION;
     const servers = mcpServers?.filter((s): s is McpServerRef => (s.kind === 'connector' || s.kind === 'local') && typeof s.id === 'string');
-    const saved = this.store.savePreference(partition, { scope, id, level, ...(servers && { mcpServers: servers }) });
+    const saved = await this.items.savePreference(partition, { scope, id, level, ...(servers && { mcpServers: servers }) });
     return { status: 200, body: { scope: saved.scope, id: saved.id, level: saved.level, mcpServers: saved.mcpServers, setBy: saved.setBy, setAt: saved.setAt } };
   }
 
@@ -476,7 +482,7 @@ export class LocalJobApi implements JobApi {
         continue;
       }
       if (ref.kind !== 'local') continue;
-      const server = this.store.localServer(partition, ref.id);
+      const server = this.items.localServer(partition, ref.id);
       if (server) servers.push({ kind: 'local', id: server.id, name: server.name, command: server.command, args: server.args, secretNames: server.secretNames });
     }
     return servers;

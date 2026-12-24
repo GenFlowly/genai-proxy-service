@@ -5,10 +5,10 @@ import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost } from '../../src/engine/hostServer';
-import { jobFrom, localCodingPort, localMcpPort } from '../../src/engine/ports';
+import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 import { LocalJobApi } from '../../src/runner/localJobApi';
-import { MemorySecrets } from '../../src/runner/secrets';
+import { MemorySecrets, MemoryVault } from '../../src/runner/secrets';
 import { LOCAL_PARTITION } from '../../src/store/buildStore';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
@@ -24,6 +24,7 @@ describe('the coding and MCP ports on the host socket', () => {
   const stopped: string[] = [];
   const active: boolean[] = [];
   const calls: { env: Record<string, string>; tool: string; args: unknown }[] = [];
+  const reports: string[] = [];
   let partition: string | null = LOCAL_PARTITION;
 
   beforeEach(async () => {
@@ -47,7 +48,9 @@ describe('the coding and MCP ports on the host socket', () => {
           return { content: [{ type: 'text', text: 'contents' }], isError: false };
         },
       }),
+      agents: { get: (p, graphId) => (graphId === 'bundled:codex' ? { graph: { graphId, customerId: 'System', name: 'Codex' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] } : p === 'cus_other' && graphId === 'g-mine' ? { graph: { graphId, customerId: p }, nodes: [] } : null) },
       runActive: (value) => active.push(value),
+      crashReport: (envelope) => reports.push(envelope),
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
       log: () => undefined,
     });
@@ -59,11 +62,17 @@ describe('the coding and MCP ports on the host socket', () => {
     temp.cleanup?.();
     fs.rmSync(dir, { recursive: true, force: true });
     partition = LOCAL_PARTITION;
+    reports.length = 0;
   });
 
   const call = async (method: string, urlPath: string, body?: unknown) => {
     const reply = await engineRequest(socket, token, { method, path: urlPath, partition, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
     return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  const callRaw = async (method: string, urlPath: string, body: string) => {
+    const reply = await engineRequest(socket, token, { method, path: urlPath, partition, body, headers: { 'content-type': 'application/x-sentry-envelope' } }).catch(() => ({ status: 413 }));
+    return { status: reply.status };
   };
 
   it('checks a job the sidecar asks for', () => {
@@ -94,6 +103,37 @@ describe('the coding and MCP ports on the host socket', () => {
     const job = jobFrom({ ...JOB, settings: { ...JOB.settings, maxLevel: 'edit' }, context: { conversationId: conversation.id } }, LOCAL_PARTITION, { store: temp.store })!;
     expect(job.preferences).toMatchObject({ level: 'edit', source: 'step', conversationId: conversation.id, mcpServers: [{ kind: 'local', id: 'files', command: '/bin/echo', secretNames: ['FILES_TOKEN'] }] });
     expect(jobFrom({ ...JOB, context: { conversationId: conversation.id } }, 'cus_other', { store: temp.store })!.preferences).toMatchObject({ level: null, source: 'none' });
+  });
+
+  it("fills a bundled agent's {workspace} with the composer's pick, else the conversation's last folder, else a name of its own", () => {
+    const sources = { store: temp.store };
+    const bundled = { ...JOB, settings: { agent: 'codex', workspace: '{workspace}' } };
+    expect(jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1', workspace: ' /Users/me/site ' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('/Users/me/site');
+    expect(jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('chat:c-engine-1');
+    jobs.enqueue(LOCAL_PARTITION, jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1', workspace: 'site-folder' } }, LOCAL_PARTITION, sources, () => 'job_ws_000001')!);
+    expect(jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('site-folder');
+    expect(jobFrom({ ...bundled, preferences: { agentId: 'bundled:codex' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('agent:bundled:codex');
+    expect(jobFrom({ ...JOB, preferences: { workspace: 'elsewhere' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('site');
+  });
+
+  it("takes the level saved for a conversation the sidecar holds, which the Build store doesn't, or its project's, and links the job to it", () => {
+    temp.store.savePreference(LOCAL_PARTITION, { scope: 'chat', id: 'c-engine-2', level: 'edit', mcpServers: [] });
+    expect(jobFrom({ ...JOB, preferences: { conversationId: 'c-engine-2' } }, LOCAL_PARTITION, { store: temp.store })!.preferences)
+      .toMatchObject({ level: 'edit', source: 'chat', conversationId: 'c-engine-2' });
+    temp.store.savePreference(LOCAL_PARTITION, { scope: 'project', id: 'p-1', level: 'read', mcpServers: [] });
+    expect(jobFrom({ ...JOB, preferences: { conversationId: 'c-engine-3', projectId: 'p-1' } }, LOCAL_PARTITION, { store: temp.store })!.preferences)
+      .toMatchObject({ level: 'read', source: 'project', conversationId: 'c-engine-3', projectId: 'p-1' });
+    const record = jobs.enqueue(LOCAL_PARTITION, jobFrom({ ...JOB, preferences: { conversationId: 'c-engine-3' } }, LOCAL_PARTITION, { store: temp.store }, () => 'job_link_00001')!);
+    expect(record).toMatchObject({ conversationId: 'c-engine-3' });
+  });
+
+  it("answers the agents Electron holds for the call's partition, and 404 for any other", async () => {
+    expect(await call('GET', '/agents/bundled%3Acodex')).toEqual({ status: 200, body: { graph: { graphId: 'bundled:codex', customerId: 'System', name: 'Codex' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] } });
+    expect((await call('GET', '/agents/g-mine')).status).toBe(404);
+    partition = 'cus_other';
+    expect((await call('GET', '/agents/g-mine')).body).toEqual({ graph: { graphId: 'g-mine', customerId: 'cus_other' }, nodes: [] });
+    partition = null;
+    expect((await call('GET', '/agents/bundled%3Acodex')).body.code).toBe('PARTITION_REQUIRED');
   });
 
   it('starts a job through the local queue, which the job loop takes, and answers its record', async () => {
@@ -168,12 +208,21 @@ describe('the coding and MCP ports on the host socket', () => {
   });
 
   it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }] }] });
+    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }], askBeforeAgentUse: true }] });
     const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
     expect(reply.body).toEqual({ content: [{ type: 'text', text: 'contents' }], isError: false });
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
     expect((await call('POST', '/mcp/servers/none/call', { tool: 'read' })).status).toBe(404);
     expect((await call('POST', '/mcp/servers/files/call', { tool: 1 })).status).toBe(400);
+  });
+
+  it('hands a crash report envelope to the reporter as it came, and refuses one too large (UA-627)', async () => {
+    const envelope = '{"event_id":"' + 'a'.repeat(32) + '"}\n{"type":"event"}\n{"level":"error"}\n';
+    const reply = await callRaw('POST', '/host/crash-report', envelope);
+    expect(reply.status).toBe(202);
+    expect(reports).toEqual([envelope]);
+    expect((await callRaw('POST', '/host/crash-report', 'x'.repeat(1_000_001))).status).toBe(413);
+    expect(reports).toHaveLength(1);
   });
 
   it('takes the run-active toggle', async () => {
@@ -199,5 +248,90 @@ describe('the coding and MCP ports on the host socket', () => {
       req.end();
     });
     expect(status).toBe(401);
+  });
+});
+
+describe('the keys port on the host socket (UA-615)', () => {
+  const KEY = `sk-test-${'k'.repeat(24)}`;
+  const NEW_KEY = `sk-new-${'n'.repeat(24)}`;
+  let dir: string;
+  let socket: string;
+  let host: EngineHost;
+  let vault: MemoryVault;
+  const token = newToken();
+  const scrubbed: string[] = [];
+  const lines: string[] = [];
+  let partition: string | null = LOCAL_PARTITION;
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-keys-'));
+    socket = path.join(dir, 'host.sock');
+    vault = new MemoryVault();
+    scrubbed.length = 0;
+    lines.length = 0;
+    partition = LOCAL_PARTITION;
+    const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
+    host = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: noCoding,
+      mcp: { servers: async () => [], call: async () => null },
+      keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
+      runActive: () => undefined,
+      knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
+      log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
+    });
+    await host.start(socket, token);
+  });
+
+  afterEach(async () => {
+    await host.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const call = async (method: string, urlPath: string, body?: unknown) => {
+    const reply = await engineRequest(socket, token, { method, path: urlPath, partition, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
+    return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  it("keeps a value under <partition>/<vendor> in its namespace and lists the partition's names, never a value", async () => {
+    expect(await call('PUT', '/host/keys/llm/openai', { value: KEY })).toEqual({ status: 200, body: { stored: true } });
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    partition = 'cus_other';
+    await call('PUT', '/host/keys/search/tavily', { value: KEY });
+    expect((await call('GET', '/host/keys')).body).toEqual({ keys: [{ namespace: 'search', vendor: 'tavily' }] });
+    partition = LOCAL_PARTITION;
+    const listed = await call('GET', '/host/keys');
+    expect(listed.body).toEqual({ keys: [{ namespace: 'llm', vendor: 'openai' }] });
+    expect(JSON.stringify(listed)).not.toContain(KEY);
+    expect(scrubbed).toEqual([KEY, KEY]);
+    expect(lines.join('\n')).not.toContain(KEY);
+  });
+
+  it('stages a key beside the one in use: promoted it replaces it, dropped it leaves it', async () => {
+    await call('PUT', '/host/keys/llm/openai', { value: KEY });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    expect((await call('GET', '/host/keys')).body.keys).toEqual([{ namespace: 'llm', vendor: 'openai' }]);
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    expect(await call('DELETE', '/host/keys/llm/openai?staged=1')).toEqual({ status: 200, body: { deleted: true } });
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    expect((await call('POST', '/host/keys/llm/openai/promote')).body).toEqual({ promoted: false });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    expect((await call('POST', '/host/keys/llm/openai/promote')).body).toEqual({ promoted: true });
+    expect(await vault.get('llm', 'local/openai')).toBe(NEW_KEY);
+    expect(await vault.get('llm', 'local/openai#staged')).toBeNull();
+    await call('DELETE', '/host/keys/llm/openai');
+    expect((await call('GET', '/host/keys')).body.keys).toEqual([]);
+  });
+
+  it('refuses a bad namespace, vendor or value, an unknown partition, and a call with no partition', async () => {
+    expect((await call('PUT', '/host/keys/connector/openai', { value: KEY })).status).toBe(400);
+    expect((await call('PUT', '/host/keys/llm/Open..AI', { value: KEY })).status).toBe(400);
+    expect((await call('PUT', '/host/keys/llm/openai', { value: ' ' })).status).toBe(400);
+    expect((await call('PUT', '/host/keys/llm/openai', { value: 'x'.repeat(20_000) })).status).toBe(400);
+    partition = 'cus_stranger';
+    expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_UNKNOWN');
+    partition = null;
+    expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_REQUIRED');
+    expect(vault.values.size).toBe(0);
   });
 });

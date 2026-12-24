@@ -74,6 +74,18 @@ describe('MemoryPage', () => {
         expect(await screen.findByTestId('memory-scope-project-PRJa')).toHaveTextContent('Market research1')
     })
 
+    test('on a Mac with no API key the page says memory needs one, in the empty state and above a list', async () => {
+        api.notice = { code: 'MEMORY_NEEDS_KEY' }
+        renderPage()
+        expect(await screen.findByTestId('memory-notice')).toHaveTextContent('Memory needs an API key on this Mac to learn from your chats. Add one in Settings.')
+
+        api.memories = []
+        queryClient.clear()
+        memoriesCache.clear()
+        renderPage()
+        expect(await screen.findByTestId('memory-list-empty-text')).toHaveTextContent('Memory needs an API key on this Mac')
+    })
+
     test('sidebar rows open their list instead of expanding', async () => {
         renderPage()
         await screen.findByText('Prefers concise answers.')

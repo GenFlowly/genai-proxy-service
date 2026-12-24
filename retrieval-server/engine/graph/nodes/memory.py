@@ -290,23 +290,22 @@ def _recency_boost(item: dict, now: datetime, half_life_days: float) -> float:
     return 0.5 ** (age_days / half_life_days)
 
 
-def _recall_episodic(
-    state: RetrievalState,
-    recallable_by_key: dict[str, dict],
-    top_k: int,
-    min_score: float,
-    recency_weight: float,
-    half_life_days: float,
-) -> list[dict]:
-    """Stored memories related to the current message, best ranking first:
-    [{"memory": <ddb item>, "score": float}], at most top_k. Ranking blends
-    the raw cosine with a bounded recency boost; "score" stays the raw cosine
-    (it is what the floor gated and what the metric observed)."""
-    query = (state.get("original_query") or "").strip()
-    if not query:
-        return []
-    customer_id = state["customer_id"]
+def _local_scores(local, customer_id: str, query: str, recallable_by_key: dict, top_k: int,
+                  min_score: float) -> dict[str, float]:
+    """Raw cosine per recallable memory from the host's own index (the Mac)."""
+    found = local.memories(customer_id, query, top_k=max(top_k * 4, 16), min_score=0.0,
+                           among=set(recallable_by_key)) or []
+    best_score: dict[str, float] = {}
+    for key, score in found:
+        observe("memory_recall_score", score)
+        if score >= min_score:
+            best_score[key] = score
+    return best_score
 
+
+def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallable_by_key: dict, top_k: int,
+                  min_score: float) -> dict[str, float]:
+    """Raw cosine per recallable memory from the customer's memory collections."""
     # Lazy import, same reason as _milvus_client.
     from ports.cloud.lazy import cloud_module
 
@@ -317,7 +316,7 @@ def _recall_episodic(
         client, customer_id, (state.get("model_type"), state.get("model_name"))
     )
     if not grouped:
-        return []
+        return {}
 
     best_score: dict[str, float] = {}
     for (model_type, model_name), collection_names in grouped.items():
@@ -355,6 +354,31 @@ def _recall_episodic(
                         continue
                     if score > best_score.get(key, -1.0):
                         best_score[key] = score
+    return best_score
+
+
+def _recall_episodic(
+    state: RetrievalState,
+    recallable_by_key: dict[str, dict],
+    top_k: int,
+    min_score: float,
+    recency_weight: float,
+    half_life_days: float,
+) -> list[dict]:
+    """Stored memories related to the current message, best ranking first:
+    [{"memory": <ddb item>, "score": float}], at most top_k. Ranking blends
+    the raw cosine with a bounded recency boost; "score" stays the raw cosine
+    (it is what the floor gated and what the metric observed)."""
+    query = (state.get("original_query") or "").strip()
+    if not query:
+        return []
+    customer_id = state["customer_id"]
+    if (local := ports.installed("search")) is not None:
+        best_score = _local_scores(local, customer_id, query, recallable_by_key, top_k, min_score)
+    else:
+        best_score = _cloud_scores(state, customer_id, query, recallable_by_key, top_k, min_score)
+    if not best_score:
+        return []
 
     now = datetime.now(timezone.utc)
     use_recency = recency_weight > 0 and half_life_days > 0

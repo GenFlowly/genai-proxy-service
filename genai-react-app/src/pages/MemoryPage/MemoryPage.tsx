@@ -27,6 +27,7 @@ import {
     scopeFromParam,
     scopeToParam,
 } from '../../models/memory.models'
+import { serverMessageText } from '../../utils/serverMessage'
 import { memoryPath } from './memoryPaths'
 import MemoryScopePanels from './components/MemoryScopePanels'
 import MemoryMenuContent from './components/MemoryMenuContent'
@@ -62,7 +63,8 @@ export default function MemoryPage(): React.ReactElement {
 
     const memoriesQuery = useMemories()
     const projectsQuery = useProjects()
-    const memories = useMemo(() => memoriesQuery.data ?? [], [memoriesQuery.data])
+    const memories = useMemo(() => memoriesQuery.data?.memories ?? [], [memoriesQuery.data])
+    const notice = memoriesQuery.data?.notice ? serverMessageText(memoriesQuery.data.notice) : null
     const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data])
     const names = useMemo(() => projectNames(projects), [projects])
     const counts = useMemo(() => memoryCounts(memories), [memories])
@@ -182,10 +184,14 @@ export default function MemoryPage(): React.ReactElement {
                             <p className={styles.stateText}>
                                 {t(scope.type === 'project' ? 'memoryPage.list.emptyProjectTitle' : 'memoryPage.list.emptyProfileTitle')}
                             </p>
-                            <p className={styles.stateSubText}>
-                                {t(scope.type === 'project' ? 'memoryPage.list.emptyProjectText' : 'memoryPage.list.emptyProfileText')}
+                            <p className={styles.stateSubText} data-testid="memory-list-empty-text">
+                                {notice ?? t(scope.type === 'project' ? 'memoryPage.list.emptyProjectText' : 'memoryPage.list.emptyProfileText')}
                             </p>
                         </div>
+                    )}
+
+                    {list.length > 0 && notice && (
+                        <p className={styles.notice} data-testid="memory-notice">{notice}</p>
                     )}
 
                     {list.length > 0 && (

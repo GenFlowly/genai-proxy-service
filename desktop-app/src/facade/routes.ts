@@ -28,6 +28,8 @@ export const NOTHING_KNOWN: KnownIds = {
 
 /** This Mac, or a cached account: the store is the only place that answers. */
 export const hostOnly = (request: FacadeRequest): boolean => request.identity.mode !== 'signedIn';
+/** This Mac alone: a cached account's cloud lists are the cloud's, out of reach offline. */
+const thisMac = (request: FacadeRequest): boolean => request.identity.mode === 'local';
 
 /** The versioning routes' `:type` for the kinds this Mac versions. */
 export const VERSIONED_AGENTS = 'agents';
@@ -45,6 +47,48 @@ async function bodyField(request: FacadeRequest, name: string): Promise<string |
 
 /** The Build space, named in the query (listings) or the body (a new project, a turn). */
 const buildSpace = async (request: FacadeRequest): Promise<boolean> => buildSpaceQuery(request) || (await bodyField(request, 'space')) === 'build';
+
+/** A kind of call the engine sidecar leaves to the app, and the route table's handlers that answer it. */
+export interface LeftToApp {
+  methods: readonly string[];
+  pattern: string;
+  when?: (request: Pick<FacadeRequest, 'query'>, params: RouteParams) => boolean;
+  handlers: readonly string[];
+}
+
+const VERSIONING_HANDLERS = ['versioning.draftGet', 'versioning.draftPut', 'versioning.draftDelete', 'versioning.versions', 'versioning.version', 'versioning.restore', 'versioning.commit'];
+
+/**
+ * What the engine sidecar leaves to the app while it runs (UA-610, hosts/mac/README.md "Item
+ * routes"): what reaches the network, the parts the cloud lists, memories' versions, the default
+ * actions' edits, the account's usage, the blocked people, and the coding job records the runner
+ * keeps here. These and the `cloud: true` lines are answered by the route table without a relay;
+ * every other call goes to the sidecar, and only these lines' handlers are registered then.
+ */
+export const LEFT_TO_APP: readonly LeftToApp[] = [
+  { methods: ['POST'], pattern: '/v1/connectors/mcp/discover', handlers: ['connectors.mcpDiscover'] },
+  { methods: ['POST'], pattern: '/v1/connectors/openapi/preview', handlers: ['connectors.openapiPreview'] },
+  { methods: ['GET'], pattern: '/v1/parts', when: (request) => SERVER_PART_SCOPES.includes((request.query.get('scope') ?? '').trim().toLowerCase()), handlers: [] },
+  { methods: ['*'], pattern: '/v1/versioning/memories/*', handlers: VERSIONING_HANDLERS },
+  { methods: ['PUT', 'DELETE'], pattern: '/v1/request-agents/:type', handlers: [] },
+  { methods: ['GET'], pattern: '/v1/usage/*', handlers: ['empties.usage'] },
+  { methods: ['GET'], pattern: '/v1/blocks', handlers: ['empties.blocks'] },
+  { methods: ['GET'], pattern: '/v1/coding-jobs/:jobId', handlers: ['jobs.record'] },
+  { methods: ['GET'], pattern: '/v1/coding-jobs/:jobId/diff', handlers: ['jobs.diff'] },
+];
+
+/** The handlers registered while the engine runs: the lines it leaves to the app, and the relay of the engine's own lines. */
+export const ENGINE_APP_HANDLERS: ReadonlySet<string> = new Set(['engine.relay', ...LEFT_TO_APP.flatMap((line) => line.handlers)]);
+
+/** The line of LEFT_TO_APP a call takes, or null when it is the sidecar's. */
+export function leftToApp(request: Pick<FacadeRequest, 'method' | 'path' | 'query'>): LeftToApp | null {
+  for (const line of LEFT_TO_APP) {
+    if (!line.methods.includes('*') && !line.methods.includes(request.method)) continue;
+    const params = matchPath(line.pattern, request.path);
+    if (params && (!line.when || line.when(request, params))) return line;
+  }
+  return null;
+}
 
 /** Matches `pattern` against a path: `:name` takes one segment, a trailing `*` the rest. */
 export function matchPath(pattern: string, pathname: string): RouteParams | null {
@@ -132,6 +176,8 @@ const local = (method: Route['method'], pattern: string, handlerName: string, wh
   ({ method, pattern, class: 'local', handlerName, ...(when && { when }) });
 const forward = (method: Route['method'], pattern: string, feature?: Feature, when?: Route['when']): Route =>
   ({ method, pattern, class: 'forward', feature: feature ?? featureOf(pattern), ...(when && { when }) });
+/** A forward line only the cloud answers: never relayed to the engine sidecar (Route.cloud). */
+const cloud = (method: Route['method'], pattern: string, feature?: Feature): Route => ({ ...forward(method, pattern, feature), cloud: true });
 const publicRoute = (method: Route['method'], pattern: string): Route => ({ method, pattern, class: 'public' });
 
 /**
@@ -179,19 +225,23 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
   return [
     // Who the app is: locally for This Mac and a cached account, the server for an account.
     local('POST', '/v1/onboard', 'onboard.post', hostOnly),
-    forward('POST', '/v1/onboard', 'account'),
+    cloud('POST', '/v1/onboard', 'account'),
     local('GET', '/v1/profile', 'profile.get', hostOnly),
-    forward('GET', '/v1/profile', 'account'),
+    cloud('GET', '/v1/profile', 'account'),
     local('POST', '/v1/profile/username', 'empties.ok', hostOnly),
     local('POST', '/v1/profile/discoverability', 'empties.ok', hostOnly),
     local('POST', '/v1/profile/ai-data-consent', 'empties.ok', hostOnly),
     local('POST', '/v1/profile/onboarding-completed', 'empties.ok', hostOnly),
-    forward('POST', '/v1/profile/*', 'account'),
+    cloud('POST', '/v1/profile/*', 'account'),
 
-    // Conversations in the Build space.
+    // Conversations in the Build space. Chat's lists as This Mac are the engine's; in a build without
+    // one (production until the engine ships, UA-623) they are empty rather than refused, and the
+    // turn itself says to sign in.
     local('GET', '/v1/conversations', 'conversations.list', buildSpace),
+    local('GET', '/v1/conversations', 'empties.conversations', thisMac),
     forward('GET', '/v1/conversations', 'chat'),
     local('GET', '/v1/conversations/pinned', 'conversations.pinned', buildSpace),
+    local('GET', '/v1/conversations/pinned', 'empties.conversations', thisMac),
     forward('GET', '/v1/conversations/pinned', 'chat'),
     local('POST', '/v1/conversation/title', 'conversations.title', ownedBody('conversation', 'conversationId')),
     forward('POST', '/v1/conversation/title', 'chat'),
@@ -201,9 +251,12 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('POST', '/v1/conversation/fork', 'conversations.fork', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/assign-project', 'conversations.assignProject', ownedQuery('conversation', 'conversationId')),
     local('POST', '/v1/conversation/unassign-project', 'conversations.unassignProject', ownedQuery('conversation', 'conversationId')),
+    // The sidecar's (UA-619); in a build without one, a turn's facts are none, so the turn shows no refusal.
     local('GET', '/v1/conversation/learned-facts', 'empties.learnedFacts', ownedQuery('conversation', 'conversationId')),
-    forward('*', '/v1/conversation/share', 'sharing'),
-    forward('GET', '/v1/conversation/shared', 'sharing'),
+    // Signed in, a conversation the cloud holds learns there (UA-619).
+    cloud('GET', '/v1/conversation/learned-facts', 'chat'),
+    cloud('*', '/v1/conversation/share', 'sharing'),
+    cloud('GET', '/v1/conversation/shared', 'sharing'),
     local('GET', '/v1/conversation/:conversationId/messages/:messageId/activity-detail', 'conversations.activityDetail', ownedParam('conversation', 'conversationId')),
     local('GET', '/v1/chat', 'conversations.get', ownedQuery('conversation', 'conversationId')),
     forward('GET', '/v1/chat', 'chat'),
@@ -212,8 +265,10 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
 
     // Projects in the Build space.
     local('GET', '/v1/projects', 'projects.list', buildSpace),
+    local('GET', '/v1/projects', 'empties.projects', thisMac),
     forward('GET', '/v1/projects', 'chat'),
     local('GET', '/v1/projects/conversations', 'projects.conversations', buildSpace),
+    local('GET', '/v1/projects/conversations', 'empties.conversations', thisMac),
     forward('GET', '/v1/projects/conversations', 'chat'),
     local('POST', '/v1/project', 'projects.create', async (request) => hostOnly(request) || await buildSpace(request)),
     forward('POST', '/v1/project', 'chat'),
@@ -247,10 +302,10 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     local('GET', '/v1/usage/*', 'empties.usage', hostOnly),
     forward('GET', '/v1/usage/*', 'account'),
     local('GET', '/v1/blocks', 'empties.blocks', hostOnly),
-    forward('*', '/v1/blocks', 'sharing'),
-    forward('*', '/v1/blocks/*', 'sharing'),
-    forward('*', '/v1/reports', 'sharing'),
-    forward('GET', '/v1/shared-item/owner', 'sharing'),
+    cloud('*', '/v1/blocks', 'sharing'),
+    cloud('*', '/v1/blocks/*', 'sharing'),
+    cloud('*', '/v1/reports', 'sharing'),
+    cloud('GET', '/v1/shared-item/owner', 'sharing'),
 
     // What this Mac runs: coding preferences, local MCP servers, coding job records.
     local('GET', '/v1/coding-preferences', 'preferences.list'),
@@ -297,9 +352,9 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/versioning', 'agents'),
     forward('*', '/v1/versioning/*', 'agents'),
 
-    // Search in the Build space.
-    local('GET', '/v1/search', 'search.unified', buildSpace),
-    forward('GET', '/v1/search', 'search'),
+    // Search: the engine sidecar's, as This Mac and cached, and for the Build space (UA-620).
+    local('GET', '/v1/search', 'engine.relay', async (request) => hostOnly(request) || buildSpaceQuery(request)),
+    cloud('GET', '/v1/search', 'search'),
 
     // Attachments need the account: refused as This Mac, offline when cached.
     forward('POST', '/v1/attachments', 'attachments'),
@@ -319,20 +374,22 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/save-ai-config', 'account'),
     forward('*', '/v1/embedding-keys', 'account'),
     forward('*', '/v1/embedding-keys/:vendor', 'account'),
-    forward('GET', '/v1/embedding-models', 'account'),
+    cloud('GET', '/v1/embedding-models', 'account'),
     // Instructions and parts (UA-545): as This Mac and cached, here; signed in, the ones the store holds; sharing, search and the Library are the server's.
     local('POST', '/v1/instruction/draft', 'instructions.draft', hostOnly),
     local('POST', '/v1/instruction', 'instructions.create', ownedBody('instruction', 'existingInstructionId')),
     local('GET', '/v1/instruction/version', 'instructions.version', ownedQuery('instruction', 'instructionId')),
     local('GET', '/v1/instruction/:instructionId/usage', 'instructions.usage', hostOnly),
-    forward('*', '/v1/instruction/share', 'instructions'),
-    forward('GET', '/v1/instruction/shared', 'instructions'),
+    cloud('*', '/v1/instruction/share', 'instructions'),
+    cloud('GET', '/v1/instruction/shared', 'instructions'),
     local('DELETE', '/v1/instruction/:instructionId', 'instructions.delete', ownedParam('instruction', 'instructionId')),
     forward('*', '/v1/instruction', 'instructions'),
     forward('*', '/v1/instruction/*', 'instructions'),
     local('GET', '/v1/instructions', 'instructions.list', hostOnly),
     local('GET', '/v1/instructions/templates', 'instructions.templates', hostOnly),
     local('GET', '/v1/instructions/recent', 'instructions.recent', hostOnly),
+    local('GET', '/v1/instructions/search', 'engine.relay', hostOnly),
+    cloud('GET', '/v1/instructions/search', 'instructions'),
     forward('*', '/v1/instructions', 'instructions'),
     forward('*', '/v1/instructions/*', 'instructions'),
     local('POST', '/v1/part/draft', 'parts.draft', hostOnly),
@@ -341,16 +398,20 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/part/*', 'instructions'),
     local('GET', '/v1/parts', 'parts.list', ownParts),
     forward('*', '/v1/parts', 'instructions'),
-    forward('*', '/v1/parts/search', 'instructions'),
-    forward('*', '/v1/parts/share', 'instructions'),
-    forward('GET', '/v1/parts/shared', 'instructions'),
+    local('GET', '/v1/parts/search', 'engine.relay', hostOnly),
+    cloud('*', '/v1/parts/search', 'instructions'),
+    cloud('*', '/v1/parts/share', 'instructions'),
+    cloud('GET', '/v1/parts/shared', 'instructions'),
     local('GET', '/v1/parts/:partId/version', 'parts.version', ownedParam('part', 'partId')),
     local('GET', '/v1/parts/:partId/followers', 'parts.followers', ownedParam('part', 'partId')),
     local('GET', '/v1/parts/:partId', 'parts.get', ownedParam('part', 'partId')),
     local('DELETE', '/v1/parts/:partId', 'parts.delete', ownedParam('part', 'partId')),
     forward('*', '/v1/parts/*', 'instructions'),
-    forward('*', '/v1/memories', 'memory'),
-    forward('*', '/v1/memories/*', 'memory'),
+    // Memory (UA-619): the engine sidecar's as This Mac and cached; signed in, the cloud's until memories sync.
+    local('*', '/v1/memories', 'engine.relay', hostOnly),
+    cloud('*', '/v1/memories', 'memory'),
+    local('*', '/v1/memories/*', 'engine.relay', hostOnly),
+    cloud('*', '/v1/memories/*', 'memory'),
     // Connectors (P-UA-41): as This Mac and cached, the store's and the vault's; signed in, the cloud's list with this Mac's laid over
     // it, a removal of what this Mac holds, and a key kept here too and sealed before it goes. As This Mac and cached the tool list is the
     // OpenAPI connectors' operations, read-only; hand-written tools are the cloud's.
@@ -363,20 +424,22 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/connectors', 'connectors'),
     forward('*', '/v1/connectors/*', 'connectors'),
     local('GET', '/v1/tools', 'connectors.tools', hostOnly),
+    // Hand-written tools are the cloud's.
+    cloud('POST', '/v1/tools', 'connectors'),
     forward('*', '/v1/tools', 'connectors'),
-    forward('*', '/v1/tools/*', 'connectors'),
+    cloud('*', '/v1/tools/*', 'connectors'),
     local('GET', '/v1/tool-credentials/sealing-key', 'credentials.sealingKey'),
     local('GET', '/v1/tool-credentials', 'credentials.list', hostOnly),
     local('POST', '/v1/tool-credentials', 'credentials.store'),
     local('DELETE', '/v1/tool-credentials/:toolType', 'credentials.delete'),
     forward('*', '/v1/tool-credentials', 'connectors'),
     forward('*', '/v1/tool-credentials/*', 'connectors'),
-    forward('*', '/v1/developer/api-keys', 'account'),
-    forward('*', '/v1/developer/api-keys/:keyId', 'account'),
-    forward('GET', '/v1/users/search', 'sharing'),
-    forward('DELETE', '/v1/indexing/chats', 'sync'),
-    forward('DELETE', '/v1/credentials', 'account'),
-    forward('DELETE', '/v1/account', 'account'),
+    cloud('*', '/v1/developer/api-keys', 'account'),
+    cloud('*', '/v1/developer/api-keys/:keyId', 'account'),
+    cloud('GET', '/v1/users/search', 'sharing'),
+    cloud('DELETE', '/v1/indexing/chats', 'sync'),
+    cloud('DELETE', '/v1/credentials', 'account'),
+    cloud('DELETE', '/v1/account', 'account'),
 
     // A route this table doesn't know is the server's.
     line({ method: '*', pattern: '/v1/*', class: 'forward' }),

@@ -1,9 +1,11 @@
 import type { LogFields } from '../runner/log';
 import { carriesMarker, FetchLike, forward } from './forward';
+import { EngineLink, relay } from './relay';
+import type { VaultHalf } from './vaultHalf';
 import { isForward } from './handlers/agentNeeds';
 import type { HandlerRegistry } from './registry';
 import { loginRequired, message, notImplementedLocally, offline } from './respond';
-import { featureOf, matchRoute } from './routes';
+import { featureOf, leftToApp, matchRoute } from './routes';
 import { FacadeRequest, HostIdentity, LOCAL_PARTITION, OnboardClaims, partitionOf, Route, RouteClass } from './types';
 
 export interface FacadeOptions {
@@ -27,6 +29,23 @@ export interface FacadeOptions {
    * is ready or this build runs none.
    */
   engine?: () => EngineGate | null;
+  /**
+   * The engine sidecar the page's calls are relayed to (UA-610): every /api call but the public
+   * release feed, the cloud-only routes and what it leaves to the app (routes.ts LEFT_TO_APP) goes
+   * there; a route it answers 404 ENGINE_ROUTE_UNKNOWN all the same is answered by the route table,
+   * and logged as an error. Left out (a build with no engine), the route table answers everything.
+   */
+  relay?: EngineLink;
+  /** Electron's half of a relayed connector call (vaultHalf.ts, UA-613): a key's value to the vault, this Mac on the connector list. */
+  vault?: VaultHalf;
+  /** How long a relayed call waits for a sidecar that is starting (relay.ts READY_WAIT_MS). */
+  relayWaitMs?: number;
+  /**
+   * Hears each call of a host identity but the release feed and the cloud-only routes: its method, its route's pattern (no ids), and
+   * who answered it: the sidecar; the route table for a call the sidecar leaves to the app (routes.ts LEFT_TO_APP), not relayed;
+   * or the table after the sidecar answered ENGINE_ROUTE_UNKNOWN (a fallback, logged as an error).
+   */
+  relayed?: (method: string, route: string, answeredBy: 'engine' | 'app' | 'table') => void;
 }
 
 /** Why a turn or a search waits: the sidecar is starting (ask again after retryAfterMs) or failed. */
@@ -36,7 +55,7 @@ export interface EngineGate {
 }
 
 /** The routes that need the engine: turns, their reattach and resume, and search. */
-export const ENGINE_HANDLERS: ReadonlySet<string> = new Set(['generate.stream', 'generate.text', 'runs.reattach', 'runs.resume', 'search.unified']);
+export const ENGINE_HANDLERS: ReadonlySet<string> = new Set(['generate.stream', 'generate.text', 'runs.reattach', 'runs.resume', 'engine.relay']);
 
 /** The 503 a turn or a search gets while the engine isn't ready. */
 export function engineNotReady(gate: EngineGate): Response {
@@ -49,14 +68,16 @@ export function engineNotReady(gate: EngineGate): Response {
 const ACCOUNT_ROUTES = ['/v1/onboard', '/v1/profile'];
 
 /** The request as a handler sees it: the path below /api, the parsed query, the body read once. */
-export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeRequest & { body(): Promise<string | null> } {
+export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeRequest & { body(): Promise<string | null>; bytes(): Promise<Buffer | null> } {
   const url = new URL(raw.url);
   const path = url.pathname.replace(/^\/api(?=\/|$)/, '') || '/';
-  let text: Promise<string> | null = null;
-  const readText = (): Promise<string> => {
-    if (!text) text = raw.method === 'GET' || raw.method === 'HEAD' ? Promise.resolve('') : raw.text();
-    return text;
+  const bodyless = raw.method === 'GET' || raw.method === 'HEAD';
+  let bytes: Promise<Buffer> | null = null;
+  const readBytes = (): Promise<Buffer> => {
+    if (!bytes) bytes = bodyless ? Promise.resolve(Buffer.alloc(0)) : raw.arrayBuffer().then((buffer) => Buffer.from(buffer));
+    return bytes;
   };
+  const readText = async (): Promise<string> => (await readBytes()).toString('utf8');
   return {
     method: raw.method,
     url,
@@ -75,7 +96,8 @@ export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeReq
         return null;
       }
     },
-    body: async () => (raw.method === 'GET' || raw.method === 'HEAD' ? null : readText()),
+    body: async () => (bodyless ? null : readText()),
+    bytes: async () => (bodyless ? null : readBytes()),
   };
 }
 
@@ -109,10 +131,35 @@ export function onboardBody(pageBody: string | null, claims: OnboardClaims | nul
   return JSON.stringify({ ...extras, ...(claims ?? {}), client: 'REACT_APP' });
 }
 
+/**
+ * Whether a call goes to the sidecar first (UA-610): every call of a host identity but the public
+ * release feed and the cloud-only routes (sharing, developer keys, account deletion, the signed-in
+ * account's onboard and profile), which stay in Electron. Of these, what the sidecar leaves to the
+ * app (routes.ts LEFT_TO_APP) is answered by the route table without a relay.
+ */
+export function relayed(route: Route | null, request: FacadeRequest): boolean {
+  if (request.identity.mode === 'none') return false;
+  return route?.class !== 'public' && !route?.cloud;
+}
+
 export function createFacade(options: FacadeOptions): (raw: Request) => Promise<Response> {
   const forwardOptions = { apiOrigin: options.apiOrigin, fetch: options.fetch, userAgent: options.userAgent };
-  const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'none' }> => {
+  const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'engine' | 'none' }> => {
     const matched = await matchRoute(options.routes, request);
+    if (options.relay && relayed(matched?.route ?? null, request)) {
+      const route = matched?.route.pattern ?? '/v1/*';
+      if (leftToApp(request)) {
+        options.relayed?.(request.method, route, 'app');
+      } else {
+        const prepared = options.vault ? await options.vault.before(request, await request.bytes()) : { body: await request.bytes(), headers: request.headers };
+        if (prepared instanceof Response) return { response: prepared, routeClass: 'engine' };
+        const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body }, options.relayWaitMs);
+        options.relayed?.(request.method, route, relayedAnswer === 'unknown' ? 'table' : 'engine');
+        if (relayedAnswer !== 'unknown') return { response: options.vault ? await options.vault.after(request, relayedAnswer) : relayedAnswer, routeClass: 'engine' };
+        // The sidecar answers every call but LEFT_TO_APP's: one it doesn't is a gap in it, answered by the table meanwhile.
+        options.log('facade fallback', { level: 'error', method: request.method, route });
+      }
+    }
     let routeClass: RouteClass = matched?.route.class ?? 'forward';
     if (matched && routeClass === 'local') {
       const { route, params } = matched;
@@ -149,7 +196,7 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
   return async (raw: Request): Promise<Response> => {
     const started = Date.now();
     const request = toFacadeRequest(raw, options.identity());
-    let outcome: { response: Response; routeClass: RouteClass | 'none' };
+    let outcome: { response: Response; routeClass: RouteClass | 'engine' | 'none' };
     try {
       outcome = await answer(raw, request);
     } catch (error) {

@@ -63,6 +63,8 @@ export class FakeMemoryApi {
     calls: FakeCall[] = []
     failList = false
     refuseWith: number | null = null
+    /** The server's notice about the list (MEMORY_NEEDS_KEY on a Mac with no key). */
+    notice: { code: string } | null = null
 
     private changesOf(current: CustomerMemory): MemoryChange[] {
         return this.changes[current.memoryId] ?? [
@@ -155,7 +157,7 @@ export class FakeMemoryApi {
         if (path === '/projects') return ok({ projects: PROJECTS })
         const versioned = path.match(/^\/versioning\/memories\/(MEM#[^/]+)(\/.*)$/)
         if (versioned) return this.versioning(versioned[1], versioned[2], method, body, parsed.searchParams)
-        if (path === '/memories' && method === 'GET') return this.failList ? fail(500) : ok({ memories: this.memories })
+        if (path === '/memories' && method === 'GET') return this.failList ? fail(500) : ok({ memories: this.memories, ...(this.notice && { notice: this.notice }) })
         if (path === '/memories' && method === 'POST') {
             const created = memory('MEM#new', body.text, {
                 sourceType: 'USER',

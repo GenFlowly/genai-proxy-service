@@ -7,6 +7,8 @@ code the cloud's /turns route runs: request checks, conversation resolution,
 the proxy's message ids and rows, the thread within the model's budget, the
 frames and the X-* headers.
 """
+import asyncio
+import datetime
 import json
 import logging
 import uuid
@@ -51,20 +53,12 @@ async def _status(run_id: str):
 
 
 def _check_attachments(body: dict, account_id: str) -> None:
-    """Every attachment key must be under the partition's own blob folder
-    (<account>/...): the folder is shared by every account on this Mac, and
-    the proxy that checked ownership before isn't in the way here."""
-    from turn_semantics.turn import TurnRefused
+    """The turn's own attachments as the proxy's GenerationRequestValidator
+    checks them, under the partition's own keys (routes/attachments.py)."""
+    from hosts.mac.routes import attachments
 
     prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
-    for ref in prompt.get("attachments") or []:
-        if not isinstance(ref, dict):
-            continue
-        for key in (ref.get("s3Key"), ref.get("key"), ref.get("attachmentKey")):
-            if key is None:
-                continue
-            if not isinstance(key, str) or not key.startswith(f"{account_id}/") or ".." in key.split("/"):
-                raise TurnRefused(404, "ATTACHMENT_NOT_FOUND")
+    attachments.check_turn(prompt, account_id)
 
 
 def _awake_after(run_id: str) -> None:
@@ -85,16 +79,36 @@ async def start_turn(ident, body: dict, ai_config: dict):
 
     from turn_semantics import turn as turns
 
+    from hosts.mac import chat
+
     _check_attachments(body, ident.partition)
+    ai_config = ai_config if isinstance(ai_config, dict) else {}
+    try:
+        await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
+    except chat.KeyMissing as e:
+        raise turns.TurnRefused(400, "MAC_VENDOR_KEY_MISSING", vendor=e.vendor)
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
-                                ai_config if isinstance(ai_config, dict) else {}, run_id=run_id)
-    await asyncio.to_thread(_storage().db.write, lambda conn: conn.execute(
-        "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (run_id, ident.partition, started.conversation_id or None, started.message_id,
-         started.response_message_id, body.get("generationId"))))
+                                ai_config, run_id=run_id)
+    def record(conn):
+        conn.execute(
+            "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, ident.partition, started.conversation_id or None, started.message_id,
+             started.response_message_id, body.get("generationId")))
+        # The run was already publishing while turns.start returned; events.publish
+        # filed those first events under 'local' for want of this row.
+        conn.execute("UPDATE run_events SET account_id = ? WHERE run_id = ?", (ident.partition, run_id))
+
+    await asyncio.to_thread(_storage().db.write, record)
     _awake_after(run_id)
+    if not body.get("conversationId") and started.conversation_id and not body.get("testRun"):
+        from hosts.mac import keys
+
+        prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
+        chat.title_after(turns._finalizers.get(run_id), ident.partition, started.conversation_id,
+                         str(prompt.get("prompt") or ""), keys.gateway_vendor(str(ai_config.get("aiVendor") or "")),
+                         str(ai_config.get("model") or ""))
     return started
 
 
@@ -140,6 +154,53 @@ async def resume_finalizers() -> int:
         task.add_done_callback(lambda _t, rid=turn.run_id: turns._finalizers.pop(rid, None))
         _awake_after(turn.run_id)
     return len(pending)
+
+
+MAX_SAVED_QUESTION_CHARS = 4000
+_keepers: dict[str, asyncio.Task] = {}
+
+
+def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
+    """A Try it run is kept with its agent once it ends (GenerationOrchestrator's
+    testRunStore.save): the record the editor's run list shows, with the version it
+    ran and whether that was the draft, and the detail with the response and the log."""
+    from items import agents
+    from turn_semantics import turn as turns
+
+    storage = _storage()
+    started_at = turns.now_iso()
+    version, draft = agents.test_run_version(storage, turn.account_id, graph_id)
+
+    async def keep():
+        collected, status = await turns.follow(turn.run_id)
+        item = turns.reply_item(turn, collected, status, turns.cost.bundled_rates)
+        activity = [json.loads(a) for a in collected.activity]
+        end = next((a for a in reversed(activity) if a.get("type") == "turn.end"), None)
+        started = datetime.datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        duration = end.get("duration_ms") if end and isinstance(end.get("duration_ms"), int) else int(
+            (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() * 1000)
+        run = {
+            "id": f"{started_at}#{turn.run_id}", "graphId": graph_id,
+            "question": question[:MAX_SAVED_QUESTION_CHARS], "version": version, "draft": draft,
+            "vendor": turn.ai_vendor, "model": turn.model, "startedAt": started_at, "durationMs": duration,
+            "status": "stopped" if status == "cancelled" else "failed" if status == "error" else "done",
+            "inputTokens": item.get("inputTokens"), "outputTokens": item.get("outputTokens"),
+            "costUsd": item.get("costUsd"),
+        }
+        detail = {"run": run, "response": collected.text, "activity": activity,
+                  "error": (collected.error or {}).get("message"), "stopReason": item.get("stopReason")}
+        await asyncio.to_thread(agents.save_test_run, storage, turn.account_id, detail)
+
+    async def kept():
+        try:
+            await keep()
+        except Exception:
+            logger.warning("Try it run %s of agent %s was not kept", turn.run_id, graph_id, exc_info=True)
+
+    task = asyncio.create_task(kept(), name=f"keep-test-run-{turn.run_id}")
+    _keepers[turn.run_id] = task
+    task.add_done_callback(lambda _t, rid=turn.run_id: _keepers.pop(rid, None))
+    return task
 
 
 def relay_run(run_id: str, from_seq: int, request: Optional[Request]):

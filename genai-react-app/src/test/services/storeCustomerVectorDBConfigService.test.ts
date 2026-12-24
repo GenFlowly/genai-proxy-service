@@ -44,6 +44,6 @@ describe('storeCustomerVectorDBConfigService', () => {
         });
 
         await expect(storeCustomerVectorDBConfig(mockToken, mockRequest))
-            .rejects.toThrow('Failed to save Vector DB config: Bad Request');
+            .rejects.toThrow(/^Failed to save Vector DB config: .*Bad Request$/);
     });
 });

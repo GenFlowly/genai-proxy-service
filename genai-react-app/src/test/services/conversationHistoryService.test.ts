@@ -59,7 +59,7 @@ describe('conversationHistoryService', () => {
             });
 
             await expect(deleteConversation(mockToken, mockConversationId)).rejects.toThrow(
-                'Failed to delete conversation: Internal Server Error'
+                /^Failed to delete conversation: .*Internal Server Error$/
             );
         });
     });
@@ -80,7 +80,7 @@ describe('conversationHistoryService', () => {
             (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: false, statusText: 'Bad Request' });
 
             await expect(markConversationRead(mockToken, mockConversationId)).rejects.toThrow(
-                'Failed to mark conversation read: Bad Request'
+                /^Failed to mark conversation read: .*Bad Request$/
             );
         });
     });
@@ -109,7 +109,7 @@ describe('conversationHistoryService', () => {
             });
 
             await expect(pinConversation(mockToken, mockConversationId)).rejects.toThrow(
-                'Failed to pin conversation: Forbidden'
+                /^Failed to pin conversation: .*Forbidden$/
             );
         });
     });
@@ -138,7 +138,7 @@ describe('conversationHistoryService', () => {
             });
 
             await expect(unpinConversation(mockToken, mockConversationId)).rejects.toThrow(
-                'Failed to unpin conversation: Internal Server Error'
+                /^Failed to unpin conversation: .*Internal Server Error$/
             );
         });
     });
@@ -172,7 +172,7 @@ describe('conversationHistoryService', () => {
             });
 
             await expect(getPinnedConversations(mockToken)).rejects.toThrow(
-                'Failed to fetch pinned conversations: Bad Request'
+                /^Failed to fetch pinned conversations: .*Bad Request$/
             );
         });
 
@@ -224,7 +224,7 @@ describe('conversationHistoryService', () => {
             });
 
             await expect(getCustomerConversations(mockToken)).rejects.toThrow(
-                'Failed to fetch conversations: Bad Request'
+                /^Failed to fetch conversations: .*Bad Request$/
             );
         });
 
@@ -274,7 +274,7 @@ describe('conversationHistoryService', () => {
         it('a refused create throws', async () => {
             (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: false, statusText: 'Bad Request' });
 
-            await expect(createProject(mockToken, 'Repo', 'build')).rejects.toThrow('Failed to create project: Bad Request');
+            await expect(createProject(mockToken, 'Repo', 'build')).rejects.toThrow(/^Failed to create project: .*Bad Request$/);
         });
     });
     describe('project mutations write through to the caches', () => {
@@ -332,7 +332,7 @@ describe('conversationHistoryService', () => {
         it('a failed rename throws and leaves the caches alone', async () => {
             (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: false, statusText: 'Bad Request' })
 
-            await expect(renameProject(mockToken, 'p1', 'Launch')).rejects.toThrow('Failed to rename project: Bad Request')
+            await expect(renameProject(mockToken, 'p1', 'Launch')).rejects.toThrow(/^Failed to rename project: .*Bad Request$/)
 
             expect(loadHistoryCache('cust-1', 'chat')).toEqual(seed)
             expect(queryClient.getQueryData([PROJECTS_QUERY_KEY, 'cust-1'])).toEqual([startup, bugs])
@@ -369,7 +369,7 @@ describe('conversationHistoryService', () => {
         it('a failed delete throws and leaves the caches alone', async () => {
             (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: false, status: 500, statusText: 'Server Error' })
 
-            await expect(deleteProject(mockToken, 'p1')).rejects.toThrow('Failed to delete project: Server Error')
+            await expect(deleteProject(mockToken, 'p1')).rejects.toThrow(/^Failed to delete project: .*Server Error$/)
 
             expect(loadHistoryCache('cust-1', 'chat')).toEqual(seed)
             expect(queryClient.getQueryData([PROJECTS_QUERY_KEY, 'cust-1'])).toEqual([startup, bugs])

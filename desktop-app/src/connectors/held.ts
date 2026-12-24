@@ -1,4 +1,4 @@
-import type { BuildStore, Partition, StoredConnector } from '../store/buildStore';
+import type { Partition, StoredConnector } from '../store/buildStore';
 import type { ConnectorKeys, CredentialMap } from '../runner/secrets';
 
 /** The keys the platform's own tools keep under their toolType (DynamoDBConstants.BUILT_IN_TOOL_TYPES): removing a connector never removes one. */
@@ -10,7 +10,8 @@ export const BUILT_IN_TOOL_TYPES: ReadonlySet<string> = new Set(['WEB_SEARCH']);
  * server and never through a CLI's config; the key stays in the app's process.
  */
 export class HeldConnectors {
-  constructor(private readonly store: BuildStore, private readonly keys: ConnectorKeys) {}
+  /** `store` is where the connectors are: the Build store, or the engine's item layer while it runs (engine/items.ts). */
+  constructor(private readonly store: { connector(partition: Partition, id: string): StoredConnector | null }, private readonly keys: ConnectorKeys) {}
 
   /** Whether this Mac has the connector's key, or it needs none. */
   holdsKey(connector: Pick<StoredConnector, 'credentialRef'>): boolean {

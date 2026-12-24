@@ -97,6 +97,10 @@ export interface GatewayOptions {
   timeoutMs?: number;
 }
 
+/** The header that sends a call on the staged key (`staged`) instead of the one in use. */
+export const KEY_SLOT_HEADER = 'x-engine-key-slot';
+/** The vendor name a staged key is asked for under: the keys port keeps it as `<partition>/<vendor>#staged`. */
+export const STAGED_KEY_SUFFIX = '#staged';
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host']);
 /** What the sidecar's request never carries on: our own headers. */
 const OURS = new Set(['x-identity']);
@@ -184,6 +188,11 @@ export class VendorGateway {
   /** Every key the gateway has read this session, for the log's scrub list. */
   keysSeen(): string[] {
     return [...this.seen];
+  }
+
+  /** A key the keys port was handed, scrubbed from the logs from now on as the ones read are. */
+  scrubAlso(secret: string): void {
+    if (secret.length >= 8) this.seen.add(secret);
   }
 
   close(): void {
@@ -352,8 +361,10 @@ export class VendorGateway {
     this.checkScheme(base);
     const url = targetUrl(base, rest, vendor === 'google' ? withoutKeyParam(query) : query);
     const namespace = namespaceFor(vendor, `/${rest}`);
-    let key = await this.options.key(namespace, partition, vendor);
-    if (!key && namespace === 'embedding' && spec.namespace === 'llm') key = await this.options.key('llm', partition, vendor);
+    // A key being checked before it is kept (the keys port's staged slot): that one, and no fallback.
+    const staged = req.headers[KEY_SLOT_HEADER] === 'staged';
+    let key = await this.options.key(namespace, partition, staged ? `${vendor}${STAGED_KEY_SUFFIX}` : vendor);
+    if (!key && !staged && namespace === 'embedding' && spec.namespace === 'llm') key = await this.options.key('llm', partition, vendor);
     if (!key) throw new GatewayError(401, GATEWAY_CODES.VENDOR_KEY_MISSING);
     this.seen.add(key);
     if ('bearer' in spec.auth) headers.authorization = `Bearer ${key}`;

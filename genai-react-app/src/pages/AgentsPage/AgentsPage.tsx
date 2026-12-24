@@ -28,8 +28,6 @@ import AgentTile, { AgentTileAction } from './components/AgentTile'
 import AgentDetailsDock from './components/AgentDetailsDock'
 import AgentsSidebar, { AgentsShowFilter, passesShow } from './components/AgentsSidebar'
 import { AgentPath, agentPath } from './components/agentPath'
-import AgentsNeedAccount from '../../components/common/AgentsNeedAccount/AgentsNeedAccount'
-import { lacksAccount } from '../../utils/macBridge'
 import { agentHome } from '../../utils/agentHome'
 
 const SIDEBAR_EXPANDED_KEY = 'agentsSidebarExpanded'
@@ -77,8 +75,6 @@ export default function AgentsPage() {
     const categoryParam = params.get('category')
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
     const { getAccessTokenSilently, customerName, aiConfigPreferences, hostIdentity } = useAuth()
-    // This Mac, or an account the server can't reach: Code agents are here, every other kind needs the account.
-    const needsAccount = lacksAccount(hostIdentity)
     const { showToast } = useToast()
     const { isNarrow, width } = useResponsiveBreakpoints()
     const canChangeAgents = width >= AGENT_EDITOR_MIN_WIDTH
@@ -93,7 +89,7 @@ export default function AgentsPage() {
         : null
     const { data: requestAgents } = useRequestAgents()
     const usedForByAgent = useMemo(() => requestTypesByAgent(requestAgents?.entries ?? []), [requestAgents])
-    const [category, setCategory] = useState<CategoryFilter>(() => (needsAccount && !categoryParam ? 'CODE' : categoryFromParam(categoryParam)))
+    const [category, setCategory] = useState<CategoryFilter>(() => categoryFromParam(categoryParam))
     const [show, setShow] = useState<AgentsShowFilter>('all')
     const [query, setQuery] = useState('')
     const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -136,10 +132,8 @@ export default function AgentsPage() {
     // A link to /agents?category=… opens on that category, also while the page is open. Only the
     // param counts: same-URL navigations that carry menu state leave the picked category alone.
     useEffect(() => {
-        setCategory(needsAccount && !categoryParam ? 'CODE' : categoryFromParam(categoryParam))
-    }, [categoryParam, needsAccount])
-
-    const accountPanel = needsAccount && category !== 'CODE'
+        setCategory(categoryFromParam(categoryParam))
+    }, [categoryParam])
 
     // A tile picked from a menu: select it and bring it into view.
     useEffect(() => {
@@ -281,13 +275,7 @@ export default function AgentsPage() {
                 </div>
             )}
 
-            {!loading && !error && accountPanel && (
-                <div className={styles.stateContainer}>
-                    <AgentsNeedAccount />
-                </div>
-            )}
-
-            {!loading && !error && !accountPanel && agents.length === 0 && (
+            {!loading && !error && agents.length === 0 && (
                 <div className={styles.stateContainer}>
                     <div className={styles.emptyIcon}>🤖</div>
                     <p className={styles.stateText}>{t('agentsPage.agentsPage.emptyTitle')}</p>
@@ -295,7 +283,7 @@ export default function AgentsPage() {
                 </div>
             )}
 
-            {!loading && !error && !accountPanel && agents.length > 0 && (
+            {!loading && !error && agents.length > 0 && (
                 visibleAgents.length === 0 ? (
                     <div className={styles.stateContainer}>
                         <div className={styles.emptyIcon}>🤖</div>

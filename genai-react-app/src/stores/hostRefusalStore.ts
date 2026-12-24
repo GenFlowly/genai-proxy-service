@@ -1,0 +1,50 @@
+import type { ServerMessage } from '../utils/serverMessage'
+
+/**
+ * The codes a host (the Mac app's facade) refuses a call with: the account is needed, the cloud
+ * can't be reached, the route has no handler on this Mac, or the engine is still starting. None of
+ * them changes within the seconds a retry waits, so they go back to the caller at once.
+ */
+export const HOST_REFUSAL_CODES: readonly string[] = ['OFFLINE', 'LOGIN_REQUIRED', 'NOT_IMPLEMENTED_LOCALLY', 'ENGINE_STARTING']
+
+export function isHostRefusal(message: ServerMessage | null | undefined): boolean {
+    return !!message?.code && HOST_REFUSAL_CODES.includes(message.code)
+}
+
+/** The last host refusal this session, with a counter so the same refusal twice is two events. */
+export interface HostRefusal {
+    code: string
+    params: Record<string, string> | null
+    seq: number
+}
+
+let state: HostRefusal | null = null
+let seq = 0
+const listeners = new Set<() => void>()
+
+function set(next: HostRefusal | null): void {
+    if (next === state) return
+    state = next
+    listeners.forEach(listener => listener())
+}
+
+export function subscribeHostRefusal(listener: () => void): () => void {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+}
+
+export function getHostRefusal(): HostRefusal | null {
+    return state
+}
+
+/** Remembers [message] when it is a host refusal; returns whether it was one. */
+export function recordHostRefusal(message: ServerMessage | null | undefined): boolean {
+    if (!message?.code || !isHostRefusal(message)) return false
+    seq += 1
+    set({ code: message.code, params: message.params ?? null, seq })
+    return true
+}
+
+export function clearHostRefusal(): void {
+    set(null)
+}

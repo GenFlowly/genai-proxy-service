@@ -15,7 +15,7 @@ def prepare(launch, version: str):
     import price_map  # before anything imports litellm: the bundled price map, no fetch
 
     import ports
-    from hosts.mac import db, hostclient, storage
+    from hosts.mac import crash_reports, db, hostclient, storage
     from hosts.mac.blobs import FolderBlobs
     from hosts.mac.credentials import GatewayCredentials
     from hosts.mac.gateway import MacGateway
@@ -24,12 +24,20 @@ def prepare(launch, version: str):
 
     host = hostclient.HostSocket(launch.host_socket, launch.token)
     hostclient.install(host)
+    crash_reports.start(launch, host, version)
     db.migrate(launch.db_path)
     database = storage.open_database(launch.db_path)
     mcp = HostMcp(host)
     blobs = FolderBlobs(launch.blobs_dir)
     vectors = SqliteVectors(database)
-    ports.install("storage", storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs))
+    store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
+    ports.install("storage", store)
+    from hosts.mac import search
+
+    ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
+    from hosts.mac import memory
+
+    memory.install(store)
     ports.install("blobs", blobs)
     ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
@@ -38,8 +46,18 @@ def prepare(launch, version: str):
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)
+    from turn_semantics import turn as engine_turn
+
+    engine_turn.memory_gate = memory.turn_memory
+    from items import agents as agent_items
+
+    engine_turn.test_run_snapshot = lambda account, graph_id: agent_items.draft_to_run(store, account, graph_id)
+    engine_turn.turn_finished.append(lambda turn, outcome: memory.learner().after_turn(
+        turn.account_id, turn.conversation_id, turn.response_message_id, turn.ai_config, turn.project_id))
 
     price_map.assert_local()
+    _import_build_store(database, store, launch.data_dir)
+    _seed_reference(store)
 
     from hosts.mac import api
 
@@ -51,13 +69,46 @@ def prepare(launch, version: str):
         from graph import embedder
 
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
+        await search.start(state.embedder)
 
     async def shutdown():
+        from turn_semantics import turn as turns
+
         from hosts.mac import awake
 
+        from hosts.mac import turns as mac_turns
+
+        finalizers = list(turns._finalizers.values()) + list(mac_turns._keepers.values())
+        for task in finalizers:
+            task.cancel()
+        await asyncio.gather(*finalizers, return_exceptions=True)
+        await search.stop()
+        # Before DBOS goes: its shutdown takes the loop's thread executor with it, so a to_thread after it is refused.
+        await asyncio.to_thread(crash_reports.flush)
         await durable_runtime.shutdown()
         await awake.drain()
         await host.aclose()
         database.close()
 
     return api.create_app(launch.token, boot=boot, shutdown=shutdown, version=version), boot, shutdown
+
+
+def _import_build_store(database, store, data_dir: str) -> None:
+    """The app's Build store copy, once (build_import.py). A failed import is retried
+    at the next launch and never keeps the engine from starting."""
+    from hosts.mac import build_import
+
+    try:
+        build_import.run(database, store, build_import.snapshot_path(data_dir))
+    except Exception:
+        logger.exception("The Build store could not be imported; the next launch tries again")
+
+
+def _seed_reference(store) -> None:
+    """The System agents and helpers of this engine's reference data, before any route reads them."""
+    import reference
+
+    try:
+        reference.seed(store)
+    except Exception:
+        logger.exception("The reference data could not be seeded; the item routes seed it when first asked")

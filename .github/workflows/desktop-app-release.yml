@@ -6,7 +6,7 @@ name: Desktop app release
 # Both go to the stage's desktop releases bucket (the S3 stack's DesktopReleasesBucketName output)
 # under <version>/, and then the release is added to releases.json at the bucket's root, with
 # arch "arm64", which the proxy reads to offer the update. Apple silicon only since 2026-12-23:
-# the local search's embedding runtime (onnxruntime-node) has no Intel macOS binary. Intel Macs
+# the engine sidecar is an arm64 Python tree. Intel Macs
 # keep the last universal release (0.2.x), which their app declines to update from; minimumVersion
 # must stay at a version Intel can run (see desktop-app/README.md, Releasing).
 #

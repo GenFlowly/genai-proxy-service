@@ -1,4 +1,4 @@
-import type { SearchStatus } from '../search/searchService';
+import type { SearchStatus } from '../engine/search';
 import { BRIDGE_CHANNELS, SEARCH_STATUS_EVENT, sendSearchStatus, settingsBridge, SettingsBridgeDeps } from './bridge';
 import { PRELOAD_CHANNELS, PRELOAD_SEARCH_STATUS_EVENT } from './preload';
 

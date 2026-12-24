@@ -2,7 +2,7 @@
 
 Two kinds:
 
-* Object ports (storage, blobs, vectors, credentials, gateway, mcp, sync): a
+* Object ports (storage, blobs, vectors, search, credentials, gateway, mcp, sync): a
   Protocol in ports/<name>.py. A host installs an implementation at startup
   with `ports.install(name, impl)`; the engine asks `ports.installed(name)` at
   the seam. Nothing installed means the cloud path, which is the engine's
@@ -19,8 +19,7 @@ Two kinds:
 import threading
 
 class NotWired(RuntimeError):
-    """A cloud-only path reached on a host that leaves its libraries out (the
-    Mac's knowledge search and memory recall until phase 3)."""
+    """A cloud-only path reached on a host that leaves its libraries out."""
 
     code = "ENGINE_NOT_WIRED"
 
@@ -29,7 +28,7 @@ class NotWired(RuntimeError):
         self.feature = feature
 
 
-NAMES = ("storage", "blobs", "vectors", "credentials", "gateway", "mcp", "sync")
+NAMES = ("storage", "blobs", "vectors", "search", "credentials", "gateway", "mcp", "sync")
 
 _lock = threading.Lock()
 _installed: dict[str, object] = {}

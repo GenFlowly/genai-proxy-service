@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /**
  * Delete every chat the user's vector DB holds for search. Search results
@@ -13,7 +14,7 @@ export async function deleteIndexedChats(token: string): Promise<number> {
         headers: { Authorization: `Bearer ${token}` },
     })
     if (!response.ok) {
-        throw new Error(`Failed to delete indexed chats: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Failed to delete indexed chats')
     }
     queryClient.removeQueries({ queryKey: ['content-search'] })
     const data = await response.json()

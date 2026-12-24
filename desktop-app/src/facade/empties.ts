@@ -37,5 +37,7 @@ export function emptyHandlers(): Record<string, Handler> {
     'empties.requestAgents': async () => json({ entries: [] }),
     'empties.helpers': async () => json({ helpers: [] }),
     'empties.blocks': async () => json([]),
+    'empties.conversations': async () => json({ conversations: [], lastEvaluatedKey: null }),
+    'empties.projects': async () => json({ projects: [] }),
   };
 }

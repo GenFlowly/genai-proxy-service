@@ -6,6 +6,7 @@ import {
 } from "../models/generateText.models";
 
 import { fetchWithRetry } from "../utils/apiUtils";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 export async function generateText(
     token: string,
@@ -21,7 +22,7 @@ export async function generateText(
     })
 
     if (!response.ok) {
-        throw new Error(`Text generation failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Text generation failed')
     }
 
     return (await response.json()) as GenerateTextResponse

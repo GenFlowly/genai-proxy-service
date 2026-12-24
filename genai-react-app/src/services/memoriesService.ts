@@ -64,9 +64,9 @@ function activeCustomerId(): string | null {
 // here, so no call site can forget; the detail and usage queries of a
 // changed memory are refetched, since its versions and change log moved on.
 function updateList(change: (list: CustomerMemory[]) => CustomerMemory[]): void {
-    queryClient.setQueriesData<CustomerMemory[]>(
+    queryClient.setQueriesData<GetMemoriesResponse>(
         { queryKey: [MEMORIES_QUERY_KEY] },
-        (old: CustomerMemory[] | undefined) => (old ? change(old) : old)
+        (old: GetMemoriesResponse | undefined) => (old ? { ...old, memories: change(old.memories) } : old)
     )
     const customerId = activeCustomerId()
     const stored = memoriesCache.load(customerId)
@@ -84,9 +84,10 @@ function forgetMemory(memoryId: string): void {
     queryClient.removeQueries({ queryKey: [MEMORY_USAGE_QUERY_KEY, memoryId] })
 }
 
-export async function getMemories(token: string): Promise<CustomerMemory[]> {
+/** Every memory, and the server's notice about the list when it has one (MEMORY_NEEDS_KEY on a Mac with no key). */
+export async function getMemories(token: string): Promise<GetMemoriesResponse> {
     const data = await request<GetMemoriesResponse>(token, endpoints.memories, HttpMethod.GET)
-    return Array.isArray(data.memories) ? data.memories : []
+    return { memories: Array.isArray(data.memories) ? data.memories : [], notice: data.notice ?? null }
 }
 
 export async function getMemoryDetail(token: string, memoryId: string): Promise<MemoryDetailResponse> {

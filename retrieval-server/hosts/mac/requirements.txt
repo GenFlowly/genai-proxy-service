@@ -53,3 +53,5 @@ prometheus-client
 onnxruntime==1.32.0
 tokenizers
 numpy
+# Crash and error reports (hosts/mac/crash_reports.py), sent through Electron, never from here.
+sentry-sdk==2.78.0
