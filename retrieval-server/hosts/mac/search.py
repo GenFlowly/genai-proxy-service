@@ -777,13 +777,25 @@ class Indexer:
                 logger.warning("A row could not be indexed (%s)", table, exc_info=True)
         return len(items)
 
+    def _runs_active(self) -> bool:
+        try:
+            from hosts.mac import awake
+
+            return awake.active_runs() > 0
+        except Exception:
+            return False
+
+    def held(self) -> bool:
+        """Standing still: a pause reason, or a run working right now (it gets the CPU)."""
+        return bool(self.paused) or self._runs_active()
+
     def _embed_some(self, budget: int) -> int:
-        """Embeds up to `budget` chunks, one at a time; stops at a pause or a queued row."""
+        """Embeds up to `budget` chunks, one at a time; stops at a pause, a live run or a queued row."""
         embedder = self.index.embedder
         if embedder is None or not getattr(embedder, "loaded", False):
             return 0
         done = 0
-        while done < budget and not self.paused and not self._stopped:
+        while done < budget and not self.held() and not self._stopped:
             rows = self.index.pending(EMBED_WRITE_BATCH)
             if not rows:
                 break
@@ -813,7 +825,7 @@ class Indexer:
                     self.phase = "indexing"
                     await asyncio.to_thread(self._apply_queued)
                 pending = await asyncio.to_thread(self.index.pending_count) if self.index.embedder else 0
-                if pending and not self.paused:
+                if pending and not self.held():
                     self.phase = "embedding"
                     if self.progress is None:
                         self.progress = {"done": 0, "total": pending}
@@ -822,7 +834,7 @@ class Indexer:
                 if pending == 0 and self.progress is not None:
                     self.last_indexed_at = _now_iso()
                     self.progress = None
-                self.phase = "paused" if self.paused and pending else "idle"
+                self.phase = "paused" if self.held() and pending else "idle"
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -833,7 +845,7 @@ class Indexer:
             if self._queue:
                 continue
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=30)
+                await asyncio.wait_for(self._wake.wait(), timeout=2 if self._runs_active() else 30)
             except asyncio.TimeoutError:
                 pass
 
