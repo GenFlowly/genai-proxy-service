@@ -119,9 +119,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const { pin, testDir } = pinned;
   const dataDir = path.join(deps.userData, 'engine-data');
   const modelsDir = path.join(deps.userData, 'models');
-  const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log });
-  const keys = vendorKeys(testKeys(deps) ?? deps.vault);
   const holder: { supervisor: EngineSupervisor | null } = { supervisor: null };
+  const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
+  const keys = vendorKeys(testKeys(deps) ?? deps.vault);
   const secrets = (): string[] => [holder.supervisor?.token, ...gateway.keysSeen()].filter((s): s is string => !!s);
   const engineLog = new RunnerLog(path.join(deps.logsDir, 'engine.log'), () => [...deps.otherSecrets(), ...secrets()]);
   const testHttp = !deps.isPackaged && deps.env.GENFLOWLY_TEST_GATEWAY_HTTP === '1';

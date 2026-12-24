@@ -110,7 +110,7 @@ describe('the engine package on this Mac (UA-601)', () => {
     const store = packages();
     const pin = { version: '1.0.0', manifestSha256 };
     const { root: tree } = await store.prepare(pin);
-    fs.chmodSync(path.join(tree, 'hosts'), 0o755);
+    fs.chmodSync(path.join(tree, 'hosts'), 0o700);
     fs.writeFileSync(path.join(tree, 'hosts', 'evil.pth'), 'import os');
     expect(await checkTree(tree, pin)).toEqual({ reason: 'extra', path: 'hosts/evil.pth' });
     await store.prepare(pin);
@@ -123,6 +123,36 @@ describe('the engine package on this Mac (UA-601)', () => {
     const missing = packages().prepare({ version: '2.0.0', manifestSha256 });
     await expect(missing).rejects.toBeInstanceOf(EngineUnavailableError);
     await expect(missing).rejects.toMatchObject({ code: 'ENGINE_DOWNLOAD_FAILED' });
+  });
+
+  it('fetches nothing for an engine already in place and whole, as an update paired with the running engine asks', async () => {
+    const store = packages();
+    await store.download('1.0.0', manifestSha256);
+    const before = served.filter((url) => url.includes('download')).length;
+    await store.download('1.0.0', manifestSha256);
+    expect(served.filter((url) => url.includes('download')).length).toBe(before);
+    expect(lines.join('\n')).toContain('engine already in place');
+  });
+
+  it('never removes or replaces the tree a sidecar runs from', async () => {
+    const dir = path.join(root, 'in-use');
+    lines = [];
+    let running: string | null = null;
+    const store = new EnginePackages({ dir, feedUrl, log: (event) => lines.push(event), inUse: () => running });
+    const { root: tree } = await store.prepare({ version: '1.0.0', manifestSha256 });
+    running = tree;
+    fs.chmodSync(path.join(tree, 'hosts'), 0o700);
+    fs.writeFileSync(path.join(tree, 'hosts', 'evil.pth'), 'import os');
+    await expect(store.download('1.0.0', manifestSha256)).rejects.toBeInstanceOf(EngineUnavailableError);
+    expect(fs.existsSync(path.join(tree, 'hosts', 'mac.py'))).toBe(true);
+    expect(store.prune([])).toEqual([]);
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
+  it('makes every folder of the tree 0700', async () => {
+    const { root: tree } = await packages().prepare({ version: '1.0.0', manifestSha256 });
+    expect(fs.statSync(path.join(tree, 'hosts')).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(tree, 'bin')).mode & 0o777).toBe(0o700);
   });
 
   it('downloads the next app\'s engine ahead of an update, and keeps only the versions named', async () => {

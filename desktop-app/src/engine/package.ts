@@ -185,6 +185,8 @@ export interface EnginePackagesOptions {
   log(event: string, fields?: LogFields): void;
   fetch?: FeedFetch;
   freeBytes?(dir: string): number;
+  /** The tree a sidecar runs from now, if any: it is never removed or replaced. */
+  inUse?(): string | null;
 }
 
 /**
@@ -284,7 +286,8 @@ export class EnginePackages {
     } catch {
       return [];
     }
-    const removed = names.filter((name) => !keep.includes(name.replace(/\.partial$/, '')) && !this.running.has(name.replace(/\.partial$/, '')));
+    const inUse = this.options.inUse?.() ?? null;
+    const removed = names.filter((name) => !keep.includes(name.replace(/\.partial$/, '')) && !this.running.has(name.replace(/\.partial$/, '')) && path.join(this.options.dir, name) !== inUse);
     for (const name of removed) fs.rmSync(path.join(this.options.dir, name), { recursive: true, force: true });
     if (removed.length) this.options.log('engine versions removed', { removed: removed.join(', ') });
     return removed;
@@ -296,6 +299,12 @@ export class EnginePackages {
     if (!entry) throw new EngineUnavailableError('ENGINE_DOWNLOAD_FAILED', `The feed offers no engine ${version}.`);
     if (manifestSha256 && entry.manifestSha256 !== manifestSha256) throw new EngineUnavailableError('ENGINE_CORRUPT', `The feed's engine ${version} isn't the pinned one.`);
     const root = this.root(version);
+    // Already here and whole (an update paired with the engine this app runs, or a download that ran before): nothing to fetch.
+    if (fs.existsSync(root) && !(await checkTree(root, { version, manifestSha256: entry.manifestSha256 }))) {
+      this.options.log('engine already in place', { version });
+      return root;
+    }
+    if (this.options.inUse?.() === root) throw new EngineUnavailableError('ENGINE_CORRUPT', `The engine ${version} a sidecar runs from doesn't match its manifest; it is replaced at the next start.`);
     const partial = `${root}.partial`;
     const zip = path.join(partial, 'package.zip');
     fs.mkdirSync(partial, { recursive: true, mode: 0o700 });
@@ -324,6 +333,7 @@ export class EnginePackages {
       this.options.log('engine package refused', { version, message: (error as Error).message.slice(0, 200) });
       throw new EngineUnavailableError('ENGINE_CORRUPT', `The engine package ${version} is not what the feed describes.`);
     }
+    if (this.options.inUse?.() === root) throw new EngineUnavailableError('ENGINE_DOWNLOAD_FAILED', `The engine ${version} is in use; it is replaced at the next start.`);
     fs.rmSync(root, { recursive: true, force: true });
     fs.renameSync(unpacked, root);
     fs.chmodSync(root, 0o700);
@@ -352,7 +362,7 @@ export class EnginePackages {
       const target = path.join(unpacked, ...file.path.split('/'));
       const dir = path.dirname(target);
       if (!dirs.has(dir)) {
-        fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         dirs.add(dir);
       }
       await extractEntry(zip, entry, target);

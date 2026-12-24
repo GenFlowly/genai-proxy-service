@@ -199,6 +199,11 @@ export class EngineSupervisor {
     return this.child?.pid ?? null;
   }
 
+  /** The tree the sidecar runs from now; null when none runs. */
+  get runningRoot(): string | null {
+    return this.child ? this.engine?.root ?? null : null;
+  }
+
   /** How long a caller should wait before asking again while the sidecar isn't ready; null when it is ready or can't be. */
   retryAfterMs(): number | null {
     switch (this.current.kind) {
