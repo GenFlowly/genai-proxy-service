@@ -47,6 +47,7 @@ import com.genflowly.activity.coding.registerCodingPreferenceRoutes
 import com.genflowly.activity.coding.registerLocalMcpServerRoutes
 import com.genflowly.activity.desktop.registerDesktopReleaseRoutes
 import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
+import com.genflowly.activity.desktop.registerDeviceRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerGetAIUsageActivityRoutes
@@ -138,6 +139,10 @@ object Routes {
     // The Mac app's offline-first Build sync: one path, POST pushes and GET pulls.
     const val SYNC_BUILD = "$API_V1/sync/build"
     const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
+    // The Macs signed in to an account (UA-633): registered at sign-in, listed and revoked from Settings.
+    const val DEVICES = "$API_V1/devices"
+    const val DEVICE_REVOKE = "$API_V1/devices/{deviceId}/revoke"
+    const val DEVICE_AUDIT = "$API_V1/devices/{deviceId}/audit"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
@@ -373,6 +378,7 @@ fun Application.configureRouting(
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
+    devices: com.genflowly.repository.CustomerDeviceRepository? = null,
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
@@ -417,6 +423,7 @@ fun Application.configureRouting(
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }

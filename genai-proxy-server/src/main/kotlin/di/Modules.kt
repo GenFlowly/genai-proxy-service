@@ -164,6 +164,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
     single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
+    single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }
     single { com.genflowly.service.LocalMcpServerService(get(), get()) }
     single {
         com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get(), connectors = get(), localServers = get())

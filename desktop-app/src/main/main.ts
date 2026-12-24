@@ -68,12 +68,13 @@ import { AgentDataFeed } from '../agent-data/searchFeed';
 import { SyncClient } from '../sync/syncClient';
 import { SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
-import { AppSecrets, MemoryAppSecrets } from './appSecrets';
+import { AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
+import { DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
+import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
@@ -83,7 +84,7 @@ import { dockIcon } from './dockIcon';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { holdSize, Presence, readHidden, windowOptions } from './hidden';
-import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
+import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService, SignOutEffects } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
 import { AppearanceMenu, buildMenuTemplate, IdentityMenu, PageMenu, SyncMenu } from './menu';
@@ -427,14 +428,19 @@ function parseJson(text: string): unknown {
 /** The page's own fetch, for Auth0 and our API from the main process. */
 const mainFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => net.fetch(url, init);
 
+/** What follows a sign-in and a sign-out on this Mac (UA-633, UA-636): the device registration, the account's keys leaving. */
+interface AccountHooks {
+  signedIn(user: HostUser): void;
+  signedOut(user: HostUser): Promise<SignOutEffects>;
+}
+
 /**
  * The identity service (UA-446): our Auth0 application with PKCE, the refresh token locked in the
  * vault's `app` namespace, the display fields in identity.json, and the sign-in collected through
  * the window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
  */
-function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, vault: Secrets): IdentityService {
+function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secrets: AppSecretStore, account: AccountHooks): IdentityService {
   const auth0 = new Auth0Client(config.auth0, { fetch: mainFetch, ...(config.testMode && { origin: config.signInOrigin }) });
-  const secrets = config.testMode ? new MemoryAppSecrets() : new AppSecrets(vault);
   const record = new JsonFile<IdentityRecord>(path.join(app.getPath('userData'), 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   const userAgent = desktopMarker(app.getVersion(), runnerId);
   return new IdentityService({
@@ -459,6 +465,8 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, vaul
       return { status: response.status, body: parseJson(text) };
     },
     log: (event, fields) => log.write(event, fields),
+    signedIn: (user) => account.signedIn(user),
+    signedOut: (user) => account.signedOut(user),
   });
 }
 
@@ -484,7 +492,7 @@ function startSync(config: AppConfig, identityService: IdentityService, runnerId
       reconnect: async () => void (await identityService.accessToken()),
       tokenRejected: () => identityService.tokenRejected(identityService.token()),
       detached: () => identityService.detached,
-      signOut: () => identityService.signOut(),
+      signOut: async () => void (await identityService.signOut()),
     },
     isOnline: () => net.isOnline(),
     windowOpen: () => !!mainWindow && !mainWindow.isDestroyed(),
@@ -527,7 +535,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token(), ...engineSecrets()]);
   // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
   const vault = openVault(log);
-  const identityService = startIdentity(config, log, runnerId, vault);
+  const appSecrets: AppSecretStore = config.testMode ? new MemoryAppSecrets() : new AppSecrets(vault);
+  // This Mac on the account (UA-633): registered at every interactive sign-in; its keys for the account leave at sign-out (UA-636).
+  let devices: DeviceRegistrar | null = null;
+  const identityService = startIdentity(config, log, runnerId, appSecrets, {
+    signedIn: (user) => void devices?.register(user).catch((error: Error) => log.write('device registration failed', { message: error.message.slice(0, 200) })),
+    signedOut: async (user) => ({ keysRemoved: await removeAccountKeys(vault, user.id) }),
+  });
   if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
   const store = openBuildStore((event, fields) => log.write(event, fields));
@@ -541,6 +555,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const items = new SwitchedItems(storeItems(store));
   const heldConnectors = new HeldConnectors(items, keys);
   const device = thisDevice(runnerId, os.hostname());
+  devices = new DeviceRegistrar({
+    apiOrigin: config.apiOrigin,
+    token: () => identityService.accessToken(),
+    userAgent: desktopMarker(app.getVersion(), runnerId),
+    secrets: appSecrets,
+    vault,
+    device,
+    appVersion: app.getVersion(),
+    fetch: (url, init) => net.fetch(url, init),
+    revoked: (user) => void sendNotice(mainWindow?.webContents ?? null, { code: DEVICE_REVOKED_CODE, params: { account: user.name } }, config.appOrigins),
+    log: (event, fields) => log.write(event, fields),
+  });
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
   const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
   // An OpenAPI spec and its operations are fetched with Node's fetch, which hands a redirect back for the safe client to check.

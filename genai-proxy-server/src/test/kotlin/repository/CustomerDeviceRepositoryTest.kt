@@ -1,0 +1,114 @@
+package com.genflowly.repository
+
+import com.genflowly.DynamoDBConstants.CUSTOMER_DEVICES_TABLE
+import com.genflowly.contract.DynamoDbLocal
+import kotlinx.coroutines.test.runTest
+import mu.KotlinLogging
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import java.time.Duration
+import java.time.Instant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The device registry (CustomerDevices) against DynamoDB Local with the CDK table's keys ([DynamoDbLocal]). */
+@Tag("contract")
+class CustomerDeviceRepositoryTest {
+
+    private val client: DynamoDbClient = DynamoDbLocal.client
+    private var clock = Instant.parse("2026-12-24T10:00:00Z")
+    private lateinit var devices: CustomerDeviceRepository
+
+    private val macA = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+    private val macB = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+    private fun registration(id: String, name: String = "Studio", version: String = "0.4.0") =
+        DeviceRegistration(id, name, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE$id", "P-256", version)
+
+    @BeforeEach
+    fun setUp() {
+        DynamoDbLocal.recreate(CUSTOMER_DEVICES_TABLE)
+        devices = CustomerDeviceRepository(client, KotlinLogging.logger {}) { clock }
+    }
+
+    @Test
+    fun `a Mac registers once and later sign-ins touch its row`() = runTest {
+        val first = assertNotNull(devices.register("CU1", registration(macA)))
+        assertEquals("2026-12-24T10:00:00Z", first.device.registeredAt)
+        assertEquals("2026-12-24T10:00:00Z", first.device.lastSeenAt)
+        assertEquals("Studio", first.device.name)
+        assertEquals("P-256", first.alg)
+        assertNull(first.device.revokedAt)
+
+        clock = clock.plus(Duration.ofDays(2))
+        val again = assertNotNull(devices.register("CU1", registration(macA, name = "Studio Pro", version = "0.4.1")))
+        assertEquals("2026-12-24T10:00:00Z", again.device.registeredAt)
+        assertEquals("2026-12-26T10:00:00Z", again.device.lastSeenAt)
+        assertEquals("Studio Pro", again.device.name)
+        assertEquals("0.4.1", again.device.appVersion)
+        assertEquals(1, devices.list("CU1").size)
+    }
+
+    @Test
+    fun `a Mac is only found under its own account`() = runTest {
+        devices.register("CU1", registration(macA))
+        assertNull(devices.get("CU2", macA))
+        assertEquals(emptyList(), devices.list("CU2"))
+        assertFalse(devices.revoke("CU2", macA))
+        assertEquals(emptyList(), devices.deliveries("CU2", macA))
+    }
+
+    @Test
+    fun `revoking is idempotent, keeps the first time, and refuses a later registration`() = runTest {
+        devices.register("CU1", registration(macA))
+        assertTrue(devices.revoke("CU1", macA))
+        clock = clock.plus(Duration.ofHours(1))
+        assertTrue(devices.revoke("CU1", macA))
+        assertEquals("2026-12-24T10:00:00Z", devices.get("CU1", macA)!!.device.revokedAt)
+
+        assertNull(devices.register("CU1", registration(macA, name = "Renamed")))
+        assertEquals("Studio", devices.get("CU1", macA)!!.device.name)
+        assertFalse(devices.revoke("CU1", macB))
+    }
+
+    @Test
+    fun `the list is every Mac oldest first, without the audit rows`() = runTest {
+        devices.register("CU1", registration(macB, name = "Air"))
+        clock = clock.plus(Duration.ofMinutes(5))
+        devices.register("CU1", registration(macA))
+        devices.recordDelivery("CU1", macA, "llm", "openai")
+        devices.recordDelivery("CU1", macB, "embedding", "voyage")
+
+        assertEquals(listOf(macB, macA), devices.list("CU1").map { it.device.id })
+    }
+
+    @Test
+    fun `deliveries come back newest first and capped`() = runTest {
+        devices.register("CU1", registration(macA))
+        for (i in 1..5) {
+            clock = clock.plus(Duration.ofMinutes(1))
+            devices.recordDelivery("CU1", macA, "llm", "vendor$i")
+        }
+        devices.recordDelivery("CU1", macB, "llm", "other-mac")
+
+        val all = devices.deliveries("CU1", macA)
+        assertEquals(listOf("vendor5", "vendor4", "vendor3", "vendor2", "vendor1"), all.map { it.vendor })
+        assertEquals("2026-12-24T10:05:00Z", all.first().at)
+        assertEquals("llm", all.first().keyKind)
+        assertEquals(listOf("vendor5", "vendor4"), devices.deliveries("CU1", macA, limit = 2).map { it.vendor })
+        assertEquals(emptyList(), devices.deliveries("CU2", macA))
+    }
+
+    @Test
+    fun `two deliveries in the same instant both keep`() = runTest {
+        devices.register("CU1", registration(macA))
+        devices.recordDelivery("CU1", macA, "llm", "openai")
+        devices.recordDelivery("CU1", macA, "search", "tavily")
+        assertEquals(setOf("openai", "tavily"), devices.deliveries("CU1", macA).map { it.vendor }.toSet())
+    }
+}

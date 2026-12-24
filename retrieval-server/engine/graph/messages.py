@@ -158,6 +158,11 @@ _HOST: dict[str, str] = {
     "ATTACHMENT_PDF_UNREADABLE": "This PDF could not be read. It may be corrupt, encrypted, or unsupported.",
     "ATTACHMENT_PDF_NOT_SUPPORTED": "This model cannot read PDFs directly.",
     "ATTACHMENT_PDF_NO_PAGES": "This PDF has no renderable pages.",
+    # The Macs signed in to an account (UA-633): the proxy answers these; the engine
+    # on a Mac shows DEVICE_REVOKED when the account removed that Mac.
+    "DEVICE_REVOKED": "This Mac was removed from the account. It gets no more keys for it.",
+    "DEVICE_NOT_FOUND": "No Mac '{deviceId}' is registered on this account.",
+    "DEVICE_INVALID": "A Mac registers with its name (at most {maxName} characters), its P-256 public key and the app's version.",
     # An API spec couldn't be previewed.
     "CONNECTOR_PREVIEW_URL_MISSING": "Enter the URL of the API's spec.",
     "CONNECTOR_PREVIEW_FETCH_FAILED": "Could not fetch that URL",

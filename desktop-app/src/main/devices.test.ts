@@ -1,0 +1,166 @@
+import crypto from 'crypto';
+import { MemoryVault } from '../runner/secrets';
+import { STAGED_KEY_SUFFIX } from '../engine/gateway';
+import { APP_SECRET_NAMES, MemoryAppSecrets } from './appSecrets';
+import { DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
+
+const USER = { id: 'cus_1', name: 'Neel K' };
+const DEVICE = { id: '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f', name: 'Studio' };
+// Token-shaped values are put together at run time, so none sits in the source.
+const token = ['at', 'secret', '1'].join('_');
+/** The PEM header a private key starts with, put together here so the scanner finds no key-shaped literal. */
+const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+
+interface Call { url: string; init: { method: string; headers: Record<string, string>; body?: string; redirect?: string } }
+
+function setup(reply: { status: number; body?: unknown } | Error = { status: 200, body: { id: DEVICE.id } }, overrides: Partial<DeviceRegistrarDeps> = {}) {
+  const calls: Call[] = [];
+  const vault = new MemoryVault();
+  const secrets = new MemoryAppSecrets();
+  const revoked = jest.fn();
+  const log = jest.fn();
+  const deps: DeviceRegistrarDeps = {
+    apiOrigin: 'https://api.example.com',
+    token: async () => token,
+    userAgent: `GenflowlyDesktop/0.4.0 runner/${DEVICE.id}`,
+    secrets,
+    vault,
+    device: DEVICE,
+    appVersion: '0.4.0',
+    revoked,
+    log,
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      if (reply instanceof Error) throw reply;
+      return { status: reply.status, text: async () => (reply.body === undefined ? '' : JSON.stringify(reply.body)) };
+    },
+    ...overrides,
+  };
+  return { registrar: new DeviceRegistrar(deps), calls, vault, secrets, revoked, log };
+}
+
+/** The account's vendor keys as the engine keeps them: one per namespace, with a staged one, beside another account's and the rest of the vault. */
+async function fillVault(vault: MemoryVault): Promise<void> {
+  await vault.set('llm', 'cus_1/openai', 'sk-1');
+  await vault.set('llm', `cus_1/anthropic${STAGED_KEY_SUFFIX}`, 'sk-staged');
+  await vault.set('embedding', 'cus_1/voyage', 'pa-1');
+  await vault.set('vectordb', 'cus_1/zilliz', 'zi-1');
+  await vault.set('search', 'cus_1/tavily', 'tv-1');
+  await vault.set('llm', 'cus_2/openai', 'sk-other');
+  await vault.set('llm', 'local/openai', 'sk-local');
+  await vault.set('mcp', 'lms_1/GITHUB_TOKEN', 'ghp');
+  await vault.set('connector', 'GITHUB', '{"token":"x"}');
+  await vault.set('app', APP_SECRET_NAMES.refreshToken, 'rt');
+}
+
+describe('the device key', () => {
+  it('is a P-256 pair whose public half the server reads as SPKI', () => {
+    const pair = generateDeviceKeyPair();
+    expect(pair.privateKeyPem.startsWith(PEM_HEADER)).toBe(true);
+    const key = crypto.createPublicKey({ key: Buffer.from(pair.publicKey, 'base64'), format: 'der', type: 'spki' });
+    expect(key.asymmetricKeyType).toBe('ec');
+    expect(key.asymmetricKeyDetails?.namedCurve).toBe('prime256v1');
+    expect(publicKeyOf(pair.privateKeyPem)).toBe(pair.publicKey);
+    expect(publicKeyOf('not a key')).toBeNull();
+  });
+
+  it('is made once and kept in the app’s secrets; every registration sends the same public half', async () => {
+    const t = setup();
+    await t.registrar.register(USER);
+    await t.registrar.register(USER);
+    expect(t.secrets.values.size).toBe(1);
+    const pem = t.secrets.values.get(APP_SECRET_NAMES.deviceKey)!;
+    expect(pem.startsWith(PEM_HEADER)).toBe(true);
+    const sent = t.calls.map((call) => (JSON.parse(call.init.body!) as { publicKey: string }).publicKey);
+    expect(sent).toEqual([publicKeyOf(pem), publicKeyOf(pem)]);
+    expect(t.log).toHaveBeenCalledWith('device key created');
+  });
+
+  it('is made again when the kept one cannot be read', async () => {
+    const t = setup();
+    t.secrets.values.set(APP_SECRET_NAMES.deviceKey, 'garbage');
+    expect(await t.registrar.publicKey()).toBe(publicKeyOf(t.secrets.values.get(APP_SECRET_NAMES.deviceKey)!));
+    expect(t.secrets.values.get(APP_SECRET_NAMES.deviceKey)).not.toBe('garbage');
+  });
+});
+
+describe('registering this Mac', () => {
+  it('posts the Mac, its key and version to the account with the bearer and the marker, never following a redirect', async () => {
+    const t = setup();
+    expect(await t.registrar.register(USER)).toBe('registered');
+    expect(t.calls).toHaveLength(1);
+    const [call] = t.calls;
+    expect(call.url).toBe(`https://api.example.com${DEVICES_PATH}`);
+    expect(call.init.method).toBe('POST');
+    expect(call.init.headers.authorization).toBe(`Bearer ${token}`);
+    expect(call.init.headers['user-agent']).toBe(`GenflowlyDesktop/0.4.0 runner/${DEVICE.id}`);
+    expect(call.init.redirect).toBe('manual');
+    expect(JSON.parse(call.init.body!)).toEqual({
+      deviceId: DEVICE.id,
+      name: 'Studio',
+      publicKey: publicKeyOf(t.secrets.values.get(APP_SECRET_NAMES.deviceKey)!),
+      alg: DEVICE_KEY_ALG,
+      appVersion: '0.4.0',
+    });
+    expect(t.revoked).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing without a token', async () => {
+    const t = setup({ status: 200 }, { token: async () => null });
+    expect(await t.registrar.register(USER)).toBe('no-token');
+    expect(t.calls).toHaveLength(0);
+  });
+
+  it('a revoked Mac loses the account’s vendor keys, staged ones included, and nothing else; the page is told', async () => {
+    const t = setup({ status: 403, body: { error: 'revoked', code: 'DEVICE_REVOKED' } });
+    await fillVault(t.vault);
+
+    expect(await t.registrar.register(USER)).toBe('revoked');
+
+    expect(t.vault.names('llm').sort()).toEqual(['cus_2/openai', 'local/openai']);
+    expect(t.vault.names('embedding')).toEqual([]);
+    expect(t.vault.names('vectordb')).toEqual([]);
+    expect(t.vault.names('search')).toEqual([]);
+    expect(t.vault.names('mcp')).toEqual(['lms_1/GITHUB_TOKEN']);
+    expect(t.vault.names('connector')).toEqual(['GITHUB']);
+    expect(t.vault.names('app')).toEqual([APP_SECRET_NAMES.refreshToken]);
+    expect(t.secrets.values.has(APP_SECRET_NAMES.deviceKey)).toBe(true);
+    expect(t.revoked).toHaveBeenCalledWith(USER, 5);
+  });
+
+  it('any other 403 is a refusal that touches no key', async () => {
+    const t = setup({ status: 403, body: { code: 'CUSTOMER_PROFILE_NOT_FOUND' } });
+    await fillVault(t.vault);
+    expect(await t.registrar.register(USER)).toBe('refused');
+    expect(t.vault.names('llm')).toHaveLength(4);
+    expect(t.revoked).not.toHaveBeenCalled();
+  });
+
+  it('a server that cannot be reached, or that fails, is unreachable; an update required is logged as a refusal', async () => {
+    expect(await setup(new Error('no connection')).registrar.register(USER)).toBe('unreachable');
+    expect(await setup({ status: 503 }).registrar.register(USER)).toBe('unreachable');
+    const t = setup({ status: 426, body: { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.5.0' } } });
+    expect(await t.registrar.register(USER)).toBe('refused');
+    expect(t.log).toHaveBeenCalledWith('device registration refused', expect.objectContaining({ status: 426, minimumVersion: '0.5.0' }));
+  });
+});
+
+describe('removeAccountKeys', () => {
+  it('deletes the account’s keys in every vendor namespace and counts them; the rest stays', async () => {
+    const vault = new MemoryVault();
+    await fillVault(vault);
+    expect(await removeAccountKeys(vault, 'cus_1')).toBe(5);
+    expect(await removeAccountKeys(vault, 'cus_1')).toBe(0);
+    expect(vault.names('llm').sort()).toEqual(['cus_2/openai', 'local/openai']);
+    expect(vault.values.size).toBe(5);
+  });
+
+  it('never takes a key whose name merely starts like the account', async () => {
+    const vault = new MemoryVault();
+    await vault.set('llm', 'cus_1/openai', 'a');
+    await vault.set('llm', 'cus_10/openai', 'b');
+    await vault.set('llm', 'cus_1/nested/openai', 'c');
+    expect(await removeAccountKeys(vault, 'cus_1')).toBe(1);
+    expect(vault.names('llm').sort()).toEqual(['cus_1/nested/openai', 'cus_10/openai']);
+  });
+});

@@ -4,6 +4,7 @@ import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../a
 import type { Device } from '../connectors/device';
 import type { EngineState } from '../engine/supervisor';
 import type { HostIdentity } from '../facade/types';
+import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
@@ -119,6 +120,15 @@ export const SYNC_STATUS_EVENT = 'unbiase:sync-status-change';
 /** The channel the attach offer goes out on after a sign-in, main to page (onAttachOffer). */
 export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 
+/** The channel a notice for the person goes out on, main to page (onNotice): a message code the page translates (UA-633). */
+export const NOTICE_EVENT = 'unbiase:notice';
+
+/** Something the app has to tell the person, by a server message code (`serverMessages.<code>` in the page) and its params. */
+export interface HostNotice {
+  code: string;
+  params?: Record<string, string>;
+}
+
 /** The channel the local search index's status goes out on, main to page (onSearchStatus, UA-472). */
 export const SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
 /** The channel the engine sidecar's state goes out on, main to page (onEngine, UA-605). */
@@ -156,8 +166,8 @@ export interface SettingsBridgeDeps {
   agentData: AgentDataService;
   /** The updater, for the page's update toast. */
   updates: Pick<Updater, 'state' | 'action'>;
-  /** Who the app is, and the sign-in and sign-out the page asks for (UA-446). */
-  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<void> };
+  /** Who the app is, and the sign-in and sign-out the page asks for (UA-446); a sign-out says what keys left this Mac (UA-636). */
+  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<SignOutEffects | void> };
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461). */
   sync: Pick<SyncEngine, 'status' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions'>;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
@@ -432,7 +442,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     },
     signOut: async () => {
       deps.log('sign-out asked', {});
-      await deps.identity.signOut();
+      return deps.identity.signOut();
     },
     syncStatus: async () => deps.sync.status(),
     syncNow: async () => {
@@ -518,6 +528,13 @@ export function sendSyncStatus(target: UpdateTarget | null, status: SyncStatus, 
 export function sendAttachOffer(target: UpdateTarget | null, offer: AttachOffer, appOrigins: readonly string[]): boolean {
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(ATTACH_OFFER_EVENT, offer);
+  return true;
+}
+
+/** Tells the main window's page something for the person, by its code, while it shows our site. Whether it was sent. */
+export function sendNotice(target: UpdateTarget | null, notice: HostNotice, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(NOTICE_EVENT, notice);
   return true;
 }
 

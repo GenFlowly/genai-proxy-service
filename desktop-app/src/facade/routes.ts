@@ -436,6 +436,9 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/tool-credentials/*', 'connectors'),
     cloud('*', '/v1/developer/api-keys', 'account'),
     cloud('*', '/v1/developer/api-keys/:keyId', 'account'),
+    // The account's Macs (UA-633): the cloud's registry, read and revoked from Settings › Account.
+    cloud('*', '/v1/devices', 'account'),
+    cloud('*', '/v1/devices/*', 'account'),
     cloud('GET', '/v1/users/search', 'sharing'),
     cloud('DELETE', '/v1/indexing/chats', 'sync'),
     cloud('DELETE', '/v1/credentials', 'account'),
