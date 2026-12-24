@@ -1,12 +1,13 @@
 import { ChildProcess, execFile, spawn as nodeSpawn, SpawnOptions } from 'child_process';
 import fs from 'fs';
+import type http from 'http';
 import path from 'path';
 import type { LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
 import { newToken } from './auth';
 import { EngineHealth, EXIT_SCHEMA_TOO_NEW, EXIT_VERSION_MISMATCH, HOST_MODULE, LaunchMessage, parseHealth, PYTHON } from './contract';
 import { engineHome, newSocketDir, SocketDir, sweepSocketDirs } from './paths';
-import { engineRequest, EngineReply, EngineRequest } from './unixHttp';
+import { engineRequest, EngineReply, EngineRequest, openRequest } from './unixHttp';
 
 /**
  * Where the sidecar stands (UA-605, I-9 rule 13), as the facade and the page see it.
@@ -46,6 +47,8 @@ export class EngineUnavailableError extends Error {
 export interface PreparedEngine {
   root: string;
   packaged: boolean;
+  /** The interpreter, when it isn't the package's own bin/python3.11: a source tree's venv (unpackaged apps only). */
+  python?: string;
 }
 
 /** How a process is started: what the sandbox wraps (sandbox.ts). */
@@ -135,6 +138,11 @@ function psField(field: 'rss' | 'command', pid: number): Promise<string | null> 
       resolve(error || !text ? null : text);
     });
   });
+}
+
+/** The interpreter the sidecar runs on: the package's own, or a source tree's venv. */
+function interpreter(engine: PreparedEngine): string {
+  return engine.python ?? path.join(engine.root, PYTHON);
 }
 
 function alive(pid: number): boolean {
@@ -239,6 +247,35 @@ export class EngineSupervisor {
     const { sockets, launchToken } = this;
     if (!sockets || !launchToken) throw new Error('The engine is not running.');
     return engineRequest(sockets.api, launchToken, request);
+  }
+
+  /** An authenticated request to the api socket whose answer is handed over as it comes; throws while there is no launch. */
+  open(request: EngineRequest, onResponse: (res: http.IncomingMessage) => void): http.ClientRequest {
+    const { sockets, launchToken } = this;
+    if (!sockets || !launchToken) throw new Error('The engine is not running.');
+    return openRequest(sockets.api, launchToken, request, onResponse);
+  }
+
+  /** True once the sidecar is ready, within `ms`; false at once while it installs or once it failed or is off. */
+  whenReady(ms: number): Promise<boolean> {
+    const waitable = (state: EngineState) => state.kind === 'starting' || state.kind === 'degraded';
+    if (this.current.kind === 'ready') return Promise.resolve(true);
+    if (!waitable(this.current) || ms <= 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ready: boolean) => {
+        if (done) return;
+        done = true;
+        this.timers.clearTimeout(timer);
+        unsubscribe();
+        resolve(ready);
+      };
+      const unsubscribe = this.onState((state) => {
+        if (state.kind === 'ready') finish(true);
+        else if (!waitable(state)) finish(false);
+      });
+      const timer = this.timers.setTimeout(() => finish(false), ms);
+    });
   }
 
   async start(): Promise<void> {
@@ -395,7 +432,7 @@ export class EngineSupervisor {
       const { kind, ...rest } = state;
       this.options.log('engine', { state: kind, ...(rest as LogFields) });
     }
-    for (const listener of this.listeners) listener(state);
+    for (const listener of [...this.listeners]) listener(state);
   }
 
   private signal(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -411,23 +448,31 @@ export class EngineSupervisor {
     return path.join(engineHome(this.options.userData), PID_FILE);
   }
 
+  /** The pid file, in the engine's home, which a launch whose sockets went to the temporary folder (a long profile path) never made. */
+  private writePidFile(record: { pid: number; python: string; command?: string }): void {
+    fs.mkdirSync(engineHome(this.options.userData), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(this.pidFile(), JSON.stringify(record), { mode: 0o600 });
+  }
+
   /**
    * The sidecar a crashed app left running, killed: the pid file names it, and it is killed only
    * while that pid still runs our interpreter with the host module, never a process that reused it.
    */
   private async killOrphan(): Promise<void> {
-    let recorded: { pid?: unknown; python?: unknown };
+    let recorded: { pid?: unknown; python?: unknown; command?: unknown };
     try {
-      recorded = JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as { pid?: unknown; python?: unknown };
+      recorded = JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as { pid?: unknown; python?: unknown; command?: unknown };
     } catch {
       return;
     }
     const pid = typeof recorded.pid === 'number' ? recorded.pid : null;
     const python = typeof recorded.python === 'string' ? recorded.python : null;
+    const seen = typeof recorded.command === 'string' ? recorded.command : null;
     fs.rmSync(this.pidFile(), { force: true });
     if (!pid || !python || pid === process.pid) return;
     const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(pid);
-    if (!command || !command.includes(python) || !command.includes(HOST_MODULE)) return;
+    // A venv's interpreter can re-exec into another binary (a framework build's Python.app), so the command seen once it ran counts too.
+    if (!command || !command.includes(HOST_MODULE) || (!command.includes(python) && command !== seen)) return;
     this.options.log('engine orphan killed', { pid });
     try {
       this.killImpl(pid, 'SIGKILL');
@@ -452,7 +497,7 @@ export class EngineSupervisor {
       // and CPython reads none of it once a cache prefix is set; a development tree gets the prefix.
       ...(!engine.packaged && { PYTHONPYCACHEPREFIX: path.join(this.options.dataDir, 'pycache') }),
     };
-    const spec: SpawnSpec = { command: path.join(engine.root, PYTHON), args: ['-m', HOST_MODULE], cwd: engine.root, env };
+    const spec: SpawnSpec = { command: interpreter(engine), args: ['-m', HOST_MODULE], cwd: engine.root, env };
     return this.options.sandbox ? this.options.sandbox(spec, sockets, engine) : spec;
   }
 
@@ -499,7 +544,7 @@ export class EngineSupervisor {
       this.options.log('engine spawn failed', { message: error.message.slice(0, 200) });
       if (child.pid === undefined) end(null, null);
     });
-    if (child.pid) fs.writeFileSync(this.pidFile(), JSON.stringify({ pid: child.pid, python: path.join(engine.root, PYTHON) }), { mode: 0o600 });
+    if (child.pid) this.writePidFile({ pid: child.pid, python: interpreter(engine) });
     const launch: LaunchMessage = {
       token,
       apiSocket: sockets.api,
@@ -583,7 +628,16 @@ export class EngineSupervisor {
     }
   }
 
+  /** The pid file gains the command the sidecar runs as, read once it answers: what an orphan check compares. */
+  private async recordCommand(child: ChildProcess, python: string): Promise<void> {
+    if (!child.pid) return;
+    const command = await (this.options.commandOf ?? ((p: number) => psField('command', p)))(child.pid);
+    if (!command || this.child !== child) return;
+    this.writePidFile({ pid: child.pid, python, command });
+  }
+
   private ready(generation: number, health: EngineHealth): void {
+    if (this.child && this.engine) void this.recordCommand(this.child, interpreter(this.engine)).catch(() => undefined);
     if (this.startTimer !== null) this.timers.clearTimeout(this.startTimer);
     this.startTimer = null;
     this.lastHealth = health;

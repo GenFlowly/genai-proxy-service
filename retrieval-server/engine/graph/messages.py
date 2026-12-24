@@ -32,6 +32,8 @@ _HOST: dict[str, str] = {
     "MAC_VENDOR_KEY_MISSING": "This needs a {vendor} key on this Mac. Add it in Settings.",
     # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
+    # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
+    "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",

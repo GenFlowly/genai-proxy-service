@@ -1,8 +1,11 @@
+import fs from 'fs';
 import path from 'path';
 import { MCP_TIMEOUT_MS, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
 import type { EngineGate } from '../facade/facade';
+import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
+import { BUNDLED_PREFIX, type AgentCatalog } from '../facade/handlers/agents';
 import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
@@ -33,6 +36,8 @@ export interface EngineAppDeps {
   arch: string;
   vault: Secrets;
   store: BuildStore;
+  /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
+  agents?: Pick<AgentCatalog, 'get'>;
   localJobs: LocalJobApi;
   /** Ends a job's CLI, as the job loop does on Stop. */
   stopJob(jobId: string): void;
@@ -57,6 +62,8 @@ export interface EngineApp {
   gateway: VendorGateway;
   /** What a turn or a search waits for (the facade's gate). */
   gate(): EngineGate | null;
+  /** The sidecar as the facade's relay reaches it (UA-610). */
+  link: EngineLink;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -71,12 +78,45 @@ export function gateFor(state: EngineState, retryAfterMs: number | null): Engine
   return { code: 'ENGINE_STARTING', retryAfterMs: retryAfterMs ?? 1_000 };
 }
 
+/** The engine an unpackaged app runs from a source tree (sourceEngine): retrieval-server and the interpreter of its Mac venv. */
+export interface EngineSource {
+  root: string;
+  python: string;
+}
+
+/** The Mac venv's interpreter under a source tree, the one hosts/mac/README.md's Tests section makes. */
+export const SOURCE_VENV_PYTHON = path.join('.venv-mac', 'bin', 'python');
+
 /**
- * The pin this build runs: resources/engine/engine.json, or in an unpackaged app under test a tree
- * of its own (GENFLOWLY_TEST_ENGINE_DIR, the fake sidecar), run unchecked. Null when there is
- * neither: this build runs no engine, and nothing of it starts.
+ * The engine an unpackaged app runs straight from a retrieval-server checkout, for development and
+ * the e2e suite: GENFLOWLY_ENGINE_SOURCE names the tree and GENFLOWLY_ENGINE_PYTHON its interpreter
+ * (the tree's `.venv-mac` when left out). Its version is the tree's hosts/mac/VERSION. A packaged app
+ * never reads either.
  */
-export function enginePin(deps: Pick<EngineAppDeps, 'isPackaged' | 'env' | 'appDir'>): { pin: EnginePin; testDir: string | null } | null {
+export function sourceEngine(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): (EngineSource & { version: string }) | null {
+  const given = !deps.isPackaged ? deps.env.GENFLOWLY_ENGINE_SOURCE : undefined;
+  if (!given) return null;
+  const root = path.resolve(given);
+  const python = deps.env.GENFLOWLY_ENGINE_PYTHON ? path.resolve(deps.env.GENFLOWLY_ENGINE_PYTHON) : path.join(root, SOURCE_VENV_PYTHON);
+  let version: string;
+  try {
+    version = fs.readFileSync(path.join(root, 'hosts', 'mac', 'VERSION'), 'utf8').trim();
+  } catch {
+    throw new Error(`GENFLOWLY_ENGINE_SOURCE (${root}) is not a retrieval-server tree: it has no hosts/mac/VERSION.`);
+  }
+  if (!fs.existsSync(python)) throw new Error(`The engine's interpreter ${python} is missing: make the Mac venv (hosts/mac/README.md) or set GENFLOWLY_ENGINE_PYTHON.`);
+  return { root, python, version };
+}
+
+/**
+ * The pin this build runs: resources/engine/engine.json; in an unpackaged app, a retrieval-server
+ * tree (GENFLOWLY_ENGINE_SOURCE, see sourceEngine) or, under test, a tree of its own
+ * (GENFLOWLY_TEST_ENGINE_DIR, the fake sidecar), each run unchecked. Null when there is none of
+ * them: this build runs no engine, and nothing of it starts.
+ */
+export function enginePin(deps: Pick<EngineAppDeps, 'isPackaged' | 'env' | 'appDir'>): { pin: EnginePin; testDir: string | null; source?: EngineSource } | null {
+  const source = sourceEngine(deps);
+  if (source) return { pin: { version: source.version, manifestSha256: '0'.repeat(64) }, testDir: null, source: { root: source.root, python: source.python } };
   const testDir = !deps.isPackaged ? deps.env.GENFLOWLY_TEST_ENGINE_DIR : undefined;
   if (testDir) return { pin: { version: deps.env.GENFLOWLY_TEST_ENGINE_VERSION || '0.0.1', manifestSha256: '0'.repeat(64) }, testDir };
   const pin = readPin(path.join(deps.appDir, PIN_FILE));
@@ -113,6 +153,14 @@ async function connectorTarget(connectors: HeldConnectors, partition: string, id
   }
 }
 
+/** An agent the catalog holds, as the engine loads one: the record, owned by System for a bundled agent, and its nodes. */
+export function agentRecord(agents: Pick<AgentCatalog, 'get'>, partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null {
+  const spec = agents.get(partition, graphId);
+  if (!spec) return null;
+  const { nodes, ...graph } = spec;
+  return { graph: { ...graph, customerId: graphId.startsWith(BUNDLED_PREFIX) ? 'System' : partition }, nodes };
+}
+
 /**
  * The engine sidecar as the app runs it (P-UA-43): the pinned package, the vendor gateway over the
  * vault's keys, the host socket with the coding and MCP ports, the Seatbelt profile, and the
@@ -121,7 +169,7 @@ async function connectorTarget(connectors: HeldConnectors, partition: string, id
 export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const pinned = enginePin(deps);
   if (!pinned) return null;
-  const { pin, testDir } = pinned;
+  const { pin, testDir, source } = pinned;
   const dataDir = path.join(deps.userData, 'engine-data');
   const modelsDir = path.join(deps.userData, 'models');
   const holder: { supervisor: EngineSupervisor | null } = { supervisor: null };
@@ -160,18 +208,21 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
+    ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
     runActive: (active) => holder.supervisor?.runActive(active),
     crashReport: (envelope) => deps.crashReports?.forward(envelope),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,
   });
-  const sandboxOff = !deps.isPackaged && deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0';
+  // A source tree runs unsandboxed: its interpreter and packages live in a venv the profile doesn't open.
+  const sandboxOff = !deps.isPackaged && (!!source || deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0');
   const supervisor = new EngineSupervisor({
     version: pin.version,
     userData: deps.userData,
     dataDir,
     modelsDir,
     prepare: async (progress) => {
+      if (source) return { root: source.root, packaged: false, python: source.python };
       if (testDir) return { root: testDir, packaged: false };
       const prepared = await packages.prepare(pin, progress);
       const others = packages.prune([pin.version, ...newerThan(pin.version, packages)]);
@@ -196,6 +247,11 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     packages,
     gateway,
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
+    link: {
+      gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
+      ready: (ms) => supervisor.whenReady(ms),
+      open: (request, onResponse) => supervisor.open(request, onResponse),
+    },
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,

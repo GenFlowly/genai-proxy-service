@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { enginePin, gateFor, PIN_FILE } from '../../src/engine/app';
+import { agentRecord, enginePin, gateFor, PIN_FILE, SOURCE_VENV_PYTHON } from '../../src/engine/app';
 import { execFileSync } from 'child_process';
 import { diagnosticsFileName, exportDiagnostics } from '../../src/engine/diagnostics';
 import { plant, scan } from '../helpers/secretScan';
@@ -21,6 +21,30 @@ describe('the engine in the app', () => {
     fs.writeFileSync(path.join(dir, PIN_FILE), JSON.stringify({ version: '1.2.0', manifestSha256: 'a'.repeat(64) }));
     expect(enginePin({ isPackaged: true, env: { GENFLOWLY_TEST_ENGINE_DIR: '/tmp/fake' }, appDir: dir })).toEqual({ pin: { version: '1.2.0', manifestSha256: 'a'.repeat(64) }, testDir: null });
     expect(enginePin({ isPackaged: false, env: { GENFLOWLY_TEST_ENGINE_DIR: '/tmp/fake', GENFLOWLY_TEST_ENGINE_VERSION: '3.0.0' }, appDir: dir })).toMatchObject({ pin: { version: '3.0.0' }, testDir: '/tmp/fake' });
+  });
+
+  it('runs a retrieval-server tree with its venv in an unpackaged app (GENFLOWLY_ENGINE_SOURCE), its version from the tree; a packaged app never does', () => {
+    const tree = path.join(dir, 'retrieval-server');
+    fs.mkdirSync(path.join(tree, 'hosts', 'mac'), { recursive: true });
+    fs.writeFileSync(path.join(tree, 'hosts', 'mac', 'VERSION'), '0.3.1\n');
+    expect(() => enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: tree }, appDir: dir })).toThrow(/interpreter/);
+    fs.mkdirSync(path.dirname(path.join(tree, SOURCE_VENV_PYTHON)), { recursive: true });
+    fs.writeFileSync(path.join(tree, SOURCE_VENV_PYTHON), '');
+    expect(enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: tree, GENFLOWLY_TEST_ENGINE_DIR: '/tmp/fake' }, appDir: dir }))
+      .toEqual({ pin: { version: '0.3.1', manifestSha256: '0'.repeat(64) }, testDir: null, source: { root: tree, python: path.join(tree, SOURCE_VENV_PYTHON) } });
+    const other = path.join(dir, 'python3');
+    fs.writeFileSync(other, '');
+    expect(enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: tree, GENFLOWLY_ENGINE_PYTHON: other }, appDir: dir })?.source).toEqual({ root: tree, python: other });
+    expect(() => enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: dir }, appDir: dir })).toThrow(/hosts\/mac\/VERSION/);
+    expect(enginePin({ isPackaged: true, env: { GENFLOWLY_ENGINE_SOURCE: tree }, appDir: dir })).toBeNull();
+  });
+
+  it("hands the sidecar an agent as the engine loads one: a bundled agent owned by System, a Build store one by its partition", () => {
+    const spec = (graphId: string) => ({ graphId, name: 'A', nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }], edges: '{"edges":[]}' });
+    const catalog = { get: (_p: string, id: string) => (id === 'nope' ? null : spec(id)) } as never;
+    expect(agentRecord(catalog, 'local', 'bundled:codex')).toEqual({ graph: { graphId: 'bundled:codex', name: 'A', edges: '{"edges":[]}', customerId: 'System' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] });
+    expect(agentRecord(catalog, 'cus_1', 'g1')!.graph.customerId).toBe('cus_1');
+    expect(agentRecord(catalog, 'local', 'nope')).toBeNull();
   });
 
   it('holds turns while the engine is not ready, and lets them through once it is or when there is none', () => {

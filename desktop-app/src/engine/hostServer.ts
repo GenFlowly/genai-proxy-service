@@ -84,12 +84,22 @@ export interface KeysPort {
   list(partition: string): StoredKeyName[];
 }
 
+/**
+ * The agents Electron holds for the sidecar (UA-614): the bundled Code agents and the Code agents
+ * the Build store keeps, in the CustomerGraphs shape the engine loads: the record (with its
+ * `customerId`, `System` for a bundled one) and its nodes.
+ */
+export interface AgentsPort {
+  get(partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null;
+}
+
 export interface EngineHostOptions {
   gateway: VendorGateway;
   coding: CodingPort;
   mcp: McpPort;
   /** `/host/keys…`; without it those routes answer 404. */
   keys?: KeysPort;
+  agents?: AgentsPort;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
   /** `POST /host/crash-report`: an envelope the sidecar's crash reporting made, for the app's reporter to send on or drop. */
@@ -174,7 +184,8 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
  * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), the keys port (`/host/keys…`, values in only:
- * a key never leaves this process), `/host/run-active` and `/host/crash-report`.
+ * a key never leaves this process), the agents Electron holds (`/agents/<id>`), `/host/run-active` and
+ * `/host/crash-report`.
  */
 export class EngineHost implements HostSocket {
   private server: http.Server | null = null;
@@ -205,7 +216,7 @@ export class EngineHost implements HostSocket {
     // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
-    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys');
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/');
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -232,6 +243,18 @@ export class EngineHost implements HostSocket {
     if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);
+    const agent = /^\/agents\/([^/]+)$/.exec(url.pathname);
+    if (partition && agent && method === 'GET' && this.options.agents) {
+      req.resume();
+      let graphId: string;
+      try {
+        graphId = decodeURIComponent(agent[1]);
+      } catch {
+        return refuse(res, 400, 'INVALID_INPUT');
+      }
+      const found = this.options.agents.get(partition, graphId);
+      return found ? send(res, 200, found) : refuse(res, 404, 'AGENT_NOT_FOUND');
+    }
     req.resume();
     refuse(res, 404, 'NOT_FOUND');
   }

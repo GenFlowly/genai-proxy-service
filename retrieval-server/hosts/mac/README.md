@@ -78,12 +78,33 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
 | `GET /engine/version` | `{"version"}` |
 | `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
-| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints and `blobs/<accountId>/`; the counts |
+| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints, `blobs/<accountId>/` and `blobs/customers/<accountId>/`; the counts |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `{"results": [{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]}` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
+
+**Routers:** `routes/__init__.py` lists the `/api/v1` router modules, one per line, alphabetical; `api.py` includes them in that order. Any other `/api/v1` path, or a served path with another method, answers 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`: Electron's relay then answers the call itself, with its route table, until this engine serves the route. A refusal raised with a code (`HTTPException(detail={"code": ...})`) answers that body itself, never FastAPI's `{"detail": ...}`. The relay's view of these answers is the golden file `desktop-app/test/facade/fixtures/relay.golden.json` (`tests/test_relay_contract.py`).
+
+**Attachments** (`routes/attachments.py`, UA-622): the proxy's routes with same-origin URLs in place of presigned S3 ones, the bytes in `blobs/` under the cloud's own key, `customers/<partition>/attachments/<attachmentId>`, where `generate_pdf` puts its files too.
+
+| Route | Answer |
+| -- | -- |
+| `POST /api/v1/attachments` | `{fileName, mediaType?, sizeBytes}` → `{attachmentId, s3Key, mediaType, uploadUrl}`; the type normalised as the proxy does (a passive image type or `application/pdf`, else `application/octet-stream`); 400 `ATTACHMENT_SIZE_TOO_SMALL`, `ATTACHMENT_UPLOAD_PDF_TOO_LARGE` (10 MiB), `ATTACHMENT_INVALID` |
+| `PUT /api/v1/attachments/{id}/content` | the bytes with `Content-Type` the answer's `mediaType`: once, for the partition that presigned it, within 15 minutes (403 `ATTACHMENT_INVALID` otherwise), a PDF's real size checked again |
+| `GET /api/v1/attachments/url?attachmentId=` | `{attachmentId, url}`, the content route; 404 `ATTACHMENT_NOT_FOUND` |
+| `GET /api/v1/attachments/{id}/content` | the bytes, typed by their magic number, `nosniff`, `CSP: sandbox`; an untyped file as a download |
+
+**Voice** (`routes/voice.py`, UA-621): the proxy's Realtime routes for a WebRTC call the page holds, every vendor call through the gateway with the partition's OpenAI key; the page's SDP offer comes here too, so its CSP stays `connect-src 'self'`.
+
+| Route | Answer |
+| -- | -- |
+| `POST /api/v1/voice/client-secret` | `{model, instructions, voice?, inputTranscriptionModel?}` → `{value, expiresAt, model}`; transcription is best effort (retried once without it); 400 `VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED`, 422 `VOICE_NO_OPENAI_KEY` or `VOICE_CLIENT_SECRET_FAILED` |
+| `POST /api/v1/voice/calls` | `{sdp, model, instructions, voice?}` → `{sdp, callId}`: the vendor's answer and the call's id from its `Location`; 502 `VOICE_CALL_FAILED` |
+| `POST /api/v1/voice/calls/attach` | `{callId, sessionUpdate?}`: the call's sideband, a WebSocket to the same session through the gateway (`voice/call_control.py`), usage counted from every `response.done`; a function call gets the no-webhook answer |
+| `POST /api/v1/voice/calls/events` | `{callId, events}`: `session.update`, `conversation.item.create`/`delete`, `response.create`/`cancel` only |
+| `POST /api/v1/voice/calls/status`, `/detach` | `{callId}` → `{attached, usage, tool_calls_relayed, …}`; a call of another partition is unknown |
 
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
@@ -103,7 +124,8 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 
 * The turn's own checks are the engine's (`engine/turn_semantics`), the same codes the proxy sends: 400 for a bad request (for example `GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL`), and 403 `CONVERSATION_WRITE_FORBIDDEN` for a conversation that isn't the account's.
 * 400 `INVALID_BODY`.
-* 404 `ATTACHMENT_NOT_FOUND` for an attachment key outside `<partition>/`, `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
+* A turn's own attachments are checked as the proxy's `GenerationRequestValidator` checks them (400 `GENERATION_TOO_MANY_ATTACHMENTS`, `GENERATION_TOO_MANY_PDFS`, `GENERATION_ATTACHMENT_NOT_OWNED` for a key outside `customers/<partition>/`, `GENERATION_ATTACHMENT_TYPE_UNSUPPORTED`, `GENERATION_ATTACHMENT_NOT_UPLOADED`, `GENERATION_ATTACHMENT_NOT_PDF`, `GENERATION_PDF_TOO_LARGE`).
+* 404 `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
 * 400 `MAC_VENDOR_KEY_MISSING` `{vendor}` (the vendor's display name) before anything is written, when the turn's model or one of its agent's LLM steps runs on a vendor this Mac has no key for (`GET /host/keys`). A turn of only Coding agent steps needs no key.
 
 **Titles (UA-617):** with a key, a new conversation's first-prompt title is replaced by the model's once the first reply is in (the primary vendor's configured model, else the turn's), unless it was renamed meanwhile. Without a key the first prompt stays.
@@ -140,7 +162,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 | Vendor | Endpoints |
 | -- | -- |
-| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime` (WebSocket, voice) |
+| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime/client_secrets` and `/v1/realtime/calls` (multipart: `sdp`, `session`) for voice; `/v1/realtime?call_id=` (WebSocket, a voice call's sideband) |
 | anthropic | `/v1/messages` (streams as SSE) |
 | google | `/v1beta/models/{model}:generateContent`, `/v1beta/models/{model}:streamGenerateContent` (with `?alt=sse`); the Gemini Live WebSocket path |
 | xai, mistral, deepseek, together_ai, nvidia_nim | `/v1/chat/completions` |
@@ -178,6 +200,11 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * `POST /coding/jobs/{id}/answer` with `{"requestId", "reply", "selections"}`: the person's answer to the open question.
 * `POST /coding/jobs/{id}/stop`: the run was stopped, or the step's time limit ran out.
 * `GET /coding/jobs/{id}`: the record and its diff.
+
+* The job record's `preferences` carry `conversationId`, `projectId` and `agentId` (where the person's saved level is looked up and saved; the runner resolves the level itself) and, when the Mac's composer picked a folder for the turn, `workspace`. A step whose agent says `"workspace": "{workspace}"` (the bundled Code agents) works in that folder; without one, the runner takes the conversation's last folder, or asks for one under a name of the conversation's own.
+* A run whose graph has no step writing `generated_response` answers with its last Coding agent step's whole answer (`scratch.coding_reply`), as a Code agent's turn is answered by its coding agent.
+
+**Agents Electron holds:** `GET /agents/{graphId}`, signed with the run's partition, answers `{"graph": <CustomerGraphs record with customerId>, "nodes": [...]}` or 404. The storage port asks for it when neither the partition nor System has the agent in `engine.sqlite`: the bundled Code agents (`desktop-app/resources/agents`, owned by System) and, until the item layer keeps them here, the Code agents the Build store holds (`hosts/mac/agents.py`).
 
 **MCP host:**
 
@@ -228,7 +255,7 @@ Embeddings:
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
-* `routes/__init__.py`: the /api/v1 route modules beyond the turn, one per line. `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. An /api path no module answers is 404 `ENGINE_ROUTE_UNKNOWN`.
+* `routes/`: the `/api/v1` routers, listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `approvals.py`: a Mac-run server's "ask before an agent uses its tools". `crash_reports.py`: crash and error reports through the host socket.
 * `bootstrap.py`: wiring. `__main__.py`: the process.

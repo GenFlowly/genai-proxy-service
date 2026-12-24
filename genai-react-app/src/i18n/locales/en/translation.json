@@ -3794,6 +3794,7 @@
         "VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED": "model and instructions are required",
         "VOICE_NO_OPENAI_KEY": "No OpenAI API key stored for this account — store one before minting voice client secrets.",
         "VOICE_CLIENT_SECRET_FAILED": "Failed to mint client secret",
+        "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
         "VOICE_AI_DATA_CONSENT_REQUIRED": "Agree to how your data is shared in the app to continue.",
         "VOICE_INIT_NOT_TEXT": "Expected a session.init text frame",
         "VOICE_INIT_NOT_JSON": "session.init is not valid JSON",

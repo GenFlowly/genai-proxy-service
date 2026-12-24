@@ -135,7 +135,9 @@ class SqliteStorage:
         for owner in (partition.current(), SYSTEM_ACCOUNT):
             if owner and (found := self._graph(owner, graph_id)) is not None:
                 return found
-        return None
+        from hosts.mac import agents
+
+        return agents.from_host(graph_id)
 
     def instruction_text(self, instruction_id, version):
         rows = self.db.conn().execute(
@@ -287,7 +289,7 @@ class SqliteStorage:
             self._forget_vectors()
         out["workflows"] = len(ids)
         if self.blobs is not None:
-            out["blobs"] = self.blobs.remove_prefix(account_id)
+            out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
         return out
 
     def _forget_vectors(self) -> None:

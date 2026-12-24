@@ -79,6 +79,12 @@ export interface Route {
   handlerName?: string;
   /** What a refusal of this route names (`LOGIN_REQUIRED` and `OFFLINE` carry it as `feature`). */
   feature?: Feature;
+  /**
+   * A route only the cloud answers (sharing, developer keys, account deletion, the signed-in
+   * account's onboard and profile): never relayed to the engine sidecar, refused LOGIN_REQUIRED as
+   * This Mac and OFFLINE while cached.
+   */
+  cloud?: true;
 }
 
 /** The message codes the facade itself sends. The apps translate them like every server message. */

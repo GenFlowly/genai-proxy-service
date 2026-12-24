@@ -51,20 +51,12 @@ async def _status(run_id: str):
 
 
 def _check_attachments(body: dict, account_id: str) -> None:
-    """Every attachment key must be under the partition's own blob folder
-    (<account>/...): the folder is shared by every account on this Mac, and
-    the proxy that checked ownership before isn't in the way here."""
-    from turn_semantics.turn import TurnRefused
+    """The turn's own attachments as the proxy's GenerationRequestValidator
+    checks them, under the partition's own keys (routes/attachments.py)."""
+    from hosts.mac.routes import attachments
 
     prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
-    for ref in prompt.get("attachments") or []:
-        if not isinstance(ref, dict):
-            continue
-        for key in (ref.get("s3Key"), ref.get("key"), ref.get("attachmentKey")):
-            if key is None:
-                continue
-            if not isinstance(key, str) or not key.startswith(f"{account_id}/") or ".." in key.split("/"):
-                raise TurnRefused(404, "ATTACHMENT_NOT_FOUND")
+    attachments.check_turn(prompt, account_id)
 
 
 def _awake_after(run_id: str) -> None:

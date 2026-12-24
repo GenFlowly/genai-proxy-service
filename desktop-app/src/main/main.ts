@@ -65,6 +65,7 @@ import { SyncClient } from '../sync/syncClient';
 import { SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
+import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
@@ -73,7 +74,7 @@ import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
-import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
+import { APP_SCHEME, APP_SCHEME_ORIGIN, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
 import { dockIcon } from './dockIcon';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
@@ -166,6 +167,12 @@ let appearance: AppearanceSetting | null = null;
 let refreshAppMenu: (() => void) | null = null;
 // The facade, once made: the main process's own calls as This Mac go through it, as the page's do (P-UA-41).
 let pageApi: ((raw: Request) => Promise<Response>) | null = null;
+// runner.log's writer, once the runner has started: for what the window does with the page's requests.
+let pageLog: ((event: string, fields: LogFields) => void) | null = null;
+// The relayed routes (UA-610), `METHOD pattern` without ids: answered by the sidecar, or by the route table as it doesn't serve them yet.
+const relayRoutes = { engine: new Set<string>(), table: new Set<string>(), calls: 0 };
+// The attachments the page opened this run, as files handed to the Mac (UA-622).
+const openedAttachments: string[] = [];
 
 /** One of the page's API calls, answered in-process by the facade. */
 const localCall: LocalCall = async (method, apiPath, body) => {
@@ -669,6 +676,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     arch: process.arch,
     vault,
     store,
+    agents: { get: (partition, graphId) => catalog.get(partition, graphId) },
     localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
@@ -856,7 +864,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   powerMonitor.on('on-battery', () => search.pause('battery'));
   powerMonitor.on('on-ac', () => search.resume('battery'));
   search.start();
-  if (engine) void engine.supervisor.start();
+  if (engine) void engine.supervisor.start().catch((error: Error) => log.write('engine start failed', { message: error.message.slice(0, 200) }));
   // A live run is parked while the Mac sleeps and recovered on wake; an engine that couldn't be fetched is
   // tried again, and a Mac back from sleep may be back online.
   powerMonitor.on('suspend', () => void engine?.supervisor.sleep());
@@ -957,6 +965,20 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
       // The engine sidecar (GENFLOWLY_TEST_ENGINE_DIR): its state and pid, and a signed call to its api as the app makes one.
       engine: () => (engine ? { state: engine.supervisor.state, pid: engine.supervisor.pid, runActive: engine.supervisor.runIsActive } : null),
+      // The relay (UA-610): a call through the facade as the page makes it, and the relayed routes the route table answered instead.
+      facadeCall: async (method: string, apiPath: string, body?: unknown) => {
+        if (!pageApi) throw new Error('The facade is not made yet.');
+        const response = await pageApi(new Request(`${APP_SCHEME}://app${apiPath}`, {
+          method,
+          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          ...(body !== undefined && method !== 'GET' && method !== 'HEAD' && { body: JSON.stringify(body) }),
+        }));
+        const headers: Record<string, string> = {};
+        response.headers.forEach((value, name) => { headers[name] = value; });
+        return { status: response.status, body: await response.text().catch(() => ''), headers };
+      },
+      relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
+      openedAttachments: () => [...openedAttachments],
       engineCall: async (method: string, apiPath: string, body?: unknown) => {
         if (!engine) throw new Error('This build runs no engine.');
         const who = identityHeader(identityService.state);
@@ -1030,6 +1052,19 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     void signIn.cancel();
   });
   guardNavigation(window.webContents, config.allowedOrigins, opener, (url) => {
+    // An attachment the page opens (a reply's PDF, an image) is the Mac's to open, from the engine through the facade (UA-622).
+    const attachmentId = attachmentContentId(url, APP_SCHEME_ORIGIN);
+    if (attachmentId && pageApi) {
+      const api = pageApi;
+      void openAttachment(url, attachmentId, {
+        api,
+        dir: path.join(app.getPath('userData'), 'opened'),
+        open: (file) => shell.openPath(file),
+        hidden: presence.hidden,
+        log: (event, fields) => pageLog?.(event, fields ?? {}),
+      }).then((file) => { if (file) openedAttachments.push(file); }).catch((error: Error) => pageLog?.('attachment not opened', { reason: error.name }));
+      return true;
+    }
     const request = parseSignInRequest(url, config.signInOrigin);
     if (!request) return false;
     void signIn.start(request);
@@ -1118,6 +1153,7 @@ async function start(): Promise<void> {
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
   const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, search, engine } = started;
+  pageLog = facadeLog;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
@@ -1136,7 +1172,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate() }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, relayed: (method: string, route: string, by: 'engine' | 'table') => { relayRoutes[by].add(`${method} ${route}`); relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

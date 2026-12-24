@@ -1,5 +1,6 @@
 import type { LogFields } from '../runner/log';
 import { carriesMarker, FetchLike, forward } from './forward';
+import { EngineLink, relay } from './relay';
 import { isForward } from './handlers/agentNeeds';
 import type { HandlerRegistry } from './registry';
 import { loginRequired, message, notImplementedLocally, offline } from './respond';
@@ -27,6 +28,17 @@ export interface FacadeOptions {
    * is ready or this build runs none.
    */
   engine?: () => EngineGate | null;
+  /**
+   * The engine sidecar the page's calls are relayed to (UA-610): every /api call but the public
+   * release feed and the cloud-only routes goes there first; a route it answers 404
+   * ENGINE_ROUTE_UNKNOWN is answered here as before, by the route table. Left out (a build with no
+   * engine), the route table answers everything.
+   */
+  relay?: EngineLink;
+  /** How long a relayed call waits for a sidecar that is starting (relay.ts READY_WAIT_MS). */
+  relayWaitMs?: number;
+  /** Hears each relayed call: its method, its route's pattern (no ids), and whether the sidecar answered it or, not serving it, the route table. */
+  relayed?: (method: string, route: string, answeredBy: 'engine' | 'table') => void;
 }
 
 /** Why a turn or a search waits: the sidecar is starting (ask again after retryAfterMs) or failed. */
@@ -49,14 +61,16 @@ export function engineNotReady(gate: EngineGate): Response {
 const ACCOUNT_ROUTES = ['/v1/onboard', '/v1/profile'];
 
 /** The request as a handler sees it: the path below /api, the parsed query, the body read once. */
-export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeRequest & { body(): Promise<string | null> } {
+export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeRequest & { body(): Promise<string | null>; bytes(): Promise<Buffer | null> } {
   const url = new URL(raw.url);
   const path = url.pathname.replace(/^\/api(?=\/|$)/, '') || '/';
-  let text: Promise<string> | null = null;
-  const readText = (): Promise<string> => {
-    if (!text) text = raw.method === 'GET' || raw.method === 'HEAD' ? Promise.resolve('') : raw.text();
-    return text;
+  const bodyless = raw.method === 'GET' || raw.method === 'HEAD';
+  let bytes: Promise<Buffer> | null = null;
+  const readBytes = (): Promise<Buffer> => {
+    if (!bytes) bytes = bodyless ? Promise.resolve(Buffer.alloc(0)) : raw.arrayBuffer().then((buffer) => Buffer.from(buffer));
+    return bytes;
   };
+  const readText = async (): Promise<string> => (await readBytes()).toString('utf8');
   return {
     method: raw.method,
     url,
@@ -75,7 +89,8 @@ export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeReq
         return null;
       }
     },
-    body: async () => (raw.method === 'GET' || raw.method === 'HEAD' ? null : readText()),
+    body: async () => (bodyless ? null : readText()),
+    bytes: async () => (bodyless ? null : readBytes()),
   };
 }
 
@@ -109,10 +124,27 @@ export function onboardBody(pageBody: string | null, claims: OnboardClaims | nul
   return JSON.stringify({ ...extras, ...(claims ?? {}), client: 'REACT_APP' });
 }
 
+/**
+ * Whether a call goes to the sidecar first (UA-610): every call of a host identity but the public
+ * release feed and the cloud-only routes (sharing, developer keys, account deletion, the signed-in
+ * account's onboard and profile), which stay in Electron.
+ */
+export function relayed(route: Route | null, request: FacadeRequest): boolean {
+  if (request.identity.mode === 'none') return false;
+  return route?.class !== 'public' && !route?.cloud;
+}
+
 export function createFacade(options: FacadeOptions): (raw: Request) => Promise<Response> {
   const forwardOptions = { apiOrigin: options.apiOrigin, fetch: options.fetch, userAgent: options.userAgent };
-  const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'none' }> => {
+  const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'engine' | 'none' }> => {
     const matched = await matchRoute(options.routes, request);
+    if (options.relay && relayed(matched?.route ?? null, request)) {
+      const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: request.headers, identity: request.identity, body: await request.bytes() }, options.relayWaitMs);
+      const route = matched?.route.pattern ?? '/v1/*';
+      options.relayed?.(request.method, route, relayedAnswer === 'unknown' ? 'table' : 'engine');
+      if (relayedAnswer !== 'unknown') return { response: relayedAnswer, routeClass: 'engine' };
+      options.log('facade fallback', { method: request.method, route });
+    }
     let routeClass: RouteClass = matched?.route.class ?? 'forward';
     if (matched && routeClass === 'local') {
       const { route, params } = matched;
@@ -149,7 +181,7 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
   return async (raw: Request): Promise<Response> => {
     const started = Date.now();
     const request = toFacadeRequest(raw, options.identity());
-    let outcome: { response: Response; routeClass: RouteClass | 'none' };
+    let outcome: { response: Response; routeClass: RouteClass | 'engine' | 'none' };
     try {
       outcome = await answer(raw, request);
     } catch (error) {

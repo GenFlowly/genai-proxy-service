@@ -48,6 +48,7 @@ describe('the coding and MCP ports on the host socket', () => {
           return { content: [{ type: 'text', text: 'contents' }], isError: false };
         },
       }),
+      agents: { get: (p, graphId) => (graphId === 'bundled:codex' ? { graph: { graphId, customerId: 'System', name: 'Codex' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] } : p === 'cus_other' && graphId === 'g-mine' ? { graph: { graphId, customerId: p }, nodes: [] } : null) },
       runActive: (value) => active.push(value),
       crashReport: (envelope) => reports.push(envelope),
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
@@ -102,6 +103,37 @@ describe('the coding and MCP ports on the host socket', () => {
     const job = jobFrom({ ...JOB, settings: { ...JOB.settings, maxLevel: 'edit' }, context: { conversationId: conversation.id } }, LOCAL_PARTITION, { store: temp.store })!;
     expect(job.preferences).toMatchObject({ level: 'edit', source: 'step', conversationId: conversation.id, mcpServers: [{ kind: 'local', id: 'files', command: '/bin/echo', secretNames: ['FILES_TOKEN'] }] });
     expect(jobFrom({ ...JOB, context: { conversationId: conversation.id } }, 'cus_other', { store: temp.store })!.preferences).toMatchObject({ level: null, source: 'none' });
+  });
+
+  it("fills a bundled agent's {workspace} with the composer's pick, else the conversation's last folder, else a name of its own", () => {
+    const sources = { store: temp.store };
+    const bundled = { ...JOB, settings: { agent: 'codex', workspace: '{workspace}' } };
+    expect(jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1', workspace: ' /Users/me/site ' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('/Users/me/site');
+    expect(jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('chat:c-engine-1');
+    jobs.enqueue(LOCAL_PARTITION, jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1', workspace: 'site-folder' } }, LOCAL_PARTITION, sources, () => 'job_ws_000001')!);
+    expect(jobFrom({ ...bundled, preferences: { conversationId: 'c-engine-1' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('site-folder');
+    expect(jobFrom({ ...bundled, preferences: { agentId: 'bundled:codex' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('agent:bundled:codex');
+    expect(jobFrom({ ...JOB, preferences: { workspace: 'elsewhere' } }, LOCAL_PARTITION, sources)!.settings.workspace).toBe('site');
+  });
+
+  it("takes the level saved for a conversation the sidecar holds, which the Build store doesn't, or its project's, and links the job to it", () => {
+    temp.store.savePreference(LOCAL_PARTITION, { scope: 'chat', id: 'c-engine-2', level: 'edit', mcpServers: [] });
+    expect(jobFrom({ ...JOB, preferences: { conversationId: 'c-engine-2' } }, LOCAL_PARTITION, { store: temp.store })!.preferences)
+      .toMatchObject({ level: 'edit', source: 'chat', conversationId: 'c-engine-2' });
+    temp.store.savePreference(LOCAL_PARTITION, { scope: 'project', id: 'p-1', level: 'read', mcpServers: [] });
+    expect(jobFrom({ ...JOB, preferences: { conversationId: 'c-engine-3', projectId: 'p-1' } }, LOCAL_PARTITION, { store: temp.store })!.preferences)
+      .toMatchObject({ level: 'read', source: 'project', conversationId: 'c-engine-3', projectId: 'p-1' });
+    const record = jobs.enqueue(LOCAL_PARTITION, jobFrom({ ...JOB, preferences: { conversationId: 'c-engine-3' } }, LOCAL_PARTITION, { store: temp.store }, () => 'job_link_00001')!);
+    expect(record).toMatchObject({ conversationId: 'c-engine-3' });
+  });
+
+  it("answers the agents Electron holds for the call's partition, and 404 for any other", async () => {
+    expect(await call('GET', '/agents/bundled%3Acodex')).toEqual({ status: 200, body: { graph: { graphId: 'bundled:codex', customerId: 'System', name: 'Codex' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] } });
+    expect((await call('GET', '/agents/g-mine')).status).toBe(404);
+    partition = 'cus_other';
+    expect((await call('GET', '/agents/g-mine')).body).toEqual({ graph: { graphId: 'g-mine', customerId: 'cus_other' }, nodes: [] });
+    partition = null;
+    expect((await call('GET', '/agents/bundled%3Acodex')).body.code).toBe('PARTITION_REQUIRED');
   });
 
   it('starts a job through the local queue, which the job loop takes, and answers its record', async () => {
