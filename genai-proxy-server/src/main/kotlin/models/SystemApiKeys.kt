@@ -72,7 +72,7 @@ data class SystemApiKey(
     val lastUsedAt: String? = null,
     val invalidAt: String? = null,
     val invalidReason: String? = null,
-    /** Set on rows the boot migration copied from SystemVendorApiKeys. */
+    /** Set on rows copied from the old SystemVendorApiKeys table, which the proxy no longer reads. */
     val migratedFrom: String? = null,
     val createdAt: String? = null,
     val createdBy: String? = null,

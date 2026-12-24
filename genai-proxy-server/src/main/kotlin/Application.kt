@@ -393,10 +393,8 @@ fun Application.module() {
 
 
     val systemApiKeyService = get<com.genflowly.service.SystemApiKeyService>()
-    // Platform keys in memory: loaded in the background, refreshed every minute,
-    // after the one-time move of the old SystemVendorApiKeys rows.
-    val systemApiKeysMigration = get<com.genflowly.service.SystemApiKeysMigration>()
-    get<com.genflowly.service.PlatformKeyPool>().start { systemApiKeysMigration.run() }
+    // Platform keys in memory: loaded in the background, refreshed every minute.
+    get<com.genflowly.service.PlatformKeyPool>().start()
     // RETIRING platform keys past their grace period become RETIRED, daily.
     systemApiKeyService.startRetirementSweep(get())
 

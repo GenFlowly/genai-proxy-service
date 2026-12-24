@@ -13,9 +13,10 @@ the row still holds the ciphertext it read:
         context {"keyId": <keyId>}
 
 These are the contexts encoding_library.utils.secrets_cache.customer_key_context
-and platform_key_context read with. Readers fall back to a context-less decrypt
-for rows not yet bound (counted as kms_decrypt_legacy_total); run this again
-after the proxy starts writing with the context, until nothing is left to bind.
+and platform_key_context read with. Since the proxy writes every key with its
+context, and readers no longer fall back to a context-less decrypt (UA-510), a
+row this finds to bind is one its readers can't open: run it after restoring a
+key from an old backup, or to check that nothing is left to bind.
 
 Dry run by default: it classifies every ciphertext (bind / already bound /
 unreadable) and writes nothing. --apply writes. Prints counts and key ids

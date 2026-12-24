@@ -29,7 +29,6 @@ object DynamoDBConstants {
 
     // System-wide (not per-customer) AI vendor API keys, managed from the
     // admin panel. PK=aiVendor so retrieval is a single O(1) GetItem.
-    const val SYSTEM_VENDOR_API_KEY_TABLE = "SystemVendorApiKeys"
 
     // Platform API keys, any number per vendor. PK keyId; kindIndex: PK kind,
     // SK kindSort "<vendor>#<status>#<keyId>". The key is stored KMS-encrypted.
