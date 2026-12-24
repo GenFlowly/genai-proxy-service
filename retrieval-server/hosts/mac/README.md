@@ -8,9 +8,11 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 
 ```json
 {"token": "<base64 of 32 random bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
- "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>"}
+ "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>",
+ "crashReports": true}
 ```
 
+* `crashReports` is the person's "Send crash reports" setting at launch (Settings › Privacy). Absent counts as off.
 * Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
 * Other exit codes:
@@ -152,6 +154,13 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * Electron holds a powerSaveBlocker against idle sleep while the count is above zero.
 * The call is best effort: a failed call is logged and never fails a run.
 
+**Crash reports:** `POST /host/crash-report`, the body one Sentry envelope (`application/x-sentry-envelope`), signed with the context's partition or `local`. Answers 202.
+
+* The sidecar sends one only when the launch line's `crashReports` is true. It has no DSN and no network: `crash_reports.py` runs sentry-sdk with this route as its transport.
+* Only error events go: uncaught exceptions and ERROR log records. There are no traces, sessions, breadcrumbs, local variables or source lines.
+* Each event is scrubbed before it is sent. Request, user, host name, extras and contexts other than os and runtime are dropped. An exception's text goes only when it is a message code. A log record goes as its template, without its arguments. Paths are made relative to the engine or to `~`, and every string goes through the log redaction.
+* Electron scrubs the event again and sends it on with its own SDK while the setting is on, else drops it.
+
 **Coding runner:**
 
 * `POST /coding/jobs` with the job record: `{jobId, runId, nodeId, status, settings, prompt, preferences, lastSeq, createdAt, startedAt, endedAt, errorCode}`, the shape `coding_jobs.job_view` gives the runner today. Answers `{"jobId"}`.
@@ -167,7 +176,8 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 **MCP host:**
 
-* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}], "askBeforeAgentUse"}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `askBeforeAgentUse` is the person's setting, with Electron's default already applied (on for a server that holds secrets). While it is on, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. A server without the field counts as on (`approvals.py`).
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
 **Keys:** there is no route. The sidecar never asks for a key.
@@ -205,6 +215,7 @@ Embeddings:
 * `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
+* `approvals.py`: a Mac-run server's "ask before an agent uses its tools". `crash_reports.py`: crash and error reports through the host socket.
 * `bootstrap.py`: wiring. `__main__.py`: the process.
 * The Mac tree is `requirements.txt` / `requirements.lock.txt` in this folder. It excludes boto3, pymilvus and the Postgres pool and saver, and is installed with `pip install --no-deps -r requirements.lock.txt`.
 

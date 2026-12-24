@@ -138,6 +138,21 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(states.map((s) => s.kind)).toEqual(['installing', 'starting', 'ready', 'degraded', 'ready']);
   });
 
+  it('tells the sidecar the crash report setting at each launch, and reports a crash but not a planned restart (UA-627)', async () => {
+    let on = true;
+    const crashes: (string | number | null)[][] = [];
+    const engine = make({ crashReports: () => on, onCrash: (code, signal) => crashes.push([code, signal]) });
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'ready');
+    on = false;
+    process.kill(engine.pid!, 'SIGKILL');
+    await waitFor(() => engine.state.kind === 'ready' && fakeStarts(dataDir).length === 2);
+    expect(fakeStarts(dataDir).map((s) => s.crashReports)).toEqual([true, false]);
+    expect(crashes).toEqual([[null, 'SIGKILL']]);
+    await engine.stop();
+    expect(crashes).toHaveLength(1);
+  });
+
   it('five forced crashes in the window land in failed, the waits 1 s, 5 s, then 30 s scaled', async () => {
     setKnobs(dataDir, { crashOnStart: true });
     const engine = make();

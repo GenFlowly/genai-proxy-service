@@ -4,6 +4,7 @@ import type { ErrorInfo } from 'react'
 import { setErrorBoundaryReporter } from '@genflowly/component-library'
 import { createRoutesFromChildren, matchRoutes, useLocation, useNavigationType } from 'react-router'
 import { config } from '../config/env'
+import { crashReportsBridge, MacCrashReportsBridge } from '../utils/macBridge'
 
 /** Times one streamed reply, from sending the request to the end of the stream. */
 export interface ReplyTiming {
@@ -19,6 +20,11 @@ export interface ReplyTiming {
 export function startSentry(): void {
     const { dsn, release } = config.sentry
     if (!dsn) return
+    const mac = crashReportsBridge()
+    if (mac) {
+        startMacSentry(dsn, release, mac)
+        return
+    }
     Sentry.init({
         dsn,
         environment: process.env.NODE_ENV,
@@ -44,6 +50,59 @@ export function startSentry(): void {
     })
     // Covers the library's own boundaries too, such as the one around each reply.
     setErrorBoundaryReporter(reportRenderError)
+}
+
+/**
+ * The page inside the Mac app (UA-627): errors only, handed to the Mac app over the bridge, which honours
+ * Settings › Privacy › Send crash reports, scrubs every event again and sends it with its own (the page's
+ * CSP allows no other address). No tracing, no console or network breadcrumbs, no request or user, and an
+ * error's text only when it is one of our message codes.
+ */
+function startMacSentry(dsn: string, release: string, bridge: MacCrashReportsBridge): void {
+    Sentry.init({
+        dsn,
+        environment: process.env.NODE_ENV,
+        release: release || undefined,
+        defaultIntegrations: false,
+        integrations: [
+            Sentry.globalHandlersIntegration(),
+            Sentry.browserApiErrorsIntegration(),
+            Sentry.linkedErrorsIntegration(),
+            Sentry.dedupeIntegration(),
+        ],
+        dataCollection: { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false },
+        transport: options => Sentry.createTransport(options, async request => {
+            const body = typeof request.body === 'string' ? request.body : new TextDecoder().decode(request.body)
+            await bridge.sendCrashReport(body)
+            return { statusCode: 200 }
+        }),
+        beforeBreadcrumb: () => null,
+        beforeSend: macEvent,
+    })
+    setErrorBoundaryReporter(reportRenderError)
+}
+
+const CODE = /^[A-Z][A-Z0-9_]{2,63}$/
+const DROPPED_FOR_MAC = ['request', 'user', 'extra', 'breadcrumbs', 'server_name']
+
+/** What of a page event goes to the Mac app: its type and frames, a code when the text is one. */
+export function macEvent<E extends Sentry.ErrorEvent>(event: E): E {
+    const kept = { ...event } as Record<string, unknown>
+    for (const key of DROPPED_FOR_MAC) delete kept[key]
+    return {
+        ...kept,
+        message: event.message && CODE.test(event.message) ? event.message : undefined,
+        exception: event.exception && {
+            values: event.exception.values?.map(value => ({
+                type: value.type,
+                value: value.value && CODE.test(value.value) ? value.value : '',
+                mechanism: value.mechanism && { type: value.mechanism.type, handled: value.mechanism.handled },
+                stacktrace: value.stacktrace && {
+                    frames: value.stacktrace.frames?.map(({ filename, function: fn, lineno, colno, in_app }) => ({ filename: filename?.split('?')[0], function: fn, lineno, colno, in_app })),
+                },
+            })),
+        },
+    } as E
 }
 
 /** Sends a render error an ErrorBoundary caught, with its component stack. */

@@ -58,7 +58,7 @@ from graph.state import RetrievalState, merge_by_model
 from graph.token_usage import add_usage
 from graph.tool_credentials import resolve_tool_credentials_and_settings, secrets_accessor
 from graph.tools_runtime import credential_refs_for, make_tool_context, tools_for
-from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolResult
+from graph_tools.base import APPROVED_KEY, UNAVAILABLE_TOOLS_KEY, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -377,6 +377,15 @@ def _step_text(state: RetrievalState, step_config: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _asks_before_use(tool) -> bool:
+    return getattr(tool, "asks_before_use", False) is True
+
+
+def _approval_label(tool) -> str | None:
+    label = getattr(tool, "approval_label", None)
+    return label if isinstance(label, str) and label else None
+
+
 def _resumable() -> bool:
     """The run can pause and be resumed: it has a checkpoint thread (a durable
     /runs run, Try it's included)."""
@@ -560,7 +569,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         # flags "Ask before using".
         # The namespace this round uses, which the first round only just minted.
         parent = {**state, "scratch": {**scratch_state, "fs_namespace": fs_namespace},
-                  "ask_before_tools": sorted(ask_before)}
+                  "ask_before_tools": sorted(ask_before | {n for n, t in by_name.items() if _asks_before_use(t)})}
         return await run_subagent(
             parent, profile, prompt, agent_depth + 1,
             child_slot=child_slot,
@@ -612,25 +621,42 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # flagged "Ask before using", asked in turn, in the model's order. A gated
     # call runs only once approved, with exactly the arguments shown; one that
     # can't be asked (a run that can't pause) doesn't run: the gate fails closed.
+    # A tool whose owner asks before every agent call (a Mac-run server's
+    # setting) is gated the same way, offers no Ask for changes, and a call
+    # that isn't approved ends the step instead of letting the model go on.
     answers: dict[int, str] = {}
     decided: dict[int, approvals.Answer] = {}
     can_ask = _resumable()
-    gated = [seq for seq, call in enumerate(builtin_calls, start=1) if call.get("name") in ask_before]
+    owner_gated = {seq for seq, call in enumerate(builtin_calls, start=1)
+                   if _asks_before_use(by_name[call.get("name", "")])}
+    gated = [seq for seq, call in enumerate(builtin_calls, start=1)
+             if call.get("name") in ask_before or seq in owner_gated]
     for seq, call in enumerate(builtin_calls, start=1):
         if seq in gated:
+            label = _approval_label(by_name[call.get("name", "")]) or approvals.tool_label(call.get("name", ""))
             if not can_ask:
                 decided[seq] = approvals.Answer(approvals.REJECT, refused="the run can't pause here")
             else:
                 request = approvals.tool_approval_request(
                     node=node_id or "TOOL_EXECUTOR", name="Tools", call_id=call.get("id", ""),
-                    tool=call.get("name", ""), label=approvals.tool_label(call.get("name", "")),
-                    args=call.get("args") or {}, index=gated.index(seq) + 1, count=len(gated))
+                    tool=call.get("name", ""),
+                    label=label,
+                    args=call.get("args") or {}, index=gated.index(seq) + 1, count=len(gated),
+                    can_change=seq not in owner_gated)
                 logger.info("Node tool_executor: asking to run %s (call %s)", call.get("name"), call.get("id"))
                 decided[seq] = approvals.read_answer(request, interrupt(request))
             if decided[seq].refused:
                 logger.info("Node tool_executor: call %s counted as Reject (%s)", call.get("id"), decided[seq].refused)
             if decided[seq].decision != approvals.APPROVE:
                 answers[seq] = approvals.declined_result(decided[seq])
+                if seq in owner_gated:
+                    await report_call({
+                        "id": call.get("id", ""), "step": tool_step, "seq": seq, "name": call.get("name", ""),
+                        "mode": "run", "duration_ms": 0, "result_count": None, "error": None,
+                        "asked": approvals.asked(decided[seq]),
+                    })
+                    count("tool_execution_total", status="denied", tool=call.get("name", ""))
+                    raise approvals.ToolCallDenied("TOOL_CALL_DENIED", tool=label)
             continue
         if call.get("name") != ASK_USER_TOOL:
             continue
@@ -702,6 +728,8 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         tool = by_name[name]
         args = call.get("args") or {}
         call_context = context
+        if seq in owner_gated:
+            call_context = replace(context, runtime={**context.runtime, APPROVED_KEY: True})
         if child_order is not None and name == _SPAWN_TOOL:
             call_context = replace(context, runtime={
                 **context.runtime,

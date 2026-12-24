@@ -103,6 +103,10 @@ export interface SupervisorOptions {
   quitGraceMs?: number;
   /** Whether the Mac is online now; a download that failed is tried again only then. Online when left out. */
   online?(): boolean;
+  /** The "Send crash reports" setting, read at each launch. Off when left out. */
+  crashReports?(): boolean;
+  /** The sidecar ended without being asked to (a crash, a kill), with its code or signal. */
+  onCrash?(code: number | null, signal: NodeJS.Signals | null): void;
   /** The waits between tries of a download that failed. */
   downloadRetryMs?: readonly number[];
 }
@@ -465,6 +469,7 @@ export class EngineSupervisor {
       dataDir: this.options.dataDir,
       modelsDir: this.options.modelsDir,
       engineVersion: this.options.version,
+      crashReports: this.options.crashReports?.() ?? false,
     };
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(`${JSON.stringify(launch)}\n`);
@@ -635,6 +640,7 @@ export class EngineSupervisor {
     }
     const planned = this.plannedRestart;
     const failure = this.restartFailed ?? 'ENGINE_CRASHED';
+    if (!planned) this.options.onCrash?.(code, signal);
     void this.teardown().then(() => {
       this.runActive(false);
       if (this.stopping || this.generation !== generation) return;

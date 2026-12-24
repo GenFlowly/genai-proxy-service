@@ -84,7 +84,13 @@ export const BRIDGE_CHANNELS = {
   exportDiagnostics: 'unbiase:export-diagnostics',
   retryEngine: 'unbiase:retry-engine',
   connectivity: 'unbiase:connectivity',
+  crashReports: 'unbiase:crash-reports',
+  setCrashReports: 'unbiase:set-crash-reports',
+  sendCrashReport: 'unbiase:send-crash-report',
 } as const;
+
+/** An envelope the page sends is a few kilobytes; anything larger is dropped unread. */
+const MAX_CRASH_REPORT_CHARS = 1_000_000;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync, search and device calls are feature-detected within 3. */
 export const BRIDGE_VERSION = 3;
@@ -162,9 +168,12 @@ export interface SettingsBridgeDeps {
   codingModels?(): Promise<Record<string, CliModels>>;
   /** This Mac: the runner's id and its name, as the connectors list says where a connector works (P-UA-41). */
   device: Device;
-  /** The engine sidecar (UA-605): its state for the page, and Export diagnostics. Left out, the page hears `off`. */
-  engine?: { state(): EngineState; exportDiagnostics(): Promise<boolean>; retry(): Promise<void> };
-  /** Whether this Mac reaches the internet and our cloud (UA-625). Left out, the page hears both reached. */
+  /** The engine sidecar (UA-605): its state for the page. Left out, the page hears `off`. */
+  engine?: { state(): EngineState; retry(): Promise<void> };
+  /** Export diagnostics (UA-627): the logs zipped where the person picks, in the save panel; false when they cancel. */
+  diagnostics?: { export(): Promise<boolean> };
+  /** Settings › Privacy › Send crash reports, and the page's own reports, sent on through the app (UA-627). */
+  crashReports?: { on(): boolean; set(on: boolean): boolean; send(envelope: string): number };
   connectivity?: { state(): ConnectivityState };
   log(event: string, fields: LogFields): void;
 }
@@ -464,7 +473,18 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     engineState: async () => deps.engine?.state() ?? { kind: 'off' },
     exportDiagnostics: async () => {
       deps.log('diagnostics asked', {});
-      return deps.engine ? deps.engine.exportDiagnostics() : false;
+      return deps.diagnostics ? deps.diagnostics.export() : false;
+    },
+    crashReports: async () => deps.crashReports?.on() ?? false,
+    setCrashReports: async (on) => {
+      if (typeof on !== 'boolean') throw new Error('Say on or off.');
+      if (!deps.crashReports) return false;
+      deps.log('crash reports set', { on });
+      return deps.crashReports.set(on);
+    },
+    sendCrashReport: async (envelope) => {
+      if (typeof envelope !== 'string' || envelope.length > MAX_CRASH_REPORT_CHARS) return 0;
+      return deps.crashReports ? deps.crashReports.send(envelope) : 0;
     },
     retryEngine: async () => {
       deps.log('engine retry asked', {});

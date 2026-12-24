@@ -103,7 +103,7 @@ async function main() {
   const dataDir = launch.dataDir;
   fs.mkdirSync(dataDir, { recursive: true });
   const leaked = process.argv.some((a) => a.includes(launch.token)) || Object.values(process.env).some((v) => String(v).includes(launch.token));
-  fs.appendFileSync(path.join(dataDir, 'fake-engine-starts.jsonl'), `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env).sort(), tokenLeaked: leaked, at: started })}\n`);
+  fs.appendFileSync(path.join(dataDir, 'fake-engine-starts.jsonl'), `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env).sort(), tokenLeaked: leaked, crashReports: launch.crashReports, at: started })}\n`);
   let settings = knobs(dataDir);
   if (settings.crashOnStart) process.exit(settings.exitCode ?? 3);
   if (settings.crashAfterMs) setTimeout(() => process.exit(settings.exitCode ?? 3), settings.crashAfterMs);

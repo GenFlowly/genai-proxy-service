@@ -36,6 +36,7 @@ class Script:
         self.delay_sec = 0.0
         self.hold: dict[str, float] = {}
         self.fail_first: dict[str, int] = {}
+        self.fail_with: dict[str, tuple[int, dict]] = {}
         self.tool_calls: dict[str, list] = {}
         self.answers: dict[str, str] = {}
         self.coding: dict[str, list] = {}
@@ -43,6 +44,8 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
+        self.mcp_asks: dict[str, bool] = {"files": False}
+        self.crash_reports: list[bytes] = []
         self.partitions: list = []
         self.run_active: list = []
         self.run_active_fails = False
@@ -86,6 +89,9 @@ def build_fake_host(token: bytes, script: Script):
                 script.fail_first[failing] -= 1
         if failing:
             return JSONResponse({"error": {"message": "overloaded", "type": "overloaded_error"}}, status_code=529)
+        refusal = next((r for k, r in script.fail_with.items() if prompt.startswith(k)), None)
+        if refusal:
+            return JSONResponse(refusal[1], status_code=refusal[0])
         hold = next((s for k, s in script.hold.items() if prompt.startswith(k)), 0.0)
         tool_calls = next((c for k, c in script.tool_calls.items() if prompt.startswith(k)
                            and not any(m.get("role") == "tool" for m in body.get("messages") or [])), None)
@@ -210,12 +216,21 @@ def build_fake_host(token: bytes, script: Script):
         script.partitions.append(request.headers.get("x-engine-partition"))
         return {"ok": True}
 
+    @app.post("/host/crash-report")
+    async def crash_report(request: Request):
+        script.crash_reports.append(await request.body())
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        return JSONResponse({}, status_code=202)
+
     @app.get("/mcp/servers")
     async def servers(request: Request):
         script.partitions.append(request.headers.get("x-engine-partition"))
-        return {"servers": [{"id": "files", "name": "files", "tools": [
+        server = {"id": "files", "name": "files", "tools": [
             {"name": "read_file", "description": "Read a file", "inputSchema": {
-                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}]}
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
+        if "files" in script.mcp_asks:
+            server["askBeforeAgentUse"] = script.mcp_asks["files"]
+        return {"servers": [server]}
 
     @app.post("/mcp/servers/{server_id}/call")
     async def mcp_call(server_id: str, request: Request):

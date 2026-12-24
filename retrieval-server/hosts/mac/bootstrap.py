@@ -15,7 +15,7 @@ def prepare(launch, version: str):
     import price_map  # before anything imports litellm: the bundled price map, no fetch
 
     import ports
-    from hosts.mac import db, hostclient, storage
+    from hosts.mac import crash_reports, db, hostclient, storage
     from hosts.mac.blobs import FolderBlobs
     from hosts.mac.credentials import GatewayCredentials
     from hosts.mac.gateway import MacGateway
@@ -24,6 +24,7 @@ def prepare(launch, version: str):
 
     host = hostclient.HostSocket(launch.host_socket, launch.token)
     hostclient.install(host)
+    crash_reports.start(launch, host, version)
     db.migrate(launch.db_path)
     database = storage.open_database(launch.db_path)
     mcp = HostMcp(host)
@@ -53,10 +54,17 @@ def prepare(launch, version: str):
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
 
     async def shutdown():
+        from turn_semantics import turn as turns
+
         from hosts.mac import awake
 
+        finalizers = list(turns._finalizers.values())
+        for task in finalizers:
+            task.cancel()
+        await asyncio.gather(*finalizers, return_exceptions=True)
         await durable_runtime.shutdown()
         await awake.drain()
+        await asyncio.to_thread(crash_reports.flush)
         await host.aclose()
         database.close()
 

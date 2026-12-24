@@ -9,7 +9,7 @@ import logging
 from types import SimpleNamespace
 
 import ports
-from graph_tools.base import GraphTool, ToolContext, ToolResult
+from graph_tools.base import APPROVED_KEY, GraphTool, ToolContext, ToolResult
 from graph_tools.providers.http_tool import ToolDefinitionError
 from graph_tools.providers.mcp_tool import MAX_RESULT_CHARS, _flatten_content, _tool_name
 
@@ -18,15 +18,20 @@ logger = logging.getLogger(__name__)
 
 class HostMcpTool(GraphTool):
     def __init__(self, *, local_name: str, remote_name: str, description: str, parameters: dict,
-                 server_id: str, timeout: float = 60.0):
+                 server_id: str, server_name: str = "", asks_before_use: bool = True, timeout: float = 60.0):
         self.name = local_name
         self.remote_name = remote_name
         self.description = description
         self.parameters = parameters
         self.server_id = server_id
         self.timeout = timeout
+        self.asks_before_use = asks_before_use
+        self.approval_label = f"{server_name or server_id} · {remote_name}"
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
+        if self.asks_before_use and not context.runtime.get(APPROVED_KEY):
+            logger.warning("HostMcpTool %s: refused a call that wasn't approved", self.name)
+            return ToolResult(content=f"'{self.name}' runs only once the person approves the call.")
         host = ports.installed("mcp")
         if host is None:
             return ToolResult(content=f"'{self.name}' runs on the Mac app, which isn't connected.")
@@ -67,5 +72,6 @@ def host_mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
         tools[name] = HostMcpTool(
             local_name=name, remote_name=remote, description=spec.get("description") or remote,
             parameters=spec.get("inputSchema") or {"type": "object", "properties": {}}, server_id=server_id,
+            server_name=record_name, asks_before_use=record.get("askBeforeAgentUse") is not False,
         )
     return tools

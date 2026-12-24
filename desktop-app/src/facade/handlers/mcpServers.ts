@@ -20,6 +20,7 @@ export function serverOf(server: LocalMcpServer) {
     tools: server.tools,
     toolsReportedAt: server.toolsReportedAt,
     macs: server.macs,
+    askBeforeAgentUse: server.askBeforeAgentUse,
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
   };
@@ -47,7 +48,8 @@ function validated(body: Record<string, unknown>): { server: Omit<NewLocalMcpSer
   if (!names) return { refusal: refuse(400, 'LOCAL_MCP_SERVER_SECRET_NAME_INVALID') };
   const secretNames = [...new Set(names.map((n) => n.trim()))];
   if (secretNames.length > 32 || secretNames.some((n) => !SECRET_NAME.test(n))) return { refusal: refuse(400, 'LOCAL_MCP_SERVER_SECRET_NAME_INVALID') };
-  return { server: { name, command, args, secretNames } };
+  if (body.askBeforeAgentUse !== undefined && typeof body.askBeforeAgentUse !== 'boolean') return { refusal: refuse(400, 'INVALID_REQUEST_FORMAT') };
+  return { server: { name, command, args, secretNames, ...(typeof body.askBeforeAgentUse === 'boolean' && { askBeforeAgentUse: body.askBeforeAgentUse }) } };
 }
 
 /**
@@ -62,7 +64,7 @@ export function mcpServerHandlers(store: BuildStore): Record<string, Handler> {
     /** GET /local-mcp-servers */
     'mcp.list': async (request) => json({ servers: store.localServers(request.partition).map(serverOf) }),
 
-    /** POST /local-mcp-servers {name, command, args, secretNames} → 201 */
+    /** POST /local-mcp-servers {name, command, args, secretNames, askBeforeAgentUse?} → 201 */
     'mcp.create': async (request) => {
       const body = await bodyOf(request);
       if (!body) return refuse(400, 'INVALID_REQUEST_FORMAT');

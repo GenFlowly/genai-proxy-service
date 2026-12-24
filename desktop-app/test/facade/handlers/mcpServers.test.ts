@@ -56,6 +56,23 @@ describe('the local MCP server handlers', () => {
     expect((await call(h['mcp.list'], { partition: 'cust_1' })).body).toEqual({ servers: [] });
   });
 
+  it('asks before an agent uses a server holding secrets until the person chooses, and keeps their choice through a change (UA-626)', async () => {
+    const id = async (body: Record<string, unknown>) => ((await call(h['mcp.create'], { body })).body as { id: string }).id;
+    const withSecret = await id({ name: 'GitHub', command: 'npx', args: [], secretNames: ['GITHUB_TOKEN'] });
+    const without = await id({ name: 'Files', command: 'npx', args: [] });
+    const chosen = await id({ name: 'Notes', command: 'npx', args: [], askBeforeAgentUse: true });
+    const ask = async (serverId: string) => ((await call(h['mcp.get'], {}, { serverId })).body as { askBeforeAgentUse: boolean }).askBeforeAgentUse;
+    expect([await ask(withSecret), await ask(without), await ask(chosen)]).toEqual([true, false, true]);
+
+    await call(h['mcp.update'], { method: 'PUT', body: { name: 'Files', command: 'npx', args: [], secretNames: ['FILES_TOKEN'] } }, { serverId: without });
+    expect(await ask(without)).toBe(true);
+    await call(h['mcp.update'], { method: 'PUT', body: { name: 'GitHub', command: 'npx', args: [], secretNames: ['GITHUB_TOKEN'], askBeforeAgentUse: false } }, { serverId: withSecret });
+    expect(await ask(withSecret)).toBe(false);
+    await call(h['mcp.update'], { method: 'PUT', body: { name: 'GitHub', command: 'uvx', args: [], secretNames: ['GITHUB_TOKEN'] } }, { serverId: withSecret });
+    expect(await ask(withSecret)).toBe(false);
+    expect(await call(h['mcp.create'], { body: { name: 'Bad', command: 'x', askBeforeAgentUse: 'yes' } })).toMatchObject({ status: 400, body: { code: 'INVALID_REQUEST_FORMAT' } });
+  });
+
   it('refuses what the proxy refuses, and never repeats a secret name typed wrong', async () => {
     const bad = async (body: unknown) => call(h['mcp.create'], { body });
     expect(await bad({ name: '', command: 'x' })).toMatchObject({ status: 400, body: { code: 'LOCAL_MCP_SERVER_NAME_INVALID' } });

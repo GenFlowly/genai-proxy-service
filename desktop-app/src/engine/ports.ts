@@ -173,6 +173,7 @@ export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; en
         id: server.id,
         name: server.name,
         tools: server.tools.map((tool) => ({ name: tool.name, ...(tool.description && { description: tool.description }), ...((tool as { inputSchema?: unknown }).inputSchema !== undefined && { inputSchema: (tool as { inputSchema?: unknown }).inputSchema }) })),
+        askBeforeAgentUse: server.askBeforeAgentUse,
       }));
     },
     async call(partition, serverId, tool, args) {

@@ -2081,6 +2081,7 @@
             "approve_one": "Approve this tool",
             "approve_other": "Approve these {{count}} tools",
             "approvingLabel": "Connecting...",
+            "askBeforeAgentUse": "Ask before an agent uses its tools",
             "cancel": "Cancel",
             "changeKey": "Change key",
             "chooseLocal": "A server that runs on your Mac",
@@ -2302,7 +2303,11 @@
             "toolsText": "If the assistant searches the web or uses a connected tool, it sends only what it needs to look up.",
             "ownTerms": "Each service follows its own privacy terms.",
             "manageServices": "Manage your connected services",
-            "privacyPolicy": "Privacy policy"
+            "privacyPolicy": "Privacy policy",
+            "crashReportsTitle": "Crash reports",
+            "crashReports": "Send crash reports",
+            "crashReportsText": "When the app hits an error, it sends a report to Sentry, the service we use to find and fix errors. A report says where in the app's code the error happened. It never includes what you write, your files or your keys.",
+            "crashReportsFailed": "The setting couldn't be saved. Try again."
         },
         "blocked": {
             "howTitle": "How someone gets blocked",
@@ -2715,7 +2720,10 @@
                 "attach": "Sync",
                 "attaching": "Syncing…",
                 "keepApart": "Not now"
-            }
+            },
+            "diagnosticsCard": "Diagnostics",
+            "diagnosticsText": "The app's recent logs in one zip file, with keys taken out, saved where you choose. Send it to support when something goes wrong.",
+            "diagnosticsFailed": "The diagnostics couldn't be saved. Try again."
         },
         "macVendors": {
             "claude-code": "Claude Code",
@@ -3488,6 +3496,7 @@
         "CODING_AGENT_ONE_MODEL": "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",
         "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
         "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {{minutes}}-minute time limit.",
+        "TOOL_CALL_DENIED": "This step stopped because {{tool}} wasn't approved.",
         "CODING_AGENT_MODEL_UNKNOWN": "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.",
         "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.",
         "CODING_AGENT_IN_FLOW_STEP": "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.",

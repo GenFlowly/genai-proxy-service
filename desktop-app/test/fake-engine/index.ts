@@ -40,6 +40,8 @@ export interface FakeStart {
   cwd: string;
   env: string[];
   tokenLeaked: boolean;
+  /** The launch line's crashReports. */
+  crashReports?: boolean;
 }
 
 /** Every start the fake recorded in the data folder, oldest first. */

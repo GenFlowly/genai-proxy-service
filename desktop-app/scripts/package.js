@@ -293,7 +293,7 @@ async function packageApp(target, options = {}) {
   const webBuild = stageWebBuild(target, options.web);
   const models = stageModels(target);
   const marker = path.join(ROOT, 'dist', 'build-target.json');
-  fs.writeFileSync(marker, JSON.stringify({ target }));
+  fs.writeFileSync(marker, JSON.stringify({ target, ...(process.env.GENFLOWLY_SENTRY_DSN && { sentryDsn: process.env.GENFLOWLY_SENTRY_DSN }) }));
   try {
     const { packager } = await import('@electron/packager');
     return await packager(packagerOptions(target, { ...options, webBuild, models }));

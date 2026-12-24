@@ -73,6 +73,10 @@ class Source:
 # instead of running it again.
 UNAVAILABLE_TOOLS_KEY = "unavailable_tools"
 
+# context.runtime key the tool step sets on the one call the person approved,
+# for a tool that `asks_before_use`; such a tool refuses to run without it.
+APPROVED_KEY = "approved_call"
+
 
 @dataclass
 class ToolResult:
@@ -170,6 +174,10 @@ class GraphTool(ABC):
     and carries sources, so a host may hand one call's result to concurrent
     calls that ask the same question (see graph.lookup_pool). Tools with side
     effects or run-local state leave it False.
+
+    `asks_before_use` marks a tool whose owner asked to approve every call an
+    agent makes: the tool step asks first (graph.approvals), runs it only once
+    approved, and ends the step when it isn't. `approval_label` names it there.
     """
 
     name: str
@@ -177,6 +185,8 @@ class GraphTool(ABC):
     parameters: dict
     credential_ref: str | None = None
     shareable: bool = False
+    asks_before_use: bool = False
+    approval_label: str | None = None
 
     @property
     def spec(self) -> dict:

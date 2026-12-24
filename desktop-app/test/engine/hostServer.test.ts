@@ -24,6 +24,7 @@ describe('the coding and MCP ports on the host socket', () => {
   const stopped: string[] = [];
   const active: boolean[] = [];
   const calls: { env: Record<string, string>; tool: string; args: unknown }[] = [];
+  const reports: string[] = [];
   let partition: string | null = LOCAL_PARTITION;
 
   beforeEach(async () => {
@@ -48,6 +49,7 @@ describe('the coding and MCP ports on the host socket', () => {
         },
       }),
       runActive: (value) => active.push(value),
+      crashReport: (envelope) => reports.push(envelope),
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
       log: () => undefined,
     });
@@ -59,11 +61,17 @@ describe('the coding and MCP ports on the host socket', () => {
     temp.cleanup?.();
     fs.rmSync(dir, { recursive: true, force: true });
     partition = LOCAL_PARTITION;
+    reports.length = 0;
   });
 
   const call = async (method: string, urlPath: string, body?: unknown) => {
     const reply = await engineRequest(socket, token, { method, path: urlPath, partition, ...(body !== undefined && { body: JSON.stringify(body) }), headers: { 'content-type': 'application/json' } });
     return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  const callRaw = async (method: string, urlPath: string, body: string) => {
+    const reply = await engineRequest(socket, token, { method, path: urlPath, partition, body, headers: { 'content-type': 'application/x-sentry-envelope' } }).catch(() => ({ status: 413 }));
+    return { status: reply.status };
   };
 
   it('checks a job the sidecar asks for', () => {
@@ -168,12 +176,21 @@ describe('the coding and MCP ports on the host socket', () => {
   });
 
   it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }] }] });
+    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }], askBeforeAgentUse: true }] });
     const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
     expect(reply.body).toEqual({ content: [{ type: 'text', text: 'contents' }], isError: false });
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
     expect((await call('POST', '/mcp/servers/none/call', { tool: 'read' })).status).toBe(404);
     expect((await call('POST', '/mcp/servers/files/call', { tool: 1 })).status).toBe(400);
+  });
+
+  it('hands a crash report envelope to the reporter as it came, and refuses one too large (UA-627)', async () => {
+    const envelope = '{"event_id":"' + 'a'.repeat(32) + '"}\n{"type":"event"}\n{"level":"error"}\n';
+    const reply = await callRaw('POST', '/host/crash-report', envelope);
+    expect(reply.status).toBe(202);
+    expect(reports).toEqual([envelope]);
+    expect((await callRaw('POST', '/host/crash-report', 'x'.repeat(1_000_001))).status).toBe(413);
+    expect(reports).toHaveLength(1);
   });
 
   it('takes the run-active toggle', async () => {

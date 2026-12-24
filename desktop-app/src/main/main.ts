@@ -25,6 +25,7 @@ import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createFacade } from '../facade/facade';
 import { EngineApp, engineApp } from '../engine/app';
+import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { baseEnv } from '../runner/mcp-bridge/localServer';
@@ -68,7 +69,9 @@ import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
 import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
-import { readBuildTarget, targetAppName } from './buildTarget';
+import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
+import { CrashReporter, CrashReportsSetting } from './crashReports';
+import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
 import { dockIcon } from './dockIcon';
@@ -122,6 +125,24 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
   app.setPath('userData', process.env.GENFLOWLY_USER_DATA_DIR);
   app.setAppLogsPath(path.join(process.env.GENFLOWLY_USER_DATA_DIR, 'logs'));
 }
+
+// Crash reports (UA-627), started before anything else can fail; the secrets to scrub and the engine's version join once known.
+let crashSecrets = (): readonly (string | null | undefined)[] => [];
+let crashEngineVersion = '';
+const crashReports = new CrashReportsSetting(new JsonFile(path.join(app.getPath('userData'), 'crash-reports.json'), () => ({})));
+const crashReporter = new CrashReporter({
+  sdk: sentrySdk,
+  setting: crashReports,
+  context: () => ({
+    roots: [app.getAppPath(), process.resourcesPath, path.join(app.getPath('userData'), 'engine')],
+    home: os.homedir(),
+    secrets: crashSecrets(),
+    tags: { app: app.getVersion(), engine: crashEngineVersion, target: BUILD_TARGET },
+  }),
+});
+startSentry({ dsn: readSentryDsn(path.join(__dirname, '..'), app.isPackaged), release: `unbiase-code@${app.getVersion()}`, environment: BUILD_TARGET, reporter: crashReporter });
+app.on('render-process-gone', (_event, _contents, details) => crashReporter.processGone({ kind: 'renderer', reason: details.reason, exitCode: details.exitCode }));
+app.on('child-process-gone', (_event, details) => crashReporter.processGone({ kind: 'child', reason: details.reason, exitCode: details.exitCode, type: details.type }));
 
 // Held for the app's life: a tray the garbage collector takes leaves the menu bar.
 let tray: Tray | null = null;
@@ -657,6 +678,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
     otherSecrets: () => [identityService.token()],
+    crashReports: {
+      on: () => crashReports.on,
+      forward: (envelope) => void crashReporter.forward(envelope, 'sidecar'),
+      engineExited: (code, signal) => crashReporter.engineExited(code, signal),
+    },
   });
   engineSecrets = () => engine?.secrets() ?? [];
   // Whether this Mac reaches the internet and our cloud (UA-625): the release feed, asked with a HEAD.
@@ -671,6 +697,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     ...(!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS && { onlineProbeMs: Number(process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS) }),
   });
+  crashSecrets = () => [identityService.token(), ...engineSecrets()];
+  crashEngineVersion = engine?.pin.version ?? '';
   const runner: Runner = new Runner({
     api,
     runnerId,
@@ -779,15 +807,25 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       engine: {
         state: () => engine.supervisor.state,
         retry: () => engine.supervisor.retry(),
-        exportDiagnostics: async () => {
-          const file = await engine.exportDiagnostics();
-          log.write('diagnostics written', {});
-          if (!presence.hidden) shell.showItemInFolder(file);
-          return true;
-        },
       },
     }),
     connectivity: { state: () => connectivity.state },
+    diagnostics: {
+      export: async () => {
+        const file = await dialogs.saveDiagnostics(mainWindow, diagnosticsFileName());
+        if (!file) return false;
+        if (engine) await engine.exportDiagnostics(file);
+        else await exportDiagnostics({ file, logsDir: log.folder, facts: { app: app.getVersion(), macOS: process.getSystemVersion(), arch: process.arch }, secrets: crashSecrets() });
+        log.write('diagnostics written', {});
+        if (!presence.hidden) shell.showItemInFolder(file);
+        return true;
+      },
+    },
+    crashReports: {
+      on: () => crashReports.on,
+      set: (on) => crashReports.set(on),
+      send: (envelope) => crashReporter.forward(envelope, 'page'),
+    },
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
