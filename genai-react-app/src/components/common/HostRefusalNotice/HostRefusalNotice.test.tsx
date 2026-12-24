@@ -1,0 +1,47 @@
+import React from 'react'
+import { act, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { HostRefusalNotice } from './HostRefusalNotice'
+import { ToastProvider } from '../../../context/ToastContext'
+import { clearHostRefusal, recordHostRefusal } from '../../../stores/hostRefusalStore'
+import { noteHostRefusal } from '../../../queryClient'
+import { ServerMessageError } from '../../../utils/serverMessage'
+
+const renderNotice = () => render(
+    <MemoryRouter>
+        <ToastProvider>
+            <HostRefusalNotice />
+        </ToastProvider>
+    </MemoryRouter>
+)
+
+describe('HostRefusalNotice', () => {
+    beforeEach(() => clearHostRefusal())
+
+    test('shows a host refusal in the app\'s words the moment it is classified', () => {
+        renderNotice()
+        act(() => { recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } }) })
+        expect(screen.getByText('Sign in to use sharing.')).toBeInTheDocument()
+    })
+
+    test('says the same refusal once on a page', () => {
+        renderNotice()
+        act(() => {
+            recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } })
+            recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } })
+        })
+        expect(screen.getAllByText('Sign in to use sharing.')).toHaveLength(1)
+    })
+
+    test('ignores a code that is not a host refusal', () => {
+        renderNotice()
+        act(() => { recordHostRefusal({ code: 'NOT_FOUND' }) })
+        expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    test('a query or mutation failure with a refusal code reaches it through the query cache', () => {
+        renderNotice()
+        act(() => noteHostRefusal(new ServerMessageError('x', 401, 'LOGIN_REQUIRED', { feature: 'memory' })))
+        expect(screen.getByText('Sign in to use memory.')).toBeInTheDocument()
+    })
+})

@@ -102,7 +102,7 @@ describe.each(['local', 'cached'] as const)('as %s (no account to reach)', mode 
         expect(await screen.findByTestId('instructions-account-hint')).toHaveTextContent(hint)
     })
 
-    test('the picker: Mine as usual, Shared with me and the Library say why, no Browse; a search filters Mine here', async () => {
+    test('the picker: Mine as usual, Shared with me and the Library say why, no Browse; a search runs on this Mac', async () => {
         renderAt('/instructions/INS-GPA')
         await userEvent.click(await screen.findByTestId('instruction-sheet-add-part'))
         const picker = await screen.findByTestId('part-picker')
@@ -111,27 +111,33 @@ describe.each(['local', 'cached'] as const)('as %s (no account to reach)', mode 
         expect(within(picker).getByTestId('part-picker-library-hint')).toHaveTextContent(hint)
         expect(within(picker).queryByTestId('part-picker-browse')).not.toBeInTheDocument()
         await userEvent.type(within(picker).getByRole('combobox'), 'cit')
-        await new Promise(resolve => setTimeout(resolve, 300))
-        expect(partService.searchParts).not.toHaveBeenCalled()
-        expect(within(picker).getByTestId('part-picker-option-mine-PRT-CIT')).toBeInTheDocument()
+        await waitFor(() => expect(partService.searchParts).toHaveBeenCalled())
+        expect(within(picker).getByTestId('part-picker-library-hint')).toHaveTextContent(hint)
+    }, 15_000)
+
+    test('the sidebar search runs on this Mac (I-9 rule 39)', async () => {
+        jest.mocked(instructionService.searchInstructions).mockResolvedValue({ instructions: [VC] } as any)
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        await userEvent.type(screen.getByTestId('instructions-search'), 'vc')
+        await waitFor(() => expect(instructionService.searchInstructions).toHaveBeenCalled())
     })
 
-    test('the sidebar search stays on the device', async () => {
+    test('a search the host refuses falls back to the list on the device', async () => {
+        jest.mocked(instructionService.searchInstructions).mockRejectedValue(new ServerMessageError(hint, 401, mode === 'local' ? 'LOGIN_REQUIRED' : 'OFFLINE', { feature: 'search' }))
         renderAt('/instructions/INS-VC')
         await screen.findByTestId('instruction-sheet')
         await userEvent.type(screen.getByTestId('instructions-search'), 'general')
-        await new Promise(resolve => setTimeout(resolve, 300))
-        expect(instructionService.searchInstructions).not.toHaveBeenCalled()
-        expect(within(screen.getByTestId('instructions-card')).getAllByRole('button').map(row => row.textContent)).toEqual(['General Purpose Assistant131 chats'])
+        await waitFor(() => expect(within(screen.getByTestId('instructions-card')).getAllByRole('button').map(row => row.textContent)).toEqual(['General Purpose Assistant131 chats']))
     })
 
-    test('Use in a new chat opens Build with the instruction picked', async () => {
+    test('Use in a new chat starts a chat with the instruction picked', async () => {
         renderAt('/instructions/INS-VC')
         await userEvent.click(await screen.findByTestId('instruction-use-in-chat'))
         expect(mockSetInstruction).toHaveBeenCalledWith('INS-VC')
         expect(mockSetPrompt).toHaveBeenCalledWith(VC.instruction)
-        expect(location()).toBe('/build')
-        expect(mockReset).not.toHaveBeenCalled()
+        expect(mockReset).toHaveBeenCalled()
+        expect(location()).not.toBe('/build')
     })
 
     test('a part the host can only answer with the account says why, not that it doesn\'t exist', async () => {

@@ -5,6 +5,7 @@ import {
     StoreCustomerVectorDBConfigResponse
 } from "../models/storeCustomerVectorDBConfig.models";
 import { fetchWithRetry } from "../utils/apiUtils";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 /**
  * Stores or updates a Vector DB configuration (e.g. Zilliz).
@@ -23,7 +24,7 @@ export async function storeCustomerVectorDBConfig(
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to save Vector DB config: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to save Vector DB config');
     }
 
     return await response.json();

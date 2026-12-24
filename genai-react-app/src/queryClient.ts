@@ -1,4 +1,11 @@
-import { QueryClient } from '@tanstack/react-query'
+import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
+import { recordHostRefusal } from './stores/hostRefusalStore'
+import { ServerMessageError } from './utils/serverMessage'
+
+/** A query's or mutation's failure that is a host's refusal goes to the refusal notice, whichever fetch made it. */
+export function noteHostRefusal(error: unknown): void {
+    if (error instanceof ServerMessageError && error.code) recordHostRefusal({ code: error.code, params: error.params ?? null })
+}
 
 /**
  * Singleton so non-React code (AuthContext.logout) can clear it. Defaults
@@ -8,6 +15,8 @@ import { QueryClient } from '@tanstack/react-query'
  * stacking retries on top would multiply them.
  */
 export const queryClient = new QueryClient({
+    queryCache: new QueryCache({ onError: noteHostRefusal }),
+    mutationCache: new MutationCache({ onError: noteHostRefusal }),
     defaultOptions: {
         queries: {
             retry: false,

@@ -961,8 +961,6 @@
             "justNow": "Just now"
         },
         "accountPanel": {
-            "title": "Chat needs your Unbiase AI account",
-            "body": "Build runs on this Mac. Chat runs on the server, with your account.",
             "signIn": "Sign in"
         },
         "approval": {
@@ -2698,6 +2696,10 @@
                 "title": "Sync this Mac?",
                 "text": "Your {{items}} will sync to {{account}} and show on every device you sign in to.",
                 "keys": "Keys are encrypted before they leave this Mac and can't be viewed on any device.",
+                "keysList_one": "The key for {{keys}} goes up with it.",
+                "keysList_other": "The keys for {{keys}} go up with it.",
+                "replaceKeys_one": "Replace the key for {{keys}} that {{account}} already has with this Mac's.",
+                "replaceKeys_other": "Replace the keys for {{keys}} that {{account}} already has with this Mac's.",
                 "list": "{{items}} and {{last}}",
                 "conversations_one": "{{count}} conversation",
                 "conversations_other": "{{count}} conversations",
@@ -3929,11 +3931,17 @@
         "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
         "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit.",
         "LOGIN_REQUIRED": "Sign in to use {{feature}}.",
-        "OFFLINE": "You're offline, and {{feature}} needs the server.",
-        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet.",
+        "OFFLINE": "Unbiase AI can't be reached right now, and {{feature}} needs it.",
+        "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac yet.",
         "ENGINE_STARTING": "Starting the engine…",
         "ENGINE_FAILED": "The engine couldn't start.",
+        "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
+        "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
+        "KEY_REPLACED_ELSEWHERE": "This key was replaced on another device on {{replacedAt}}. The newer key is the one in use.",
         "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again."
+    },
+    "connectivity": {
+        "noInternet": "No internet. Nothing works until you're back online."
     },
     "serverMessageParams": {
         "feature": {
@@ -3943,11 +3951,16 @@
             "web-search": "web search",
             "chat": "Chat",
             "memories": "memories",
+            "memory": "memory",
+            "sharing": "sharing",
+            "agents": "agents",
             "attachments": "attachments",
             "account": "account settings",
             "search": "search",
             "sync": "sync",
-            "instructions": "sharing, search and the Library"
+            "instructions": "sharing and the Library",
+            "developer-keys": "developer API keys",
+            "delete-account": "account deletion"
         }
     },
     "versionDraft": {

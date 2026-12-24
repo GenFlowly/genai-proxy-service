@@ -117,15 +117,11 @@ describe('ConversationHistoryComponent', () => {
         test.each([
             ['local', LOCAL],
             ['cached', { mode: 'cached', user: { id: 'c-9', name: 'Ada' } }],
-        ])("%s: Chat's lists ask the server for nothing and stay empty, with no error", async (_mode, hostIdentity) => {
+        ])("%s: Chat's lists are asked for: they live on this Mac (I-9 rule 39)", async (_mode, hostIdentity) => {
             setupMocks({ hostIdentity })
             render(<ConversationHistoryComponent />)
-            await act(async () => { await Promise.resolve() })
-            expect(mockGetCustomerConversations).not.toHaveBeenCalled()
-            expect(mockGetPinnedConversations).not.toHaveBeenCalled()
-            expect(mockGetProjects).not.toHaveBeenCalled()
-            expect(screen.queryByTestId('conv-history-item-conv-1')).not.toBeInTheDocument()
-            expect(screen.queryByText(/could not load|failed/i)).not.toBeInTheDocument()
+            expect(await screen.findByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            expect(mockGetCustomerConversations).toHaveBeenCalledWith('mock-token', expect.any(Number), null, 'chat')
         })
 
         test("Build's lists are asked for as always: they live on this Mac", async () => {

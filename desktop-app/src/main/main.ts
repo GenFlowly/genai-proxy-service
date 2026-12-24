@@ -1,4 +1,5 @@
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { promises as dns } from 'dns';
 import fs from 'fs';
 import type { SQLInputValue } from 'node:sqlite';
 import os from 'os';
@@ -65,7 +66,8 @@ import { AppearanceSetting } from './appearance';
 import { AppSecrets, MemoryAppSecrets } from './appSecrets';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendEngineState, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
+import { Connectivity } from './connectivity';
+import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget, targetAppName } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
 import { APP_SCHEME, AppConfig, BuildTarget, resolveConfig, SIGN_IN_CALLBACK_PORT, SIGN_IN_REDIRECT_URI, WEB_BUILD_RESOURCE } from './config';
@@ -657,6 +659,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     otherSecrets: () => [identityService.token()],
   });
   engineSecrets = () => engine?.secrets() ?? [];
+  // Whether this Mac reaches the internet and our cloud (UA-625): the release feed, asked with a HEAD.
+  const connectivity = new Connectivity({
+    probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,
+    isOnline: () => net.isOnline(),
+    head: (url, timeoutMs) => net.fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }),
+    resolve: (host, timeoutMs) => Promise.race([
+      dns.resolve4(host),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('dns timed out')), timeoutMs).unref()),
+    ]),
+    log: (event, fields) => log.write(event, fields),
+    ...(!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS && { onlineProbeMs: Number(process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS) }),
+  });
   const runner: Runner = new Runner({
     api,
     runnerId,
@@ -773,8 +787,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         },
       },
     }),
+    connectivity: { state: () => connectivity.state },
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
+  connectivity.start();
   engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));
   search.onStatus((status) => sendSearchStatus(mainWindow?.webContents ?? null, status, config.appOrigins));
   downloader.onChange((state) => sendModelDownload(mainWindow?.webContents ?? null, state, config.appOrigins));
@@ -803,7 +820,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   search.start();
   if (engine) void engine.supervisor.start();
   // A Mac back from sleep may be back online: an engine that couldn't be fetched is tried again.
-  powerMonitor.on('resume', () => void engine?.supervisor.retry());
+  powerMonitor.on('resume', () => {
+    void engine?.supervisor.retry();
+    connectivity.probeNow();
+  });
   takeJobs();
   identityService.onToken(() => {
     if (identityService.state.mode === 'signedIn') runner.signIn();

@@ -78,7 +78,7 @@ describe('moderationService', () => {
     test('moderationErrorFrom keeps other failures ordinary, with or without a JSON body', async () => {
         const other = await moderationErrorFrom({ status: 500, statusText: 'Oops', json: async () => ({ error: 'x' }) } as unknown as Response, 'Share failed')
         expect(other).not.toBeInstanceOf(ModerationError)
-        expect(other.message).toBe('Share failed: 500 Oops')
+        expect(other.message).toBe('x')
         const noBody = await moderationErrorFrom({ status: 502, statusText: 'Bad', json: async () => { throw new Error('html') } } as unknown as Response, 'Share failed')
         expect(noBody.message).toBe('Share failed: 502 Bad')
     })

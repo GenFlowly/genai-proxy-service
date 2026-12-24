@@ -8,7 +8,7 @@ import { SERVER_SEARCH_MIN_CHARS, useInstructionSearch } from '../../hooks/queri
 import MobileMenuBody from '../../components/widgets/MobileMenuBody/MobileMenuBody'
 import InstructionCards, { PartsView } from './InstructionCards'
 import { sortedForSidebar } from './instructionLabels'
-import { useAccountHint } from './hostAccess'
+import { hostRefusalText } from '../../components/common/AccountHint/AccountHint'
 import styles from './InstructionsPage.module.scss'
 
 const WIDTH_STORAGE_KEY = 'instructions_sidebar_width_rem'
@@ -28,14 +28,13 @@ export interface InstructionsNavProps {
 
 /**
  * The rows for a search: below two characters the list filtered by name on
- * the device, from two on the server's search (newest version of each).
+ * the device, from two on the search (newest version of each). A host that
+ * refuses the search leaves the list on the device to filter.
  */
 function useRows(query: string, instructions: InstructionResponse[]) {
     const trimmed = query.trim()
-    // Without the account (This Mac, or offline) the list on the device is all there is to search.
-    const { hint } = useAccountHint()
-    const search = useInstructionSearch(trimmed, !hint)
-    const serverSearch = !hint && trimmed.length >= SERVER_SEARCH_MIN_CHARS
+    const search = useInstructionSearch(trimmed, true)
+    const serverSearch = trimmed.length >= SERVER_SEARCH_MIN_CHARS && hostRefusalText(search.error) === null
     const rows = useMemo(() => {
         if (!trimmed) return sortedForSidebar(instructions)
         if (!serverSearch) {

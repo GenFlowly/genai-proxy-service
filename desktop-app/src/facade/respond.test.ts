@@ -14,7 +14,7 @@ describe('respond', () => {
   it('writes the envelope the apps read: error, code, params; the facade’s codes with their English', async () => {
     expect(await loginRequired('steps').json()).toEqual({ error: 'Sign in to use steps.', code: 'LOGIN_REQUIRED', params: { feature: 'steps' } });
     expect(offline('sync').status).toBe(503);
-    expect(await offline('sync').json()).toEqual({ error: "Unbiase AI can't be reached right now.", code: 'OFFLINE', params: { feature: 'sync' } });
+    expect(await offline('sync').json()).toEqual({ error: "Unbiase AI can't be reached right now, and sync needs it.", code: 'OFFLINE', params: { feature: 'sync' } });
     expect(notImplementedLocally('x.y').status).toBe(501);
     expect(await notFound().json()).toEqual({ error: 'Not found.', code: 'NOT_FOUND' });
     expect(await badRequest('SPACE_INVALID', 'Unknown space.').json()).toEqual({ error: 'Unknown space.', code: 'SPACE_INVALID' });

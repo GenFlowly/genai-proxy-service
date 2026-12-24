@@ -3,6 +3,7 @@ import { endpoints } from "../config/endpoints";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { LearnedFact } from "../models/conversation.models";
 import { deleteAllMemories, deleteMemory } from "./memoriesService";
+import { serverMessageErrorFrom } from "../utils/serverMessage";
 
 /**
  * Result of the async memory-extraction pipeline for one assistant message.
@@ -30,7 +31,7 @@ export async function getLearnedFacts(
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch learned facts: ${response.status} ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch learned facts');
     }
 
     const data = await response.json();

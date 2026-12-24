@@ -16,6 +16,7 @@ import {
     Project,
     Space,
 } from '../models/conversationHistory.models';
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 // Every listing names its space, Chat's too: nothing depends on the server's default.
 
@@ -41,7 +42,7 @@ export const getCustomerConversations = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch conversations: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch conversations');
     }
 
     return response.json();
@@ -77,7 +78,7 @@ export const getProjectConversations = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch project conversations: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch project conversations');
     }
 
     return response.json();
@@ -104,7 +105,7 @@ export const getPinnedConversations = async (
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch pinned conversations: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch pinned conversations');
     }
 
     return response.json();
@@ -125,7 +126,7 @@ export const pinConversation = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to pin conversation: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to pin conversation');
     }
 };
 
@@ -145,7 +146,7 @@ export const markConversationRead = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to mark conversation read: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to mark conversation read');
     }
 };
 
@@ -164,7 +165,7 @@ export const unpinConversation = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to unpin conversation: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to unpin conversation');
     }
 };
 
@@ -184,7 +185,7 @@ export const forkConversation = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to fork conversation: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fork conversation');
     }
 
     return response.json();
@@ -200,7 +201,7 @@ export const getProjects = async (token: string, space: Space = 'chat'): Promise
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to fetch projects: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to fetch projects');
     }
 
     return response.json();
@@ -222,7 +223,7 @@ export const createProject = async (
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to create project: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to create project');
     }
 
     return response.json();
@@ -248,7 +249,7 @@ export const renameProject = async (
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to rename project: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to rename project');
     }
 
     const trimmed = name.trim();
@@ -277,7 +278,7 @@ export const deleteProject = async (
     });
 
     if (!response.ok && response.status !== 404) {
-        throw new Error(`Failed to delete project: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to delete project');
     }
 
     patchHistoryCache(state => withoutProject(state, projectId));
@@ -304,7 +305,7 @@ export const assignConversationToProject = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to assign conversation to project: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to assign conversation to project');
     }
 };
 
@@ -323,7 +324,7 @@ export const unassignConversationFromProject = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to unassign conversation from project: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to unassign conversation from project');
     }
 };
 
@@ -343,6 +344,6 @@ export const deleteConversation = async (
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to delete conversation: ${response.statusText}`);
+        throw await serverMessageErrorFrom(response, 'Failed to delete conversation');
     }
 };

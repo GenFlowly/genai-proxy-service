@@ -86,6 +86,31 @@ describe('AttachLocalDataDialog', () => {
         await waitFor(() => expect(screen.queryByTestId('attach-local-data-dialog')).not.toBeInTheDocument())
     })
 
+    test('lists the keys that go up; with none to replace, Sync needs no more', async () => {
+        const { sync, offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer({ ...OFFER, connectors: 2, keys: [{ name: 'GitHub', replaces: false }, { name: 'Linear', replaces: false }] })
+
+        expect(await screen.findByTestId('attach-local-data-keys')).toHaveTextContent('The keys for GitHub and Linear go up with it.')
+        expect(screen.queryByTestId('attach-local-data-replace')).not.toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('attach-local-data-attach'))
+        expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
+    })
+
+    test('a key that replaces one the account has waits for an explicit yes before Sync (I-9 rule 9)', async () => {
+        const { sync, offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer({ ...OFFER, connectors: 1, keys: [{ name: 'GitHub', replaces: true }] })
+
+        expect(await screen.findByTestId('attach-local-data-keys')).toHaveTextContent('The key for GitHub goes up with it.')
+        expect(screen.getByTestId('attach-local-data-dialog')).toHaveTextContent("Replace the key for GitHub that Neel K already has with this Mac's.")
+        expect(screen.getByTestId('attach-local-data-attach')).toBeDisabled()
+        await userEvent.click(screen.getByTestId('attach-local-data-replace'))
+        expect(screen.getByTestId('attach-local-data-attach')).toBeEnabled()
+        await userEvent.click(screen.getByTestId('attach-local-data-attach'))
+        expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
+    })
+
     test('Not now closes and tells the Mac app, moving nothing', async () => {
         const { sync, offer } = install()
         render(<AttachLocalDataDialog />)

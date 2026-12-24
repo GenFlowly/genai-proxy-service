@@ -10,7 +10,7 @@ import React, {
 } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { AuthContextType, User } from '../types/auth.types'
-import { HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity } from '../utils/macBridge'
+import { HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
 import { config } from '../config/env'
 import { onboardCustomer } from '../services/onboardUserService'
 import { acceptAiDataConsent as acceptAiDataConsentRequest, completeOnboarding as completeOnboardingRequest } from '../services/userService'
@@ -462,9 +462,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     const isStrictlyAuthenticated = isAuthenticated && !!customerId
 
     // Central entitlements: single source of truth for what the customer may do.
-    // Sharing requires a logged-in (onboarded) customer.
+    // Sharing requires a logged-in (onboarded) customer with an account the cloud can reach:
+    // not This Mac, nor an account the Mac remembers while offline.
     const entitlements = {
-        canShare: isStrictlyAuthenticated,
+        canShare: isStrictlyAuthenticated && !lacksAccount(hostIdentity),
     }
 
     const contextValue: AuthContextType = {

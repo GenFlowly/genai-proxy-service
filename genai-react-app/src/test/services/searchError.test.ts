@@ -22,7 +22,7 @@ describe('searchErrorFrom', () => {
             'Search failed'
         )
         expect(error).toBeInstanceOf(SearchError)
-        expect(error.message).toBe('Search failed: 409 Status')
+        expect(error.message).toBe('No vector DB')
         expect(error.status).toBe(409)
         expect(error.reason).toBe('VECTOR_DB_NOT_CONFIGURED')
         expect(isSearchNotConfigured(error)).toBe(true)

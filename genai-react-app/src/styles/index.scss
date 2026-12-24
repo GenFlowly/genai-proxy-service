@@ -82,3 +82,21 @@ body {
   color: var(--color-text-primary);
   transition: background-color 0.3s ease, color 0.3s ease;
 }
+// No internet (I-9 rule 38): the whole app desaturated while `data-connectivity="offline"` is on
+// <html>. A veil over the page takes the colour out with backdrop-filter, so the layout and the
+// luminance contrast stay as they are; toasts, dialogs and tooltips (z-index 9999) sit above it in
+// colour. The same rule and token are in the component library's themes.scss (branch
+// i9/no-internet); once a release has them, this copy goes and the page needs no change.
+:root {
+  --z-offline-veil: 9000;
+}
+
+:root[data-connectivity='offline'] body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-offline-veil);
+  pointer-events: none;
+  -webkit-backdrop-filter: grayscale(1);
+  backdrop-filter: grayscale(1);
+}

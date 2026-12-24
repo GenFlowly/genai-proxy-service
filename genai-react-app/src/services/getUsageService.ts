@@ -1,6 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 // Mirrors genai-proxy-server models/api/UsageModels.kt
 //
@@ -103,7 +104,7 @@ async function fetchUsageOrNotLive<T>(url: string, token: string): Promise<T | n
     }
 
     if (!response.ok) {
-        throw new Error(`Get usage failed: ${response.status} ${response.statusText}`)
+        throw await serverMessageErrorFrom(response, 'Get usage failed')
     }
 
     return (await response.json()) as T

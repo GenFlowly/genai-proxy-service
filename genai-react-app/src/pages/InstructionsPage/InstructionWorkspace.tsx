@@ -46,9 +46,7 @@ import { ServerMessageError } from '../../utils/serverMessage'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
 import InstructionSheet, { AddPartRequest } from './InstructionSheet'
 import { useVersionPartNames } from './useVersionPartNames'
-import { useAccountHint } from './hostAccess'
-import { lacksAccount } from '../../utils/macBridge'
-import { spacePath } from '../../hooks/useSpace'
+import { useAccountHint } from '../../components/common/AccountHint/AccountHint'
 import { InstructionSnapshot, countChanges, emptyNewParts, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
 import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
 import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
@@ -95,7 +93,7 @@ export default function InstructionWorkspace({
 }: InstructionWorkspaceProps): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const { getAccessTokenSilently, user, customerId, entitlements, refreshInstructions, hostIdentity } = useAuth()
+    const { getAccessTokenSilently, user, customerId, entitlements, refreshInstructions } = useAuth()
     const { hint: accountHint } = useAccountHint()
     const { showToast } = useToast()
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
@@ -195,13 +193,11 @@ export default function InstructionWorkspace({
         if (shownVersion != null) navigate(sheetPath, { replace: true })
     }
 
-    // Without the account, Build is the home: its turn runs with the instruction picked.
     const useInNewChat = () => {
         if (!instructionId || !instruction) return
         setSelectedInstructionId(instructionId)
         setSystemPrompt(instruction.instruction)
-        if (lacksAccount(hostIdentity)) navigate(spacePath('build'))
-        else resetConversation()
+        resetConversation()
     }
 
     const remove = async () => {

@@ -196,4 +196,12 @@ describe('DeleteDataSettings', () => {
             expect(logout).not.toHaveBeenCalled();
         });
     });
+
+    test('as This Mac, deleting the account needs the account; the data on this Mac can still be deleted', () => {
+        auth({ hostIdentity: { mode: 'local', user: { id: 'local', name: 'This Mac' } }, loginWithRedirect: jest.fn() });
+        renderSettingsPage(<DeleteDataSettings />);
+        expect(screen.getByTestId('delete-account-hint')).toHaveTextContent('Sign in to use account deletion.');
+        expect(screen.queryByTestId('delete-account-button')).not.toBeInTheDocument();
+        expect(screen.getByTestId('delete-facts-button')).toBeInTheDocument();
+    });
 });

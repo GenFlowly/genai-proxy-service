@@ -175,7 +175,7 @@ describe('the facade', () => {
       const refused = await (await call('POST', '/v1/attachments', { body: {} })).json();
       expect(refused).toEqual({ error: 'Sign in to use attachments.', code: 'LOGIN_REQUIRED', params: { feature: 'attachments' } });
       identity = CACHED;
-      expect(await (await call('GET', '/v1/memories')).json()).toEqual({ error: "Unbiase AI can't be reached right now.", code: 'OFFLINE', params: { feature: 'memory' } });
+      expect(await (await call('GET', '/v1/memories')).json()).toEqual({ error: "Unbiase AI can't be reached right now, and memory needs it.", code: 'OFFLINE', params: { feature: 'memory' } });
       expect(await (await call('GET', '/v1/conversations/pinned?space=build')).json()).toEqual({ error: "This isn't available on this Mac yet.", code: 'NOT_IMPLEMENTED_LOCALLY', params: { handler: 'conversations.pinned' } });
       expect(api.seen).toHaveLength(0);
     });

@@ -3,7 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { AIConfig } from '../context/AIContext'
 import { fetchWithRetry } from "../utils/apiUtils";
 import { mergeAiPreferences } from '../stores/aiPreferencesStore'
-import { serverMessageText } from '../utils/serverMessage'
+import { serverMessageErrorWith, serverMessageOf } from '../utils/serverMessage'
 
 export interface SaveAIConfigPreferencesRequest {
     aiConfigPreferences: {
@@ -58,23 +58,11 @@ export async function saveAIConfigPreferences(
     })
 
     if (!response.ok) {
-        // Surface the server's validation message (e.g. an unsupported embedding
-        // model) so the caller's toast explains what to fix, not just the status.
-        let serverError: string | undefined
-        let lockedModel: string | undefined
-        try {
-            const body = await response.json()
-            serverError = serverMessageText(body) || undefined
-            lockedModel = body?.embeddingModel
-        } catch {
-            // No / invalid JSON body — fall back to the status line below.
-        }
-        if (response.status === 409 && lockedModel) {
-            throw new EmbeddingModelLockedError(serverError || 'The embedding model is locked.', lockedModel)
-        }
-        throw new Error(
-            serverError || `Failed to save AI config preferences: ${response.statusText}`
-        )
+        const body = await serverMessageOf(response)
+        const error = serverMessageErrorWith(body, response, 'Failed to save AI config preferences')
+        const lockedModel = (body as { embeddingModel?: string } | null)?.embeddingModel
+        if (response.status === 409 && lockedModel) throw new EmbeddingModelLockedError(error.message, lockedModel)
+        throw error
     }
 
     // Write-through: the local preferences mirror updates HERE, together with

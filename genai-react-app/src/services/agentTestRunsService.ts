@@ -1,7 +1,7 @@
 import { endpoints } from '../config/endpoints'
 import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
-import { serverMessageText } from '../utils/serverMessage'
+import { serverMessageErrorFrom } from '../utils/serverMessage'
 
 /** A test run kept with its agent: what was asked, what ran it and how it went. */
 export interface SavedTestRun {
@@ -35,8 +35,7 @@ export interface SavedTestRunDetail {
 async function call<T>(token: string, url: string, method: string, what: string): Promise<T | null> {
     const response = await fetchWithRetry(url, { method, headers: { Authorization: `Bearer ${token}` } })
     if (!response.ok) {
-        const body = await response.json().catch(() => ({}))
-        throw new Error(serverMessageText(body, `${what} failed: ${response.status} ${response.statusText}`))
+        throw await serverMessageErrorFrom(response, `${what} failed`)
     }
     return response.status === 204 ? null : ((await response.json()) as T)
 }

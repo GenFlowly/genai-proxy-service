@@ -34,7 +34,7 @@ import { partBoxLabels, partPickerLabels } from './instructionLabels'
 import { LIBRARY_PATH, partPath } from './instructionPaths'
 import { boxPart, pickerItem } from './partInfo'
 import { KnownParts, savedTextOf, useSheetParts } from './useSheetParts'
-import { useAccountHint } from './hostAccess'
+import { hostRefusalText, useAccountHint } from '../../components/common/AccountHint/AccountHint'
 import styles from './InstructionSheet.module.scss'
 
 // How long a box just placed keeps its ring.
@@ -253,9 +253,9 @@ export default function InstructionSheet({
     const shared = usePartsList('shared', !!picker && !accountHint)
     const library = usePartsList('library', !!picker && !accountHint)
     const query = pickerQuery.trim() !== '' ? pickerQuery : ''
-    const search = usePartSearch(query, !!picker && query !== '' && !accountHint)
-    // Searched on the server, unless the account's search isn't set up (null): then filtered here.
-    const searching = query !== '' && !accountHint && search.data !== null
+    const search = usePartSearch(query, !!picker && query !== '')
+    // Searched, unless the account's search isn't set up (null) or the host refuses it: then filtered here.
+    const searching = query !== '' && search.data !== null && hostRefusalText(search.error) === null
     const listed = useMemo(() => {
         const byGroup: Record<PartPickerGroupKey, PartResponse[] | undefined> = searching
             ? { mine: search.data?.mine, shared: search.data?.shared, library: search.data?.library }

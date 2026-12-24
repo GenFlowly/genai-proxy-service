@@ -16,6 +16,7 @@ import type { InstalledModel } from '../search/embedding/types';
 import type { AttachOffer, SyncEngine, SyncStatus } from '../sync/syncEngine';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
+import type { ConnectivityState } from './connectivity';
 
 /**
  * The channels of window.unbiaseCode, the bridge our site's pages get in the main window: Settings
@@ -82,6 +83,7 @@ export const BRIDGE_CHANNELS = {
   engineState: 'unbiase:engine-state',
   exportDiagnostics: 'unbiase:export-diagnostics',
   retryEngine: 'unbiase:retry-engine',
+  connectivity: 'unbiase:connectivity',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls, 3 since the identity (UA-446); the sync, search and device calls are feature-detected within 3. */
@@ -115,6 +117,8 @@ export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 export const SEARCH_STATUS_EVENT = 'unbiase:search-status-change';
 /** The channel the engine sidecar's state goes out on, main to page (onEngine, UA-605). */
 export const ENGINE_EVENT = 'unbiase:engine-change';
+/** The channel this Mac's connectivity goes out on, main to page (onConnectivity, UA-625). */
+export const CONNECTIVITY_EVENT = 'unbiase:connectivity-change';
 /** The channel a model download's progress goes out on, main to page (onModelDownload). */
 export const MODEL_DOWNLOAD_EVENT = 'unbiase:model-download';
 
@@ -160,6 +164,8 @@ export interface SettingsBridgeDeps {
   device: Device;
   /** The engine sidecar (UA-605): its state for the page, and Export diagnostics. Left out, the page hears `off`. */
   engine?: { state(): EngineState; exportDiagnostics(): Promise<boolean>; retry(): Promise<void> };
+  /** Whether this Mac reaches the internet and our cloud (UA-625). Left out, the page hears both reached. */
+  connectivity?: { state(): ConnectivityState };
   log(event: string, fields: LogFields): void;
 }
 
@@ -464,6 +470,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('engine retry asked', {});
       await deps.engine?.retry();
     },
+    connectivity: async () => deps.connectivity?.state() ?? { internet: true, cloud: true },
   };
 }
 
@@ -485,6 +492,13 @@ export function sendSyncStatus(target: UpdateTarget | null, status: SyncStatus, 
 export function sendAttachOffer(target: UpdateTarget | null, offer: AttachOffer, appOrigins: readonly string[]): boolean {
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(ATTACH_OFFER_EVENT, offer);
+  return true;
+}
+
+/** Tells the main window's page whether this Mac reaches the internet and our cloud, while it shows our site. Whether it was sent. */
+export function sendConnectivity(target: UpdateTarget | null, state: ConnectivityState, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(CONNECTIVITY_EVENT, state);
   return true;
 }
 
