@@ -33,12 +33,14 @@ def prepare(launch, version: str):
     store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
     ports.install("storage", store)
     from hosts.mac import sync
+    from hosts.mac.sync import blobs as blob_sync
     from hosts.mac.sync.engine import SyncClient
     from hosts.mac.sync.session import HostSession, HostStatus
     from hosts.mac.sync.state import SyncState
 
     sync.install(SyncClient(storage=store, state=SyncState(database), session=HostSession(), status_sink=HostStatus()))
     store.add_listener(sync.client().changed)
+    blob_sync.install(sync.client())
     from hosts.mac import search
 
     ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))

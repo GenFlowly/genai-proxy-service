@@ -52,12 +52,14 @@ async def _status(run_id: str):
         return None
 
 
-def _check_attachments(body: dict, account_id: str) -> None:
+async def _check_attachments(body: dict, account_id: str) -> None:
     """The turn's own attachments as the proxy's GenerationRequestValidator
-    checks them, under the partition's own keys (routes/attachments.py)."""
+    checks them, under the partition's own keys (routes/attachments.py); one a
+    pull named and this Mac lacks is brought down first."""
     from hosts.mac.routes import attachments
 
     prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
+    await attachments.fetch_for_turn(prompt, account_id)
     attachments.check_turn(prompt, account_id)
 
 
@@ -81,7 +83,7 @@ async def start_turn(ident, body: dict, ai_config: dict):
 
     from hosts.mac import chat
 
-    _check_attachments(body, ident.partition)
+    await _check_attachments(body, ident.partition)
     ai_config = ai_config if isinstance(ai_config, dict) else {}
     try:
         await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
