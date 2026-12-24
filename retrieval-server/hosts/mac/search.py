@@ -855,11 +855,16 @@ class Indexer:
         vendor_done = 0
         skipped: set[str] = set()
         while done < budget and not self.held() and not self._stopped:
-            rows = [r for r in self.index.pending(EMBED_WRITE_BATCH * 4) if r[1] not in skipped][:EMBED_WRITE_BATCH]
+            # One partition's batch at a time, so a model that can't embed now never holds the others up.
+            rows: list = []
+            for account in self.index._accounts():
+                if account not in skipped:
+                    rows = self.index.pending(EMBED_WRITE_BATCH, account)
+                    if rows:
+                        break
             if not rows:
                 break
             account = rows[0][1]
-            rows = [r for r in rows if r[1] == account]
             embedder = self.index.embedder_for(account)
             if embedder is None or not getattr(embedder, "loaded", False):
                 skipped.add(account)

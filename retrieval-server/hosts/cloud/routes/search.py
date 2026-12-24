@@ -145,9 +145,10 @@ def _keyword_hits(client, collection_name: str, data_type: str, row_filter: str,
     if not words:
         return
     try:
+        # customer_filter(customer, extra)'s shape, which a platform cluster's tenant guard accepts.
         rows = client.query(
             collection_name=collection_name,
-            filter=f"({row_filter}) and ({like_filter('note_value', words)})",
+            filter=f"{row_filter} and ({like_filter('note_value', words)})",
             output_fields=_OUTPUT_FIELDS,
             limit=_CHUNK_SEARCH_LIMIT,
         )

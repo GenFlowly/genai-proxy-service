@@ -47,8 +47,6 @@ DELETE_ITEMS_PER_CALL = env_int("ENGINE_VECTOR_DELETE_ITEMS", 200)
 # The index kinds that go to the account's vector DB, as the cloud names their collections. Imported
 # turns and notes (agent-data) are not here and never are.
 DATA_TYPES = {"message": "conversation", "memory": "memory", "instruction": "instructions", "part": "parts"}
-# The proxy's answers that end a push until the model is resolved again.
-STOP_CODES = ("VECTOR_DB_NOT_CONFIGURED", "VECTORS_COLLECTION_STALE", "SYNC_EMBEDDING_MODEL_MISMATCH")
 
 
 def register(client, index: Optional[search.SearchIndex] = None) -> "VectorSync":
@@ -190,9 +188,9 @@ class VectorSync:
             body = {"model": model, "modelRevision": embedder.model_revision, "chunkParams": chunker.PARAMS, "rows": rows}
             reply = await client_wire._call("POST", PUSH_PATH, json.dumps(body, separators=(",", ":"), default=str))
             if reply.status != 200:
+                # Whatever the refusal (a stale collection, another model, no vector DB, the proxy down), the
+                # rows stay unpushed and the next pass, after the model is resolved again, tries them.
                 logger.info("vectors: push refused status=%s code=%s rows=%s", reply.status, reply.code, len(rows))
-                if reply.code in STOP_CODES or reply.status >= 500 or reply.status in (401, 426):
-                    break
                 break
             await asyncio.to_thread(self.index.vectors.mark_pushed, model, account_id=partition, ids=[r["id"] for r in rows])
             pushed += len(rows)
