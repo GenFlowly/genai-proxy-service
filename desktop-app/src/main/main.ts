@@ -79,7 +79,7 @@ import { APP_SCHEME, APP_SCHEME_ORIGIN, AppConfig, BuildTarget, resolveConfig, S
 import { dockIcon } from './dockIcon';
 import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
-import { Presence, readHidden, windowOptions } from './hidden';
+import { holdSize, Presence, readHidden, windowOptions } from './hidden';
 import { EMPTY_IDENTITY_RECORD, IdentityRecord, IdentityService } from './identity';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
@@ -1029,7 +1029,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
-  const window = new BrowserWindow(windowOptions({
+  const options = windowOptions({
     width: 1280,
     height: 860,
     minWidth: 900,
@@ -1037,7 +1037,9 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     title: app.getName(),
     show: false,
     webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
-  }, presence.hidden));
+  }, presence.hidden);
+  const window = new BrowserWindow(options);
+  holdSize(window, options, presence.hidden);
   const appOrigin = originOf(new URL(config.startUrl));
   const signIn = new BrowserSignIn({
     appOrigin,
