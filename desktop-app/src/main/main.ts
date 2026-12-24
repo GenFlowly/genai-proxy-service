@@ -170,8 +170,9 @@ let refreshAppMenu: (() => void) | null = null;
 let pageApi: ((raw: Request) => Promise<Response>) | null = null;
 // runner.log's writer, once the runner has started: for what the window does with the page's requests.
 let pageLog: ((event: string, fields: LogFields) => void) | null = null;
-// The relayed routes (UA-610), `METHOD pattern` without ids: answered by the sidecar, or by the route table as it doesn't serve them yet.
-const relayRoutes = { engine: new Set<string>(), table: new Set<string>(), calls: 0 };
+// The page's calls under a host identity (UA-610), `METHOD pattern` without ids: answered by the sidecar, by the route table for what
+// the sidecar leaves to the app (not relayed), or by the table after the sidecar didn't serve it (a fallback). `calls` counts the relays.
+const relayRoutes = { engine: new Set<string>(), app: new Set<string>(), table: new Set<string>(), calls: 0 };
 // The attachments the page opened this run, as files handed to the Mac (UA-622).
 const openedAttachments: string[] = [];
 
@@ -982,7 +983,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         response.headers.forEach((value, name) => { headers[name] = value; });
         return { status: response.status, body: await response.text().catch(() => ''), headers };
       },
-      relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
+      relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), app: [...relayRoutes.app].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
       openedAttachments: () => [...openedAttachments],
       engineCall: async (method: string, apiPath: string, body?: unknown) => {
         if (!engine) throw new Error('This build runs no engine.');
@@ -1179,7 +1180,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, relayed: (method: string, route: string, by: 'engine' | 'table') => { relayRoutes[by].add(`${method} ${route}`); relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

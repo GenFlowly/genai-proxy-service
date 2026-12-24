@@ -226,6 +226,28 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(JSON.stringify(logged.filter((l) => l.event === 'facade fallback'))).not.toContain('c-secret-1');
   });
 
+  it('logs a fallback as an error', async () => {
+    await call('GET', '/v1/conversations?space=build');
+    expect(logged.find((l) => l.event === 'facade fallback')?.fields).toEqual({ level: 'error', method: 'GET', route: '/v1/conversations' });
+  });
+
+  it('answers what the sidecar leaves to the app from the route table without asking it (LEFT_TO_APP)', async () => {
+    const left: string[] = [];
+    const facade = createFacade({ ...options(), relayed: (method, route, by) => { if (by === 'app') left.push(`${method} ${route}`); } });
+    const ask = (method: string, target: string) => facade(new Request(`${ORIGIN}/api${target}`, { method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` }, ...(method !== 'GET' && method !== 'DELETE' && { body: '{}' }) }));
+    expect((await ask('GET', '/v1/usage/llm?from=a&to=b')).status).toBe(200);
+    expect((await ask('GET', '/v1/blocks')).status).toBe(200);
+    expect((await ask('GET', '/v1/parts?scope=library')).status).toBe(401);
+    expect((await ask('PUT', '/v1/request-agents/TITLE')).status).toBe(401);
+    expect((await ask('POST', '/v1/connectors/mcp/discover')).status).toBe(501);
+    expect((await ask('GET', '/v1/versioning/memories/m1/versions')).status).toBe(501);
+    expect(sidecar.seen).toEqual([]);
+    expect(left).toEqual(['GET /v1/usage/*', 'GET /v1/blocks', 'GET /v1/parts', 'PUT /v1/request-agents/*', 'POST /v1/connectors/mcp/discover', 'GET /v1/versioning/:type/:entityId/versions']);
+    await ask('GET', '/v1/parts');
+    await ask('GET', '/v1/request-agents');
+    expect(sidecar.seen.map((s) => s.url)).toEqual(['/api/v1/parts', '/api/v1/request-agents']);
+  });
+
   it('a route not in the table that the sidecar does not serve is forwarded as before, for an account; refused as This Mac', async () => {
     identity = SIGNED_IN;
     const forwarded = await call('GET', '/v1/brand-new?x=1');
