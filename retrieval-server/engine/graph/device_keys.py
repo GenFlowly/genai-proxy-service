@@ -3,8 +3,9 @@ Re-wrapping an account's stored keys for one Mac (UA-634, "keys come down").
 
 A key stored in the cloud is either KMS-encrypted by the proxy (opened with its
 row's EncryptionContext, as graph/credentials.py opens an LLM key) or sealed on
-the device that typed it ("sealed:v1:", opened as graph/tool_credentials.py
-opens a tool credential). Only this process may open either (UA-510 step 4),
+the device that typed it ("sealed:v1:", opened by the encoding library's
+sealed_keys under the row's own AAD, as every reader of those rows does). Only
+this process may open either (UA-510 step 4),
 so the proxy relays the stored values here and gets back each plaintext
 encrypted for the Mac's device key alone:
 
@@ -23,7 +24,6 @@ import base64
 import binascii
 import hashlib
 import json
-import os
 import secrets
 from typing import Optional
 
@@ -31,14 +31,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from encoding_library.utils.sealed_keys import SealedValueError, is_sealed, open_sealed, vector_db_aad, vendor_key_aad
 from encoding_library.utils.secrets_cache import kms_decrypt
 
-from graph.tool_credentials import SEALED_PREFIX, SEALING_ALGORITHM, SealedCredentialError, sealed_aad
+from graph.tool_credentials import SealedCredentialError, sealed_aad
 
 BLOB_VERSION = 1
 DEVICE_KEY_INFO = b"gfy-device-key:v1"
-VENDOR_KEY_SEALED_AAD_PREFIX = "gfy-vendor-key:v1"
-VECTOR_DB_SEALED_AAD_PREFIX = "gfy-vectordb:v1"
 KINDS = ("llm", "embedding", "vectordb", "search", "tool")
 _IV_BYTES = 12
 _AES_KEY_BYTES = 32
@@ -65,13 +64,13 @@ def device_aad(customer_id: str, device_id: str, kind: str, vendor: str) -> byte
 def vendor_key_sealed_aad(customer_id: str, vendor: str) -> bytes:
     """The AES-GCM additional data an LLM or embedding key sealed on a device is bound to: the
     account and the vendor it is stored under. The Mac that seals a key UP must use the same."""
-    return f"{VENDOR_KEY_SEALED_AAD_PREFIX}\n{customer_id}\n{vendor}".encode("utf-8")
+    return vendor_key_aad(customer_id, vendor)
 
 
 def vector_db_sealed_aad(customer_id: str, vendor: str) -> bytes:
     """The additional data a vector DB connection sealed on a device is bound to; the sealed
     plaintext is the whole `{"endpoint", "token"}` document."""
-    return f"{VECTOR_DB_SEALED_AAD_PREFIX}\n{customer_id}\n{vendor}".encode("utf-8")
+    return vector_db_aad(customer_id, vendor)
 
 
 def load_device_public_key(spki_b64: str) -> ec.EllipticCurvePublicKey:
@@ -123,25 +122,6 @@ def unwrap_on_device(blob: dict, device_private_key: ec.EllipticCurvePrivateKey)
 
 # --- opening what the cloud stores -------------------------------------------------
 
-def _open_sealed(stored: str, aad: bytes, kms) -> str:
-    """A value sealed on a device: KMS unwraps the one-off AES key with the sealing key, AES-GCM
-    opens the ciphertext under the row's AAD. Not cached: a re-wrap is one call per key."""
-    key_id = os.environ.get("SEALING_KMS_KEY_ID", "").strip()
-    if not key_id:
-        raise SealedCredentialError("SEALING_KMS_KEY_ID is not set")
-    try:
-        sealed = json.loads(base64.b64decode(stored[len(SEALED_PREFIX):], validate=True))
-        wrapped = base64.b64decode(sealed["wrappedKey"], validate=True)
-        iv = base64.b64decode(sealed["iv"], validate=True)
-        ciphertext = base64.b64decode(sealed["ciphertext"], validate=True)
-    except (binascii.Error, KeyError, TypeError, ValueError):
-        raise SealedCredentialError("not a sealed key v1") from None
-    if sealed.get("v") != 1:
-        raise SealedCredentialError("not a sealed key v1")
-    aes_key = kms.decrypt(KeyId=key_id, CiphertextBlob=wrapped, EncryptionAlgorithm=SEALING_ALGORITHM)["Plaintext"]
-    return AESGCM(aes_key).decrypt(iv, ciphertext, aad).decode("utf-8")
-
-
 def _sealed_aad_for(kind: str, vendor: str, customer_id: str) -> bytes:
     if kind in ("search", "tool"):
         return sealed_aad(customer_id, vendor)
@@ -165,11 +145,13 @@ def open_stored(value: str, kind: str, vendor: str, customer_id: str, kms, conte
     EncryptionContext, none for a vector DB or tool row)."""
     if not isinstance(value, str) or not value:
         raise StoredKeyError("no stored value")
-    if value.startswith(SEALED_PREFIX):
+    if is_sealed(value):
+        # The row scopes the library's cache entry: the same blob under another row's AAD must fail, not hit.
         try:
-            return _open_sealed(value, _sealed_aad_for(kind, vendor, customer_id), kms)
-        except SealedCredentialError:
-            raise
+            return open_sealed(value, _sealed_aad_for(kind, vendor, customer_id), kms,
+                               context={"customerId": customer_id, "kind": kind, "vendor": vendor})
+        except SealedValueError as e:
+            raise SealedCredentialError(str(e)) from e
         except Exception as e:
             raise StoredKeyError("the sealed value did not open") from e
     try:
