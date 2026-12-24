@@ -278,10 +278,10 @@ async def search(req: SearchRequest):
         # A PAYGO FREE customer at a cap (429) or no platform key (503): coded
         # as the proxy codes them, so it relays them to the app as they are.
         return refusal_response(e, req.customer_id, "Search")
-    except VectorDBNotConfigured as e:
+    except (VectorDBNotConfigured, EmbeddingKeyMissing) as e:
         # Customer state, not an infrastructure failure: no vector DB
-        # configured. 409 so the caller can tell the user why instead of
-        # showing mysteriously empty results.
+        # configured, or no embedding key. 409 so the caller can tell the
+        # user why instead of showing mysteriously empty results.
         logger.warning("Unified search unavailable for customer=%s: %s", req.customer_id, e)
         raise HTTPException(status_code=409, detail=_not_configured_detail(e))
     except Exception as e:
