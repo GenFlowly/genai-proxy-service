@@ -466,7 +466,7 @@ def import_build_store(src, storage) -> int:
     (one per kept version), EntityVersions rows and drafts, and PartFollowers.
     Ids and partitions are kept; a deleted part becomes a tombstone; a row the
     engine has is never overwritten."""
-    from hosts.mac import build_import
+    from items import build_rows as build_import
 
     count = 0
     kept_versions: dict[tuple, dict] = {}

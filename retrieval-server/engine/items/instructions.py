@@ -759,7 +759,7 @@ def import_build_store(src, storage) -> int:
     Instructions rows (one per kept version), EntityVersions rows and drafts, and
     InstructionUsageSeen/InstructionUsage rows. Ids and partitions are kept; a
     deleted one becomes a tombstone; a row the engine has is never overwritten."""
-    from hosts.mac import build_import
+    from items import build_rows as build_import
 
     count = 0
     kept_versions: dict[tuple, list] = {}

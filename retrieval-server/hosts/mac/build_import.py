@@ -17,6 +17,8 @@ import os
 import sqlite3
 from typing import Callable, Optional
 
+from items.build_rows import _json, _rows, _text, _tombstone_new, put_new
+
 logger = logging.getLogger(__name__)
 
 IMPORTED_KEY = "build_store_imported"
@@ -25,44 +27,6 @@ SNAPSHOT = os.path.join("import", "build-store.sqlite")
 
 def snapshot_path(data_dir: str) -> str:
     return os.path.join(data_dir, SNAPSHOT)
-
-
-def _text(value) -> Optional[str]:
-    return value if isinstance(value, str) and value != "" else None
-
-
-def _json(value, default=None):
-    if not isinstance(value, str) or not value:
-        return default
-    try:
-        return json.loads(value)
-    except ValueError:
-        return default
-
-
-def _has_table(src: sqlite3.Connection, name: str) -> bool:
-    return src.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
-
-
-def _rows(src: sqlite3.Connection, table: str, order: str = "rowid") -> list[sqlite3.Row]:
-    if not _has_table(src, table):
-        return []
-    return src.execute(f"SELECT * FROM {table} ORDER BY {order}").fetchall()
-
-
-def put_new(storage, account_id: str, table: str, key: dict, item: dict) -> bool:
-    """Writes `item` unless the partition already has a row under `key`."""
-    if storage.get_item(account_id, table, key) is not None:
-        return False
-    storage.put_item(account_id, table, item)
-    return True
-
-
-def _tombstone_new(storage, account_id: str, table: str, item_id: str, deleted_at: str) -> None:
-    from items import common
-
-    if storage.get_item(account_id, common.TOMBSTONES, {"tombstoneKey": f"{table}#{item_id}"}) is None:
-        common.tombstone(storage, account_id, table, item_id, deleted_at)
 
 
 def import_projects(src, storage) -> int:

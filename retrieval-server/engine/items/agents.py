@@ -1001,7 +1001,7 @@ def import_build_store(src, storage) -> int:
     build_agent_drafts) as the engine's rows, ids and partitions kept: each agent
     its CustomerGraphs row, each version its EntityVersions row, each draft the
     partition's draft. A deleted agent is a tombstone; a row the engine has stays."""
-    from hosts.mac import build_import
+    from items import build_rows as build_import
     from items import versions
 
     def has(table):
