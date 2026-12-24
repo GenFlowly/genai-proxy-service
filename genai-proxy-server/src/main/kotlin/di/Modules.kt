@@ -219,7 +219,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.providers.SealingKeyProvider(get(), get<AppConfig>().sealingKmsKeyId) }
-    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get()) }
+    single { CustomerCredentialsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(), refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials) }
     single {
         com.genflowly.service.CustomerToolsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl
