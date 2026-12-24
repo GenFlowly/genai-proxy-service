@@ -47,6 +47,7 @@ class Script:
         self.run_active: list = []
         self.run_active_fails = False
         self.fail_answers = 0
+        self.agents: dict[str, dict] = {}
 
     def answer_for(self, prompt: str) -> str:
         for key, text in self.answers.items():
@@ -209,6 +210,14 @@ def build_fake_host(token: bytes, script: Script):
         script.stopped.append(job_id)
         script.partitions.append(request.headers.get("x-engine-partition"))
         return {"ok": True}
+
+    @app.get("/agents/{graph_id}")
+    async def agent(graph_id: str, request: Request):
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        found = script.agents.get(graph_id)
+        if found is None:
+            return JSONResponse({"code": "AGENT_NOT_FOUND"}, status_code=404)
+        return found
 
     @app.get("/mcp/servers")
     async def servers(request: Request):

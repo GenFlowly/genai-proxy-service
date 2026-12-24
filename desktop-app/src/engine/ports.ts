@@ -43,6 +43,24 @@ function serversFrom(sources: JobSources, partition: string, refs: McpServerRef[
   return servers;
 }
 
+/** A bundled agent's step names no folder of its own: `{workspace}` is the turn's. */
+export const WORKSPACE_PLACEHOLDER = '{workspace}';
+
+/**
+ * The folder a step whose agent says `{workspace}` works in, as the local orchestrator chose it:
+ * the composer's pick for the turn, else the conversation's (its last job's), else a name of the
+ * conversation's own, or of the agent's for a Try it run, so the runner asks for its folder once
+ * and remembers it.
+ */
+export function workspaceFor(store: Pick<BuildStore, 'jobs'>, partition: string, picked: string | null, conversationId: string | null, agentId: string | null): string {
+  if (picked?.trim()) return picked.trim();
+  if (conversationId) {
+    const last = store.jobs(partition, { conversationId }).find((job) => job.workspace && !job.workspace.includes(WORKSPACE_PLACEHOLDER));
+    return last?.workspace ?? `chat:${conversationId}`;
+  }
+  return `agent:${agentId ?? 'run'}`;
+}
+
 /**
  * A job the sidecar asks for (the coding port). Only what describes the step is taken from the
  * body: the run, node, prompt, CLI, model, workspace, time limit and names, and the step's
@@ -59,10 +77,10 @@ export function jobFrom(body: unknown, partition: string, sources: JobSources, n
   const settings = (given.settings && typeof given.settings === 'object' ? given.settings : {}) as Record<string, unknown>;
   const prompt = text(given.prompt, MAX_PROMPT);
   const agent = typeof settings.agent === 'string' && AGENTS.has(settings.agent) ? settings.agent : null;
-  const workspace = text(settings.workspace);
+  const named = text(settings.workspace);
   const runId = text(given.runId);
   const nodeId = text(given.nodeId);
-  if (!prompt || !agent || !workspace || !runId || !nodeId) return null;
+  if (!prompt || !agent || !named || !runId || !nodeId) return null;
   const maxLevel = typeof settings.maxLevel === 'string' && PERMISSION_LEVELS.includes(settings.maxLevel as PermissionLevel) ? (settings.maxLevel as PermissionLevel) : null;
   const minutes = typeof settings.timeLimitMinutes === 'number' && Number.isFinite(settings.timeLimitMinutes) ? Math.max(1, Math.min(MAX_TIME_LIMIT_MINUTES, Math.trunc(settings.timeLimitMinutes))) : DEFAULT_TIME_LIMIT_MINUTES;
   // The conversation, project or agent the step runs for: `context`, or the ids in the record's
@@ -73,14 +91,22 @@ export function jobFrom(body: unknown, partition: string, sources: JobSources, n
   const projectId = text(context.projectId);
   const agentId = text(context.agentId);
   const { store } = sources;
-  const saved = conversationId && store.conversation(partition, conversationId)
-    ? store.resolvePreference(partition, { conversationId })
+  // The conversation is the sidecar's now (UA-614): its saved level is looked up by id, and its project's when it has none.
+  const saved = conversationId
+    ? (() => {
+      const chat = store.resolvePreference(partition, { conversationId });
+      const project = chat.source === 'none' && projectId ? store.preference(partition, 'project', projectId) : null;
+      return project
+        ? { level: project.level, source: 'project' as const, conversationId, projectId, agentId: null, mcpServers: project.mcpServers }
+        : { ...chat, projectId: chat.projectId ?? projectId };
+    })()
     : projectId && store.preference(partition, 'project', projectId)
       ? (() => {
         const project = store.preference(partition, 'project', projectId)!;
         return { level: project.level, source: 'project' as const, conversationId: null, projectId, agentId: null, mcpServers: project.mcpServers };
       })()
       : store.resolvePreference(partition, { conversationId: null, agentId });
+  const workspace = named.includes(WORKSPACE_PLACEHOLDER) ? workspaceFor(store, partition, text(context.workspace), conversationId, agentId) : named;
   const jobId = typeof given.jobId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(given.jobId) ? given.jobId : newId();
   return {
     jobId,

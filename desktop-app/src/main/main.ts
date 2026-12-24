@@ -648,6 +648,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     arch: process.arch,
     vault,
     store,
+    agents: { get: (partition, graphId) => catalog.get(partition, graphId) },
     localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,

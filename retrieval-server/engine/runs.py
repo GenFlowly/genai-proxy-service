@@ -429,7 +429,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         summary = {
             "run_id": run_id,
             "customer_id": req.customer_id,
-            "generated_response": final.get("generated_response"),
+            "generated_response": final.get("generated_response") or (final.get("scratch") or {}).get(coding_agent.CODING_REPLY_KEY),
             "tool_calls": final.get("tool_calls"),
             "generated_artifacts": final.get("generated_artifacts", []),
             "usage": usage or final.get("usage", {}),

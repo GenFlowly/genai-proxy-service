@@ -135,7 +135,9 @@ class SqliteStorage:
         for owner in (partition.current(), SYSTEM_ACCOUNT):
             if owner and (found := self._graph(owner, graph_id)) is not None:
                 return found
-        return None
+        from hosts.mac import agents
+
+        return agents.from_host(graph_id)
 
     def instruction_text(self, instruction_id, version):
         rows = self.db.conn().execute(

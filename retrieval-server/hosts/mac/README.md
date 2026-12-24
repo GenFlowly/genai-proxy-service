@@ -167,6 +167,11 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * `POST /coding/jobs/{id}/stop`: the run was stopped, or the step's time limit ran out.
 * `GET /coding/jobs/{id}`: the record and its diff.
 
+* The job record's `preferences` carry `conversationId`, `projectId` and `agentId` (where the person's saved level is looked up and saved; the runner resolves the level itself) and, when the Mac's composer picked a folder for the turn, `workspace`. A step whose agent says `"workspace": "{workspace}"` (the bundled Code agents) works in that folder; without one, the runner takes the conversation's last folder, or asks for one under a name of the conversation's own.
+* A run whose graph has no step writing `generated_response` answers with its last Coding agent step's whole answer (`scratch.coding_reply`), as a Code agent's turn is answered by its coding agent.
+
+**Agents Electron holds:** `GET /agents/{graphId}`, signed with the run's partition, answers `{"graph": <CustomerGraphs record with customerId>, "nodes": [...]}` or 404. The storage port asks for it when neither the partition nor System has the agent in `engine.sqlite`: the bundled Code agents (`desktop-app/resources/agents`, owned by System) and, until the item layer keeps them here, the Code agents the Build store holds (`hosts/mac/agents.py`).
+
 **MCP host:**
 
 * `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.

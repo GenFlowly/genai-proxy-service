@@ -235,6 +235,15 @@ def _tools(body: dict) -> list[dict]:
             for t in body.get("tools") or [] if isinstance(t, dict) and t.get("name")]
 
 
+def coding_context(body: dict, conversation_id: str) -> dict:
+    """Where a Coding agent step's level is looked up and saved, and the folder
+    the Mac's composer picked for the turn: the runner resolves the saved
+    level itself (coding_jobs.capped_preference)."""
+    workspace = body.get("workspace") if isinstance(body.get("workspace"), str) else ""
+    return {"conversationId": conversation_id or None, "projectId": body.get("projectId") or None,
+            "agentId": body.get("agentId") or None, **({"workspace": workspace.strip()} if workspace.strip() else {})}
+
+
 def _history(window: context.Window) -> list[dict]:
     history = []
     for message in window.messages[:-1]:
@@ -360,6 +369,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         "response_schema": body.get("responseSchema"),
         "turn_id": None if (body.get("regenerateMessageId") or test_run) else message_id,
         "test_run": test_run, "runner_id": ident.runner_id,
+        "coding_preference": coding_context(body, conversation_id) if ident.runner_id else None,
         "context_window": None if test_run else window.payload(conversation_id),
     }
     turn = Turn(run_id, account, conversation_id, message_id, response_message_id, vendor, model, client,

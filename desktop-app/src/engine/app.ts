@@ -5,6 +5,7 @@ import type { HeldConnectors } from '../connectors/held';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
+import { BUNDLED_PREFIX, type AgentCatalog } from '../facade/handlers/agents';
 import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
@@ -35,6 +36,8 @@ export interface EngineAppDeps {
   arch: string;
   vault: Secrets;
   store: BuildStore;
+  /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
+  agents?: Pick<AgentCatalog, 'get'>;
   localJobs: LocalJobApi;
   /** Ends a job's CLI, as the job loop does on Stop. */
   stopJob(jobId: string): void;
@@ -147,6 +150,14 @@ async function connectorTarget(connectors: HeldConnectors, partition: string, id
   }
 }
 
+/** An agent the catalog holds, as the engine loads one: the record, owned by System for a bundled agent, and its nodes. */
+export function agentRecord(agents: Pick<AgentCatalog, 'get'>, partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null {
+  const spec = agents.get(partition, graphId);
+  if (!spec) return null;
+  const { nodes, ...graph } = spec;
+  return { graph: { ...graph, customerId: graphId.startsWith(BUNDLED_PREFIX) ? 'System' : partition }, nodes };
+}
+
 /**
  * The engine sidecar as the app runs it (P-UA-43): the pinned package, the vendor gateway over the
  * vault's keys, the host socket with the coding and MCP ports, the Seatbelt profile, and the
@@ -192,6 +203,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         }
       },
     }),
+    ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
     runActive: (active) => holder.supervisor?.runActive(active),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,

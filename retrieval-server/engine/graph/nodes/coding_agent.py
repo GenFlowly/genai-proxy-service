@@ -20,6 +20,9 @@ RESPONSE_EXCERPT_CHARS = 1500
 # Run-time keys on a Coding agent step's config: its own name and its agent's, for the Mac app's dialogs.
 STEP_NAME_KEY = "_step_name"
 AGENT_NAME_KEY = "_agent_name"
+# The last Coding agent step's whole answer: the run's reply when no step wrote generated_response,
+# as a Code agent's turn is answered by its coding agent.
+CODING_REPLY_KEY = "coding_reply"
 
 # Codes the Mac app's runner fails a job with; any other becomes CODING_AGENT_FAILED.
 RUNNER_CODES = frozenset({
@@ -151,5 +154,6 @@ def _result(node_id: str, step_config: dict, prompt: str, reply, minutes: int, r
     if len(answer) > RESPONSE_EXCERPT_CHARS:
         summary["response_chars"] = len(answer)
     output = _route_output(step_config.get("output_key") or DEFAULT_OUTPUT_KEY, answer)
-    scratch = {**output.pop("scratch", {}), "coding": {k: v for k, v in summary.items() if v is not None}}
+    scratch = {**output.pop("scratch", {}), "coding": {k: v for k, v in summary.items() if v is not None},
+               CODING_REPLY_KEY: answer}
     return {**output, **_trace_entry("CODING_AGENT", prompt, answer), "coding_runs": runs, "scratch": scratch}

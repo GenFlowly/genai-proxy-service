@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { enginePin, gateFor, PIN_FILE, SOURCE_VENV_PYTHON } from '../../src/engine/app';
+import { agentRecord, enginePin, gateFor, PIN_FILE, SOURCE_VENV_PYTHON } from '../../src/engine/app';
 import { writeDiagnostics } from '../../src/engine/diagnostics';
 
 describe('the engine in the app', () => {
@@ -35,6 +35,14 @@ describe('the engine in the app', () => {
     expect(enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: tree, GENFLOWLY_ENGINE_PYTHON: other }, appDir: dir })?.source).toEqual({ root: tree, python: other });
     expect(() => enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: dir }, appDir: dir })).toThrow(/hosts\/mac\/VERSION/);
     expect(enginePin({ isPackaged: true, env: { GENFLOWLY_ENGINE_SOURCE: tree }, appDir: dir })).toBeNull();
+  });
+
+  it("hands the sidecar an agent as the engine loads one: a bundled agent owned by System, a Build store one by its partition", () => {
+    const spec = (graphId: string) => ({ graphId, name: 'A', nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }], edges: '{"edges":[]}' });
+    const catalog = { get: (_p: string, id: string) => (id === 'nope' ? null : spec(id)) } as never;
+    expect(agentRecord(catalog, 'local', 'bundled:codex')).toEqual({ graph: { graphId: 'bundled:codex', name: 'A', edges: '{"edges":[]}', customerId: 'System' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] });
+    expect(agentRecord(catalog, 'cus_1', 'g1')!.graph.customerId).toBe('cus_1');
+    expect(agentRecord(catalog, 'local', 'nope')).toBeNull();
   });
 
   it('holds turns while the engine is not ready, and lets them through once it is or when there is none', () => {
