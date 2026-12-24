@@ -2,6 +2,7 @@ package com.genflowly.activity
 
 import com.genflowly.Routes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
+import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerRunRoutes
 import com.genflowly.di.AppScope
@@ -94,6 +95,7 @@ class EnginePathRoutesTest {
             }
             routing {
                 registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
+                registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerCancelGenerationRoute(orchestrator, mockk(relaxed = true), relay)
                 registerRunRoutes(runs, mockk(relaxed = true), mockk(relaxed = true), relay)
             }
@@ -142,6 +144,20 @@ class EnginePathRoutesTest {
         assertEquals(" from kotlin", turn().bodyAsText())
         kotlinPathRan(1)
         coVerify(exactly = 0) { runs.streamRun(any(), any()) }
+    }
+
+    @Test
+    fun `the non-streaming route answers from the engine`() = testApplication {
+        app(onEngine)
+        val batch = """
+            {"aiConfig":[{"aiVendor":"OPENAI","model":"gpt-5.4-nano"}],
+             "prompt":{"instructionId":"","instructionVersion":"","prompt":"hi"},
+             "selectedResponseId":null,"conversationId":null,"client":"web"}
+        """.trimIndent()
+        val answered = client.post(Routes.GENERATE_TEXT) { bearerAuth("gfy_test"); contentType(ContentType.Application.Json); setBody(batch) }
+        assertEquals(HttpStatusCode.OK, answered.status)
+        assertContains(answered.bodyAsText(), "\"text\":\"from the engine\"")
+        coVerify(exactly = 0) { orchestrator.processTextGenerateRequest(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
