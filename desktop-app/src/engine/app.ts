@@ -1,5 +1,5 @@
 import path from 'path';
-import { callRemoteTool, renderHeaders } from '../connectors/mcpRemote';
+import { MCP_TIMEOUT_MS, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
 import type { EngineGate } from '../facade/facade';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -144,7 +144,12 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       call: async (server, env, tool, args) => {
         const client = await connectLocal(server, env);
         try {
-          return await callRemoteTool(client, tool, args);
+          const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: MCP_TIMEOUT_MS });
+          return {
+            content: Array.isArray(result.content) ? result.content : [],
+            isError: result.isError === true,
+            ...(result.structuredContent !== undefined && { structuredContent: result.structuredContent }),
+          };
         } finally {
           await client.close().catch(() => undefined);
         }

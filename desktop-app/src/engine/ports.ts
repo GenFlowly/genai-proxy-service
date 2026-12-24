@@ -3,11 +3,11 @@ import type { HeldConnectors } from '../connectors/held';
 import { cappedPreference, DEFAULT_TIME_LIMIT_MINUTES, MAX_TIME_LIMIT_MINUTES } from '../facade/orchestrator/orchestrator';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import type { Job, JobMcpServer } from '../runner/job';
-import type { LocalJobApi } from '../runner/localJobApi';
+import { LocalJobApi, STOPPED_CODE } from '../runner/localJobApi';
 import type { LocalServer } from '../runner/mcpServers';
 import type { SecretStore } from '../runner/secrets';
 import type { BuildStore, McpServerRef } from '../store/buildStore';
-import type { CodingPort, McpPort, McpServerManifest, PortJobEnd } from './hostServer';
+import type { CodingPort, McpCallResult, McpPort, McpServerManifest, PortJobEnd } from './hostServer';
 
 const ENDED = new Set(['finished', 'failed', 'stopped']);
 const AGENTS = new Set(['claude-code', 'codex', 'opencode']);
@@ -48,7 +48,8 @@ function serversFrom(sources: JobSources, partition: string, refs: McpServerRef[
  * body: the run, node, prompt, CLI, model, workspace, time limit and names, and the step's
  * maxLevel, which can only narrow the levels on offer (allowedLevels). Nothing in the body decides
  * a permission or what is started: the level and the MCP servers come from the person's saved
- * preference in the Build store, for the conversation, project or agent the body names (the way
+ * preference in the Build store, for the conversation, project or agent the body names (`context`,
+ * or the ids in its `preferences`; the way
  * the local orchestrator resolves them, capped by the step's maximum), and with none saved the run
  * dialog asks. A body's own preferences, servers and instructions are ignored.
  */
@@ -64,7 +65,10 @@ export function jobFrom(body: unknown, partition: string, sources: JobSources, n
   if (!prompt || !agent || !workspace || !runId || !nodeId) return null;
   const maxLevel = typeof settings.maxLevel === 'string' && PERMISSION_LEVELS.includes(settings.maxLevel as PermissionLevel) ? (settings.maxLevel as PermissionLevel) : null;
   const minutes = typeof settings.timeLimitMinutes === 'number' && Number.isFinite(settings.timeLimitMinutes) ? Math.max(1, Math.min(MAX_TIME_LIMIT_MINUTES, Math.trunc(settings.timeLimitMinutes))) : DEFAULT_TIME_LIMIT_MINUTES;
-  const context = (given.context && typeof given.context === 'object' ? given.context : {}) as Record<string, unknown>;
+  // The conversation, project or agent the step runs for: `context`, or the ids in the record's
+  // `preferences` as the Mac host sends it (coding_jobs.job_view). Only the ids are read from it.
+  const holder = [given.context, given.preferences].find((value) => value && typeof value === 'object');
+  const context = (holder ?? {}) as Record<string, unknown>;
   const conversationId = text(context.conversationId);
   const projectId = text(context.projectId);
   const agentId = text(context.agentId);
@@ -121,10 +125,24 @@ export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; co
     ended(partition, jobId): PortJobEnd | null {
       const record = store.job(partition, jobId);
       if (!record || !ENDED.has(record.status)) return null;
-      const end: PortJobEnd = { status: record.status };
-      if (record.errorCode) end.code = record.errorCode;
-      if (record.errorParams && typeof record.errorParams === 'object') end.params = Object.fromEntries(Object.entries(record.errorParams as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
-      return end;
+      if (record.status === 'finished') {
+        const diff = store.jobDiff(partition, jobId);
+        return {
+          status: 'finished',
+          result: {
+            finalAnswer: record.finalAnswer, exitStatus: record.exitStatus, git: record.git, filesChanged: record.filesChanged,
+            diff, diffTruncated: record.diffTruncated === true, usage: record.usage,
+          },
+        };
+      }
+      const params = record.errorParams && typeof record.errorParams === 'object'
+        ? Object.fromEntries(Object.entries(record.errorParams as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
+        : {};
+      return { status: record.status === 'stopped' ? 'stopped' : 'failed', code: record.errorCode ?? (record.status === 'stopped' ? STOPPED_CODE : 'CODING_AGENT_FAILED'), params };
+    },
+    questions(partition, jobId) {
+      if (!owned(partition, jobId)) return [];
+      return jobs.openQuestions(jobId).map((question) => ({ requestId: question.requestId, request: question.request }));
     },
     watch(jobId, listener) {
       return jobs.subscribe(jobId, () => listener());
@@ -145,7 +163,7 @@ export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; co
 }
 
 /** Runs one tool of a Mac-run server: started over stdio with its secrets, called, stopped. */
-export type LocalToolCall = (server: LocalServer, env: Record<string, string>, tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>;
+export type LocalToolCall = (server: LocalServer, env: Record<string, string>, tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
 
 /** The MCP port over the Mac-run servers the Build store keeps for the partition, their secrets from the vault. */
 export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; env(): Promise<Record<string, string>>; call: LocalToolCall }): McpPort {
@@ -154,7 +172,7 @@ export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; en
       return deps.store.localServers(partition).map((server) => ({
         id: server.id,
         name: server.name,
-        tools: server.tools.map((tool) => ({ name: tool.name, ...(tool.description && { description: tool.description }) })),
+        tools: server.tools.map((tool) => ({ name: tool.name, ...(tool.description && { description: tool.description }), ...((tool as { inputSchema?: unknown }).inputSchema !== undefined && { inputSchema: (tool as { inputSchema?: unknown }).inputSchema }) })),
       }));
     },
     async call(partition, serverId, tool, args) {
@@ -163,7 +181,7 @@ export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; en
       const env = { ...(await deps.env()) };
       for (const name of stored.secretNames) {
         const value = await deps.secrets.get(stored.id, name);
-        if (value === null) return { text: `${name} isn't set on this Mac.`, isError: true };
+        if (value === null) return { content: [{ type: 'text', text: `${name} isn't set on this Mac.` }], isError: true };
         env[name] = value;
       }
       const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };

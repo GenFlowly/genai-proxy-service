@@ -12,11 +12,15 @@ export interface PortJobEvent {
   event: unknown;
 }
 
-/** How a job's stream ends: the record's last status. */
-export interface PortJobEnd {
-  status: string;
-  code?: string;
-  params?: Record<string, string>;
+/** How a job's stream ends: finished with the result `/finish` took, or failed or stopped with a code. */
+export type PortJobEnd =
+  | { status: 'finished'; result: Record<string, unknown> }
+  | { status: 'failed' | 'stopped'; code: string; params: Record<string, string> };
+
+/** A question the job's CLI asked that is still open, as the runner posted it. */
+export interface PortJobQuestion {
+  requestId: string;
+  request: unknown;
 }
 
 /** The coding port (P-UA-43): coding steps of the sidecar's graph run through Electron's runner and adapters. */
@@ -29,6 +33,8 @@ export interface CodingPort {
   events(partition: string, jobId: string, fromSeq: number): PortJobEvent[] | null;
   /** How the job ended, or null while it runs. */
   ended(partition: string, jobId: string): PortJobEnd | null;
+  /** The job's questions still open, oldest first. */
+  questions(partition: string, jobId: string): PortJobQuestion[];
   /** Hears that the job has something new (events, a question, its end); the function returned stops listening. */
   watch(jobId: string, listener: () => void): () => void;
   answer(partition: string, jobId: string, body: unknown): boolean;
@@ -41,10 +47,17 @@ export interface McpServerManifest {
   tools: { name: string; description?: string; inputSchema?: unknown }[];
 }
 
+/** An MCP tool call's result as the server gave it: its content blocks, whether it is an error, its structured content. */
+export interface McpCallResult {
+  content: unknown[];
+  isError: boolean;
+  structuredContent?: unknown;
+}
+
 /** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. */
 export interface McpPort {
   servers(partition: string): Promise<McpServerManifest[]>;
-  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean } | null>;
+  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>): Promise<McpCallResult | null>;
 }
 
 export interface EngineHostOptions {
@@ -209,8 +222,11 @@ export class EngineHost implements HostSocket {
   }
 
   /**
-   * A job's events as server-sent events, `id:` its seq: from `?from=` (or after `Last-Event-ID`),
-   * then each new one as it is recorded, then `event: end` with how the job ended.
+   * A job's stream as server-sent events (the Mac host's coding binding): `event: event` for each
+   * CLI event with `id:` its seq, from `?from=` (or after `Last-Event-ID`); `event: question` for
+   * each open question, the runner's request with `request_id`; then `event: finish` with
+   * `{"result"}` or `event: fail` with `{"code", "params"}`, and the stream ends. Questions and the
+   * end carry no id: only events advance the sidecar's seq.
    */
   private events(req: http.IncomingMessage, res: http.ServerResponse, url: URL, partition: string, jobId: string): void {
     const coding = this.options.coding;
@@ -222,15 +238,23 @@ export class EngineHost implements HostSocket {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.flushHeaders();
     let closed = false;
+    const asked = new Set<string>();
     const flush = (events: PortJobEvent[]) => {
       for (const { seq, event } of events) {
-        res.write(`id: ${seq}\ndata: ${JSON.stringify(event)}\n\n`);
+        res.write(`id: ${seq}\nevent: event\ndata: ${JSON.stringify(event)}\n\n`);
         next = seq + 1;
+      }
+      for (const question of coding.questions(partition, jobId)) {
+        if (asked.has(question.requestId)) continue;
+        asked.add(question.requestId);
+        const request = question.request && typeof question.request === 'object' ? question.request as Record<string, unknown> : {};
+        res.write(`event: question\ndata: ${JSON.stringify({ ...request, request_id: question.requestId })}\n\n`);
       }
       const end = coding.ended(partition, jobId);
       if (end && !closed) {
         closed = true;
-        res.end(`event: end\ndata: ${JSON.stringify(end)}\n\n`);
+        const [kind, data] = end.status === 'finished' ? ['finish', { result: end.result }] : ['fail', { code: end.code, params: end.params }];
+        res.end(`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`);
         stop();
       }
     };

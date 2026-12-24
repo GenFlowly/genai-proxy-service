@@ -23,7 +23,7 @@ interface Seen {
 }
 
 const noCoding: CodingPort = {
-  start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, watch: () => () => undefined, answer: () => false, stop: () => false,
+  start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false,
 };
 const noMcp: McpPort = { servers: async () => [], call: async () => null };
 
