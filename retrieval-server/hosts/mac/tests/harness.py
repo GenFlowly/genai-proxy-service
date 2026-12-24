@@ -57,6 +57,9 @@ class Script:
         # A key the fake vendors take: one that starts with this.
         self.good_key_prefix = "sk-good"
         self.key_checks: list[dict] = []
+        # Keys the cloud re-wrapped for this Mac, as the sidecar handed them over (UA-634), and what the app answers.
+        self.wrapped_keys: list[dict] = []
+        self.wrapped_answer = lambda items: {"accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items], "kept": []}
         self.searches: list[dict] = []
         # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
         self.unreachable: set[str] = set()
@@ -202,6 +205,13 @@ def build_fake_host(token: bytes, script: Script):
         name = vendor + ("#staged" if body.get("staged") else "")
         script.vault[(request.headers.get("x-engine-partition"), namespace, name)] = body["value"]
         return {"stored": True}
+
+    @app.post("/host/keys/wrapped")
+    async def wrapped_keys(request: Request):
+        body = await request.json()
+        items = body.get("keys") or []
+        script.wrapped_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
+        return script.wrapped_answer(items)
 
     @app.post("/host/keys/{namespace}/{vendor}/promote")
     async def promote_key(namespace: str, vendor: str, request: Request):

@@ -39,6 +39,9 @@ def prepare(launch, version: str):
 
     sync.install(SyncClient(storage=store, state=SyncState(database), session=HostSession(), status_sink=HostStatus()))
     store.add_listener(sync.client().changed)
+    from hosts.mac.sync import keys as cloud_keys
+
+    cloud_keys.register(sync.client())
     from hosts.mac import search
 
     ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))

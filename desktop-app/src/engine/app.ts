@@ -13,6 +13,7 @@ import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
+import { wrappedKeysPort } from './deviceKeys';
 import { AccountSession, EngineHost } from './hostServer';
 import { EnginePartitions, enginePartitions } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
@@ -48,6 +49,12 @@ export interface EngineAppDeps {
   tokenRejected?(partition: string): Promise<void> | void;
   /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
+  /** This Mac's runner id, the device id the cloud binds pulled keys to (UA-634). */
+  runnerId?: string;
+  /** The device key's private half, PEM, for the keys the cloud encrypts for this Mac; null before the first sign-in. */
+  deviceKey?(): Promise<string | null>;
+  /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
+  notice?(code: string, params: Record<string, string>): void;
   localJobs: LocalJobApi;
   /** Ends a job's CLI, as the job loop does on Stop. */
   stopJob(jobId: string): void;
@@ -232,6 +239,16 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
+    ...(deps.deviceKey && deps.runnerId && {
+      wrappedKeys: wrappedKeysPort({
+        vault,
+        deviceId: deps.runnerId,
+        privateKey: deps.deviceKey,
+        notice: (code, params) => deps.notice?.(code, params),
+        kept: (value) => gateway.scrubAlso(value),
+        log: deps.log,
+      }),
+    }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
     ...(deps.account && { account: deps.account }),
     ...(deps.tokenRejected && { tokenRejected: deps.tokenRejected }),

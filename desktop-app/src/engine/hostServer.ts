@@ -2,6 +2,8 @@ import type http from 'http';
 import type net from 'net';
 import { LOCAL_PARTITION } from '../facade/types';
 import type { LogFields } from '../runner/log';
+import type { WrappedKeyItem, WrappedKeysPort } from './deviceKeys';
+import { isWrappedBlob } from './deviceKeys';
 import type { VendorKeyNamespace } from '../runner/secrets';
 import { GATEWAY_CODES, HOST_CODES } from './contract';
 import type { VendorGateway } from './gateway';
@@ -111,6 +113,8 @@ export interface EngineHostOptions {
   mcp: McpPort;
   /** `/host/keys…`; without it those routes answer 404. */
   keys?: KeysPort;
+  /** `POST /host/keys/wrapped`: keys the cloud encrypted for this Mac's device key (UA-634); without it the route answers 404. */
+  wrappedKeys?: WrappedKeysPort;
   agents?: AgentsPort;
   /** `GET /host/account`: the partition's session while the app is signed in to that account; null otherwise. Without it the route answers 404. */
   account?(partition: string): Promise<AccountSession | null>;
@@ -132,6 +136,8 @@ const MAX_CRASH_REPORT = 1_000_000;
 const MAX_KEY_LENGTH = 16 * 1024;
 const KEY_NAMESPACES: ReadonlySet<string> = new Set<VendorKeyNamespace>(['llm', 'embedding', 'vectordb', 'search']);
 const KEY_VENDOR = /^[a-z0-9_]{1,40}$/;
+const MAX_WRAPPED_KEYS = 200;
+const CLOUD_VENDOR = /^[A-Za-z0-9_.-]{1,64}$/;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -186,6 +192,17 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
 }
 
 /** `/vendor/<vendor>/<rest>`: the vendor (which may be `connector:<id>`) and the rest, still as sent. */
+/** One key as the sidecar hands it over: a known namespace and vault name, a cloud vendor, a blob of the right shape. */
+function isWrappedKeyItem(value: unknown): value is WrappedKeyItem {
+  const item = value as WrappedKeyItem | null;
+  return !!item && typeof item === 'object' && typeof item.kind === 'string' && !!item.kind && typeof item.vendor === 'string' && CLOUD_VENDOR.test(item.vendor)
+    && KEY_NAMESPACES.has(item.namespace) && KEY_VENDOR.test(item.name) && isWrappedBlob(item.blob)
+    && typeof item.updatedAt === 'string' && typeof item.setOn === 'string'
+    && (item.label === undefined || typeof item.label === 'string')
+    && (item.localUpdatedAt === undefined || item.localUpdatedAt === null || typeof item.localUpdatedAt === 'string')
+    && (item.setHere === undefined || typeof item.setHere === 'boolean');
+}
+
 export function vendorRoute(pathname: string): { vendor: string; rest: string } | null {
   const match = /^\/vendor\/([^/]+)(?:\/(.*))?$/.exec(pathname);
   if (!match) return null;
@@ -320,12 +337,15 @@ export class EngineHost implements HostSocket {
   /**
    * The keys port: `GET /host/keys` lists the partition's key names; `PUT /host/keys/{namespace}/{vendor}`
    * with `{"value", "staged"?}` keeps a value; `POST …/promote` makes the staged one the key;
-   * `DELETE …` (with `?staged=1` for the staged one) removes it. No answer ever carries a value, and
-   * the log has the namespace and the vendor only.
+   * `DELETE …` (with `?staged=1` for the staged one) removes it; `POST /host/keys/wrapped` with
+   * `{"keys": [...]}` opens keys the cloud encrypted for this Mac's device key and answers which were
+   * taken (`{accepted, kept}`). No answer ever carries a value, and the log has the namespace and
+   * the vendor only.
    */
   private async keys(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const keys = this.options.keys;
     const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length === 3 && parts[2] === 'wrapped' && method === 'POST') return this.wrappedKeys(req, res, partition);
     if (!keys) {
       req.resume();
       return refuse(res, 404, 'NOT_FOUND');
@@ -368,6 +388,25 @@ export class EngineHost implements HostSocket {
     }
     req.resume();
     refuse(res, 404, 'NOT_FOUND');
+  }
+
+  private async wrappedKeys(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
+    const port = this.options.wrappedKeys;
+    if (!port) {
+      req.resume();
+      return refuse(res, 404, 'NOT_FOUND');
+    }
+    const body = await readJson(req).catch(() => undefined) as { keys?: unknown } | null | undefined;
+    const items = body?.keys;
+    if (!Array.isArray(items) || items.length > MAX_WRAPPED_KEYS || !items.every(isWrappedKeyItem)) return refuse(res, 400, 'INVALID_INPUT');
+    try {
+      const outcome = await port.apply(partition, items);
+      this.options.log('engine wrapped keys', { accepted: outcome.accepted.length, kept: outcome.kept.length });
+      return send(res, 200, outcome);
+    } catch {
+      this.options.log('engine wrapped keys not opened', { count: items.length });
+      return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
+    }
   }
 
   private async coding(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
