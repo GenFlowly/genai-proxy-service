@@ -9,6 +9,7 @@ import { SettingsFrame } from '../SettingsFrame'
 import { useSettingsShell } from '../../SettingsShellContext'
 import { usePaygo } from '../../../../hooks/usePaygo'
 import { PlanCard } from './PlanCard'
+import { DevicesCard } from './DevicesCard'
 import styles from './ProfilePages.module.scss'
 
 function initials(name: string | null | undefined): string {
@@ -52,6 +53,7 @@ export function AccountSettings(): React.ReactElement {
     const knowledge = [
         { title: t('settingsPage.account.sourceTitle'), text: t('settingsPage.account.sourceText') },
         { title: t('settingsPage.account.usernameTitle'), text: t('settingsPage.account.usernameText') },
+        { title: t('settingsPage.devices.knowledgeTitle'), text: t('settingsPage.devices.knowledgeText') },
         ...(accountClass === 'PAYGO' && tier !== 'PAID'
             ? [{ title: t('settingsPage.plan.limitsTitle'), text: t('settingsPage.plan.limitsText') }]
             : []),
@@ -100,6 +102,7 @@ export function AccountSettings(): React.ReactElement {
                     </SettingsCard>
                 </>
             )}
+            <DevicesCard />
             <PlanCard />
         </SettingsFrame>
     )

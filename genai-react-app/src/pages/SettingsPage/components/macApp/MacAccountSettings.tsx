@@ -114,7 +114,10 @@ export function MacAccountSettings(): React.ReactElement {
     }
 
     const signIn = () => run('sign-in', mac => mac.signIn())
-    const signOut = () => run('sign-out', mac => mac.signOut())
+    const signOut = () => run('sign-out', async mac => {
+        const result = await mac.signOut()
+        if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }))
+    })
     const attach = () => run('attach', async mac => {
         await mac.attachLocalData()
         showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }))

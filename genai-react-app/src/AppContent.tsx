@@ -6,6 +6,7 @@ import { useTapOutsideEndsEditing } from './hooks/useTapOutsideEndsEditing'
 import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { useMacAppUpdates } from './hooks/useMacAppUpdates'
+import { useMacNotices } from './hooks/useMacNotices'
 import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
@@ -69,6 +70,7 @@ function HomeRoute(): React.ReactElement {
 function MacAppUpdates(): null {
     useMacAppUpdates()
     useMacEngine()
+    useMacNotices()
     return null
 }
 

@@ -121,6 +121,22 @@ describe('MacAccountSettings', () => {
         expect(screen.getByTestId('mac-account-last-error')).toHaveTextContent('Update Unbiase Code to sync.')
     })
 
+    test('Sign out says which keys left this Mac when the Mac app reports some, and nothing otherwise (UA-636)', async () => {
+        const { bridge } = install(SIGNED_IN)
+        bridge.signOut.mockResolvedValue({ keysRemoved: 2 })
+        renderSettingsPage(<MacAccountSettings />)
+
+        await userEvent.click(await screen.findByTestId('mac-account-sign-out'))
+        await waitFor(() => expect(bridge.signOut).toHaveBeenCalled())
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Your keys for Neel K were removed from this Mac.'))
+
+        showToast.mockClear()
+        bridge.signOut.mockResolvedValue(undefined)
+        await userEvent.click(screen.getByTestId('mac-account-sign-out'))
+        await waitFor(() => expect(bridge.signOut).toHaveBeenCalledTimes(2))
+        expect(showToast).not.toHaveBeenCalled()
+    })
+
     test('cached: the Offline pill, Sync now disabled, and a last sync that was never', async () => {
         install(CACHED, { ...IDLE, phase: 'offline', online: false, lastSyncAt: null, pendingCount: 3 })
         renderSettingsPage(<MacAccountSettings />)
