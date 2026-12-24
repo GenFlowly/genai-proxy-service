@@ -37,6 +37,25 @@ export function windowOptions<T extends BrowserWindowConstructorOptions>(options
   };
 }
 
+/** The parts of a BrowserWindow that set its size. */
+export interface SizableWindow {
+  setSize(width: number, height: number): void;
+  setContentSize(width: number, height: number): void;
+}
+
+/**
+ * A hidden window at the size it asked for, whatever the display. macOS fits a new window into the
+ * screen's work area, so on a small display (GitHub's Apple silicon runners have 1024x768) the main
+ * window's 1280 wide came out 1024 and the page laid out narrow, with its side panel behind the
+ * Menu button (UA-602). A hidden window is never on screen, so it keeps the size a larger Mac gives
+ * it; a shown window is still fitted to its screen.
+ */
+export function holdSize(window: SizableWindow, options: Pick<BrowserWindowConstructorOptions, 'width' | 'height' | 'useContentSize'>, hidden: boolean): void {
+  if (!hidden || options.width === undefined || options.height === undefined) return;
+  if (options.useContentSize) window.setContentSize(options.width, options.height);
+  else window.setSize(options.width, options.height);
+}
+
 /** The parts of a BrowserWindow that put it on screen. */
 export interface PresentableWindow {
   isDestroyed(): boolean;

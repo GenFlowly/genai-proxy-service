@@ -1,7 +1,7 @@
 import { BrowserWindow, dialog, OpenDialogOptions } from 'electron';
 import { JobDialogs } from '../runner/jobLoop';
 import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
-import { Presence, windowOptions } from './hidden';
+import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 import type { UpdateState } from './updater';
@@ -11,7 +11,7 @@ import type { UpdateState } from './updater';
  * navigations. In hidden mode (UA-466) it is made and loaded, but never shown.
  */
 function localWindow(options: { title: string; width: number; height: number }, presence: Presence): BrowserWindow {
-  const window = new BrowserWindow(windowOptions({
+  const made = windowOptions({
     ...options,
     useContentSize: true,
     resizable: false,
@@ -20,7 +20,9 @@ function localWindow(options: { title: string; width: number; height: number }, 
     fullscreenable: false,
     show: false,
     webPreferences: { ...WEB_PREFERENCES },
-  }, presence.hidden));
+  }, presence.hidden);
+  const window = new BrowserWindow(made);
+  holdSize(window, made, presence.hidden);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // A question for the person goes above the main window, so it isn't missed behind it (UA-478).
   presence.float(window);
