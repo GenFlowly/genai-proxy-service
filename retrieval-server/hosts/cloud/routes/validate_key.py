@@ -10,8 +10,9 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from encoding_library.observability import count, redact
+from encoding_library.observability import redact
 from graph.credentials import platform_key_plaintext, stored_customer_key
+from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,8 @@ class ValidateKeyRequest(BaseModel):
     # The key is read here by id (UA-507): the customer's item under
     # `stored_vendor` (the staging item `stored_vendor#PENDING` while the proxy
     # validates a key before promoting it), or the platform row
-    # `platform_key_id` whatever its status. `api_key` is the older contract,
-    # the last resort until the proxy stops sending it (UA-509).
+    # `platform_key_id` whatever its status. A body that carries `api_key` is
+    # refused (UA-509).
     customer_id: str | None = None
     stored_vendor: str | None = None
     staged: bool = False
@@ -168,9 +169,7 @@ _CHECKERS = {
 
 def _key_to_check(req: ValidateKeyRequest) -> str | None:
     """The key the request names: the platform row by id, else the customer's
-    stored or staged item, else (counted) the key the body carried."""
-    if req.api_key:
-        count("body_key_received_total", source="validate_key", vendor=req.provider)
+    stored or staged item."""
     if req.platform_key_id:
         key = platform_key_plaintext(req.platform_key_id, req.provider)
         if key:
@@ -179,13 +178,12 @@ def _key_to_check(req: ValidateKeyRequest) -> str | None:
         key = stored_customer_key(req.customer_id, req.stored_vendor, staged=req.staged)
         if key:
             return key
-    if req.api_key:
-        count("body_key_used_total", source="validate_key", vendor=req.provider)
-    return req.api_key or None
+    return None
 
 
 @router.post("/validate-key")
 async def validate_key(req: ValidateKeyRequest) -> ValidateKeyResponse:
+    refuse_body_key(req.api_key, source="validate_key", vendor=req.provider)
     checker = _CHECKERS.get(req.provider)
     if checker is None:
         async def checker(api_key: str) -> None:

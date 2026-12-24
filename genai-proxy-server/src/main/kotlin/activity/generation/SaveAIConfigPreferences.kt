@@ -79,14 +79,7 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                 // the encoding server, and silently — the whole run aborts before
                 // the store step, so nothing ever reaches Milvus.
                 val prefs = request.aiConfigPreferences
-                val requestedEmbeddingModels = listOfNotNull(
-                    prefs?.embeddingModel, prefs?.embeddingModelConversations, prefs?.embeddingModelNotes
-                ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                if (requestedEmbeddingModels.size > 1) {
-                    call.respondMessage(HttpStatusCode.BadRequest, GenerationMessage.GENERATION_ONE_EMBEDDING_MODEL)
-                    return@post
-                }
-                val embeddingModel = requestedEmbeddingModels.singleOrNull()
+                val embeddingModel = prefs?.embeddingModel?.trim()?.takeIf { it.isNotEmpty() }
                 try {
                     customerCredentialsService.assertEmbeddingModelSupported(customerId, embeddingModel)
                 } catch (e: IllegalArgumentException) {

@@ -58,7 +58,6 @@ def make_graph_tool_executor(init: dict):
             client=init.get("client", "voice"),
             data_type="text",
             raw_data=RawData(query_data=query),
-            llm_credentials=init.get("llm_credentials") or {},
             llm_provider=init.get("graph_provider") or init.get("provider", "openai"),
             llm_model=init.get("graph_model"),
             llm_max_tokens=init.get("llm_max_tokens", 4096),

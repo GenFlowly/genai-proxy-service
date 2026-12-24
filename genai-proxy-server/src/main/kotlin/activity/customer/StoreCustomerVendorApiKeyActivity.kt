@@ -5,6 +5,7 @@ import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
@@ -28,7 +29,9 @@ fun Route.registerStoreApiKeyRoutes(
             summary = "Store an AI vendor API key"
             description = "Validates the API key against the vendor (by listing models) and stores " +
                     "it encrypted if valid. Invalid keys are not stored; the response reports the " +
-                    "validation status either way."
+                    "validation status either way. Takes the key as typed (apiKey) or sealed on the " +
+                    "device (sealed: {v: 1, keyId, wrappedKey, iv, ciphertext}, see GET " +
+                    "tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{aiVendor}), never both."
             request {
                 body<StoreCustomerVendorApiKeyRequest> {
                     description = "AI vendor name and the API key to store"
@@ -58,7 +61,9 @@ fun Route.registerStoreApiKeyRoutes(
             val apiKeyStatus = customerCredentialsService.validateAndStoreVendorKey(
                 customerId = customerId,
                 vendor = aiVendor,
-                apiKey = request.apiKey
+                apiKey = request.apiKey,
+                sealed = request.sealed,
+                setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
             )
 
             call.respond(StoreCustomerVendorApiKeyResponse(apiKeyStatus = apiKeyStatus))

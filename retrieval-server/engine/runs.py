@@ -282,9 +282,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     if checkpointer is None:
         raise RuntimeError("durable runs not ready — no checkpointer")
 
-    # Reconstruct the request. Credentials are intentionally empty so the graph
-    # resolves them from DynamoDB by customer_id (never checkpointed).
-    req = RetrieveRequest.model_validate({**run_input, "llm_credentials": {}, "stream": True})
+    req = RetrieveRequest.model_validate({**run_input, "stream": True})
     partition.set(req.customer_id)
 
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
@@ -475,9 +473,7 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
     if checkpointer is None:
         raise RuntimeError("durable runs not ready — no checkpointer")
 
-    # Credentials are forced empty regardless of input: the workflow input is
-    # checkpointed to Postgres, so a secret here would be persisted (§5.5).
-    req = ExecuteAgentGraphRequest.model_validate({**run_input, "llm_credentials": {}})
+    req = ExecuteAgentGraphRequest.model_validate(run_input)
     partition.set(req.customer_id)
 
     graph_data = get_graph_and_nodes_by_id(req.graph_id)

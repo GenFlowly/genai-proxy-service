@@ -45,6 +45,19 @@ _STATUS_NOT_SET = "API Key is not set"
 _THINKING_LEVELS = {"none", "low", "medium", "high"}
 _CACHE_SEC = 2.0
 _MAX_KEY = 16 * 1024
+# fn(partition) after an embedding key is stored or removed on this Mac (the OpenAI chat key counts):
+# the account's embedding model may have changed with it (hosts/mac/sync/vectors.py).
+embedding_key_listeners: list = []
+
+
+def _embedding_key_changed(partition: str, namespace: str, vendor: str) -> None:
+    if namespace != "embedding" and (namespace, vendor) != ("llm", "openai"):
+        return
+    for listener in list(embedding_key_listeners):
+        try:
+            listener(partition)
+        except Exception:
+            logger.warning("An embedding key listener failed", exc_info=True)
 
 
 def message(status: int, code: str, **params) -> JSONResponse:
@@ -207,6 +220,7 @@ async def keep(partition: str, namespace: str, vendor: str, value: str, *, check
     await vault_promote(partition, namespace, vendor)
     await asyncio.to_thread(_write_meta, partition, namespace, vendor, updatedAt=now_iso(), setOn=device_name(),
                             **fields)
+    _embedding_key_changed(partition, namespace, vendor)
     return verdict
 
 
@@ -371,6 +385,7 @@ async def delete_embedding_key(vendor: str, request: Request):
         return message(400, "KEY_EMBEDDING_KEY_NOT_DELETABLE", vendor="HUGGINGFACE")
     await vault_delete(ident.partition, "embedding", "huggingface")
     await asyncio.to_thread(_drop_meta, ident.partition, "embedding", "huggingface")
+    _embedding_key_changed(ident.partition, "embedding", "huggingface")
     return Response(status_code=204)
 
 

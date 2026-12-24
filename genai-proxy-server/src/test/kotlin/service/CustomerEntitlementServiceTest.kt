@@ -137,7 +137,7 @@ class CustomerEntitlementServiceTest {
     }
 
     @Test
-    fun `search names the missing setting, the vector DB first`() = runTest {
+    fun `search needs the vector DB alone, the engine answering by words without an embedding key`() = runTest {
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
         assertEquals(
             SearchSetupReason.VECTOR_DB,
@@ -145,10 +145,7 @@ class CustomerEntitlementServiceTest {
         )
 
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements(isVectorDbStoringEnabled = true)
-        assertEquals(
-            SearchSetupReason.EMBEDDING_KEY,
-            assertThrows<SearchNotConfiguredException> { service.requireSearchable("CU1") }.reason
-        )
+        service.requireSearchable("CU1")
 
         coEvery { profiles.getEntitlements("CU1") } returns
             CustomerEntitlements(isVectorDbStoringEnabled = true, isEmbeddingCreationEnabled = true)

@@ -4,6 +4,7 @@ partition.
 
 Run with `python -m unittest tests.test_items_parts`.
 """
+import uuid
 import unittest
 
 from items import instructions, parts, versions
@@ -34,7 +35,7 @@ class PartsTest(unittest.TestCase):
 
     def test_a_new_part_gets_a_prt_id_v1_and_its_created_version(self):
         made = self.create(name="  Tone ", fromInstructionId="INS-1")
-        self.assertTrue(made["id"].startswith("PRT-"))
+        self.assertEqual(uuid.UUID(made["id"]).version, 4)
         self.assertEqual(PART_KEYS, set(made))
         self.assertEqual((1, "Tone", "OWNER", ME, "private", None), (made["version"], made["name"], made["role"],
                                                                      made["creatorId"], made["visibility"], made["draft"]))

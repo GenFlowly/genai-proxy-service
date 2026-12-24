@@ -1926,13 +1926,13 @@ class LlmWiringTests(unittest.IsolatedAsyncioTestCase):
             customer_id="cust-1", client="web", data_type="text",
             raw_data={"query_data": "what is this?",
                       "images": [{"s3_key": "cust-1/att", "media_type": "application/octet-stream"}]},
-            llm_credentials={"anthropic_api_key": "sk-test"}, llm_provider="anthropic",
-            llm_model="claude-test", stream=False, agentic=False,
+            llm_provider="anthropic", llm_model="claude-test", stream=False, agentic=False,
         )
         failure = UnsupportedImageError("ATTACHMENT_NOT_AN_IMAGE_VECTOR", found="detected: SVG")
         # Only the streaming branch reads the raw request (is_disconnected polling).
         http_request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
-        with patch.object(llm_node_module, "image_data_url", AsyncMock(side_effect=failure)):
+        with patch.object(llm_node_module, "image_data_url", AsyncMock(side_effect=failure)), \
+                patch.object(llm_node_module, "credentials_for", return_value={"anthropic_api_key": "sk-test"}):
             with self.assertRaises(HTTPException) as ctx:
                 await retrieve_route.retrieve(req, http_request)
         self.assertEqual(ctx.exception.status_code, 422)

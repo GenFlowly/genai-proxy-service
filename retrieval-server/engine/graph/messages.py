@@ -30,6 +30,13 @@ _HOST: dict[str, str] = {
     "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
     # A turn or an agent step needs a vendor this Mac has no key for; Settings has the keys.
     "MAC_VENDOR_KEY_MISSING": "This needs a {vendor} key on this Mac. Add it in Settings.",
+    # A key pulled from the account replaced one set on this Mac (UA-634): where and when the newer one was set.
+    "KEY_REPLACED_ELSEWHERE": "Your {vendor} key was replaced on {setOn} ({replacedAt}). The newer key is the one in use.",
+    # The cloud couldn't re-wrap the account's keys for this Mac; the pull runs again later.
+    "KEY_STORE_UNAVAILABLE": "Keys can't be read right now. Try again shortly.",
+    # The account's vector DB holds this content at another model revision or chunking (UA-637): the
+    # cloud re-embeds it in the background and the Mac's vectors go up once that is through.
+    "VECTORS_COLLECTION_STALE": "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.",
     # The Mac's gateway couldn't reach the vendor (no network, DNS, connect timeout, TLS).
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
@@ -73,6 +80,8 @@ _HOST: dict[str, str] = {
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
     # The Mac's engine: an account's data can't be moved or removed while runs go on.
     "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+    # The Mac's engine asked for an account's session, and the Mac isn't signed in to that account.
+    "ACCOUNT_NOT_SIGNED_IN": "This Mac isn't signed in to that account.",
     # The Mac slept mid-run: the run stopped at its last checkpoint and went on after the wake. The
     # thinking panel shows the two as a step's name and its detail (activity.schema.run_notice).
     "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
@@ -156,6 +165,11 @@ _HOST: dict[str, str] = {
     "ATTACHMENT_PDF_UNREADABLE": "This PDF could not be read. It may be corrupt, encrypted, or unsupported.",
     "ATTACHMENT_PDF_NOT_SUPPORTED": "This model cannot read PDFs directly.",
     "ATTACHMENT_PDF_NO_PAGES": "This PDF has no renderable pages.",
+    # The Macs signed in to an account (UA-633): the proxy answers these; the engine
+    # on a Mac shows DEVICE_REVOKED when the account removed that Mac.
+    "DEVICE_REVOKED": "This Mac was removed from the account. It gets no more keys for it.",
+    "DEVICE_NOT_FOUND": "No Mac '{deviceId}' is registered on this account.",
+    "DEVICE_INVALID": "A Mac registers with its name (at most {maxName} characters), its P-256 public key and the app's version.",
     # An API spec couldn't be previewed.
     "CONNECTOR_PREVIEW_URL_MISSING": "Enter the URL of the API's spec.",
     "CONNECTOR_PREVIEW_FETCH_FAILED": "Could not fetch that URL",

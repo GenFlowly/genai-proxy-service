@@ -57,13 +57,8 @@ class RetrievalState(TypedDict):
     search_params: dict
     similarity_threshold: float
 
-    # LLM config — credentials forwarded from genai-proxy-service, provider selected per request
-    # keys: openai_api_key, anthropic_api_key, gemini_api_key, ...
-    # Set on the stateless /retrieve path (creds supplied in the request). The
-    # durable /runs path deliberately LEAVES THIS UNSET so no secret is ever
-    # checkpointed; nodes then resolve creds from DynamoDB by customer_id via
-    # graph.credentials.credentials_for(state).
-    llm_credentials: dict
+    # LLM config, provider selected per request. Never a key: nodes resolve
+    # it by id via graph.credentials.credentials_for(state).
     # The proxy's SystemApiKeys row of a platform key the turn runs on (an id,
     # never the key); see graph.credentials.platform_key_credentials.
     platform_key_id: Optional[str]

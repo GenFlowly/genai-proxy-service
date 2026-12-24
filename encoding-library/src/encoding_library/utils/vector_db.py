@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import logging
 import re
@@ -9,6 +10,7 @@ import boto3
 from typing import List, Optional, Tuple
 
 from encoding_library.observability import count
+from encoding_library.utils import sealed_keys
 from encoding_library.utils.retry import RetryingProxy, retry_call
 from encoding_library.utils.secrets_cache import kms_decrypt
 
@@ -66,12 +68,21 @@ def _config_item(customer_id: str) -> dict:
 
 
 def _own_credentials(customer_id: str, item: dict) -> Tuple[str, str]:
-    if not item.get('endpoint') or not item.get('token'):
+    endpoint = item.get('endpoint')
+    if sealed_keys.is_sealed(endpoint):
+        # A connection sealed on the device (UA-635): the whole {"endpoint", "token"}
+        # document is one blob under `endpoint`, bound to the account and vendor.
+        document = json.loads(sealed_keys.open_sealed(
+            endpoint, sealed_keys.vector_db_aad(customer_id, item.get('vendor') or ''), kms_client,
+            {"customerId": customer_id, "vectorDb": item.get('vendor') or ''},
+        ))
+        return document['endpoint'], document['token']
+    if not endpoint or not item.get('token'):
         cluster_id = item.get(PLATFORM_CLUSTER_ATTRIBUTE) or None
         if cluster_id is None:
             count("vector_db_not_configured_total")
         raise VectorDBNotConfigured(customer_id, cluster_id)
-    return kms_decrypt(item['endpoint'], kms_client), kms_decrypt(item['token'], kms_client)
+    return kms_decrypt(endpoint, kms_client), kms_decrypt(item['token'], kms_client)
 
 
 def get_zilliz_credentials(customer_id: str) -> Tuple[str, str]:

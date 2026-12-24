@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Modal, PillButton, SettingsCard, SettingsRow, StatusPill } from '@genflowly/component-library'
 import i18n from '../../../../i18n'
 import { useToast } from '../../../../context/ToastContext'
-import { localTime, serverMessageText } from '../../../../utils/serverMessage'
+import { bridgeErrorCode, localTime, serverMessageText } from '../../../../utils/serverMessage'
 import {
     HostIdentity,
     MacPartition,
@@ -19,9 +19,17 @@ import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
 
 /** The page's own wording of a sync error code, else the server message's, else the code itself. */
-export function syncErrorText(code: string): string {
+export function syncErrorText(code: string, minimumVersion?: string | null): string {
+    if (code === 'DESKTOP_UPDATE_REQUIRED' && minimumVersion) return i18n.t('settingsPage.macAccount.updateRequiredTo', { version: minimumVersion })
     const key = `settingsPage.macAccount.errors.${code}`
     return i18n.exists(key) ? i18n.t(key) : serverMessageText({ code }, code)
+}
+
+/** The toast for a refused bridge call: its code's wording (PARTITION_BUSY, say) when the page knows it, else the generic one. */
+export function refusalText(error: unknown, fallback: string): string {
+    const code = bridgeErrorCode(error)
+    const known = !!code && (i18n.exists(`settingsPage.macAccount.errors.${code}`) || i18n.exists(`serverMessages.${code}`))
+    return known ? syncErrorText(code) : fallback
 }
 
 /**
@@ -106,7 +114,7 @@ export function MacAccountSettings(): React.ReactElement {
             await call(bridge)
         } catch (error) {
             console.error(error)
-            showToast(t('settingsPage.macAccount.errorToast'))
+            showToast(refusalText(error, t('settingsPage.macAccount.errorToast')))
         } finally {
             setBusy(null)
         }
@@ -114,7 +122,10 @@ export function MacAccountSettings(): React.ReactElement {
     }
 
     const signIn = () => run('sign-in', mac => mac.signIn())
-    const signOut = () => run('sign-out', mac => mac.signOut())
+    const signOut = () => run('sign-out', async mac => {
+        const result = await mac.signOut()
+        if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }))
+    })
     const attach = () => run('attach', async mac => {
         await mac.attachLocalData()
         showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }))
@@ -242,7 +253,7 @@ export function MacAccountSettings(): React.ReactElement {
                             />
                             <SettingsRow
                                 label={t('settingsPage.macAccount.lastError')}
-                                action={<span className={styles.meta} data-testid="mac-account-last-error">{status.lastError ? syncErrorText(status.lastError) : t('settingsPage.macAccount.noError')}</span>}
+                                action={<span className={styles.meta} data-testid="mac-account-last-error">{status.lastError ? syncErrorText(status.lastError, status.minimumVersion) : t('settingsPage.macAccount.noError')}</span>}
                                 stackOnNarrow={false}
                             />
                             <SettingsRow

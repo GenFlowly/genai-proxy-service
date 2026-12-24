@@ -1,0 +1,125 @@
+"""The coding port's local transport on the Mac (UA-640): a Coding agent step
+of the sidecar's graph reaches Electron's runner over the host socket, never
+the cloud's runner API. The job record goes up with `POST /coding/jobs`, its
+events come back on the job's SSE stream and feed the run's activity, its end
+resumes the run, and a stop goes to `POST /coding/jobs/{id}/stop`. The cloud's
+side of the same runner is the proxy's runner API (CompatibilityWindowTest);
+the Electron runner serves both, each reporting on the channel it came from
+(desktop-app/test/runner/jobSource.test.ts)."""
+import json
+import unittest
+from contextlib import asynccontextmanager
+from unittest.mock import patch
+
+import httpx
+
+from hosts.mac import coding
+from hosts.mac.tests.test_sync import P
+from hosts.mac.tests.test_sync_jobs import JobsHarness
+
+
+class FakeElectron:
+    """Electron's coding routes as the sidecar sees them, over an httpx transport: the jobs posted,
+    the stops asked, and one scripted event stream per job."""
+
+    def __init__(self):
+        self.posts: list[tuple[str, dict | None]] = []
+        self.streams: dict[str, list[tuple[str, int | None, dict]]] = {}
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle), base_url="http://engine-host")
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST":
+            body = json.loads(request.content) if request.content else None
+            self.posts.append((path, body))
+            return httpx.Response(200, json={"ok": True})
+        job_id = path.split("/")[3]
+        if job_id not in self.streams:
+            return httpx.Response(404, json={"code": "NOT_FOUND"})
+        start = int(request.url.params.get("from") or 0)
+        lines = []
+        for kind, seq, data in self.streams[job_id]:
+            if seq is not None and seq <= start:
+                continue
+            lines.append((f"id: {seq}\n" if seq is not None else "") + f"event: {kind}\ndata: {json.dumps(data)}\n\n")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(lines).encode())
+
+    @asynccontextmanager
+    async def stream(self, method, path, **kw):
+        async with self.client.stream(method, path, **kw) as response:
+            yield response
+
+    async def post(self, path, **kw):
+        return await self.client.post(path, **kw)
+
+
+class CodingOnTheMacTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.h = JobsHarness(self)
+        self.electron = FakeElectron()
+        patcher = patch.object(coding, "_host", lambda: self.electron)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.runs: list[tuple[str, dict]] = []
+
+        async def notify(run_id, message):
+            self.runs.append((run_id, message))
+
+        patcher = patch.object(coding, "_notify_run", notify)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.published: list[list[dict]] = []
+
+        async def on_events(_job, events):
+            self.published.append(events)
+
+        coding.set_event_listener(on_events)
+        self.addCleanup(coding.set_event_listener, None)
+
+    async def asyncTearDown(self):
+        await coding.stop_watchers()
+        await self.electron.client.aclose()
+        await self.h.client.stop()
+
+    async def test_a_job_goes_to_electrons_runner_its_events_feed_the_run_and_its_end_resumes_it(self):
+        self.electron.streams["job_local_1"] = [
+            ("event", 1, {"type": "text", "text": "Reading"}),
+            ("event", 2, {"type": "tool", "name": "edit"}),
+            ("finish", None, {"result": {"finalAnswer": "Done.", "exitStatus": 0, "diff": "--- a\n+++ b\n"}}),
+        ]
+        from ports import partition
+
+        with partition.use(P):
+            record = await coding.create_job(P, "run-1", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_1")
+
+        self.assertEqual(self.electron.posts, [("/coding/jobs", record)], "the record goes to Electron's runner, nothing else")
+        self.assertEqual((record["jobId"], record["status"], record["prompt"]), ("job_local_1", "queued", "Fix it"))
+        self.assertTrue(await coding.is_online(P, "runner-1"), "the runner is this Mac's own: online whenever the sidecar is")
+
+        await coding._watchers["job_local_1"]
+
+        self.assertEqual([e["type"] for batch in self.published for e in batch], ["text", "tool"], "each event reaches the run's activity")
+        self.assertEqual(self.runs, [("run-1", {"coding_job": "job_local_1", "status": "finished", "result": {"finalAnswer": "Done.", "exitStatus": 0,
+                                                                                                            "diff": "--- a\n+++ b\n"}})])
+        view = await coding.get_job(P, "job_local_1")
+        self.assertEqual((view["status"], view["lastSeq"], view["finalAnswer"]), ("finished", 2, "Done."))
+        self.assertEqual(coding.diff_chunks_of(self.h.database, "job_local_1"), [{"chunk": 0, "text": "--- a\n+++ b\n"}])
+        self.assertIsNone(await coding.get_job("someone-else", "job_local_1"), "another account's job is not found")
+
+    async def test_a_stop_reaches_electron_and_a_failed_stream_fails_the_run_with_the_runners_code(self):
+        self.electron.streams["job_local_2"] = [("fail", None, {"code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}})]
+        from ports import partition
+
+        with partition.use(P):
+            await coding.create_job(P, "run-2", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_2")
+        await coding._watchers["job_local_2"]
+        self.assertEqual(self.runs, [("run-2", {"coding_job": "job_local_2", "status": "failed", "code": "CODING_AGENT_CLI_MISSING",
+                                                "params": {"agent": "codex"}})])
+        self.assertIsNone(await coding.stop_job(P, "job_local_2"), "a job that ended can't be stopped")
+
+        self.electron.streams["job_local_3"] = []
+        with partition.use(P):
+            await coding.create_job(P, "run-3", "code", "runner-1", {"agent": "codex"}, "Fix it", job_id="job_local_3")
+        stopped = await coding.stop_job(P, "job_local_3")
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertIn(("/coding/jobs/job_local_3/stop", None), self.electron.posts)

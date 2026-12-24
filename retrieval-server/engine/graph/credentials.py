@@ -8,7 +8,9 @@ Storage mirrors the Kotlin proxy's `CustomerVendorApiKeys` table:
   SK = aiVendor  — the stored vendor name: legacy vendors are the uppercase
                    OPENAI / CLAUDE / GEMINI; every other (BYOK) vendor is its
                    lowercase LiteLLM provider id (e.g. "groq", "xai").
-  apiKey         — the API key, base64-encoded KMS ciphertext.
+  apiKey         — the API key, base64-encoded KMS ciphertext, or a key sealed
+                   on the device that typed it ("sealed:v1:…", opened under the
+                   row's AAD by encoding_library.utils.sealed_keys; UA-635).
 
 Decryption goes through encoding_library.utils.secrets_cache.kms_decrypt, the
 process-wide cache shared with the Zilliz and embedding-key reads: one KMS
@@ -18,14 +20,11 @@ is embedded in the ciphertext blob, so no key id is passed.
 The returned dict uses the `{provider}_api_key` shape that
 graph.llm_factory.get_llm reads (e.g. {"anthropic_api_key": "..."}).
 
-NOTE: this module is not wired into the graph yet. The cutover — resolving
-creds here instead of from state["llm_credentials"], and dropping that field
-from RetrievalState — happens alongside the durable /runs work (P1c), when the
-retrieval-server's IAM grant (dynamodb:GetItem on CustomerVendorApiKeys +
-kms:Decrypt) can be confirmed and the path smoke-tested end to end.
+A request never carries a key: the routes refuse a body that brings one
+(BODY_KEY_NOT_ACCEPTED, UA-509), and nothing here reads one.
 
-PAYGO: resolve_credentials, the last resort after request credentials and the
-platform key the proxy named (platform_key_credentials), runs a customer
+PAYGO: resolve_credentials, the last resort after the platform key the proxy
+named (platform_key_credentials), runs a customer
 whose profile says PAYGO (or an admin-panel account) and who stored no key
 for the provider on an LLM platform key of their tier from this process's
 pool (encoding_library.utils.platform_keys: in memory, no DynamoDB or KMS per
@@ -43,7 +42,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from encoding_library.observability import count
-from encoding_library.utils import paygo
+from encoding_library.utils import paygo, sealed_keys
 from encoding_library.utils.platform_keys import KIND_LLM, default_pool
 from encoding_library.utils.secrets_cache import customer_key_context, kms_decrypt, platform_key_context
 import ports
@@ -157,10 +156,11 @@ class CredentialResolver:
             return None
 
         try:
-            plaintext = kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, vendor_key))
+            plaintext = _decrypt_stored_key(encrypted, customer_id, vendor_key, kms)
         except Exception:
             logger.exception(
-                "Failed to KMS-decrypt API key for customer=%s vendor=%s", customer_id, vendor_key
+                "Failed to %s API key for customer=%s vendor=%s",
+                "open sealed" if sealed_keys.is_sealed(encrypted) else "KMS-decrypt", customer_id, vendor_key,
             )
             raise
 
@@ -242,38 +242,31 @@ def resolve_credentials(customer_id: str, provider: str) -> dict:
     )
 
 
+BODY_KEY_NOT_ACCEPTED = "BODY_KEY_NOT_ACCEPTED"
+
+
+def body_key_refused(sent, *, source: str, vendor: str) -> bool:
+    """True, and counted, when a request carried a vendor key of its own. Every
+    key is resolved here by id, so such a request is refused, never run on the
+    key it brought (UA-509)."""
+    if not sent:
+        return False
+    count("body_key_refused_total", source=source, vendor=vendor)
+    return True
+
+
 def credentials_for(state) -> dict:
     """
     Credentials for the current graph run, resolved here by id on every path:
     the platform key the turn runs on (state["platform_key_id"]), else the
-    customer's own key from DynamoDB by customer_id. A key the request body
-    carried (state["llm_credentials"], the older /retrieve contract) is only
-    the last resort while the proxy still sends one, and is counted so the
-    rollout can see when it no longer does (UA-506, UA-509).
+    customer's own key from DynamoDB by customer_id (UA-506).
     """
     provider = state["llm_provider"]
     if (port := ports.installed("credentials")) is not None:
         return port.llm(state["customer_id"], provider, state.get("platform_key_id"))
-    body = state.get("llm_credentials") or {}
-    body_key = body.get(f"{provider}_api_key")
-    if body_key:
-        count("body_key_received_total", source="graph", vendor=provider)
-    try:
-        resolved = platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
-            state["customer_id"], provider
-        )
-    except Exception:
-        if not body_key:
-            raise
-        logger.exception("Resolving the %s key for customer=%s failed; the request's own key runs this turn",
-                         provider, state.get("customer_id"))
-        resolved = {}
-    if resolved:
-        return resolved
-    if body_key:
-        count("body_key_used_total", source="graph", vendor=provider)
-        return body
-    return resolved
+    return platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
+        state["customer_id"], provider
+    )
 
 
 STAGED_SUFFIX = "#PENDING"
@@ -290,7 +283,17 @@ def stored_customer_key(customer_id: str, stored_vendor: str, staged: bool = Fal
         Key={"customerId": customer_id, "aiVendor": sort_key}, ConsistentRead=True,
     ).get("Item")
     encrypted = item.get("apiKey") if item else None
-    return kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, stored_vendor)) if encrypted else None
+    return _decrypt_stored_key(encrypted, customer_id, stored_vendor, kms) if encrypted else None
+
+
+def _decrypt_stored_key(stored: str, customer_id: str, vendor: str, kms) -> str:
+    """A CustomerVendorApiKeys.apiKey value as plaintext: sealed on the device
+    (UA-635, opened under the row's AAD) or the proxy's KMS ciphertext (under
+    the row's context, UA-510). The staging suffix is no part of either."""
+    context = customer_key_context(customer_id, vendor)
+    if sealed_keys.is_sealed(stored):
+        return sealed_keys.open_sealed(stored, sealed_keys.vendor_key_aad(customer_id, vendor), kms, context)
+    return kms_decrypt(stored, kms, context=context)
 
 
 def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
@@ -308,43 +311,27 @@ def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
 
 
 def resolve_api_key(
-    provider: str, customer_id: Optional[str], platform_key_id: Optional[str],
-    body_api_key: Optional[str] = None, *, source: str, kind: str = "LLM",
+    provider: str, customer_id: Optional[str], platform_key_id: Optional[str], *, kind: str = "LLM",
 ) -> Optional[str]:
     """The plaintext key a one-off vendor call (model metadata, embedding
     probe, voice) runs on: the platform key by id, else the customer's own
     key for `provider` (`kind` LLM from CustomerVendorApiKeys, EMBEDDING via
-    the encoding library), else the key the request body carried, which is
-    counted under `source` while the proxy still sends one. None when there
-    is none."""
+    the encoding library). None when there is none."""
     if (port := ports.installed("credentials")) is not None:
         return port.api_key(customer_id, provider)
-    if body_api_key:
-        count("body_key_received_total", source=source, vendor=provider)
     if platform_key_id:
         from_platform = platform_key_credentials(platform_key_id, provider, kind=kind)
         key = next(iter(from_platform.values()), None)
         if key:
             return key
-    if customer_id:
-        try:
-            if kind == "EMBEDDING":
-                from encoding_library.utils import vendor_keys
-                vendor = vendor_keys._PROVIDER_TO_VENDOR.get(provider)
-                own = vendor_keys._get_decrypted_key(customer_id, vendor) if vendor else None
-            else:
-                ddb, kms = _shared_clients()
-                own = CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key(customer_id, provider)
-        except Exception:
-            if not body_api_key:
-                raise
-            logger.exception("Resolving the %s %s key for customer=%s failed", provider, kind, customer_id)
-            own = None
-        if own:
-            return own
-    if body_api_key:
-        count("body_key_used_total", source=source, vendor=provider)
-    return body_api_key or None
+    if not customer_id:
+        return None
+    if kind == "EMBEDDING":
+        from encoding_library.utils import vendor_keys
+        vendor = vendor_keys._PROVIDER_TO_VENDOR.get(provider)
+        return (vendor_keys._get_decrypted_key(customer_id, vendor) if vendor else None) or None
+    ddb, kms = _shared_clients()
+    return CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key(customer_id, provider) or None
 
 
 _platform_key_rows: dict[str, tuple[float, Optional[dict]]] = {}

@@ -365,9 +365,13 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     publicRoute('GET', '/v1/desktop/releases/download'),
 
     // The account's own: keys and configs, instructions, memories, connectors and tools, people, the account itself.
+    // A key the page saves is sealed on this Mac before it goes to the cloud (UA-635); as This Mac and cached the forward answers.
+    local('POST', '/v1/store-api-key', 'credentials.vendorKey'),
     forward('*', '/v1/store-api-key', 'account'),
     forward('*', '/v1/store-vendor-config', 'account'),
+    local('POST', '/v1/store-embedding-key', 'credentials.embeddingKey'),
     forward('*', '/v1/store-embedding-key', 'account'),
+    local('POST', '/v1/store-vector-db-config', 'credentials.vectorDb'),
     forward('*', '/v1/store-vector-db-config', 'account'),
     // The page's preference saves (its agent pick, its defaults) are taken as This Mac and offline: the page keeps them itself and shows no failure.
     local('POST', '/v1/save-ai-config', 'empties.ok', hostOnly),
@@ -436,6 +440,9 @@ export function buildRoutes(known: KnownIds = NOTHING_KNOWN): Route[] {
     forward('*', '/v1/tool-credentials/*', 'connectors'),
     cloud('*', '/v1/developer/api-keys', 'account'),
     cloud('*', '/v1/developer/api-keys/:keyId', 'account'),
+    // The account's Macs (UA-633): the cloud's registry, read and revoked from Settings › Account.
+    cloud('*', '/v1/devices', 'account'),
+    cloud('*', '/v1/devices/*', 'account'),
     cloud('GET', '/v1/users/search', 'sharing'),
     cloud('DELETE', '/v1/indexing/chats', 'sync'),
     cloud('DELETE', '/v1/credentials', 'account'),

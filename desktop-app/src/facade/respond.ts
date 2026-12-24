@@ -35,7 +35,7 @@ const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = 
   ENGINE_FAILED: () => "The engine couldn't start.",
   NO_INTERNET: () => 'No internet. Replies need your model provider; search, memory and notes still work here.',
   VENDOR_UNREACHABLE: () => "Your model provider couldn't be reached. Check the connection and try again.",
-  KEY_REPLACED_ELSEWHERE: (params) => `This key was replaced on another device on ${params.replacedAt ?? 'another day'}. The newer key is the one in use.`,
+  KEY_REPLACED_ELSEWHERE: (params) => `Your ${params.vendor ?? ''} key was replaced on ${params.setOn ?? 'another device'} (${params.replacedAt ?? 'another day'}). The newer key is the one in use.`,
 };
 
 /** A server message in the proxy's envelope: `code` and `params` for the apps, `error` for anyone else. */

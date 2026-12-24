@@ -1,12 +1,19 @@
 package com.genflowly.models
 
+import com.genflowly.models.api.SealedCredential
 import kotlinx.serialization.Serializable
 
+/**
+ * The connection as typed ([endpoint] and [token]; older clients), or [sealed] on the device
+ * (UA-635): one blob over the JSON document `{"endpoint","token"}` with the AAD
+ * `gfy-vectordb:v1\n{customerId}\n{vendor}`. Never both.
+ */
 @Serializable
 data class StoreCustomerVectorDBConfigRequest(
     val vendor: String,
-    val endpoint: String,
-    val token: String
+    val endpoint: String? = null,
+    val token: String? = null,
+    val sealed: SealedCredential? = null,
 )
 
 @Serializable

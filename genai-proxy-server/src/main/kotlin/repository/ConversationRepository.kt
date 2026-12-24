@@ -49,6 +49,8 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
@@ -332,7 +334,7 @@ class ConversationRepository(
                     .expressionAttributeValues(mapOf(":now" to AttributeValue.builder().s(Instant.now().toString()).build()))
                     .returningBuildRow()
                     .build()
-            ).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
+            ).stampSynced(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             true
         } catch (e: ConditionalCheckFailedException) {
             false
@@ -458,7 +460,7 @@ class ConversationRepository(
                 .returningBuildRow()
                 .build()
 
-            dynamoDbClient.updateItem(updateReq).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
+            dynamoDbClient.updateItem(updateReq).stampSynced(customerId, conversationId, SYNC_UPDATED_AT_KEY, touch = true)
             // Title text is derived from the user's conversation — id only.
             logger.info("Updated title for conversation $conversationId")
         } catch (e: ConditionalCheckFailedException) {
@@ -487,7 +489,7 @@ class ConversationRepository(
                     .expressionAttributeValues(mapOf(":now" to AttributeValue.builder().s(Instant.now().toString()).build()))
                     .returningBuildRow()
                     .build()
-            ).stampIfBuild(customerId, conversationId, PIN_UPDATED_AT_KEY)
+            ).stampSynced(customerId, conversationId, PIN_UPDATED_AT_KEY, touch = true)
             logger.info("Pinned conversation $conversationId for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to pin conversation $conversationId", e)
@@ -512,7 +514,7 @@ class ConversationRepository(
                     .expressionAttributeNames(mapOf("#pa" to PINNED_AT_KEY))
                     .returningBuildRow()
                     .build()
-            ).stampIfBuild(customerId, conversationId, PIN_UPDATED_AT_KEY)
+            ).stampSynced(customerId, conversationId, PIN_UPDATED_AT_KEY, touch = true)
             logger.info("Unpinned conversation $conversationId for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to unpin conversation $conversationId", e)
@@ -552,7 +554,7 @@ class ConversationRepository(
                     ))
                     .returningBuildRow()
                     .build()
-            ).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
+            ).stampSynced(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             logger.info("Assigned conversation $conversationId to project $projectId for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to assign conversation $conversationId to project $projectId", e)
@@ -577,7 +579,7 @@ class ConversationRepository(
                     .expressionAttributeNames(mapOf("#pid" to PROJECT_ID_KEY))
                     .returningBuildRow()
                     .build()
-            ).stampIfBuild(customerId, conversationId, SYNC_UPDATED_AT_KEY)
+            ).stampSynced(customerId, conversationId, SYNC_UPDATED_AT_KEY)
             logger.info("Unassigned conversation $conversationId from its project for customer $customerId")
         } catch (e: Exception) {
             logger.error("Failed to unassign conversation $conversationId from its project", e)
@@ -1414,37 +1416,73 @@ class ConversationRepository(
             contextSnapshot = item[CONTEXT_SNAPSHOT_FLAG]?.bool() == true,
             forkedFromMessageId = item[FORKED_FROM_MESSAGE_ID]?.s()?.takeIf { it.isNotBlank() },
             createdAt = item["createdAt"]?.s(),
+            updatedAt = item["updatedAt"]?.s(),
             syncSeq = item[SYNC_SEQ_KEY]?.n()?.toLongOrNull()
         )
     }
 
     // ─── Build sync ──────────────────────────────────────────────────────────
 
-    /** A build conversation's synced fields, as a Mac pushes them. */
-    data class BuildConversationSync(
+    /** A conversation's synced fields, as a Mac pushes them, and the space the row is in. */
+    data class SyncedConversation(
         val conversationId: String,
         val title: String?,
         val projectId: String?,
         val lastReadAt: String?,
+        val lastReplyAt: String? = null,
         val agentId: String?,
         val client: String,
         val createdAt: String,
         val updatedAt: String,
+        val space: Space = Space.BUILD,
     )
 
-    /** A page of build rows, each the table's whole row, and where the next page starts. */
+    /** A page of synced rows of one space, each the table's whole row, and where the next page starts. */
     class BuildRowsPage(val rows: List<Map<String, AttributeValue>>, val nextKey: Map<String, AttributeValue>?)
 
     private fun requireSync(): BuildSyncSequenceRepository = syncSequence ?: error("Build sync is not configured")
 
-    /** Asks the update for the row as written, so a build row can be numbered; nothing when sync isn't configured. */
+    /** Asks the update for the row as written, so the sync can stamp it; nothing when sync isn't configured. */
     private fun UpdateItemRequest.Builder.returningBuildRow(): UpdateItemRequest.Builder =
         if (syncSequence != null) returnValues(ReturnValue.ALL_NEW) else this
 
-    /** Numbers the row for the sync, setting [clocks] to now, when the update wrote a build row. */
-    private suspend fun UpdateItemResponse.stampIfBuild(customerId: String, conversationId: String, vararg clocks: String) {
-        if (syncSequence == null || spaceOf(attributes()) != Space.BUILD) return
-        stampBuildRow(customerId, conversationId, *clocks)
+    /**
+     * Stamps the row the update wrote for the sync: a build row is numbered with [clocks] set to
+     * now; a chat row has [clocks] set to now and, with [touch], its activity (updatedAt) moved to
+     * now, which is how the pull's time feed sees a chat change. A pin or a rename touches; a read
+     * mark or an unassignment doesn't, so opening a chat or deleting a project doesn't reorder the
+     * history list.
+     */
+    private suspend fun UpdateItemResponse.stampSynced(customerId: String, conversationId: String, vararg clocks: String, touch: Boolean = false) {
+        if (syncSequence == null) return
+        if (spaceOf(attributes()) == Space.BUILD) stampBuildRow(customerId, conversationId, *clocks)
+        else stampChatRow(customerId, conversationId, clocks.toSet(), touch)
+    }
+
+    /** Sets a chat row's sync [clocks] (and, with [touch], its updatedAt) to now. Best effort: the row's own write stands. */
+    private suspend fun stampChatRow(customerId: String, conversationId: String, clocks: Set<String>, touch: Boolean) {
+        if (clocks.isEmpty() && !touch) return
+        try {
+            val now = Instant.now().toString()
+            val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY)
+            val sets = mutableListOf<String>()
+            (clocks + (if (touch) setOf("updatedAt") else emptySet())).forEachIndexed { i, clock -> names["#c$i"] = clock; sets += "#c$i = :now" }
+            withContext(Dispatchers.IO) {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(CONVERSATION_TABLE)
+                        .key(conversationKey(customerId, conversationId))
+                        .updateExpression("SET ${sets.joinToString(", ")}")
+                        .conditionExpression("attribute_exists(#cid)")
+                        .expressionAttributeNames(names)
+                        .expressionAttributeValues(mapOf(":now" to s(now)))
+                        .build()
+                )
+            }
+        } catch (e: ConditionalCheckFailedException) {
+        } catch (e: Exception) {
+            logger.error("Sync: could not stamp conversation $conversationId", e)
+        }
     }
 
     /** Numbers a build row for the sync, setting [clocks] to now. Best effort: the row's own write stands. */
@@ -1480,70 +1518,94 @@ class ConversationRepository(
     /**
      * Writes a Mac's conversation row: created when the server has none; else its title, project,
      * read mark and agent replace the server's when [row]'s updatedAt is later than the row's sync
-     * clock. False when the server's stood: the same or a later clock, or a deleted conversation.
-     * A row's activity time (updatedAt) is set at birth only; messages move it.
+     * clock. False when the server's stood: the same or a later clock, a deleted conversation, or
+     * a row of the other space. A build row's activity time (updatedAt) is set at birth only;
+     * messages move it. A chat row's moves to now on every write the push makes, so the pull's
+     * time feed carries the change to the account's other devices; a chat row has no agent.
      */
-    suspend fun upsertBuildConversation(customerId: String, row: BuildConversationSync): Boolean =
-        requireSync().allocate(customerId) { seq ->
-            val names = mutableMapOf(
-                "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#su" to SYNC_UPDATED_AT_KEY,
-                "#b" to BUILD_CUSTOMER_ID_KEY, "#ss" to SYNC_SEQ_KEY, "#cl" to "client", "#ca" to "createdAt", "#ua" to "updatedAt",
-                "#t" to "title", "#pid" to PROJECT_ID_KEY,
-            )
-            val values = mutableMapOf(
-                ":build" to s(Space.BUILD.wire), ":cid" to s(customerId), ":u" to s(row.updatedAt), ":seq" to n(seq),
-                ":cl" to s(row.client), ":ca" to s(row.createdAt),
-            )
-            val sets = mutableListOf(
-                "#sp = :build", "#b = :cid", "#su = :u", "#ss = :seq",
-                "#cl = if_not_exists(#cl, :cl)", "#ca = if_not_exists(#ca, :ca)", "#ua = if_not_exists(#ua, :u)",
-            )
-            val removes = mutableListOf<String>()
-            if (row.title != null) { values[":t"] = s(row.title); sets += "#t = :t" } else removes += "#t"
-            if (row.projectId != null) { values[":pid"] = s(row.projectId); sets += "#pid = :pid" } else removes += "#pid"
-            row.lastReadAt?.let { names["#rd"] = LAST_READ_AT_KEY; values[":rd"] = s(it); sets += "#rd = :rd" }
+    suspend fun upsertSyncedConversation(customerId: String, row: SyncedConversation): Boolean {
+        val names = mutableMapOf(
+            "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#su" to SYNC_UPDATED_AT_KEY,
+            "#cl" to "client", "#ca" to "createdAt", "#ua" to "updatedAt", "#t" to "title", "#pid" to PROJECT_ID_KEY,
+        )
+        val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":u" to s(row.updatedAt), ":cl" to s(row.client), ":ca" to s(row.createdAt))
+        val sets = mutableListOf("#su = :u", "#cl = if_not_exists(#cl, :cl)", "#ca = if_not_exists(#ca, :ca)")
+        val removes = mutableListOf<String>()
+        if (row.title != null) { values[":t"] = s(row.title); sets += "#t = :t" } else removes += "#t"
+        if (row.projectId != null) { values[":pid"] = s(row.projectId); sets += "#pid = :pid" } else removes += "#pid"
+        row.lastReadAt?.let { names["#rd"] = LAST_READ_AT_KEY; values[":rd"] = s(it); sets += "#rd = :rd" }
+        row.lastReplyAt?.let { names["#lr"] = LAST_REPLY_AT_KEY; values[":lr"] = s(it); sets += "#lr = :lr" }
+        val condition: String
+        if (row.space == Space.BUILD) {
+            names["#b"] = BUILD_CUSTOMER_ID_KEY
+            values[":cid"] = s(customerId)
+            sets += listOf("#sp = :build", "#b = :cid", "#ua = if_not_exists(#ua, :u)")
             row.agentId?.let { names["#ag"] = CONVERSATION_AGENT_ID_KEY; values[":ag"] = s(it); sets += "#ag = :ag" }
-            val expression = "SET ${sets.joinToString(", ")}" + if (removes.isEmpty()) "" else " REMOVE ${removes.joinToString(", ")}"
-            listOf(
-                Update.builder()
-                    .tableName(CONVERSATION_TABLE)
-                    .key(conversationKey(customerId, row.conversationId))
-                    .updateExpression(expression)
-                    .conditionExpression("attribute_not_exists(#cid) OR (#sp = :build AND attribute_not_exists(#aa) AND (attribute_not_exists(#su) OR #su < :u))")
-                    .expressionAttributeNames(names)
-                    .expressionAttributeValues(values)
-                    .build()
-                    .asItem()
-            )
-        } != null
+            condition = "attribute_not_exists(#cid) OR (#sp = :build AND attribute_not_exists(#aa) AND (attribute_not_exists(#su) OR #su < :u))"
+        } else {
+            values[":now"] = s(Instant.now().toString())
+            sets += "#ua = :now"
+            condition = "attribute_not_exists(#cid) OR ($CHAT_ROW AND attribute_not_exists(#aa) AND (attribute_not_exists(#su) OR #su < :u))"
+        }
+        val expression = "SET ${sets.joinToString(", ")}" + if (removes.isEmpty()) "" else " REMOVE ${removes.joinToString(", ")}"
+        val update = Update.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(conversationKey(customerId, row.conversationId))
+            .updateExpression(expression)
+            .conditionExpression(condition)
+            .expressionAttributeNames(names)
+            .expressionAttributeValues(values)
+            .build()
+        if (row.space == Space.BUILD) return requireSync().allocate(customerId) { seq -> listOf(update.numbered(seq).asItem()) } != null
+        return updateChatRow(update)
+    }
 
     /**
-     * Pins ([pinnedAt]) or unpins (null) a build conversation as a Mac did at [updatedAt], when
-     * that is later than the pin's sync clock. False when the server's pin stood or there is no
-     * such live build conversation.
+     * Pins ([pinnedAt]) or unpins (null) a conversation of [space] as a Mac did at [updatedAt],
+     * when that is later than the pin's sync clock. False when the server's pin stood or there is
+     * no such live conversation in that space. A chat row's activity moves to now, as a pin on
+     * the web moves it.
      */
-    suspend fun setBuildPin(customerId: String, conversationId: String, pinnedAt: String?, updatedAt: String): Boolean =
-        requireSync().allocate(customerId) { seq ->
-            val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":u" to s(updatedAt), ":seq" to n(seq))
-            val expression = if (pinnedAt != null) {
-                values[":pa"] = s(pinnedAt)
-                "SET #pa = :pa, #pu = :u, #ss = :seq"
-            } else "SET #pu = :u, #ss = :seq REMOVE #pa"
-            listOf(
-                Update.builder()
-                    .tableName(CONVERSATION_TABLE)
-                    .key(conversationKey(customerId, conversationId))
-                    .updateExpression(expression)
-                    .conditionExpression("attribute_exists(#cid) AND #sp = :build AND attribute_not_exists(#aa) AND (attribute_not_exists(#pu) OR #pu < :u)")
-                    .expressionAttributeNames(mapOf(
-                        "#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY,
-                        "#pa" to PINNED_AT_KEY, "#pu" to PIN_UPDATED_AT_KEY, "#ss" to SYNC_SEQ_KEY,
-                    ))
-                    .expressionAttributeValues(values)
-                    .build()
-                    .asItem()
+    suspend fun setSyncedPin(customerId: String, conversationId: String, pinnedAt: String?, updatedAt: String, space: Space = Space.BUILD): Boolean {
+        val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#pa" to PINNED_AT_KEY, "#pu" to PIN_UPDATED_AT_KEY)
+        val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":u" to s(updatedAt))
+        val sets = mutableListOf("#pu = :u")
+        if (pinnedAt != null) { values[":pa"] = s(pinnedAt); sets += "#pa = :pa" }
+        if (space == Space.CHAT) { names["#ua"] = "updatedAt"; values[":now"] = s(Instant.now().toString()); sets += "#ua = :now" }
+        val expression = "SET ${sets.joinToString(", ")}" + if (pinnedAt == null) " REMOVE #pa" else ""
+        val inSpace = if (space == Space.BUILD) "#sp = :build" else CHAT_ROW
+        val update = Update.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(conversationKey(customerId, conversationId))
+            .updateExpression(expression)
+            .conditionExpression("attribute_exists(#cid) AND $inSpace AND attribute_not_exists(#aa) AND (attribute_not_exists(#pu) OR #pu < :u)")
+            .expressionAttributeNames(names)
+            .expressionAttributeValues(values)
+            .build()
+        if (space == Space.BUILD) return requireSync().allocate(customerId) { seq -> listOf(update.numbered(seq).asItem()) } != null
+        return updateChatRow(update)
+    }
+
+    /** [update] with the sync number [seq] set on the row it writes. */
+    private fun Update.numbered(seq: Long): Update = toBuilder()
+        .updateExpression(updateExpression().replaceFirst("SET ", "SET #ss = :seq, "))
+        .expressionAttributeNames(expressionAttributeNames() + ("#ss" to SYNC_SEQ_KEY))
+        .expressionAttributeValues(expressionAttributeValues() + (":seq" to n(seq)))
+        .build()
+
+    /** Runs [update] on its own; false when its condition failed. */
+    private suspend fun updateChatRow(update: Update): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder().tableName(update.tableName()).key(update.key()).updateExpression(update.updateExpression())
+                    .conditionExpression(update.conditionExpression()).expressionAttributeNames(update.expressionAttributeNames())
+                    .expressionAttributeValues(update.expressionAttributeValues()).build()
             )
-        } != null
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
 
     /**
      * Leaves a build conversation's row as its tombstone: archived at [deletedAt], numbered for
@@ -1586,40 +1648,57 @@ class ConversationRepository(
     }
 
     /**
-     * Inserts a Mac's message, keeping its createdAt and taking the next sync number with its
-     * conversation, whose activity moves to now and whose vendors learn the message's. False when
-     * the message is already there, or its conversation isn't a live build one.
+     * Inserts a Mac's message, keeping its createdAt (its updatedAt is now, when the server got
+     * it), into a live conversation of [space], whose activity moves to now and whose vendors
+     * learn the message's; a build message takes the next sync number with its conversation, and
+     * a chat conversation's reply time moves to an assistant message's createdAt, as the engine
+     * moves it when a reply lands. False when the message is already there, or its conversation
+     * isn't a live one of [space].
      */
-    suspend fun insertBuildMessage(customerId: String, message: Message): Boolean =
-        requireSync().allocate(customerId) { seq ->
-            val vendors = message.aiConfig.map { it.aiVendor.name }.toSet()
-            val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#ua" to "updatedAt", "#ss" to SYNC_SEQ_KEY)
-            val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":now" to s(Instant.now().toString()), ":seq" to n(seq))
-            var expression = "SET #ua = :now, #ss = :seq"
-            if (vendors.isNotEmpty()) {
-                names["#v"] = VENDORS_KEY
-                values[":vendors"] = AttributeValue.builder().ss(vendors).build()
-                expression += " ADD #v :vendors"
+    suspend fun insertSyncedMessage(customerId: String, message: Message, space: Space = Space.BUILD): Boolean {
+        val vendors = message.aiConfig.map { it.aiVendor.name }.toSet()
+        val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#sp" to SPACE_KEY, "#aa" to ARCHIVED_AT_KEY, "#ua" to "updatedAt")
+        val values = mutableMapOf(":build" to s(Space.BUILD.wire), ":now" to s(Instant.now().toString()))
+        val sets = mutableListOf("#ua = :now")
+        if (space == Space.CHAT && message.role == "assistant" && message.createdAt != null) {
+            names["#lr"] = LAST_REPLY_AT_KEY; values[":lr"] = s(message.createdAt); sets += "#lr = :lr"
+        }
+        var expression = "SET ${sets.joinToString(", ")}"
+        if (vendors.isNotEmpty()) {
+            names["#v"] = VENDORS_KEY
+            values[":vendors"] = AttributeValue.builder().ss(vendors).build()
+            expression += " ADD #v :vendors"
+        }
+        val inSpace = if (space == Space.BUILD) "#sp = :build" else CHAT_ROW
+        fun items(seq: Long?) = listOf(
+            Put.builder()
+                .tableName(MESSAGE_TABLE)
+                .item(messageItem(message.copy(syncSeq = seq), preserveCreatedAt = true))
+                .conditionExpression("attribute_not_exists(#mid)")
+                .expressionAttributeNames(mapOf("#mid" to MESSAGE_ID_SORT_KEY))
+                .build()
+                .let { TransactWriteItem.builder().put(it).build() },
+            Update.builder()
+                .tableName(CONVERSATION_TABLE)
+                .key(conversationKey(customerId, message.conversationId))
+                .updateExpression(expression)
+                .conditionExpression("attribute_exists(#cid) AND $inSpace AND attribute_not_exists(#aa)")
+                .expressionAttributeNames(names)
+                .expressionAttributeValues(values)
+                .build()
+                .let { if (seq == null) it else it.numbered(seq) }
+                .asItem(),
+        )
+        if (space == Space.BUILD) return requireSync().allocate(customerId) { seq -> items(seq) } != null
+        return withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(items(null)).build())
+                true
+            } catch (e: TransactionCanceledException) {
+                if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
             }
-            listOf(
-                Put.builder()
-                    .tableName(MESSAGE_TABLE)
-                    .item(messageItem(message.copy(syncSeq = seq), preserveCreatedAt = true))
-                    .conditionExpression("attribute_not_exists(#mid)")
-                    .expressionAttributeNames(mapOf("#mid" to MESSAGE_ID_SORT_KEY))
-                    .build()
-                    .let { TransactWriteItem.builder().put(it).build() },
-                Update.builder()
-                    .tableName(CONVERSATION_TABLE)
-                    .key(conversationKey(customerId, message.conversationId))
-                    .updateExpression(expression)
-                    .conditionExpression("attribute_exists(#cid) AND #sp = :build AND attribute_not_exists(#aa)")
-                    .expressionAttributeNames(names)
-                    .expressionAttributeValues(values)
-                    .build()
-                    .asItem(),
-            )
-        } != null
+        }
+    }
 
     /**
      * Numbers messages the server wrote into a build conversation (a reply, a fork's copies) and the
@@ -1705,6 +1784,38 @@ class ConversationRepository(
         BuildRowsPage(wholeRows(customerId, response.items()), response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() })
     }
 
+    /**
+     * The customer's chat rows from [CONVERSATION_CUSTOMER_UPDATED_GSI_KEY], a page at a time: the
+     * whole history newest first when [since] is null, else those with updatedAt at or after
+     * [since] oldest first. The index holds the build rows too (its projection carries no space),
+     * so they are dropped after the read and the index is read on, up to
+     * [MAX_LISTING_QUERIES_PER_PAGE] times, until the page is full or the rows run out; a page may
+     * still come back short with a key to continue from.
+     */
+    suspend fun listChatRowsByActivity(customerId: String, startKey: Map<String, AttributeValue>?, limit: Int, since: String?): BuildRowsPage = withContext(Dispatchers.IO) {
+        val rows = mutableListOf<Map<String, AttributeValue>>()
+        var key = startKey
+        var queries = 0
+        do {
+            val response = dynamoDbClient.query(
+                QueryRequest.builder()
+                    .tableName(CONVERSATION_TABLE)
+                    .indexName(CONVERSATION_CUSTOMER_UPDATED_GSI_KEY)
+                    .keyConditionExpression(if (since == null) "#cid = :cid" else "#cid = :cid AND #ua >= :since")
+                    .expressionAttributeNames(buildMap { put("#cid", CUSTOMER_ID_KEY); if (since != null) put("#ua", "updatedAt") })
+                    .expressionAttributeValues(buildMap { put(":cid", s(customerId)); since?.let { put(":since", s(it)) } })
+                    .scanIndexForward(since != null)
+                    .limit(limit - rows.size)
+                    .apply { key?.let { exclusiveStartKey(it) } }
+                    .build()
+            )
+            rows += wholeRows(customerId, response.items()).filter { spaceOf(it) == Space.CHAT }
+            key = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
+            queries++
+        } while (rows.size < limit && key != null && queries < MAX_LISTING_QUERIES_PER_PAGE)
+        BuildRowsPage(rows, key)
+    }
+
     /** The table's rows behind index [items], in the index's order; a row gone since is left out. */
     private suspend fun wholeRows(customerId: String, items: List<Map<String, AttributeValue>>): List<Map<String, AttributeValue>> {
         val ids = items.mapNotNull { it[CONVERSATION_ID_KEY]?.s() }
@@ -1719,6 +1830,11 @@ class ConversationRepository(
 
     private fun conversationKey(customerId: String, conversationId: String) =
         mapOf(CUSTOMER_ID_KEY to s(customerId), CONVERSATION_ID_KEY to s(conversationId))
+
+    private companion object {
+        /** A condition's clause for a row of the chat space: no space, or not the build one. */
+        const val CHAT_ROW = "(attribute_not_exists(#sp) OR #sp <> :build)"
+    }
 
     private fun Update.asItem(): TransactWriteItem = TransactWriteItem.builder().update(this).build()
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()

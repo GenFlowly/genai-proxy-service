@@ -63,7 +63,7 @@ class GraniteTest(unittest.TestCase):
         rows = embedder.embed_item(self.model, "note-7", "\n\n".join("w " * 450 for _ in range(4)), "note")
         self.assertEqual([r["id"] for r in rows], [f"note-7#{n}" for n in range(len(rows))])
         self.assertEqual(len(rows[0]["vector"]), embedder.GRANITE_DIMS)
-        self.assertEqual(embedder.index_params(self.model)["revision"], embedder.GRANITE_REVISION)
+        self.assertEqual(embedder.index_params(self.model)["model_revision"], embedder.GRANITE_REVISION)
 
 
 class _Gateway:

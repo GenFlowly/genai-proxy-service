@@ -35,10 +35,14 @@ certifi==2026.10.23
     #   langchain-core
     #   langchain-openai
     #   requests
+cffi==2.1.1
+    # via cryptography
 charset-normalizer==3.5.2
     # via requests
 click==8.5.0
     # via huggingface-hub
+cryptography==50.0.2
+    # via genflowly-encoding-library
 distro==1.9.0
     # via langsmith
 filelock==4.2.4
@@ -49,7 +53,7 @@ frozenlist==1.8.0
     #   aiosignal
 fsspec==2026.9.0
     # via huggingface-hub
-genflowly-encoding-library==0.1.52
+genflowly-encoding-library==0.1.53
     # via -r requirements.txt
 h11==0.16.0
     # via
@@ -142,6 +146,8 @@ propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
+pycparser==3.12
+    # via cffi
 pydantic==2.14.2
     # via
     #   -r requirements.txt

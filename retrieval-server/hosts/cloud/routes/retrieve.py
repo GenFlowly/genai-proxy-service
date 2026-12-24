@@ -13,6 +13,7 @@ from graph.graph_loader import get_graph_and_nodes_by_id
 from graph.image_normalize import ImageNormalizationError
 from graph.other_keys import OtherKeyUsage
 from models import ExecuteAgentGraphRequest, RetrieveRequest
+from routes.body_keys import refuse_body_key
 from streaming import stream_response
 from turn_setup import (  # noqa: F401  (the durable workflows and tests import them from here)
     _FALLBACK_CONFIG,
@@ -38,18 +39,17 @@ router = APIRouter()
 
 @router.post("/retrieve")
 async def retrieve(req: RetrieveRequest, request: Request):
+    refuse_body_key(req.llm_credentials, source="retrieve", vendor=req.llm_provider)
     # Anchor for the "thinking" duration: request receipt → first generated token
     request_start = time.monotonic()
-    creds_keys = list(req.llm_credentials.keys())
     logger.info(
         "Incoming /retrieve — customer=%s client=%s provider=%s stream=%s agentic=%s "
-        "credential_keys=%s has_system_prompt=%s system_prompt_len=%d",
+        "has_system_prompt=%s system_prompt_len=%d",
         req.customer_id,
         req.client,
         req.llm_provider,
         req.stream,
         req.agentic,
-        creds_keys,
         bool(req.system_prompt),
         len(req.system_prompt) if req.system_prompt else 0,
     )
@@ -136,14 +136,14 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest):
     Execute a specific agent graph (request agents — titles, personas, memory
     extraction, …) through the same LangGraph runtime that serves customer
     chat, so multi-node request agents genuinely run as graphs. The caller
-    supplies provider/credentials (failover stays in the proxy server) and
+    supplies the provider (failover stays in the proxy server) and
     reads the final state's generated_response.
 
     durable=true runs the execution as a DBOS workflow (runs.request_agent_run)
-    when the durable runtime is up: exactly-once LLM steps, credentials
-    resolved from DynamoDB instead of the request (nothing secret is
-    checkpointed). Runtime down → degrade to the plain in-process path.
+    when the durable runtime is up: exactly-once LLM steps. Runtime down →
+    degrade to the plain in-process path.
     """
+    refuse_body_key(req.llm_credentials, source="agent_graph", vendor=req.llm_provider)
     graph_data = get_graph_and_nodes_by_id(req.graph_id)
     if graph_data is None:
         raise HTTPException(status_code=404, detail=f"graph {req.graph_id} not found")
@@ -154,8 +154,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest):
         import runs as runs_module
 
         run_id = f"ra-{uuid4()}"
-        run_input = req.model_dump()
-        run_input["llm_credentials"] = {}
+        run_input = req.model_dump(exclude={"llm_credentials"})
         logger.info(
             "Executing agent graph %s DURABLY for customer=%s (run_id=%s, provider=%s)",
             req.graph_id, req.customer_id, run_id, req.llm_provider,

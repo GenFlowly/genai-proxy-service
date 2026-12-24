@@ -1,0 +1,248 @@
+"""Keys come down and go up (UA-634): after a pull, the sidecar asks the proxy
+for the account's keys since its last ask, hands the blobs to Electron in one
+call and records where and when each accepted key was set; then the keys set on
+this Mac that the cloud lacks or has an older copy of are handed to Electron by
+name to seal and upload, once. Against the fake sync server with a fake keys
+route and the harness's fake host. Run with
+`python -m unittest hosts.mac.tests.test_sync_keys`."""
+import asyncio
+import os
+import re
+import secrets
+import tempfile
+import unittest
+
+from hosts.mac import hostclient
+from hosts.mac import keys as vault_keys
+from hosts.mac.sync import keys as cloud_keys
+from hosts.mac.tests.fake_sync_server import FakeSyncServer
+from hosts.mac.tests.harness import FakeHost, Script
+from hosts.mac.tests.test_sync import NOW, P, USER, Harness
+
+MAC = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+_KEYS = re.compile(r"^/api/v1/devices/([^/]+)/keys$")
+
+
+def blob(kind: str, vendor: str, device_id: str = MAC) -> dict:
+    return {"v": 1, "deviceKeyId": "dk-1", "ephemeralPublicKey": "ZXBo", "iv": "aXY=", "ciphertext": "Y3Q=",
+            "aad": f"gfy-device-key:v1\n{P}\n{device_id}\n{kind}\n{vendor}"}
+
+
+def key(kind: str, vendor: str, updated_at: str = "2026-12-20T00:00:00Z", set_on: str = "website") -> dict:
+    return {"kind": kind, "vendor": vendor, "updatedAt": updated_at, "setOn": set_on, "blob": blob(kind, vendor)}
+
+
+class FakeKeysServer(FakeSyncServer):
+    """The sync route as before, plus the proxy's device keys route."""
+
+    def __init__(self, clock):
+        super().__init__(clock)
+        self.asks: list[dict] = []
+        self.keys_reply = (200, {"keys": [], "now": "2026-12-24T12:00:00Z"})
+
+    def respond(self, method, path, query, headers, text):
+        match = _KEYS.match(path)
+        if match is None:
+            return super().respond(method, path, query, headers, text)
+        self.asks.append({"deviceId": match.group(1), "since": query.get("since"), "auth": headers.get("authorization"),
+                          "userAgent": headers.get("user-agent")})
+        return self.keys_reply
+
+
+class _KeysTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.h = Harness(self)
+        self.server = FakeKeysServer(clock=self.h.clock).start()
+        self.addCleanup(self.server.stop)
+        self.script = Script()
+        self.script.default_keys = set()
+        socket_dir = tempfile.mkdtemp(prefix="engk", dir="/tmp")
+        token = secrets.token_bytes(16)
+        self.host = FakeHost(os.path.join(socket_dir, "h.sock"), token, self.script).start()
+        self.addCleanup(self.host.stop)
+        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
+        vault_keys._cache.clear()
+        cloud_keys.register(self.h.client)
+
+    async def asyncTearDown(self):
+        await self.h.client.stop()
+
+    def sign_in(self):
+        self.h.client.account(mode="signedIn", partition=P, user=USER, app_version="1.0.0", runner_id=MAC,
+                              api_origin=self.server.url)
+
+    async def settled(self):
+        await self.h.settle()
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if not self.h.client._tasks and all(t.done() for t in asyncio.all_tasks() if t is not asyncio.current_task()):
+                break
+
+    def meta(self, namespace, vendor):
+        return vault_keys.meta(P, namespace, vendor)
+
+    def set_here(self, namespace, vendor, updated_at="2026-12-23T00:00:00Z", **fields):
+        """A key saved on this Mac: its row and its vault entry."""
+        vault_keys._write_meta(P, namespace, vendor, updatedAt=updated_at, setOn=vault_keys.device_name(), **fields)
+        self.script.vault[(P, namespace, vendor)] = "mine"
+
+    def accept_into_vault(self, items):
+        for item in items:
+            self.script.vault[(P, item["namespace"], item["name"])] = "stored"
+        return {"accepted": [{"kind": i["kind"], "vendor": i["vendor"], **({"endpoint": "https://z.example"} if i["kind"] == "vectordb" else {})}
+                             for i in items], "kept": []}
+
+
+class KeysComeDownTest(_KeysTest):
+    async def test_asks_for_everything_first_hands_the_blobs_over_once_and_records_where_each_key_was_set(self):
+        self.script.wrapped_answer = self.accept_into_vault
+        self.server.keys_reply = (200, {"keys": [
+            key("llm", "CLAUDE", "2026-12-20T00:00:00Z", "website"),
+            key("embedding", "VOYAGE", "2026-12-19T00:00:00Z", "Other Mac"),
+            key("vectordb", "Zilliz", "2026-12-18T00:00:00Z", "website"),
+            key("search", "WEB_SEARCH", "2026-12-17T00:00:00Z", "website"),
+            key("tool", "GITHUB"),
+        ], "now": "2026-12-24T12:00:00Z"})
+
+        self.sign_in()
+        await self.settled()
+
+        self.assertEqual(len(self.server.asks), 1)
+        ask = self.server.asks[0]
+        self.assertEqual((ask["deviceId"], ask["since"], ask["auth"]), (MAC, None, "Bearer token-1"))
+        self.assertIn(f"runner/{MAC}", ask["userAgent"])
+        self.assertEqual(len(self.script.wrapped_keys), 1, "one call to the app for every key")
+        handed = self.script.wrapped_keys[0]
+        self.assertEqual(handed["partition"], P)
+        self.assertEqual([(k["namespace"], k["name"], k["kind"], k["vendor"]) for k in handed["keys"]],
+                         [("llm", "anthropic", "llm", "CLAUDE"), ("embedding", "voyage", "embedding", "VOYAGE"),
+                          ("vectordb", "zilliz", "vectordb", "Zilliz"), ("search", "tavily", "search", "WEB_SEARCH")])
+        self.assertEqual(handed["keys"][0]["blob"], blob("llm", "CLAUDE"))
+        self.assertEqual((handed["keys"][0]["label"], handed["keys"][0]["setHere"], handed["keys"][0]["localUpdatedAt"]),
+                         ("Anthropic", False, None))
+        self.assertEqual(handed["keys"][1]["label"], "Voyage")
+        llm = self.meta("llm", "anthropic")
+        self.assertEqual((llm["updatedAt"], llm["setOn"], llm["aiVendor"]), ("2026-12-20T00:00:00Z", "website", "CLAUDE"))
+        self.assertEqual(self.meta("embedding", "voyage")["setOn"], "Other Mac")
+        vector = self.meta("vectordb", "zilliz")
+        self.assertEqual((vector["webVendor"], vector["endpoint"]), ("Zilliz", "https://z.example"))
+        self.assertEqual(self.meta("search", "tavily")["authType"], "API_KEY")
+        self.assertEqual(self.h.storage.db.meta(cloud_keys.META_SINCE.format(partition=P)), "2026-12-24T12:00:00Z")
+
+        self.server.keys_reply = (200, {"keys": [], "now": "2026-12-24T12:05:00Z"})
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual(self.server.asks[-1]["since"], "2026-12-24T12:00:00Z", "the next ask is from the last now")
+        self.assertEqual(len(self.script.wrapped_keys), 1, "nothing to hand over, no call")
+        self.assertEqual(self.h.storage.db.meta(cloud_keys.META_SINCE.format(partition=P)), "2026-12-24T12:05:00Z")
+
+    async def test_a_kept_key_keeps_its_row_and_the_mac_says_which_keys_it_set_itself(self):
+        vault_keys._write_meta(P, "llm", "openai", updatedAt="2026-12-23T00:00:00Z", setOn=vault_keys.device_name(), aiVendor="OPENAI")
+        self.script.vault[(P, "llm", "openai")] = "mine"
+        self.h.storage.db.set_meta(cloud_keys.META_SINCE.format(partition=P), "2026-12-22T00:00:00Z")
+        self.script.wrapped_answer = lambda items: {"accepted": [], "kept": [{"kind": "llm", "vendor": "OPENAI"}]}
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI", "2026-12-22T12:00:00Z")], "now": "2026-12-24T12:00:00Z"})
+
+        self.sign_in()
+        await self.settled()
+
+        self.assertEqual(self.server.asks[0]["since"], "2026-12-22T00:00:00Z", "the vault has a key, so the ask is from the cursor")
+        handed = self.script.wrapped_keys[0]["keys"][0]
+        self.assertEqual((handed["localUpdatedAt"], handed["setHere"]), ("2026-12-23T00:00:00Z", True))
+        row = self.meta("llm", "openai")
+        self.assertEqual((row["updatedAt"], row["setOn"]), ("2026-12-23T00:00:00Z", vault_keys.device_name()))
+        self.assertEqual(row[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:30:00Z", "the cloud's older copy was replaced by this Mac's")
+        self.assertEqual([k["name"] for k in self.script.uploaded_keys[0]["keys"]], ["openai"])
+
+    async def test_a_refused_ask_changes_nothing_and_an_empty_vault_asks_for_everything_again(self):
+        self.h.storage.db.set_meta(cloud_keys.META_SINCE.format(partition=P), "2026-12-22T00:00:00Z")
+        self.server.keys_reply = (403, {"code": "DEVICE_REVOKED"})
+
+        self.sign_in()
+        await self.settled()
+
+        self.assertEqual(self.server.asks[0]["since"], None, "no key in the vault: the cursor is dropped")
+        self.assertEqual(self.script.wrapped_keys, [])
+        self.assertEqual(self.h.storage.db.meta(cloud_keys.META_SINCE.format(partition=P)), "2026-12-22T00:00:00Z")
+        self.assertEqual(self.h.status()["phase"], "idle", "the keys pull is no part of the sync's health")
+
+
+class KeysGoUpTest(_KeysTest):
+    async def test_a_key_set_on_this_mac_the_cloud_lacks_goes_up_once_and_the_time_it_went_is_kept(self):
+        self.set_here("llm", "openai", aiVendor="OPENAI")
+        self.set_here("llm", "xai", aiVendor="xai")
+        self.set_here("embedding", "voyage")
+        self.set_here("vectordb", "zilliz", endpoint="https://z.example", webVendor="Zilliz")
+        self.set_here("search", "tavily", authType="API_KEY", settings={"maxResults": "5"})
+        vault_keys._write_meta(P, "llm", "anthropic", updatedAt="2026-12-23T00:00:00Z", setOn="Other Mac", aiVendor="CLAUDE")
+        self.script.vault[(P, "llm", "anthropic")] = "theirs"
+        vault_keys._write_meta(P, "llm", "google", updatedAt="2026-12-23T00:00:00Z", setOn=vault_keys.device_name(), aiVendor="GEMINI")
+
+        self.sign_in()
+        await self.settled()
+
+        self.assertEqual(len(self.script.uploaded_keys), 1, "one call to the app for every key due")
+        handed = self.script.uploaded_keys[0]
+        self.assertEqual(handed["partition"], P)
+        self.assertEqual(handed["keys"], [
+            {"kind": "embedding", "vendor": "VOYAGE", "namespace": "embedding", "name": "voyage"},
+            {"kind": "llm", "vendor": "OPENAI", "aiVendor": "OPENAI", "namespace": "llm", "name": "openai"},
+            {"kind": "llm", "vendor": "xai", "aiVendor": "xai", "namespace": "llm", "name": "xai"},
+            {"kind": "search", "vendor": "WEB_SEARCH", "namespace": "search", "name": "tavily", "settings": {"maxResults": "5"}},
+            {"kind": "vectordb", "vendor": "Zilliz", "endpoint": "https://z.example", "namespace": "vectordb", "name": "zilliz"},
+        ], "a key set elsewhere and one the vault no longer holds never go; no value travels")
+        self.assertNotIn("mine", str(handed))
+        for namespace, vendor in (("llm", "openai"), ("llm", "xai"), ("embedding", "voyage"), ("vectordb", "zilliz"), ("search", "tavily")):
+            self.assertEqual(self.meta(namespace, vendor)[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:30:00Z", (namespace, vendor))
+        self.assertNotIn(cloud_keys.CLOUD_UPDATED_AT, self.meta("llm", "anthropic"))
+
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual(len(self.script.uploaded_keys), 1, "the cloud has them now: nothing goes")
+
+    async def test_a_key_the_cloud_has_a_newer_copy_of_comes_down_instead_and_an_older_cloud_copy_is_replaced(self):
+        self.set_here("llm", "openai", "2026-12-23T00:00:00Z", aiVendor="OPENAI")
+        self.set_here("llm", "xai", "2026-12-23T00:00:00Z", aiVendor="xai")
+        self.script.wrapped_answer = lambda items: {
+            "accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items if i["vendor"] == "OPENAI"],
+            "kept": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items if i["vendor"] != "OPENAI"]}
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI", "2026-12-23T06:00:00Z", "website"),
+                                                 key("llm", "xai", "2026-12-22T00:00:00Z", "Other Mac")],
+                                        "now": "2026-12-24T12:00:00Z"})
+
+        self.sign_in()
+        await self.settled()
+
+        openai = self.meta("llm", "openai")
+        self.assertEqual((openai["updatedAt"], openai["setOn"], openai[cloud_keys.CLOUD_UPDATED_AT]),
+                         ("2026-12-23T06:00:00Z", "website", "2026-12-23T06:00:00Z"), "the cloud's newer key won here")
+        self.assertEqual([k["name"] for k in self.script.uploaded_keys[0]["keys"]], ["xai"], "only the key this Mac set later goes up")
+        self.assertEqual(self.meta("llm", "xai")[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:30:00Z")
+
+    async def test_a_key_the_cloud_refuses_waits_for_a_change_here_and_a_passing_failure_is_tried_again(self):
+        self.set_here("llm", "openai", "2026-12-23T00:00:00Z", aiVendor="OPENAI")
+        self.set_here("llm", "xai", "2026-12-23T00:00:00Z", aiVendor="xai")
+        self.script.upload_answer = lambda items: {"uploaded": [], "failed": [
+            {"kind": "llm", "vendor": "OPENAI", "code": "KEY_REJECTED", "permanent": True},
+            {"kind": "llm", "vendor": "xai", "code": "KEY_VALIDATION_UNAVAILABLE", "permanent": False}]}
+
+        self.sign_in()
+        await self.settled()
+        self.assertEqual([k["name"] for k in self.script.uploaded_keys[0]["keys"]], ["openai", "xai"])
+        self.assertEqual(self.meta("llm", "openai")[cloud_keys.CLOUD_REFUSED_AT], "2026-12-23T00:00:00Z")
+        self.assertNotIn(cloud_keys.CLOUD_REFUSED_AT, self.meta("llm", "xai"))
+
+        self.script.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"], "uploadedAt": "2026-12-24T12:40:00Z"} for i in items], "failed": []}
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual([k["name"] for k in self.script.uploaded_keys[1]["keys"]], ["xai"], "the refused key waits, the other goes again")
+
+        vault_keys._write_meta(P, "llm", "openai", updatedAt="2026-12-23T09:00:00Z", setOn=vault_keys.device_name())
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual([k["name"] for k in self.script.uploaded_keys[2]["keys"]], ["openai"], "changed here: it goes again")
+        self.assertEqual(self.meta("llm", "openai")[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:40:00Z")
+
+
+if __name__ == "__main__":
+    unittest.main()

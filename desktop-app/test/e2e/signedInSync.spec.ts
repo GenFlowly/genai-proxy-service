@@ -243,7 +243,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
 
     await page().goto(CONNECTORS);
     await expect(page().getByText('Synced with cloud').first()).toBeVisible({ timeout: 15_000 });
-    await expect(page().getByText(`Connected on ${mac.name}`).first()).toBeVisible();
+    await expect(page().getByText(mac.name, { exact: true }).first()).toBeVisible();
     await splashGone(page());
     await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-connectors.png'));
 

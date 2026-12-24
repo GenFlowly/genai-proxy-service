@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from graph.credentials import resolve_api_key
+from routes.body_keys import refuse_body_key
 from voice import call_control
 
 logger = logging.getLogger(__name__)
@@ -17,9 +18,8 @@ router = APIRouter()
 
 
 class AttachCallRequest(BaseModel):
-    # The OpenAI key is resolved here by customer_id / platform_key_id;
-    # `api_key` is the older contract, the last resort until the proxy stops
-    # sending it (UA-509).
+    # The OpenAI key is resolved here by customer_id / platform_key_id; a
+    # body that carries `api_key` is refused (UA-509).
     api_key: str = ""
     platform_key_id: str | None = None
     call_id: str
@@ -44,7 +44,8 @@ class CallRef(BaseModel):
 
 @router.post("/voice/calls/attach")
 async def attach_call(req: AttachCallRequest) -> dict:
-    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id, req.api_key, source="voice_call")
+    refuse_body_key(req.api_key, source="voice_call", vendor="openai")
+    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)
     if not api_key:
         raise HTTPException(status_code=409, detail="no OpenAI key for this customer")
     try:

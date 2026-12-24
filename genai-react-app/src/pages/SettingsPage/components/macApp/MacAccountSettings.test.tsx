@@ -119,6 +119,24 @@ describe('MacAccountSettings', () => {
         pushStatus({ ...IDLE, phase: 'halted', lastError: 'DESKTOP_UPDATE_REQUIRED' })
         await waitFor(() => expect(screen.getByTestId('mac-account-phase')).toHaveTextContent('Update required'))
         expect(screen.getByTestId('mac-account-last-error')).toHaveTextContent('Update Unbiase Code to sync.')
+        pushStatus({ ...IDLE, phase: 'halted', lastError: 'DESKTOP_UPDATE_REQUIRED', minimumVersion: '0.5.0' })
+        await waitFor(() => expect(screen.getByTestId('mac-account-last-error')).toHaveTextContent('Update Unbiase Code to 0.5.0 or later to sync.'))
+    })
+
+    test('Sign out says which keys left this Mac when the Mac app reports some, and nothing otherwise (UA-636)', async () => {
+        const { bridge } = install(SIGNED_IN)
+        bridge.signOut.mockResolvedValue({ keysRemoved: 2 })
+        renderSettingsPage(<MacAccountSettings />)
+
+        await userEvent.click(await screen.findByTestId('mac-account-sign-out'))
+        await waitFor(() => expect(bridge.signOut).toHaveBeenCalled())
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Your keys for Neel K were removed from this Mac.'))
+
+        showToast.mockClear()
+        bridge.signOut.mockResolvedValue(undefined)
+        await userEvent.click(screen.getByTestId('mac-account-sign-out'))
+        await waitFor(() => expect(bridge.signOut).toHaveBeenCalledTimes(2))
+        expect(showToast).not.toHaveBeenCalled()
     })
 
     test('cached: the Offline pill, Sync now disabled, and a last sync that was never', async () => {
@@ -147,6 +165,18 @@ describe('MacAccountSettings', () => {
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.'))
         await waitFor(() => expect(screen.getByTestId('mac-account-local')).toHaveTextContent('Everything on this Mac belongs to an account.'))
+    })
+
+    test('a refused Sync says why when the Mac app names a code, else the generic toast', async () => {
+        const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
+        sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: PARTITION_BUSY"))
+            .mockRejectedValueOnce(new Error('Something else'))
+        renderSettingsPage(<MacAccountSettings />)
+
+        await userEvent.click(await screen.findByTestId('mac-account-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.'))
+        await userEvent.click(await screen.findByTestId('mac-account-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
     })
 
     test('a Mac whose only data of its own is connectors lists them, with Sync, and the runs it has with the rest', async () => {

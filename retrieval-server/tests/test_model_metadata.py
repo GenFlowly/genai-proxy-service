@@ -6,9 +6,11 @@ in a URL (httpx logs every request URL).
 Run: `python -m unittest tests.test_model_metadata`.
 """
 import unittest
+from unittest.mock import patch
 
 import httpx
 
+import routes.model_metadata as model_metadata_module
 from routes.model_metadata import VendorKey, _describe_failure, _fetch_for_vendor, _fetch_gemini
 
 
@@ -67,7 +69,8 @@ class FetchForVendorTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(401, json={"error": {"message": "Incorrect API key provided: sk-****abcd"}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            result = await _fetch_for_vendor(client, VendorKey(provider="openai", api_key="sk-x"), {})
+            with patch.object(model_metadata_module, "resolve_api_key", return_value="sk-x"):
+                result = await _fetch_for_vendor(client, VendorKey(provider="openai", customer_id="c"), {})
 
         self.assertEqual(result.models, [])
         self.assertTrue(result.auth_failed)

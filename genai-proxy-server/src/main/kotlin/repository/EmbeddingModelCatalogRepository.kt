@@ -9,7 +9,6 @@ import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
-import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 
@@ -27,7 +26,7 @@ data class ProbedModels(
  * Data access for the CustomerEmbeddingModels table: per (customerId, vendor)
  * the list of embedding models the customer's key actually embeds, discovered
  * by [com.genflowly.service.EmbeddingModelCatalogService]. PK = customerId,
- * SK = vendor. A sentinel row ([SWEEP_LEASE_PK]) holds the weekly-sweep lease.
+ * SK = vendor.
  */
 class EmbeddingModelCatalogRepository(
     private val dynamoDbClient: DynamoDbClient,
@@ -36,13 +35,10 @@ class EmbeddingModelCatalogRepository(
     companion object {
         // Sentinel partition for the singleton weekly-sweep lease — a customerId
         // can never collide with it (real ids are "CU…").
-        const val SWEEP_LEASE_PK = "__SWEEP__"
-        const val SWEEP_LEASE_SK = "LEASE"
         private const val MODELS_ATTR = "models"
         private const val LAST_PROBED_ATTR = "lastProbedAt"
         private const val KEY_FINGERPRINT_ATTR = "keyFingerprint"
         private const val AUTH_FAILED_ATTR = "authFailed"
-        private const val LEASE_UNTIL_ATTR = "leaseUntil"
     }
 
     suspend fun getProbed(customerId: String, vendor: String): ProbedModels? =
@@ -90,64 +86,6 @@ class EmbeddingModelCatalogRepository(
                 .item(item)
                 .build()
         )
-        Unit
-    }
-
-    /**
-     * Best-effort mutual exclusion for the weekly sweep across proxy instances:
-     * writes the lease sentinel only if it's absent or expired. Returns true to
-     * the single winner. A crashed holder's lease self-heals once [leaseMillis]
-     * elapses. Never throws — a DDB hiccup just means "didn't get the lease".
-     */
-    suspend fun tryAcquireSweepLease(leaseMillis: Long): Boolean = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        return@withContext try {
-            dynamoDbClient.putItem(
-                PutItemRequest.builder()
-                    .tableName(CUSTOMER_EMBEDDING_MODELS_TABLE)
-                    .item(
-                        mapOf(
-                            CUSTOMER_ID_KEY to AttributeValue.builder().s(SWEEP_LEASE_PK).build(),
-                            VENDOR_KEY to AttributeValue.builder().s(SWEEP_LEASE_SK).build(),
-                            LEASE_UNTIL_ATTR to AttributeValue.builder().n((now + leaseMillis).toString()).build()
-                        )
-                    )
-                    .conditionExpression("attribute_not_exists(#pk) OR #lease < :now")
-                    .expressionAttributeNames(mapOf("#pk" to CUSTOMER_ID_KEY, "#lease" to LEASE_UNTIL_ATTR))
-                    .expressionAttributeValues(mapOf(":now" to AttributeValue.builder().n(now.toString()).build()))
-                    .build()
-            )
-            true
-        } catch (e: ConditionalCheckFailedException) {
-            false
-        } catch (e: Exception) {
-            logger.warn(e) { "Sweep-lease acquisition failed; skipping this cycle" }
-            false
-        }
-    }
-
-    /**
-     * After a successful sweep, push the lease out by [cooldownMillis] so the
-     * next sweep can't start until ~a week from now — the lease doubles as the
-     * weekly-cadence gate. (On a crashed/failed sweep this is NOT called, so the
-     * short acquisition lease just expires and another instance retries soon.)
-     */
-    suspend fun markSweepComplete(cooldownMillis: Long) = withContext(Dispatchers.IO) {
-        val until = System.currentTimeMillis() + cooldownMillis
-        runCatching {
-            dynamoDbClient.putItem(
-                PutItemRequest.builder()
-                    .tableName(CUSTOMER_EMBEDDING_MODELS_TABLE)
-                    .item(
-                        mapOf(
-                            CUSTOMER_ID_KEY to AttributeValue.builder().s(SWEEP_LEASE_PK).build(),
-                            VENDOR_KEY to AttributeValue.builder().s(SWEEP_LEASE_SK).build(),
-                            LEASE_UNTIL_ATTR to AttributeValue.builder().n(until.toString()).build()
-                        )
-                    )
-                    .build()
-            )
-        }.onFailure { logger.warn(it) { "Failed to record sweep completion" } }
         Unit
     }
 }

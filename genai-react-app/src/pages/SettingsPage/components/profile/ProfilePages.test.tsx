@@ -8,6 +8,7 @@ import { useAuth } from '../../../../context/AuthContext';
 import { useToast } from '../../../../context/ToastContext';
 import { getUserProfile, updateDiscoverability, updateUsername } from '../../../../services/userService';
 import { getBlockedUsers } from '../../../../services/moderationService';
+import { listDevices } from '../../../../services/devicesService';
 import { APIKeyStatus } from '../../../../models/storeCustomerVendorAPIKeys.models';
 import { withQueryClient } from '../../../../test/utils/queryWrapper';
 import { installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils';
@@ -16,6 +17,7 @@ jest.mock('../../../../context/AuthContext');
 jest.mock('../../../../context/ToastContext');
 jest.mock('../../../../services/userService');
 jest.mock('../../../../services/moderationService');
+jest.mock('../../../../services/devicesService');
 jest.mock('../../../../components/common/BlockedUsersList/BlockedUsersList', () => ({
     BlockedUsersList: () => <div data-testid="blocked-users-list" />,
 }));
@@ -26,6 +28,7 @@ const mockGetUserProfile = getUserProfile as jest.Mock;
 const mockUpdateUsername = updateUsername as jest.Mock;
 const mockUpdateDiscoverability = updateDiscoverability as jest.Mock;
 const mockGetBlockedUsers = getBlockedUsers as jest.Mock;
+const mockListDevices = listDevices as jest.Mock;
 
 const PROFILE = { customerId: 'cust-1', username: 'nkrt', name: 'Steven Tester', email: 's@example.com', isDiscoverable: false };
 
@@ -49,6 +52,7 @@ describe('Profile pages', () => {
         getAccessTokenSilently.mockResolvedValue('tok');
         mockUseToast.mockReturnValue({ showToast });
         mockGetUserProfile.mockResolvedValue({ ...PROFILE, customerId: `cust-${seq}` });
+        mockListDevices.mockResolvedValue({ devices: [] });
         auth();
     });
 

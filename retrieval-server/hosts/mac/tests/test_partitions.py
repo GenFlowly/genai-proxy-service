@@ -6,7 +6,7 @@ import os
 import sqlite3
 import time
 
-from hosts.mac.tests.test_durability import PARK_GRAPH, SPAWN_GRAPH, _Durable, _seed
+from hosts.mac.tests.test_durability import PARK_GRAPH, SPAWN_GRAPH, _Durable, _graphs, _seed
 
 CUST = json.dumps({"mode": "signedIn", "partition": "cust-1", "user": {"id": "u1"}})
 _ID_COLUMNS = ("workflow_uuid", "workflow_id", "thread_id", "run_id", "destination_uuid", "parent_workflow_id",
@@ -95,3 +95,13 @@ class PartitionTest(_Durable):
         finally:
             conn.close()
         self.assertEqual(owner, "cust-2")
+
+    def test_counts_say_what_a_partition_holds_here(self):
+        _seed(self.sidecar, "cust-1")
+        with self.sidecar.client() as c:
+            counted = c.get("/engine/partitions/cust-1/counts")
+            self.assertEqual(counted.status_code, 200, counted.text)
+            self.assertEqual(counted.json(), {"conversations": 0, "agents": len(_graphs()), "instructions": 0,
+                                              "parts": 0, "connectors": 0, "jobs": 0})
+            self.assertEqual(c.get("/engine/partitions/cust-2/counts").json()["agents"], 0)
+            self.assertEqual(c.get("/engine/partitions/bad%20id/counts").status_code, 400)

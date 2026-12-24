@@ -20,8 +20,8 @@ struct NoInternetTests {
         #expect(serverMessageText(ServerMessage(error: "x", code: "VENDOR_UNREACHABLE", params: nil, detail: nil))
             == "Your model provider couldn't be reached. Check the connection and try again.")
         #expect(serverMessageText(ServerMessage(error: "x", code: "ENGINE_STARTING", params: nil, detail: nil)) == "Starting the engine…")
-        let replaced = serverMessageText(ServerMessage(error: "x", code: "KEY_REPLACED_ELSEWHERE", params: ["replacedAt": "2026-01-02T15:00:00Z"], detail: nil))
-        #expect(replaced.hasPrefix("This key was replaced on another device on "))
+        let replaced = serverMessageText(ServerMessage(error: "x", code: "KEY_REPLACED_ELSEWHERE", params: ["vendor": "OpenAI", "setOn": "website", "replacedAt": "2026-01-02T15:00:00Z"], detail: nil))
+        #expect(replaced.hasPrefix("Your OpenAI key was replaced on website ("))
         #expect(!replaced.contains("2026-01-02T15:00:00Z"))
         #expect(serverMessageText(ServerMessage(error: "x", code: "NO_INTERNET", params: nil, detail: nil)).hasPrefix("No internet."))
     }

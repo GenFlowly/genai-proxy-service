@@ -4,10 +4,13 @@ import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
-import { EngineHost } from '../../src/engine/hostServer';
+import { AccountSession, EngineHost } from '../../src/engine/hostServer';
 import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
-import { LocalJobApi } from '../../src/runner/localJobApi';
+import type { ApiReply } from '../../src/runner/api';
+import type { Job } from '../../src/runner/job';
+import { JobSource } from '../../src/runner/jobSource';
+import { LocalJobApi, type JobApi } from '../../src/runner/localJobApi';
 import { MemorySecrets, MemoryVault } from '../../src/runner/secrets';
 import { LOCAL_PARTITION } from '../../src/store/buildStore';
 import { tempStore } from '../facade/handlers/fakeRequest';
@@ -200,6 +203,57 @@ describe('the coding and MCP ports on the host socket', () => {
     expect(text).toMatch(/event: fail\ndata: \{"code":"CODING_AGENT_CRASHED","params":\{"exitStatus":"1"\}\}\n\n$/);
   });
 
+  it("serves the cloud's job and the sidecar's through one runner, each reporting on its own channel (UA-640)", async () => {
+    // The cloud's transport is the proxy's runner API; here its side, noting every call made for a job.
+    const serverCalls: { call: string; jobId: string }[] = [];
+    const serverJob: Job = { jobId: 'job_cloud_1', runId: 'run_cloud', nodeId: 'code', status: 'running', prompt: 'From the web.', settings: { agent: 'codex', workspace: 'site' }, preferences: null };
+    const queue = [serverJob];
+    const note = (call: string, jobId: string): ApiReply => {
+      serverCalls.push({ call, jobId });
+      return { status: 200, body: {} };
+    };
+    const server: JobApi = {
+      nextJob: async () => (queue.length ? { status: 200, body: queue.shift() } : { status: 204, body: null }),
+      startJob: async (_r, jobId) => note('startJob', jobId),
+      sendEvents: async (_r, jobId) => note('sendEvents', jobId),
+      finish: async (_r, jobId) => note('finish', jobId),
+      fail: async (_r, jobId) => note('fail', jobId),
+      savePreference: async () => ({ status: 200, body: {} }),
+      askQuestion: async () => ({ status: 200, body: {} }),
+      questionAnswer: async () => ({ status: 204, body: null }),
+    };
+    const source = new JobSource({ server, hasServer: () => true, local: jobs, sleep: async () => undefined, backoffMs: [1] });
+
+    // The sidecar's job comes in over the host socket; the cloud's over the runner API. One source hands out both.
+    await call('POST', '/coding/jobs', JOB);
+    const handed = [await source.nextJob('runner', 0), await source.nextJob('runner', 0)];
+    const origins = handed.map((reply) => [(reply.body as Job).jobId, (reply.body as Job).source]).sort();
+    expect(origins).toEqual([['job_cloud_1', 'server'], ['job_from_port_1', 'local']]);
+
+    // Each job's reports go where it came from: the cloud's to the runner API, the sidecar's into its SSE stream.
+    await source.sendEvents('runner', 'job_cloud_1', [{ seq: 1, type: 'message', text: 'cloud' }]);
+    await source.finish('runner', 'job_cloud_1', { finalAnswer: 'cloud done' });
+    await source.sendEvents('runner', 'job_from_port_1', [{ seq: 1, type: 'message', text: 'local' }]);
+    await source.finish('runner', 'job_from_port_1', { finalAnswer: 'local done', exitStatus: 0 });
+    expect(serverCalls).toEqual([{ call: 'sendEvents', jobId: 'job_cloud_1' }, { call: 'finish', jobId: 'job_cloud_1' }]);
+    expect((await call('GET', '/coding/jobs/job_cloud_1')).status).toBe(404);
+    const local = await call('GET', '/coding/jobs/job_from_port_1');
+    expect(local.body.record).toMatchObject({ status: 'finished', finalAnswer: 'local done' });
+    const stream = await new Promise<string>((resolve, reject) => {
+      const req = openRequest(socket, token, { method: 'GET', path: '/coding/jobs/job_from_port_1/events', partition: LOCAL_PARTITION }, (res) => {
+        let out = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => { out += chunk; });
+        res.on('end', () => resolve(out));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(stream).toContain('"text":"local"');
+    expect(stream).not.toContain('"text":"cloud"');
+    expect(stream).toMatch(/event: finish\ndata: \{"result":\{"finalAnswer":"local done"/);
+  });
+
   it('stops a job through the queue and the loop, and refuses an answer with no open question', async () => {
     await call('POST', '/coding/jobs', JOB);
     expect((await call('POST', '/coding/jobs/job_from_port_1/answer', { reply: 'yes' })).status).toBe(409);
@@ -261,6 +315,7 @@ describe('the keys port on the host socket (UA-615)', () => {
   const token = newToken();
   const scrubbed: string[] = [];
   const lines: string[] = [];
+  const uploads: { partition: string; items: unknown[] }[] = [];
   let partition: string | null = LOCAL_PARTITION;
 
   beforeEach(async () => {
@@ -269,6 +324,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     vault = new MemoryVault();
     scrubbed.length = 0;
     lines.length = 0;
+    uploads.length = 0;
     partition = LOCAL_PARTITION;
     const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
     host = new EngineHost({
@@ -276,6 +332,10 @@ describe('the keys port on the host socket (UA-615)', () => {
       coding: noCoding,
       mcp: { servers: async () => [], call: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
+      uploadKeys: async (p, items) => {
+        uploads.push({ partition: p, items });
+        return { uploaded: items.map((i) => ({ kind: i.kind, vendor: i.vendor, uploadedAt: '2026-12-24T12:30:00Z' })), failed: [] };
+      },
       runActive: () => undefined,
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
       log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
@@ -323,6 +383,45 @@ describe('the keys port on the host socket (UA-615)', () => {
     expect((await call('GET', '/host/keys')).body.keys).toEqual([]);
   });
 
+  it('hands the named keys of the partition to the uploader and answers what it said, never a value; refuses a bad item, 404 without an uploader', async () => {
+    partition = 'cus_other';
+    const items = [
+      { kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai' },
+      { kind: 'vectordb', vendor: 'Zilliz', endpoint: 'https://z.example', namespace: 'vectordb', name: 'zilliz' },
+      { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settings: { maxResults: '5' } },
+    ];
+    expect(await call('POST', '/host/keys/upload', { keys: items })).toEqual({ status: 200, body: {
+      uploaded: [{ kind: 'llm', vendor: 'OPENAI', uploadedAt: '2026-12-24T12:30:00Z' }, { kind: 'vectordb', vendor: 'Zilliz', uploadedAt: '2026-12-24T12:30:00Z' },
+        { kind: 'search', vendor: 'WEB_SEARCH', uploadedAt: '2026-12-24T12:30:00Z' }],
+      failed: [],
+    } });
+    expect(uploads).toEqual([{ partition: 'cus_other', items }]);
+    expect(lines.some((line) => line.startsWith('engine keys uploaded {"uploaded":3,"failed":0}'))).toBe(true);
+    for (const bad of [
+      { kind: 'ssh', vendor: 'X', namespace: 'llm', name: 'openai' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'connector', name: 'openai' },
+      { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'Open..AI' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', settings: { a: 1 } },
+    ]) expect((await call('POST', '/host/keys/upload', { keys: [bad] })).status).toBe(400);
+    expect((await call('POST', '/host/keys/upload', { keys: 'x' })).status).toBe(400);
+    expect(uploads).toHaveLength(1);
+
+    const bareSocket = path.join(dir, 'bare.sock');
+    const bare = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false },
+      mcp: { servers: async () => [], call: async () => null },
+      runActive: () => undefined,
+      knownPartition: () => true,
+      log: () => undefined,
+    });
+    await bare.start(bareSocket, token);
+    try {
+      const reply = await engineRequest(bareSocket, token, { method: 'POST', path: '/host/keys/upload', partition, body: JSON.stringify({ keys: items }), headers: { 'content-type': 'application/json' } });
+      expect(reply.status).toBe(404);
+    } finally {
+      await bare.stop();
+    }
+  });
+
   it('refuses a bad namespace, vendor or value, an unknown partition, and a call with no partition', async () => {
     expect((await call('PUT', '/host/keys/connector/openai', { value: KEY })).status).toBe(400);
     expect((await call('PUT', '/host/keys/llm/Open..AI', { value: KEY })).status).toBe(400);
@@ -333,5 +432,79 @@ describe('the keys port on the host socket (UA-615)', () => {
     partition = null;
     expect((await call('GET', '/host/keys')).body.code).toBe('PARTITION_REQUIRED');
     expect(vault.values.size).toBe(0);
+  });
+});
+
+describe('the account session on the host socket (UA-630)', () => {
+  const TOKEN = ['at', 'secret', 'x'.repeat(32)].join('-');
+  const UA = 'GenflowlyDesktop/0.4.3 runner/00000000-0000-4000-8000-000000000000';
+  let dir: string;
+  let socket: string;
+  let host: EngineHost;
+  const token = newToken();
+  const lines: string[] = [];
+  const asked: string[] = [];
+  let partition: string | null = 'cus_other';
+  let session: AccountSession | null = { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA };
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-account-'));
+    socket = path.join(dir, 'host.sock');
+    lines.length = 0;
+    asked.length = 0;
+    partition = 'cus_other';
+    const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
+    host = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: noCoding,
+      mcp: { servers: async () => [], call: async () => null },
+      account: async (p) => {
+        asked.push(p);
+        return session;
+      },
+      runActive: () => undefined,
+      knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
+      log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
+    });
+    await host.start(socket, token);
+  });
+
+  afterEach(async () => {
+    await host.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const call = async (method = 'GET') => {
+    const reply = await engineRequest(socket, token, { method, path: '/host/account', partition });
+    return { status: reply.status, body: JSON.parse(reply.body.toString() || 'null') };
+  };
+
+  it("hands the sidecar the signed-in account's token, its expiry and the desktop user agent, and logs none of it", async () => {
+    expect(await call()).toEqual({ status: 200, body: { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA } });
+    expect(asked).toEqual(['cus_other']);
+    expect(lines).toEqual(['engine account session {"partition":"cus_other","handed":true}']);
+    expect(lines.join('\n')).not.toContain(TOKEN);
+  });
+
+  it('refuses This Mac without asking, and an account the app is not signed in to (cached, signed out), with the code', async () => {
+    partition = LOCAL_PARTITION;
+    expect(await call()).toEqual({ status: 401, body: { error: 'ACCOUNT_NOT_SIGNED_IN', code: 'ACCOUNT_NOT_SIGNED_IN' } });
+    expect(asked).toEqual([]);
+    partition = 'cus_other';
+    session = null;
+    expect((await call()).body.code).toBe('ACCOUNT_NOT_SIGNED_IN');
+    expect(asked).toEqual(['cus_other']);
+    expect(lines.join('\n')).not.toContain(TOKEN);
+    session = { token: TOKEN, expiresAt: 1_900_000_000_000, userAgent: UA };
+  });
+
+  it('wants a known partition, as every scoped route does, and answers only GET', async () => {
+    partition = 'cus_stranger';
+    expect((await call()).body.code).toBe('PARTITION_UNKNOWN');
+    partition = null;
+    expect((await call()).body.code).toBe('PARTITION_REQUIRED');
+    partition = 'cus_other';
+    expect((await call('POST')).status).toBe(404);
+    expect(asked).toEqual([]);
   });
 });

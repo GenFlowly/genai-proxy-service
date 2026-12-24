@@ -25,7 +25,10 @@ import com.genflowly.activity.conversation.registerGetCustomerConversationsPagin
 import com.genflowly.activity.conversation.registerGetPinnedConversationsRoutes
 import com.genflowly.activity.project.registerProjectRoutes
 import com.genflowly.activity.search.registerSearchRoutes
+import com.genflowly.activity.sync.registerBlobSyncRoutes
+import java.time.Duration
 import com.genflowly.activity.sync.registerBuildSyncRoutes
+import com.genflowly.activity.sync.registerVectorSyncRoutes
 import com.genflowly.activity.conversation.registerForkConversationRoutes
 import com.genflowly.activity.conversation.registerMarkConversationReadRoutes
 import com.genflowly.activity.conversation.registerPinConversationRoutes
@@ -47,6 +50,7 @@ import com.genflowly.activity.coding.registerCodingPreferenceRoutes
 import com.genflowly.activity.coding.registerLocalMcpServerRoutes
 import com.genflowly.activity.desktop.registerDesktopReleaseRoutes
 import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
+import com.genflowly.activity.desktop.registerDeviceRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerGetAIUsageActivityRoutes
@@ -137,7 +141,18 @@ object Routes {
     const val DESKTOP_RELEASES = "$API_V1/desktop/releases"
     // The Mac app's offline-first Build sync: one path, POST pushes and GET pulls.
     const val SYNC_BUILD = "$API_V1/sync/build"
+    // The Mac's attachments both ways (UA-638): presigned S3 URLs for the blobs a sync named.
+    const val SYNC_BLOBS = "$API_V1/sync/blobs"
+    // The Mac app's vectors into the account's own vector DB, and the model it embeds with (UA-637).
+    const val SYNC_EMBEDDING_MODEL = "$API_V1/sync/embedding-model"
+    const val SYNC_VECTORS = "$API_V1/sync/vectors"
+    const val SYNC_VECTORS_DELETE = "$API_V1/sync/vectors/delete"
     const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
+    // The Macs signed in to an account (UA-633): registered at sign-in, listed and revoked from Settings.
+    const val DEVICES = "$API_V1/devices"
+    const val DEVICE_REVOKE = "$API_V1/devices/{deviceId}/revoke"
+    const val DEVICE_AUDIT = "$API_V1/devices/{deviceId}/audit"
+    const val DEVICE_KEYS = "$API_V1/devices/{deviceId}/keys"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
@@ -373,6 +388,10 @@ fun Application.configureRouting(
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
+    devices: com.genflowly.repository.CustomerDeviceRepository? = null,
+    deviceKeys: com.genflowly.service.DeviceKeyDeliveryService? = null,
+    vectorSync: com.genflowly.providers.EngineVectorsClient? = null,
+    accountEmbeddingModel: com.genflowly.service.AccountEmbeddingModelService? = null,
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
@@ -417,6 +436,11 @@ fun Application.configureRouting(
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
+        registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys) }
+        if (vectorSync != null && accountEmbeddingModel != null) {
+            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, appConfig.syncVectorsMaxRows, desktopReleases)
+        }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }

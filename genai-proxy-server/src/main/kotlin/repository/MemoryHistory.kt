@@ -67,6 +67,8 @@ object MemoryHistory {
         MemoryChangeType.COPIED -> VersionReason.COPIED
         MemoryChangeType.REMOVED_FROM_PROJECT -> VersionReason.REMOVED_FROM_PROJECT
         MemoryChangeType.LEGACY -> VersionReason.BASELINE
+        // A deletion leaves no version; the mapping only keeps the when exhaustive.
+        MemoryChangeType.REMOVED_BY_YOU -> VersionReason.COMMITTED
     }
 
     /** What the system learned is the system's; everything else is the person's. */

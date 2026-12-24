@@ -46,8 +46,19 @@ export interface IdentityDeps {
   /** Tells our server who signed in (POST /api/v1/onboard, as the web app does); the account comes back. */
   onboard(accessToken: string, claims: IdClaims | null): Promise<{ status: number; body: unknown }>;
   log(event: string, fields?: LogFields): void;
+  /** An interactive sign-in finished (never a token refresh): the Mac registers itself with the account (UA-633). */
+  signedIn?(user: HostUser): void;
+  /** The account signed out: its vendor keys leave this Mac (UA-636); what went. */
+  signedOut?(user: HostUser): Promise<SignOutEffects>;
+  /** Our server says the account no longer exists (UA-636), once: its vendor keys leave this Mac, its data stays. */
+  accountGone?(user: HostUser): Promise<SignOutEffects>;
   now?: () => number;
   timers?: Timers;
+}
+
+/** What a sign-out did on this Mac besides forgetting the account. */
+export interface SignOutEffects {
+  keysRemoved: number;
 }
 
 /** How long before an access token expires it is refreshed. */
@@ -129,6 +140,17 @@ export class IdentityService {
   }
 
   /**
+   * The signed-in account's token with when it expires (ms since the epoch), refreshed first when it
+   * is about to; null unless signed in with one of its own (the live site's page token is the page's).
+   */
+  async accessSession(): Promise<{ token: string; expiresAt: number } | null> {
+    if (this.current.mode !== 'signedIn') return null;
+    const token = await this.accessToken();
+    const tokens = this.tokens;
+    return token !== null && tokens && token === tokens.accessToken && this.current.mode === 'signedIn' ? { token, expiresAt: tokens.expiresAt } : null;
+  }
+
+  /**
    * At launch: the remembered account signs in again with its refresh token; without one, or when
    * the token is refused, the app is This Mac. With Auth0 away the account is cached.
    */
@@ -155,11 +177,15 @@ export class IdentityService {
     return this.signingIn;
   }
 
-  /** Signs out: the refresh token is revoked and forgotten, the window is This Mac. The partition's data stays. */
-  async signOut(): Promise<void> {
+  /**
+   * Signs out: the refresh token is revoked and forgotten, the window is This Mac, and the
+   * account's vendor keys leave this Mac (deps.signedOut). The partition's data stays.
+   */
+  async signOut(): Promise<SignOutEffects> {
     this.generation++;
     this.cancelRefresh();
     this.deps.auth0.cancelSignIn();
+    const user = this.record.user;
     const refreshToken = await this.deps.secrets.get(APP_SECRET_NAMES.refreshToken);
     if (refreshToken) {
       try {
@@ -170,7 +196,9 @@ export class IdentityService {
     }
     this.forgetAccount();
     this.set(LOCAL);
-    this.deps.log('signed out');
+    const effects = user && this.deps.signedOut ? await this.deps.signedOut(user) : { keysRemoved: 0 };
+    this.deps.log('signed out', { keysRemoved: effects.keysRemoved });
+    return effects;
   }
 
   /** Our API refused this token: a new one is asked for, once, if it is still the one held. */
@@ -182,10 +210,17 @@ export class IdentityService {
 
   /** A good token got 404 or 410 for the account: it was deleted on the server. */
   accountGone(): void {
-    if (this.record.detached || !this.record.user) return;
+    const user = this.record.user;
+    if (this.record.detached || !user) return;
     this.record = { ...this.record, detached: true };
     this.deps.record.write(this.record);
+    this.detach(user);
+  }
+
+  /** The account's data on this Mac stays as a detached partition; its keys go, and the page hears of it (deps.accountGone). */
+  private detach(user: HostUser): void {
     this.deps.log('account gone from the server');
+    void this.deps.accountGone?.(user).catch((error: Error) => this.deps.log('account gone: keys not removed', { reason: error.message }));
   }
 
   /**
@@ -252,10 +287,13 @@ export class IdentityService {
       throw new SignInFailed('Unbiase AI did not accept the sign-in.');
     }
     const user = this.userOf(claims, answer.kind === 'ok' ? answer.body : null);
+    const wasDetached = this.record.detached;
     await this.keep(tokens, user, answer.kind === 'gone');
+    if (answer.kind === 'gone' && !wasDetached) this.detach(user);
     this.set(answer.kind === 'unreachable' ? { mode: 'cached', user } : { mode: 'signedIn', user });
     this.deps.log('signed in', { user: user.id, onboard: answer.kind });
     this.scheduleRefresh();
+    if (answer.kind !== 'gone') this.deps.signedIn?.(user);
   }
 
   private async callOnboard(accessToken: string, claims: IdClaims | null): Promise<

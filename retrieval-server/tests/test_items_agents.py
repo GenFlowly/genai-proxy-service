@@ -2,6 +2,7 @@
 ForkAgentTest, AgentCodeCategoryTest, AgentTempIdRemapTest, AgentOwnToolsTest,
 GetCustomerAgentsTest and AgentVersionsTest that apply to one partition's
 store, plus the System agents seeded from the reference data."""
+import uuid
 import json
 import unittest
 
@@ -135,7 +136,7 @@ class SystemAgentsTest(AgentsCase):
 class CreateTest(AgentsCase):
     def test_a_new_agent_gets_real_ids_and_its_first_version(self):
         agent = self.create(CODE_STEPS, CODE_EDGES)
-        self.assertTrue(agent["graphId"].startswith("GRP"))
+        self.assertEqual(uuid.UUID(agent["graphId"]).version, 4)
         self.assertTrue(all(n["nodeId"].startswith("NOD") for n in agent["nodes"]))
         code, answer = (n["nodeId"] for n in agent["nodes"])
         self.assertEqual(agent["entryPoint"], code)

@@ -5,6 +5,7 @@ one partition.
 
 Run with `python -m unittest tests.test_items_instructions`.
 """
+import uuid
 import unittest
 
 from items import instructions, parts, templates, versions
@@ -45,7 +46,7 @@ class InstructionsTest(unittest.TestCase):
 
     def test_a_new_instruction_is_v1_created_in_the_proxys_shape(self):
         made = self.create(instruction="# Be a reviewer\nReview the diff.")
-        self.assertTrue(made["id"].startswith("INS-"))
+        self.assertEqual(uuid.UUID(made["id"]).version, 4)
         self.assertEqual(RESPONSE_KEYS, set(made))
         self.assertEqual((1, "Be a reviewer", "OWNER", [text("# Be a reviewer\nReview the diff.")]),
                          (made["version"], made["name"], made["role"], made["blocks"]))
@@ -118,7 +119,7 @@ class InstructionsTest(unittest.TestCase):
         made = self.create(instructionName="Rev", blocks=[text("Hi."), {"type": "newpart", "name": " Tone ",
                                                                          "text": "Be kind."}])
         [block] = [b for b in made["blocks"] if b["type"] == "part"]
-        self.assertTrue(block["partId"].startswith("PRT-"))
+        self.assertEqual(uuid.UUID(block["partId"]).version, 4)
         self.assertIsNone(block["version"])
         created = parts.get(self.storage, ME, block["partId"])
         self.assertEqual(("Tone", 1), (created["name"], created["version"]))

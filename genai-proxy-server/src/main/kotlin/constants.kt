@@ -1,5 +1,6 @@
 package com.genflowly
 
+import com.genflowly.models.EmbeddingVendor
 import kotlinx.serialization.Serializable
 
 object DynamoDBConstants {
@@ -26,6 +27,10 @@ object DynamoDBConstants {
     const val CUSTOMER_API_KEY_TABLE = "CustomerVendorApiKeys"
     const val CUSTOMER_ID_KEY = "customerId"
     const val AI_VENDOR_KEY = "aiVendor"
+    // Where a key row was last set (UA-634): "website", or the name of the Mac whose push set it.
+    // On CustomerVendorApiKeys, CustomerVectorDBConfig and CustomerToolCredentials rows.
+    const val KEY_SET_ON = "setOn"
+    const val KEY_SET_ON_WEBSITE = "website"
 
     // System-wide (not per-customer) AI vendor API keys, managed from the
     // admin panel. PK=aiVendor so retrieval is a single O(1) GetItem.
@@ -201,6 +206,9 @@ object DynamoDBConstants {
     const val SYNC_SEQ_KEY = "syncSeq"
     const val CONVERSATION_SYNC_GSI_KEY = "syncIndex"
     const val BUILD_SYNC_SEQ_KEY = "buildSyncSeq"
+    // "usageSeq#<deviceId>" on the customer's CustomerPreferences item: the last usage row of
+    // that Mac added to CustomerAIUsage, advanced in the transaction that adds the row.
+    const val USAGE_SYNC_SEQ_PREFIX = "usageSeq#"
     // When a build row's synced fields (title, project, read mark; a project's
     // name) and its pin were last set, by a sync push or on the server: the
     // clocks last-writer-wins compares, apart from updatedAt, which every
@@ -311,6 +319,10 @@ object DynamoDBConstants {
     const val MEMORY_USAGE_PREFIX = "MEMUSE#"
     /** One row per extraction run: what the memory agent read, decided and cost. */
     const val MEMORY_RUN_PREFIX = "MEMRUN#"
+    // The memory sync's operation log, "MEMOP#<13-digit ms>#<uuid>": every change to a memory,
+    // the cloud's or one a Mac pushed, numbered on the account's sync sequence (SYNC_SEQ_KEY) when
+    // it changed the server's copy. A Mac's row doubles as the proof its operation was applied.
+    const val MEMORY_OP_PREFIX = "MEMOP#"
     // hitCount always equals the memory's number of usage rows: each row is
     // written and deleted in one transaction with its hit. lastUsedAt is the
     // newest row's usedAt.
@@ -442,6 +454,14 @@ object DynamoDBConstants {
     const val LOCAL_MCP_SERVERS_TABLE = "CustomerLocalMcpServers"
     const val LOCAL_MCP_SERVER_ID_KEY = "serverId"
 
+    // The Macs signed in to an account (UA-633). PK customerId, SK deviceId (the Mac app's
+    // runner id): the Mac's name, its P-256 public key, when it registered and was last seen,
+    // and when it was revoked. The keys delivered to a Mac are audit rows in the same partition,
+    // SK "AUDIT#<deviceId>#<time>#<rand>". The account purge deletes the partition.
+    const val CUSTOMER_DEVICES_TABLE = "CustomerDevices"
+    const val DEVICE_ID_KEY = "deviceId"
+    const val DEVICE_AUDIT_PREFIX = "AUDIT#"
+
     // Request-type → agent-graph mapping. PK=scope ("SYSTEM" for global
     // defaults, a customerId for future per-customer overrides), SK=requestType.
     const val REQUEST_AGENT_MAP_TABLE = "RequestAgentMap"
@@ -481,6 +501,20 @@ const val SYSTEM_SCOPE = "SYSTEM"
 object EmbeddingConstants {
     const val MODEL_TYPE = "voyage"
     const val MODEL_NAME = "voyage-4-large"
+    /** What an OpenAI embedding key embeds with until the account chooses a model (AppConfig.embeddingDefaultModels overrides). */
+    const val OPENAI_MODEL_NAME = "text-embedding-3-small"
+
+    /** The embedding vendor a model name belongs to by its naming convention, or null for a name neither owns. */
+    fun vendorFor(modelName: String): EmbeddingVendor? = when {
+        modelName.startsWith("voyage") -> EmbeddingVendor.VOYAGE
+        modelName.startsWith("text-embedding") -> EmbeddingVendor.OPENAI
+        else -> null
+    }
+
+    fun defaultModelFor(vendor: EmbeddingVendor): String = when (vendor) {
+        EmbeddingVendor.OPENAI -> OPENAI_MODEL_NAME
+        else -> MODEL_NAME
+    }
 
     /**
      * Provider ("model_type") for an embedding model name. The customer

@@ -11,6 +11,8 @@ export interface AppSecretStore {
 export const APP_SECRET_NAMES = {
   /** The Auth0 refresh token of the signed-in account (UA-446). */
   refreshToken: 'auth0.refreshToken',
+  /** The private half of this Mac's device key, PEM (UA-633): one per Mac, whatever the account. */
+  deviceKey: 'device.privateKey',
 } as const;
 
 /**

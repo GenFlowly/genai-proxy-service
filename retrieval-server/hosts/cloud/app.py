@@ -45,6 +45,7 @@ from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
 from routes import validation
 from routes.connectors import router as connectors_router
 from routes.debug_memory import router as debug_memory_router
+from routes.device_keys import router as device_keys_router
 from routes.embedding_providers import router as embedding_providers_router
 from routes.model_metadata import router as model_metadata_router
 from routes.models import router as models_router
@@ -58,6 +59,7 @@ from routes.call_control import router as call_control_router
 from routes.realtime_secret import router as realtime_secret_router
 from routes.validate_key import router as validate_key_router
 from routes.vector_db_clusters import router as vector_db_clusters_router
+from routes.vectors import router as vectors_router
 from routes.voice import router as voice_router
 
 # Durable-runs bootstrap. Importing this constructs the DBOS singleton IF
@@ -174,6 +176,7 @@ if coding_router is not None:
     app.include_router(coding_router)
 if turns_router is not None:
     app.include_router(turns_router)
+app.include_router(device_keys_router)
 app.include_router(models_router)
 app.include_router(probe_models_router)
 app.include_router(providers_router)
@@ -186,6 +189,7 @@ app.include_router(connectors_router)
 app.include_router(voice_router)
 app.include_router(validate_key_router)
 app.include_router(vector_db_clusters_router)
+app.include_router(vectors_router)
 app.include_router(realtime_secret_router)
 app.include_router(call_control_router)
 # 404s unless MEMORY_DEBUG_ENDPOINT=1 (investigation windows only).

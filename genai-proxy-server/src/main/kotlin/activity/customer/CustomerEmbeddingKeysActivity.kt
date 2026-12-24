@@ -15,6 +15,7 @@ import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
@@ -70,7 +71,8 @@ fun Route.registerEmbeddingKeyRoutes(
             summary = "Store an embedding provider API key"
             description = "Validates the key against the provider and stores it encrypted if " +
                     "valid. Invalid keys are not stored; the response reports the validation " +
-                    "status either way."
+                    "status either way. Takes the key as typed (apiKey) or sealed on the device " +
+                    "(sealed, see GET tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{vendor}), never both."
             request {
                 body<StoreCustomerEmbeddingKeyRequest> {
                     description = "Embedding provider and the API key to store"
@@ -92,7 +94,9 @@ fun Route.registerEmbeddingKeyRoutes(
             val keyStatus = customerCredentialsService.validateAndStoreEmbeddingKey(
                 customerId = customerId,
                 vendor = request.vendor,
-                apiKey = request.apiKey
+                apiKey = request.apiKey,
+                sealed = request.sealed,
+                setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
             )
             call.respond(StoreCustomerEmbeddingKeyResponse(keyStatus = keyStatus))
         }

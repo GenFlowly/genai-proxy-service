@@ -139,13 +139,13 @@ describe('ChatIndexingSettings', () => {
         expect(within(row).queryByRole('link')).not.toBeInTheDocument();
     });
 
-    test('the model row shows the platform default until one is chosen, then the chosen model', () => {
+    test('the model row follows the embedding key until one is chosen, then shows the chosen model', () => {
         const { unmount } = renderSettingsPage(<ChatIndexingSettings />);
-        expect(screen.getByText('voyage-4-large · platform default')).toBeInTheDocument();
+        expect(screen.getByText('Follows your embedding key')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Change' })).toHaveAttribute('href', '/settings/defaults/embedding-models');
         unmount();
 
-        act(() => { replaceAiPreferences('CU1', { embeddingModelConversations: 'text-embedding-3-large' }); });
+        act(() => { replaceAiPreferences('CU1', { embeddingModel: 'text-embedding-3-large' }); });
         renderSettingsPage(<ChatIndexingSettings />);
         expect(screen.getByText('text-embedding-3-large')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Details' })).toBeInTheDocument();

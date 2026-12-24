@@ -78,8 +78,9 @@ class ProbeVendorAggregationTest(unittest.IsolatedAsyncioTestCase):
             "voyage-3": _INCONCLUSIVE,
         }
         with patch.object(pm, "_list_provider_models", return_value=list(verdicts)), \
-             patch.object(pm, "_probe_one", new=AsyncMock(side_effect=lambda c, p, m, k: verdicts[m])):
-            result = await _probe_vendor(ProbeVendorCredentials(provider="voyage", api_key="k"))
+             patch.object(pm, "_probe_one", new=AsyncMock(side_effect=lambda c, p, m, k: verdicts[m])), \
+             patch.object(pm, "resolve_api_key", return_value="k"):
+            result = await _probe_vendor(ProbeVendorCredentials(provider="voyage", customer_id="c"))
         self.assertIsNone(result.error)
         self.assertEqual(result.supported, ["voyage-4-large"])
         self.assertEqual(result.inconclusive, ["voyage-3"])
@@ -87,15 +88,16 @@ class ProbeVendorAggregationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_auth_error_wipes_nothing(self):
         with patch.object(pm, "_list_provider_models", return_value=["voyage-4"]), \
-             patch.object(pm, "_probe_one", new=AsyncMock(return_value=_AUTH_ERROR)):
-            result = await _probe_vendor(ProbeVendorCredentials(provider="voyage", api_key="bad"))
+             patch.object(pm, "_probe_one", new=AsyncMock(return_value=_AUTH_ERROR)), \
+             patch.object(pm, "resolve_api_key", return_value="bad"):
+            result = await _probe_vendor(ProbeVendorCredentials(provider="voyage", customer_id="c"))
         self.assertEqual(result.error, "authentication failed")
         self.assertEqual(result.supported, [])
         self.assertEqual(result.inconclusive, [])
 
     async def test_unknown_provider_errors(self):
         with patch.object(pm, "_list_provider_models", side_effect=Exception("nope")):
-            result = await _probe_vendor(ProbeVendorCredentials(provider="weird", api_key="k"))
+            result = await _probe_vendor(ProbeVendorCredentials(provider="weird", customer_id="c"))
         self.assertIsNotNone(result.error)
         self.assertEqual(result.supported, [])
 

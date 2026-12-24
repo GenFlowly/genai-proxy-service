@@ -184,7 +184,7 @@ class DurableChildWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["content"], "child report")
         self.assertIs(seen["func"], workflow)
         self.assertEqual(seen["state"]["original_query"], "the task")
-        self.assertEqual(seen["state"]["llm_credentials"], {})  # persisted input: no secret
+        self.assertNotIn("llm_credentials", seen["state"])  # persisted input: no secret
         self.assertEqual(seen["name"], "general")
         self.assertEqual(seen["log_at_start"], ["start turn"])
         self.assertEqual(seen["log_at_result"], ["start turn", "started", "result turn"])

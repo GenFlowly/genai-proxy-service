@@ -13,10 +13,6 @@ export interface OnboardCustomerResponse {
         preferredCodeAgentId?: string
         /** Legacy single default embedding model name; absent = platform default */
         embeddingModel?: string
-        /** Default embedding model for conversation indexing; falls back to embeddingModel */
-        embeddingModelConversations?: string
-        /** Default embedding model for notes; falls back to embeddingModel */
-        embeddingModelNotes?: string
         /** When the one embedding model was chosen and locked (ISO-8601); absent for models chosen before locking existed */
         embeddingModelChosenAt?: string | null
         /** Memory switches (Settings > Defaults > Learned facts); absent/null = on */

@@ -27,6 +27,7 @@ import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.Delete
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.Put
@@ -58,15 +59,19 @@ data class MemoryChangeCause(
  * Every change to a memory is one transaction: the memory row and its next
  * version in the versioning system (see [MemoryHistory]) written together,
  * conditioned on the version it was read at, so a change based on a stale
- * read is refused instead of overwriting a newer one.
+ * read is refused instead of overwriting a newer one. With an operation log
+ * ([ops]) the transaction also writes the change as a sync operation
+ * ([MemoryOp]), numbered for the Macs' pull; a Mac's own operation keeps its
+ * id ([opId]) and its time ([at]), so a repeated push finds it taken.
  */
 class MemoryRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
     private val versions: EntityVersionRepository,
+    private val ops: MemoryOpLog? = null,
 ) {
 
-    /** Creates a memory as version 1, with the change-log entry that says why. */
+    /** Creates a memory as version 1, with the change-log entry that says why; [memoryId] when a Mac named it. */
     suspend fun createMemory(
         customerId: String,
         text: String,
@@ -75,12 +80,15 @@ class MemoryRepository(
         sourceType: MemorySourceType,
         sourceId: String?,
         cause: MemoryChangeCause,
+        memoryId: String? = null,
+        at: String? = null,
+        opId: String? = null,
     ): CustomerMemory = withContext(Dispatchers.IO) {
         require(placements.isNotEmpty()) { "A memory must apply somewhere" }
-        val now = Instant.now().toString()
+        val now = at ?: Instant.now().toString()
         val ordered = ordered(placements)
         val memory = CustomerMemory(
-            memoryId = "$MEMORY_ITEM_PREFIX${UUID.randomUUID()}",
+            memoryId = memoryId ?: "$MEMORY_ITEM_PREFIX${UUID.randomUUID()}",
             text = text,
             kind = ordered.first().kind,
             category = category,
@@ -110,21 +118,26 @@ class MemoryRepository(
         memory.category?.let { item["category"] = s(it) }
         memory.sourceId?.let { item["sourceId"] = s(it) }
 
-        dynamoDbClient.transactWriteItems(
-            TransactWriteItemsRequest.builder().transactItems(
-                TransactWriteItem.builder().put(
-                    Put.builder()
-                        .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-                        .item(item)
-                        .conditionExpression("attribute_not_exists($MEMORY_ID_KEY)")
-                        .build()
-                ).build(),
-                versions.versionPut(
-                    VersionedType.MEMORY, memory.memoryId,
-                    MemoryHistory.row(customerId, 1, MemorySnapshot(text, ordered), cause, now),
-                ),
-            ).build()
+        val items = listOf(
+            TransactWriteItem.builder().put(
+                Put.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                    .item(item)
+                    .conditionExpression("attribute_not_exists($MEMORY_ID_KEY)")
+                    .build()
+            ).build(),
+            versions.versionPut(
+                VersionedType.MEMORY, memory.memoryId,
+                MemoryHistory.row(customerId, 1, MemorySnapshot(text, ordered), cause, now),
+            ),
         )
+        if (ops == null) {
+            dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(items).build())
+        } else {
+            check(ops.record(customerId, MemoryOp.of(opId, MemoryOpKind.CREATE, memory, cause, now), items)) {
+                "Memory ${memory.memoryId} of $customerId exists already"
+            }
+        }
         logger.info { "Created memory ${memory.memoryId} for customer $customerId" }
         memory
     }
@@ -138,10 +151,12 @@ class MemoryRepository(
         memory: CustomerMemory,
         text: String,
         cause: MemoryChangeCause,
+        at: String? = null,
+        opId: String? = null,
     ): Boolean {
         val current = ensureVersioned(customerId, memory) ?: return false
         val snapshot = MemorySnapshot(text, ordered(current.effectivePlacements()))
-        return commit(customerId, current, snapshot, cause, "update text of ${memory.memoryId}")
+        return commit(customerId, current, snapshot, cause, "update text of ${memory.memoryId}", at = at, opId = opId)
     }
 
     /**
@@ -156,14 +171,48 @@ class MemoryRepository(
         cause: MemoryChangeCause,
         from: List<MemoryPlacement>,
         to: List<MemoryPlacement>,
+        at: String? = null,
+        opId: String? = null,
     ): Boolean {
         require(placements.isNotEmpty()) { "A memory must apply somewhere" }
         val current = ensureVersioned(customerId, memory) ?: return false
         val snapshot = MemorySnapshot(current.text, ordered(placements))
-        return commit(customerId, current, snapshot, cause, "set placements of ${memory.memoryId}", from, to)
+        return commit(customerId, current, snapshot, cause, "set placements of ${memory.memoryId}", from, to, at, opId)
     }
 
-    /** Commits [snapshot] as the version after [memory]'s, made by [cause]. */
+    /**
+     * Records a Mac's operation that a later change had already beaten: its
+     * [snapshot] becomes the version after [memory]'s, so the text it set is
+     * in the history, and the memory as it stands follows as the version
+     * after that, its time untouched, so it still wins. False when the memory
+     * is gone or changed since it was read.
+     */
+    suspend fun recordSuperseded(
+        customerId: String,
+        memory: CustomerMemory,
+        snapshot: MemorySnapshot,
+        cause: MemoryChangeCause,
+        at: String,
+        opId: String,
+        from: List<MemoryPlacement>? = null,
+        to: List<MemoryPlacement>? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val current = ensureVersioned(customerId, memory) ?: return@withContext false
+        val head = versions.getVersion(VersionedType.MEMORY, current.memoryId, current.version)
+        val standing = MemorySnapshot.of(current)
+        val restored = head?.copy(version = current.version + 2)
+            ?: MemoryHistory.row(customerId, current.version + 2, standing, MemoryChangeCause(MemoryChangeType.LEGACY, current.sourceType), current.updatedAt)
+        val items = listOf(
+            memoryRowUpdate(customerId, current.memoryId, standing, base = current.version, now = current.updatedAt, next = current.version + 2),
+            versions.versionPut(VersionedType.MEMORY, current.memoryId, MemoryHistory.row(customerId, current.version + 1, snapshot, cause, at, from, to)),
+            versions.versionPut(VersionedType.MEMORY, current.memoryId, restored),
+        )
+        val recorded = current.copy(text = snapshot.text, placements = snapshot.placements, kind = snapshot.placements.first().kind, version = current.version + 1)
+        val op = MemoryOp.of(opId, if (snapshot.text != current.text) MemoryOpKind.SET_TEXT else MemoryOpKind.SET_PLACEMENTS, recorded, cause, at, current.text.takeIf { it != snapshot.text }, from, to)
+        ops?.record(customerId, op, items) ?: transact(items, "record a superseded change of ${current.memoryId}")
+    }
+
+    /** Commits [snapshot] as the version after [memory]'s, made by [cause] at [at] (now when null). */
     private suspend fun commit(
         customerId: String,
         memory: CustomerMemory,
@@ -172,23 +221,26 @@ class MemoryRepository(
         what: String,
         from: List<MemoryPlacement>? = null,
         to: List<MemoryPlacement>? = null,
+        at: String? = null,
+        opId: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val version = memory.version + 1
-        val now = Instant.now().toString()
-        transact(
-            listOf(
-                memoryRowUpdate(customerId, memory.memoryId, snapshot, base = memory.version, now = now),
-                versions.versionPut(
-                    VersionedType.MEMORY, memory.memoryId,
-                    MemoryHistory.row(customerId, version, snapshot, cause, now, from, to),
-                ),
+        val now = at ?: Instant.now().toString()
+        val items = listOf(
+            memoryRowUpdate(customerId, memory.memoryId, snapshot, base = memory.version, now = now),
+            versions.versionPut(
+                VersionedType.MEMORY, memory.memoryId,
+                MemoryHistory.row(customerId, version, snapshot, cause, now, from, to),
             ),
-            what,
         )
+        if (ops == null) return@withContext transact(items, what)
+        val changed = memory.copy(text = snapshot.text, placements = snapshot.placements, kind = snapshot.placements.first().kind, version = version)
+        val kind = if (snapshot.text != memory.text) MemoryOpKind.SET_TEXT else MemoryOpKind.SET_PLACEMENTS
+        ops.record(customerId, MemoryOp.of(opId, kind, changed, cause, now, memory.text.takeIf { it != snapshot.text }, from, to), items)
     }
 
     /**
-     * The write that makes [snapshot] the memory's next version, refused
+     * The write that makes [snapshot] the memory's version [next], refused
      * unless it is still at [base].
      */
     fun memoryRowUpdate(
@@ -197,6 +249,7 @@ class MemoryRepository(
         snapshot: MemorySnapshot,
         base: Int,
         now: String = Instant.now().toString(),
+        next: Int = base + 1,
     ): TransactWriteItem {
         val placements = ordered(snapshot.placements)
         return TransactWriteItem.builder().update(
@@ -217,7 +270,7 @@ class MemoryRepository(
                 .expressionAttributeValues(
                     mapOf(
                         ":text" to s(snapshot.text), ":p" to placementsValue(placements), ":k" to s(placements.first().kind.name),
-                        ":nv" to n(base + 1), ":base" to n(base), ":now" to s(now), ":zero" to n(0), ":one" to n(1),
+                        ":nv" to n(next), ":base" to n(base), ":now" to s(now), ":zero" to n(0), ":one" to n(1),
                         ":versions" to s(HISTORY_IN_VERSIONS),
                     )
                 )
@@ -347,21 +400,45 @@ class MemoryRepository(
         response.items().mapNotNull { itemToUsage(it) } to next?.let { encodeCursor(it) }
     }
 
-    /** Hard delete — memories are user-visible learned data, kept only while wanted. */
-    suspend fun deleteMemory(customerId: String, memoryId: String): Boolean = withContext(Dispatchers.IO) {
-        try {
-            dynamoDbClient.deleteItem(
-                DeleteItemRequest.builder()
-                    .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-                    .key(memoryKey(customerId, memoryId))
-                    .conditionExpression("attribute_exists($MEMORY_ID_KEY)")
-                    .build()
-            )
-            logger.info { "Deleted memory $memoryId for customer $customerId" }
-            true
-        } catch (e: ConditionalCheckFailedException) {
-            false
+    /**
+     * Hard delete — memories are user-visible learned data, kept only while
+     * wanted. With an operation log, the DELETE operation ([cause]: the
+     * person's unless said otherwise) is the memory's tombstone for the Macs.
+     */
+    suspend fun deleteMemory(
+        customerId: String,
+        memoryId: String,
+        cause: MemoryChangeCause = MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU),
+        at: String? = null,
+        opId: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val delete = TransactWriteItem.builder().delete(
+            Delete.builder()
+                .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                .key(memoryKey(customerId, memoryId))
+                .conditionExpression("attribute_exists($MEMORY_ID_KEY)")
+                .build()
+        ).build()
+        val deleted = if (ops == null) {
+            try {
+                dynamoDbClient.deleteItem(
+                    DeleteItemRequest.builder()
+                        .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                        .key(memoryKey(customerId, memoryId))
+                        .conditionExpression("attribute_exists($MEMORY_ID_KEY)")
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        } else {
+            val memory = getMemory(customerId, memoryId) ?: return@withContext false
+            val gone = memory.copy(version = memory.version + 1)
+            ops.record(customerId, MemoryOp.of(opId, MemoryOpKind.DELETE, gone, cause, at ?: Instant.now().toString()), listOf(delete))
         }
+        if (deleted) logger.info { "Deleted memory $memoryId for customer $customerId" }
+        deleted
     }
 
     suspend fun getMemory(customerId: String, memoryId: String): CustomerMemory? = withContext(Dispatchers.IO) {

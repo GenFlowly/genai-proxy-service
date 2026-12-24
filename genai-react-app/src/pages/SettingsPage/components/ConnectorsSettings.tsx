@@ -722,7 +722,7 @@ export function ConnectorsSettings(): React.ReactElement {
                         )}
                         {macs.map(mac => (
                             <StatusPill key={mac.id} kind="ok" data-testid={`connector-mac-${id}-${mac.id}`}>
-                                {t('settingsPage.connectorsSettings.connectedOn', { mac: mac.name })}
+                                {mac.name}
                             </StatusPill>
                         ))}
                     </>
@@ -754,9 +754,6 @@ export function ConnectorsSettings(): React.ReactElement {
                         label={local && otherMac
                             ? t('settingsPage.connectorsSettings.addKeyHereTitle', { name: connector.label })
                             : t('settingsPage.connectorsSettings.addKeyTitle', { name: connector.label })}
-                        description={local && otherMac
-                            ? t('settingsPage.connectorsSettings.keyStaysOnMac', { mac: otherMac })
-                            : undefined}
                         action={(
                             <PillButton
                                 onClick={() => void addKey()}

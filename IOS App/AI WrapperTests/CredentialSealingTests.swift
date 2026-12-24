@@ -45,6 +45,10 @@ struct CredentialSealingTests {
     }
 
     private func open(_ sealed: SealedCredential, with privateKey: SecKey, customerId: String, toolType: String) throws -> Data {
+        try open(sealed, with: privateKey, aad: CredentialSealing.aad(customerId: customerId, toolType: toolType))
+    }
+
+    private func open(_ sealed: SealedCredential, with privateKey: SecKey, aad: Data) throws -> Data {
         var error: Unmanaged<CFError>?
         let wrapped = try #require(Data(base64Encoded: sealed.wrappedKey))
         let rawKey = try #require(SecKeyCreateDecryptedData(privateKey, .rsaEncryptionOAEPSHA256, wrapped as CFData, &error) as Data?)
@@ -55,7 +59,7 @@ struct CredentialSealingTests {
             ciphertext: combined.dropLast(16),
             tag: combined.suffix(16)
         )
-        return try AES.GCM.open(box, using: SymmetricKey(data: rawKey), authenticating: CredentialSealing.aad(customerId: customerId, toolType: toolType))
+        return try AES.GCM.open(box, using: SymmetricKey(data: rawKey), authenticating: aad)
     }
 
     @Test func theAesPartMatchesTheSharedVector() throws {
@@ -130,5 +134,30 @@ struct CredentialSealingTests {
             StoreToolCredentialsBody(toolType: "WEB_SEARCH", authType: "api_key", settings: ["max_searches_per_turn": "5"])
         )))
         #expect(Set((settingsOnly.pairs ?? []).map(\.0)) == ["toolType", "authType", "settings"])
+    }
+
+    /// UA-635: an LLM key, an embedding key and the vector database document each go out sealed
+    /// under their own row's AAD, in place of the plain field.
+    @Test func aKeySaveSendsTheSealedKeyUnderItsRowAndNeverTheKey() throws {
+        let pair = try keyPair()
+        let key = SealingKey(keyId: "k", algorithm: "RSAES_OAEP_SHA_256", publicKey: pair.spki)
+        let secret = "sk-not-a-real-key-0123456789"
+        #expect(String(decoding: CredentialSealing.vendorKeyAad(customerId: "CU1", vendor: "CLAUDE"), as: UTF8.self) == "gfy-vendor-key:v1\nCU1\nCLAUDE")
+        #expect(String(decoding: CredentialSealing.vectorDbAad(customerId: "CU1", vendor: "Zilliz"), as: UTF8.self) == "gfy-vectordb:v1\nCU1\nZilliz")
+
+        let sealed = try CredentialSealing.seal(text: secret, aad: CredentialSealing.vendorKeyAad(customerId: "CU1", vendor: "CLAUDE"), with: key)
+        let data = try JSONEncoder().encode(StoreCustomerVendorApiKeyBody(aiVendor: "CLAUDE", sealed: sealed))
+        let body = try #require(JSONValue.parse(data))
+        #expect(Set((body.pairs ?? []).map(\.0)) == ["aiVendor", "sealed"])
+        #expect(!String(decoding: data, as: UTF8.self).contains(secret))
+        #expect(String(decoding: try open(sealed, with: pair.privateKey, aad: CredentialSealing.vendorKeyAad(customerId: "CU1", vendor: "CLAUDE")), as: UTF8.self) == secret)
+        #expect(throws: (any Error).self) {
+            try open(sealed, with: pair.privateKey, aad: CredentialSealing.vendorKeyAad(customerId: "CU1", vendor: "OPENAI"))
+        }
+
+        let embedding = try JSONEncoder().encode(StoreEmbeddingKeyBody(vendor: "VOYAGE", sealed: sealed))
+        #expect(Set((try #require(JSONValue.parse(embedding)).pairs ?? []).map(\.0)) == ["vendor", "sealed"])
+        let vectorDb = try JSONEncoder().encode(StoreCustomerVectorDBConfigBody(vendor: "Zilliz", sealed: sealed))
+        #expect(Set((try #require(JSONValue.parse(vectorDb)).pairs ?? []).map(\.0)) == ["vendor", "sealed"])
     }
 }

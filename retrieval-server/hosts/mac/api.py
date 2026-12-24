@@ -73,7 +73,12 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         source, target = body.get("from"), body.get("to")
         if not _partition_id(source) or not _partition_id(target) or source == target:
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.attach_partition(source, target))
+        response = await _partition_change(lambda store: store.attach_partition(source, target))
+        if not isinstance(response, JSONResponse):
+            from hosts.mac import sync
+
+            sync.after_attach(target)
+        return response
 
     @app.delete("/engine/partitions/{account_id}")
     async def remove_partition(account_id: str):
@@ -81,7 +86,21 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
         return await _partition_change(lambda store: store.remove_partition(account_id))
 
+    @app.get("/engine/partitions/{account_id}/counts")
+    async def partition_counts(account_id: str):
+        import ports
+        from hosts.mac import partitions
+
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return await asyncio.to_thread(partitions.counts, ports.installed("storage"), account_id)
+
     app.include_router(turns.router)
+    from hosts.mac.sync import routes as sync_routes
+
+    app.include_router(sync_routes.router)
     routes.include(app)
     return auth.AuthMiddleware(app, auth.Verifier(token))
 
@@ -95,6 +114,11 @@ def _partition_id(value) -> bool:
     return isinstance(value, str) and bool(re.match(r"^[A-Za-z0-9_-]{1,128}$", value))
 
 
+def _starting() -> JSONResponse:
+    return JSONResponse({"code": "ENGINE_STARTING", "retryAfterMs": RETRY_AFTER_MS}, status_code=503,
+                        headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
+
+
 async def _partition_change(change):
     """Attach and remove rewrite or delete every row of a partition, so they wait
     for no run: a pending run's input, checkpoints and reply name its partition."""
@@ -102,8 +126,7 @@ async def _partition_change(change):
     import ports
 
     if not _ready():
-        return JSONResponse({"code": "ENGINE_STARTING", "retryAfterMs": RETRY_AFTER_MS}, status_code=503,
-                            headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
+        return _starting()
     async with _partition_lock:
         if await durable_runtime.pending_runs() > 0:
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)

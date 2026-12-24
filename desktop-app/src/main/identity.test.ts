@@ -25,6 +25,9 @@ function tokens(n: number, options: { refresh?: boolean; claims?: Record<string,
 }
 
 function setup(options: { record?: Partial<IdentityRecord>; refreshToken?: string } = {}) {
+  const signedIn = jest.fn();
+  const signedOut = jest.fn(async () => ({ keysRemoved: 2 }));
+  const accountGone = jest.fn(async () => ({ keysRemoved: 3 }));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-'));
   const file = new JsonFile<IdentityRecord>(path.join(dir, 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   if (options.record) file.write({ ...EMPTY_IDENTITY_RECORD, ...options.record });
@@ -41,14 +44,14 @@ function setup(options: { record?: Partial<IdentityRecord>; refreshToken?: strin
   const browser = jest.fn(async () => ({ code: 'the-code', state: 'st' }));
   const onboard = jest.fn(async (): Promise<{ status: number; body: unknown }> => ({ status: 200, body: { customerId: 'cus_1', customerName: 'Neel K' } }));
   const log = jest.fn();
-  const deps: IdentityDeps = { auth0, secrets, record: file, redirectUri: REDIRECT, browser, onboard, log, now: () => NOW };
+  const deps: IdentityDeps = { auth0, secrets, record: file, redirectUri: REDIRECT, browser, onboard, log, signedIn, signedOut, accountGone, now: () => NOW };
   const service = new IdentityService(deps);
   const states: HostIdentity['mode'][] = [];
   service.onChange((identity) => states.push(identity.mode));
   const tokenEvents = jest.fn();
   service.onToken(tokenEvents);
   return {
-    service, auth0, browser, onboard, log, secrets, file, states, tokenEvents, dir,
+    service, auth0, browser, onboard, log, secrets, file, states, tokenEvents, dir, signedIn, signedOut, accountGone,
     recordText: () => fs.readFileSync(path.join(dir, 'identity.json'), 'utf8'),
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
@@ -153,6 +156,10 @@ describe('IdentityService', () => {
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'auth0|u1', name: 'Neel', email: 'n@example.com', picture: 'https://img.example/n.png' } });
       expect(t.service.detached).toBe(true);
       expect((JSON.parse(t.recordText()) as IdentityRecord).detached).toBe(true);
+      // Gone at sign-in counts once too: a later 404 from a route adds nothing.
+      expect(t.accountGone).toHaveBeenCalledTimes(1);
+      t.service.accountGone();
+      expect(t.accountGone).toHaveBeenCalledTimes(1);
     } finally {
       t.cleanup();
     }
@@ -278,12 +285,41 @@ describe('IdentityService', () => {
     }
   });
 
+  it('tells of an interactive sign-in, for the Mac to register itself, and never of a refresh (UA-633)', async () => {
+    const t = setup();
+    try {
+      await t.service.start();
+      expect(t.signedIn).not.toHaveBeenCalled();
+      await t.service.signIn();
+      expect(t.signedIn).toHaveBeenCalledTimes(1);
+      expect(t.signedIn).toHaveBeenCalledWith(expect.objectContaining({ id: 'cus_1', name: 'Neel K' }));
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(t.auth0.refresh).toHaveBeenCalled();
+      expect(t.signedIn).toHaveBeenCalledTimes(1);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('a remembered account signing in again at launch is a refresh, so the Mac does not register (UA-633)', async () => {
+    const t = setup({ record: { user: { id: 'cus_1', name: 'Neel K' } }, refreshToken: rt(0) });
+    try {
+      await t.service.start();
+      expect(t.service.state.mode).toBe('signedIn');
+      expect(t.signedIn).not.toHaveBeenCalled();
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('signs out: revokes the refresh token, forgets it and the record, and is This Mac', async () => {
     const t = setup();
     try {
       await t.service.start();
       await t.service.signIn();
-      await t.service.signOut();
+      expect(await t.service.signOut()).toEqual({ keysRemoved: 2 });
+      expect(t.signedOut).toHaveBeenCalledWith(expect.objectContaining({ id: 'cus_1' }));
+      expect(t.service.state.mode).toBe('local');
       expect(t.auth0.revoke).toHaveBeenCalledWith(rt(1));
       expect(t.secrets.values.size).toBe(0);
       expect(JSON.parse(t.recordText())).toEqual(EMPTY_IDENTITY_RECORD);
@@ -331,6 +367,27 @@ describe('IdentityService', () => {
     }
   });
 
+  it('accessSession gives the token with its expiry while signed in, refreshed first when about to expire; none as This Mac or cached', async () => {
+    const t = setup();
+    try {
+      await t.service.start();
+      expect(await t.service.accessSession()).toBeNull();
+      await t.service.signIn();
+      expect(await t.service.accessSession()).toEqual({ token: at(1), expiresAt: NOW + 3_600_000 });
+      await jest.advanceTimersByTimeAsync(3_600_000 - REFRESH_LEAD_MS - 1_000);
+      t.auth0.refresh.mockRejectedValueOnce(new Auth0Unreachable('no connection'));
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(t.service.state.mode).toBe('cached');
+      expect(await t.service.accessSession()).toBeNull();
+      expect(t.auth0.refresh).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(REFRESH_BACKOFF_MS[0]);
+      expect(t.service.state.mode).toBe('signedIn');
+      expect(await t.service.accessSession()).toEqual({ token: at(2), expiresAt: NOW + 3_600_000 });
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('accessToken refreshes a token about to expire, and gives none while cached', async () => {
     const t = setup();
     try {
@@ -356,11 +413,17 @@ describe('IdentityService', () => {
       await t.service.start();
       t.service.accountGone();
       expect(t.service.detached).toBe(false);
+      expect(t.accountGone).not.toHaveBeenCalled();
       await t.service.signIn();
       t.service.accountGone();
       t.service.accountGone();
       expect(t.service.detached).toBe(true);
       expect(t.log.mock.calls.filter(([event]) => event === 'account gone from the server')).toHaveLength(1);
+      // The account's keys leave once (UA-636); who was signed in stays on disk, so its data is a detached partition, not gone.
+      expect(t.accountGone).toHaveBeenCalledTimes(1);
+      expect(t.accountGone).toHaveBeenCalledWith(expect.objectContaining({ id: 'cus_1', name: 'Neel K' }));
+      expect((JSON.parse(t.recordText()) as IdentityRecord).user).toEqual(expect.objectContaining({ id: 'cus_1' }));
+      expect(t.service.state.mode).toBe('signedIn');
       await t.service.signOut();
       t.service.testSignIn(at(9));
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'test', name: 'Test account' } });

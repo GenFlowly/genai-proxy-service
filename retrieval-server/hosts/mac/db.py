@@ -83,11 +83,93 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         created_at    INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
     );
     """),
+    # The sync client's local state (hosts/mac/sync, UA-630): the rows waiting to go up, and the account's cursor.
+    (2, """
+    CREATE TABLE sync_marks (
+        account_id TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        pk         TEXT    NOT NULL,
+        marked_at  INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+        PRIMARY KEY (account_id, tbl, pk)
+    );
+    CREATE TABLE sync_state (
+        account_id    TEXT PRIMARY KEY,
+        cursor        TEXT,
+        last_push_at  TEXT,
+        last_pull_at  TEXT,
+        last_error    TEXT,
+        settings_hash TEXT,
+        halted        INTEGER NOT NULL DEFAULT 0
+    );
+    """),
+    # Attachments both ways (hosts/mac/sync/blobs.py, UA-638): one row per blob key a sync named,
+    # either held here and to go up once (uploaded_at), or named by a pulled message and wanted
+    # here (fetched_at); skipped says why a blob never goes (too large).
+    (3, """
+    CREATE TABLE blob_sync (
+        account_id  TEXT    NOT NULL,
+        key         TEXT    NOT NULL,
+        wanted      INTEGER NOT NULL DEFAULT 0,
+        uploaded_at TEXT,
+        fetched_at  TEXT,
+        skipped     TEXT,
+        marked_at   INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+        PRIMARY KEY (account_id, key)
+    );
+    """),
+    # A coding job's events and diff as the runner streamed them (hosts/mac/coding.py), kept for the sync to carry up (UA-630).
+    (4, """
+    CREATE TABLE coding_job_events (
+        job_id     TEXT    NOT NULL,
+        seq        INTEGER NOT NULL,
+        account_id TEXT    NOT NULL,
+        event      TEXT    NOT NULL CHECK (json_valid(event)),
+        PRIMARY KEY (job_id, seq)
+    );
+    CREATE INDEX coding_job_events_by_account ON coding_job_events (account_id);
+    CREATE TABLE coding_job_diffs (
+        job_id     TEXT    NOT NULL,
+        chunk      INTEGER NOT NULL,
+        account_id TEXT    NOT NULL,
+        text       TEXT    NOT NULL,
+        PRIMARY KEY (job_id, chunk)
+    );
+    CREATE INDEX coding_job_diffs_by_account ON coding_job_diffs (account_id);
+    """),
+    # The account's embedding model (UA-637): a collection names its model_revision as the cloud's
+    # collections do, and the items whose cloud vectors the sidecar still has to delete wait here.
+    (5, """
+    ALTER TABLE vector_collections RENAME COLUMN revision TO model_revision;
+    CREATE TABLE vector_deletes (
+        account_id TEXT NOT NULL,
+        item_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, item_id)
+    );
+    """),
+    # Memories cross as operations (hosts/mac/sync/memory_ops.py, UA-632): a Mac pushes none before
+    # it has pulled the account's memory history once.
+    (6, """
+    ALTER TABLE sync_state ADD COLUMN memory_history_pulled INTEGER NOT NULL DEFAULT 0;
+    """),
+    # The Macs' usage goes up as deltas (hosts/mac/sync/usage.py, UA-639): per rollup row, the counters the
+    # cloud has (`sent`) and, while a delta is in flight, its number and the totals it was taken to.
+    (7, """
+    ALTER TABLE sync_state ADD COLUMN usage_seq INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE usage_sync (
+        account_id TEXT    NOT NULL,
+        usage_date TEXT    NOT NULL,
+        sent       TEXT    NOT NULL CHECK (json_valid(sent)),
+        seq        INTEGER,
+        inflight   TEXT    CHECK (inflight IS NULL OR json_valid(inflight)),
+        PRIMARY KEY (account_id, usage_date)
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Our tables that hold account rows (vector tables are listed in vector_collections).
-ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs")
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
+                  "vector_deletes", "usage_sync")
 
 
 def prepare_file(path: str) -> None:

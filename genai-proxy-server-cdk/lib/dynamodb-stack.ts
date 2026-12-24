@@ -60,17 +60,6 @@ export class DynamoDBStack extends cdk.Stack {
             sortKey: { name: 'aiVendor', type: dynamodb.AttributeType.STRING },
         };
 
-        // The old one-key-per-vendor platform key table SystemApiKeys replaced.
-        // Nothing reads it since UA-510 and it still holds the old unbound copies
-        // of two platform keys, so it is deleted in two deploys (below).
-        const systemVendorApiKeyTableProps: CreateTableProps = {
-            tableName: 'SystemVendorApiKeys',
-            partitionKey: {
-                name: 'aiVendor',
-                type: dynamodb.AttributeType.STRING
-            },
-        };
-
         // Platform API keys managed from the admin panel, any number per
         // vendor. PK=keyId. kindIndex: PK kind, SK kindSort
         // "<vendor>#<status>#<keyId>", so the key pool loads one kind with one
@@ -893,6 +882,24 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The Macs signed in to an account (UA-633). PK=customerId, SK=deviceId
+        // (the Mac app's runner id): the Mac's name, its P-256 public key, when
+        // it registered, was last seen and was revoked. The keys delivered to a
+        // Mac are audit rows in the same partition, SK "AUDIT#<deviceId>#<time>#<rand>".
+        // No GSI: every access carries the account, and the account purge
+        // deletes the partition.
+        const customerDevicesTableProps: CreateTableProps = {
+            tableName: 'CustomerDevices',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'deviceId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // The audit record of each coding job (a Coding agent step's work on the
         // person's Mac): what ran, where (the local folder), at which level, the
         // git state before and after, and how it ended. PK=customerId, so the
@@ -1180,16 +1187,11 @@ export class DynamoDBStack extends cdk.Stack {
 
         const customerTable = createDefaultDynamoDbTable(this, createCustomerTableProps);
         const customerApiKeyTable = createDefaultDynamoDbTable(this, createCustomerApiKeyTableProps);
-        // Deploy 1 of 2: CloudFormation may delete the table (point-in-time
-        // recovery keeps a 35-day backup of it), its ARN export stays for the
-        // FlyioIamStack deployed before this one, and its slot in the grant
-        // list names it by name, so no other table moves between policies.
-        // Deploy 2 removes the table and the pinned export, which deletes it.
-        const systemVendorApiKeyTable = createDefaultDynamoDbTable(this, systemVendorApiKeyTableProps);
-        systemVendorApiKeyTable.applyRemovalPolicy(cdk.RemovalPolicy.DESTROY);
-        this.exportValue(systemVendorApiKeyTable.tableArn);
+        // SystemVendorApiKeys, the one-key-per-vendor table SystemApiKeys
+        // replaced, was deleted (UA-510). Its slot in the grant list stays, by
+        // name, so no table after it moves between FlyioIamStack's policies.
         const systemVendorApiKeyGrantSlot = dynamodb.Table.fromTableName(
-            this, 'SystemVendorApiKeysGrantSlot', systemVendorApiKeyTableProps.tableName,
+            this, 'SystemVendorApiKeysGrantSlot', 'SystemVendorApiKeys',
         );
         const aiModelCatalogTable = createDefaultDynamoDbTable(this, aiModelCatalogTableProps);
         const customerApiUsageTable = createDefaultDynamoDbTable(this, customerApiUsageTableProps);
@@ -1234,6 +1236,7 @@ export class DynamoDBStack extends cdk.Stack {
         const contextSnapshotsTable = createDefaultDynamoDbTable(this, contextSnapshotsTableProps);
         const partsTable = createDefaultDynamoDbTable(this, partsTableProps);
         const partFollowersTable = createDefaultDynamoDbTable(this, partFollowersTableProps);
+        const customerDevicesTable = createDefaultDynamoDbTable(this, customerDevicesTableProps);
         (adminAuditLogTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
             attributeName: 'expiresAt',
             enabled: true,
@@ -1256,7 +1259,7 @@ export class DynamoDBStack extends cdk.Stack {
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
             codingJobsTable, codingJobEventsTable, localMcpServersTable,
             systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable, contextSnapshotsTable,
-            partsTable, partFollowersTable
+            partsTable, partFollowersTable, customerDevicesTable
         );
     }
 }

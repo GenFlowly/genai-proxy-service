@@ -103,7 +103,7 @@ class ConversationIndexingService(
                     )
                     return@launch
                 }
-                val model = prefs.embeddingModelConversations ?: prefs.embeddingModel
+                val model = prefs.embeddingModel
                 if (collectionsEnsured.add(customerId)) {
                     // Customers onboarded before the CONVERSATION data type
                     // existed have no conversation collection yet; creation is
@@ -166,7 +166,7 @@ class ConversationIndexingService(
         val userText = response.previousMessageId
             ?.let { conversationRepository.getMessage(conversationId, it)?.text }
             ?: ""
-        val model = prefs.embeddingModelConversations ?: prefs.embeddingModel
+        val model = prefs.embeddingModel
         retrievalServerClient.encodeConversationVector(
             customerId = customerId,
             conversationId = conversationId,

@@ -120,17 +120,22 @@ def _manifest(row: dict) -> list:
     return tools if isinstance(tools, list) else []
 
 
+# Whether the cloud holds the connector's key, as the last synced settings snapshot said (hosts/mac/sync/settings.py).
+CLOUD_KEY = "syncCloudKey"
+
+
 def _mcp_connector(row: dict, macs: list) -> dict:
     return {"id": row["name"], "kind": "mcp", "label": row.get("label") or row["name"], "ref": row.get("originRef") or "",
             "toolCount": len(_manifest(row)), "credentialRef": row.get("credentialRef") or "",
-            "connectedAt": row.get("createdAt") or "", "local": None, "cloud": False, "macs": macs}
+            "connectedAt": row.get("createdAt") or "", "local": None, "cloud": row.get(CLOUD_KEY) is True, "macs": macs}
 
 
 def _spec_connector(connector_id: str, group: list[dict], macs: list) -> dict:
     ref = group[0]["originRef"]
     return {"id": connector_id, "kind": "openapi", "label": label_for(ref) or ref, "ref": ref, "toolCount": len(group),
             "credentialRef": next((r.get("credentialRef") for r in group if r.get("credentialRef")), ""),
-            "connectedAt": min(r.get("createdAt") or "" for r in group), "local": None, "cloud": False, "macs": macs}
+            "connectedAt": min(r.get("createdAt") or "" for r in group), "local": None,
+            "cloud": any(r.get(CLOUD_KEY) is True for r in group), "macs": macs}
 
 
 def _local_connector(server: dict, device: Optional[dict]) -> dict:
@@ -174,7 +179,9 @@ def delete(storage, account_id: str, connector_id: str) -> dict:
     if group:
         for tool in group:
             storage.delete_item(account_id, TABLE, {"toolId": tool["toolId"]})
-            common.tombstone(storage, account_id, TABLE, tool["toolId"])
+        # One tombstone for the spec, under the id sync names it by (its slug), not one per operation.
+        common.tombstone(storage, account_id, TABLE, connector_id)
+        coding_preferences.forget_server(storage, account_id, {"kind": "connector", "id": connector_id})
         return {"id": connector_id, "removed": len(group), "rowsDeleted": len(group)}
     server = mcp_servers.get(storage, account_id, connector_id)
     if server is not None:
@@ -325,6 +332,7 @@ def import_openapi(storage, account_id: str, body, device: Optional[dict] = None
     for row in rows:
         storage.put_item(account_id, TABLE, row)
         common.forget_tombstone(storage, account_id, TABLE, row["toolId"])
+    common.forget_tombstone(storage, account_id, TABLE, connector_id)
     keys = _key_names(storage, account_id)
     connector = _spec_connector(slug_for(ref), rows, _here(device, not credential_ref or credential_ref in keys))
     return {"connector": {**connector, "id": connector_id}, "tools": [_tool_record(r) for r in rows]}

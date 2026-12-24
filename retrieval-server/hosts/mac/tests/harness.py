@@ -57,10 +57,23 @@ class Script:
         # A key the fake vendors take: one that starts with this.
         self.good_key_prefix = "sk-good"
         self.key_checks: list[dict] = []
+        # Keys the cloud re-wrapped for this Mac, as the sidecar handed them over (UA-634), and what the app answers.
+        self.wrapped_keys: list[dict] = []
+        self.wrapped_answer = lambda items: {"accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items], "kept": []}
+        # Keys the sidecar asked the app to seal and upload (keys up, UA-634), and what the app answers.
+        self.uploaded_keys: list[dict] = []
+        self.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"], "uploadedAt": "2026-12-24T12:30:00Z"} for i in items],
+                                            "failed": []}
         self.searches: list[dict] = []
         # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
         self.unreachable: set[str] = set()
         self.agents: dict[str, dict] = {}
+        # The account sessions Electron would hand out, by partition: {"token", "expiresAt", "userAgent"}.
+        self.account_sessions: dict[str, dict] = {}
+        self.account_asks: list = []
+        # Partitions whose token the sidecar reported refused, and every SyncStatus it posted.
+        self.tokens_rejected: list = []
+        self.sync_statuses: list[dict] = []
         self.realtime: list[dict] = []
         self.realtime_fail_with_transcription = False
 
@@ -196,6 +209,20 @@ def build_fake_host(token: bytes, script: Script):
         name = vendor + ("#staged" if body.get("staged") else "")
         script.vault[(request.headers.get("x-engine-partition"), namespace, name)] = body["value"]
         return {"stored": True}
+
+    @app.post("/host/keys/wrapped")
+    async def wrapped_keys(request: Request):
+        body = await request.json()
+        items = body.get("keys") or []
+        script.wrapped_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
+        return script.wrapped_answer(items)
+
+    @app.post("/host/keys/upload")
+    async def upload_keys(request: Request):
+        body = await request.json()
+        items = body.get("keys") or []
+        script.uploaded_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
+        return script.upload_answer(items)
 
     @app.post("/host/keys/{namespace}/{vendor}/promote")
     async def promote_key(namespace: str, vendor: str, request: Request):
@@ -334,6 +361,25 @@ def build_fake_host(token: bytes, script: Script):
                                   "output_token_details": {"audio_tokens": 5}}}}))
         except Exception:
             return
+
+    @app.get("/host/account")
+    async def account(request: Request):
+        partition = request.headers.get("x-engine-partition")
+        script.account_asks.append(partition)
+        session = script.account_sessions.get(partition)
+        if session is None:
+            return JSONResponse({"code": "ACCOUNT_NOT_SIGNED_IN"}, status_code=401)
+        return session
+
+    @app.post("/host/account/token-rejected")
+    async def token_rejected(request: Request):
+        script.tokens_rejected.append(request.headers.get("x-engine-partition"))
+        return {"rejected": True}
+
+    @app.post("/host/sync-status")
+    async def sync_status(request: Request):
+        script.sync_statuses.append(await request.json())
+        return {}
 
     @app.get("/agents/{graph_id}")
     async def agent(graph_id: str, request: Request):

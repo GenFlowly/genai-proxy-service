@@ -120,7 +120,8 @@ function connectorsFrom(partition: Partition, listed: Row[], tools: Row[]): Map<
   for (const entry of listed) {
     if (!isString(entry.id) || (entry.kind !== 'mcp' && entry.kind !== 'openapi')) continue;
     const ref = isString(entry.ref) ? entry.ref : '';
-    const base = { id: entry.id, accountId: partition, kind: entry.kind, label: isString(entry.label) ? entry.label : entry.id, ref, credentialRef: isString(entry.credentialRef) ? entry.credentialRef : '', inCloud: false, createdAt: isString(entry.connectedAt) ? entry.connectedAt : '' } as const;
+    // `cloud` is what the last synced settings snapshot said: whether the cloud holds the connector's key (hosts/mac/sync/settings.py).
+    const base = { id: entry.id, accountId: partition, kind: entry.kind, label: isString(entry.label) ? entry.label : entry.id, ref, credentialRef: isString(entry.credentialRef) ? entry.credentialRef : '', inCloud: entry.cloud === true, createdAt: isString(entry.connectedAt) ? entry.connectedAt : '' } as const;
     if (entry.kind === 'mcp') {
       const row = tools.find((t) => t.name === entry.id && t.provider === 'mcp');
       if (!row) continue;
@@ -201,6 +202,11 @@ export class EngineItems implements ItemSource {
 
   connector(partition: Partition, id: string): StoredConnector | null {
     return this.snapshot(partition).connectors.get(id) ?? null;
+  }
+
+  /** The partition's remote connectors as last loaded, for the connector keys' upload. */
+  connectors(partition: Partition): StoredConnector[] {
+    return [...this.snapshot(partition).connectors.values()];
   }
 
   localServer(partition: Partition, id: string): LocalMcpServer | null {

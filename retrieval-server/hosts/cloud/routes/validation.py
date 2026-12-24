@@ -1,6 +1,6 @@
 """The 422 for a malformed request names where and what went wrong, never what
-was sent. FastAPI's default handler echoes the whole body as `input`, and the
-bodies here carry credentials (`llm_credentials`, `api_key`)."""
+was sent. FastAPI's default handler echoes the whole body as `input`, and a
+body may carry a key the routes would refuse (`llm_credentials`, `api_key`)."""
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
