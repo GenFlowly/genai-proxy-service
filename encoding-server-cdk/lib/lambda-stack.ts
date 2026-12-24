@@ -125,11 +125,16 @@ export class LambdaStack extends cdk.Stack {
         // (genai-proxy-server-cdk KmsStack, export KMSKeyArn): the lambdas may
         // decrypt with that key and no other (UA-510).
         const vendorKeyArn = cdk.Fn.importValue('KMSKeyArn');
-        const grantVendorKeyDecrypt = (fn: lambda.IFunction) => {
+        // A key sealed on the device (UA-635) opens with the sealing key (KmsStack,
+        // export SealingKMSKeyArn): the readers of CustomerVendorApiKeys and
+        // CustomerVectorDBConfig unwrap with it and nothing else.
+        const sealingKeyArn = cdk.Fn.importValue('SealingKMSKeyArn');
+        const grantVendorKeyDecrypt = (fn: lambda.Function) => {
             fn.addToRolePolicy(new iam.PolicyStatement({
                 actions: ['kms:Decrypt'],
-                resources: [vendorKeyArn],
+                resources: [vendorKeyArn, sealingKeyArn],
             }));
+            fn.addEnvironment('SEALING_KMS_KEY_ID', sealingKeyArn);
         };
         // Platform keys: the pool reads the kindIndex, marks a key the vendor
         // rejects INVALID and writes lastUsedAt (UpdateItem), and per-key

@@ -8,7 +8,9 @@ Storage mirrors the Kotlin proxy's `CustomerVendorApiKeys` table:
   SK = aiVendor  — the stored vendor name: legacy vendors are the uppercase
                    OPENAI / CLAUDE / GEMINI; every other (BYOK) vendor is its
                    lowercase LiteLLM provider id (e.g. "groq", "xai").
-  apiKey         — the API key, base64-encoded KMS ciphertext.
+  apiKey         — the API key, base64-encoded KMS ciphertext, or a key sealed
+                   on the device that typed it ("sealed:v1:…", opened under the
+                   row's AAD by encoding_library.utils.sealed_keys; UA-635).
 
 Decryption goes through encoding_library.utils.secrets_cache.kms_decrypt, the
 process-wide cache shared with the Zilliz and embedding-key reads: one KMS
@@ -43,7 +45,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from encoding_library.observability import count
-from encoding_library.utils import paygo
+from encoding_library.utils import paygo, sealed_keys
 from encoding_library.utils.platform_keys import KIND_LLM, default_pool
 from encoding_library.utils.secrets_cache import customer_key_context, kms_decrypt, platform_key_context
 import ports
@@ -157,10 +159,11 @@ class CredentialResolver:
             return None
 
         try:
-            plaintext = kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, vendor_key))
+            plaintext = _decrypt_stored_key(encrypted, customer_id, vendor_key, kms)
         except Exception:
             logger.exception(
-                "Failed to KMS-decrypt API key for customer=%s vendor=%s", customer_id, vendor_key
+                "Failed to %s API key for customer=%s vendor=%s",
+                "open sealed" if sealed_keys.is_sealed(encrypted) else "KMS-decrypt", customer_id, vendor_key,
             )
             raise
 
@@ -290,7 +293,17 @@ def stored_customer_key(customer_id: str, stored_vendor: str, staged: bool = Fal
         Key={"customerId": customer_id, "aiVendor": sort_key}, ConsistentRead=True,
     ).get("Item")
     encrypted = item.get("apiKey") if item else None
-    return kms_decrypt(encrypted, kms, context=customer_key_context(customer_id, stored_vendor)) if encrypted else None
+    return _decrypt_stored_key(encrypted, customer_id, stored_vendor, kms) if encrypted else None
+
+
+def _decrypt_stored_key(stored: str, customer_id: str, vendor: str, kms) -> str:
+    """A CustomerVendorApiKeys.apiKey value as plaintext: sealed on the device
+    (UA-635, opened under the row's AAD) or the proxy's KMS ciphertext (under
+    the row's context, UA-510). The staging suffix is no part of either."""
+    context = customer_key_context(customer_id, vendor)
+    if sealed_keys.is_sealed(stored):
+        return sealed_keys.open_sealed(stored, sealed_keys.vendor_key_aad(customer_id, vendor), kms, context)
+    return kms_decrypt(stored, kms, context=context)
 
 
 def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
