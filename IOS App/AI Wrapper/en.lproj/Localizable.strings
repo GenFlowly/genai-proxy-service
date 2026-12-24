@@ -2681,7 +2681,7 @@
 "serverMessages.CODING_AGENT_DISCONNECTED" = "The Mac app stopped responding while the coding agent worked.";
 "serverMessages.CODING_AGENT_TIME_LIMIT" = "The coding agent didn't finish within its {{minutes}}-minute time limit.";
 "serverMessages.ENGINE_ROUTE_UNKNOWN" = "This isn't available on this Mac yet.";
-"serverMessages.MAC_VENDOR_KEY_MISSING" = "Add a {{vendor}} key on this Mac to run this. Keys are in Settings.";
+"serverMessages.MAC_VENDOR_KEY_MISSING" = "This needs a {{vendor}} key on this Mac. Add it in Settings.";
 "serverMessages.CODING_AGENT_MODEL_UNKNOWN" = "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.";
 "serverMessages.CODING_AGENT_UNSUPPORTED_VERSION" = "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.";
 "serverMessages.CODING_AGENT_IN_FLOW_STEP" = "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.";
@@ -2739,7 +2739,6 @@
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
 "serverMessages.SYNC_UNKNOWN_CONVERSATION" = "Message '{{id}}' belongs to a conversation the server doesn't have.";
 "serverMessages.SYNC_UNKNOWN_AGENT" = "Conversation '{{id}}' names an agent the server doesn't know.";
-"serverMessages.SYNC_AGENT_NOT_CODING" = "Agent '{{id}}' has a step that isn't a Coding agent step; only coding agents sync from the Mac.";
 "serverMessages.SYNC_AGENT_INVALID" = "Agent '{{id}}' can't be imported: {{detail}}";
 "serverMessages.SYNC_UNKNOWN_PART" = "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.";
 "serverMessages.SYNC_FORBIDDEN" = "'{{id}}' in {{table}} isn't yours to change or delete.";

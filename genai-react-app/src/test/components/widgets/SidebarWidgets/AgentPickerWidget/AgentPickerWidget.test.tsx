@@ -347,43 +347,17 @@ describe('AgentPickerWidget', () => {
                 ],
             };
 
-            it('marks the agents with server steps "Sign in" as this Mac, and says so for the one picked', async () => {
-                mockHostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
-                mockGetCustomerAgents.mockResolvedValue(mixed);
-                setup(null, undefined, 'GRP-CODE-P');
-
-                renderPicker();
-
-                expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent('Planner (Default, Sign in)');
-                expect(screen.getByTestId('agent-option-GRP-CODE-A')).toHaveTextContent(/^Coder A$/);
-                expect(screen.getByTestId('agent-picker-server-hint')).toHaveTextContent('Sign in to use them.');
-            });
-
-            it('marks them "Offline" with a cached account', async () => {
-                mockHostIdentity = { mode: 'cached', user: { id: 'c-9', name: 'Ada' } };
-                mockGetCustomerAgents.mockResolvedValue(mixed);
-                setup(null, undefined, 'GRP-CODE-P');
-
-                renderPicker();
-
-                expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent('Planner (Default, Offline)');
-                expect(screen.getByTestId('agent-picker-server-hint')).toHaveTextContent("can't be reached right now");
-            });
-
-            it('says nothing under an agent with the Coding agent step alone, and nothing at all when signed in', async () => {
-                mockHostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
-                mockGetCustomerAgents.mockResolvedValue(mixed);
-                setup(null, undefined, 'GRP-CODE-A');
-                const { unmount } = renderPicker();
-                expect(await screen.findByTestId('agent-option-GRP-CODE-A')).toHaveTextContent(/^Coder A \(Default\)$/);
-                expect(screen.queryByTestId('agent-picker-server-hint')).not.toBeInTheDocument();
-                unmount();
-
-                mockHostIdentity = { mode: 'signedIn', user: { id: 'c-9', name: 'Ada' } };
-                setup(null, undefined, 'GRP-CODE-P');
-                renderPicker();
-                expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent(/^Planner \(Default\)$/);
-                expect(screen.queryByTestId('agent-picker-server-hint')).not.toBeInTheDocument();
+            it('marks no agent as needing the account: every agent runs on this Mac once its steps have keys (UA-618)', async () => {
+                for (const mode of ['local', 'cached'] as const) {
+                    mockHostIdentity = { mode, user: { id: 'local', name: 'This Mac' } };
+                    mockGetCustomerAgents.mockResolvedValue(mixed);
+                    setup(null, undefined, 'GRP-CODE-P');
+                    const { unmount } = renderPicker();
+                    expect(await screen.findByTestId('agent-option-GRP-CODE-P')).toHaveTextContent(/^Planner \(Default\)$/);
+                    expect(screen.getByTestId('agent-option-GRP-CODE-A')).toHaveTextContent(/^Coder A$/);
+                    expect(screen.queryByText(/Sign in|Offline|runs? on the server/)).not.toBeInTheDocument();
+                    unmount();
+                }
             });
         });
 
