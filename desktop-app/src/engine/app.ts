@@ -16,6 +16,7 @@ import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from '.
 import { EngineHost } from './hostServer';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
+import { EngineItems, ItemSource } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
@@ -66,6 +67,8 @@ export interface EngineApp {
   gate(): EngineGate | null;
   /** The sidecar as the facade's relay reaches it (UA-610). */
   link: EngineLink;
+  /** Its item layer as the runs on this Mac read it (UA-613, UA-614): Mac-run servers, connectors, saved levels. */
+  items: EngineItems;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -137,8 +140,12 @@ function testKeys(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): Secrets | nu
   return vault;
 }
 
-/** A connector the partition holds, as the gateway calls it: an MCP server at its address with its headers, or an OpenAPI connector's origins. */
-async function connectorTarget(connectors: HeldConnectors, partition: string, id: string): Promise<ConnectorTarget | null> {
+/**
+ * A connector the partition holds, as the gateway calls it: an MCP server at its address with its
+ * headers, or an OpenAPI connector's origins. The connectors are the engine's (`items`, loaded first).
+ */
+async function connectorTarget(connectors: HeldConnectors, items: Pick<ItemSource, 'load'>, partition: string, id: string): Promise<ConnectorTarget | null> {
+  await items.load(partition);
   const held = connectors.held(partition, id);
   if (!held) return null;
   const credentials = await connectors.credentials(held);
@@ -177,6 +184,10 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   // The engine reads granite from <modelsDir>/<model id>/: the downloaded copy when there is one, else the bundled one.
   const modelsDir = fs.existsSync(path.join(downloadedModels, ENGINE_EMBEDDING_MODEL, 'manifest.json')) ? downloadedModels : deps.bundledModels;
   const holder: { supervisor: EngineSupervisor | null } = { supervisor: null };
+  const items = new EngineItems((request) => {
+    if (!holder.supervisor) return Promise.reject(new Error('The engine is not running.'));
+    return holder.supervisor.request(request);
+  });
   const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
   const vault = testKeys(deps) ?? deps.vault;
   const keys = vendorKeys(vault);
@@ -185,16 +196,16 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const testHttp = !deps.isPackaged && deps.env.GENFLOWLY_TEST_GATEWAY_HTTP === '1';
   const gateway = new VendorGateway({
     key: (namespace, partition, vendor) => keys.get(namespace, partition, vendor),
-    connector: (partition, id) => connectorTarget(deps.connectors, partition, id),
+    connector: (partition, id) => connectorTarget(deps.connectors, items, partition, id),
     log: deps.log,
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
   });
   const host = new EngineHost({
     gateway,
-    coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, connectors: deps.connectors, stopJob: deps.stopJob }),
+    coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, items, connectors: deps.connectors, stopJob: deps.stopJob }),
     mcp: localMcpPort({
-      store: deps.store,
+      items,
       secrets: deps.mcpSecrets,
       env: deps.serverEnv,
       call: async (server, env, tool, args) => {
@@ -257,6 +268,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       ready: (ms) => supervisor.whenReady(ms),
       open: (request, onResponse) => supervisor.open(request, onResponse),
     },
+    items,
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,

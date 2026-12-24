@@ -39,6 +39,7 @@ import { buildRoutes } from '../facade/routes';
 import { vaultHalf } from '../facade/vaultHalf';
 import { knownIdsFrom, wireBuildHandlers } from '../facade/wiring';
 import { BuildStore } from '../store/buildStore';
+import { storeItems, SwitchedItems } from '../engine/items';
 import { BuildStoreTooNewError } from '../store/migrations';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
@@ -533,14 +534,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   }
   // Remote connectors this Mac holds (P-UA-41): the store's, their keys in the vault's `connector` namespace; runs call them from the app.
   const keys = connectorKeys(vault);
-  const heldConnectors = new HeldConnectors(store, keys);
+  // The Mac-run servers, connectors and saved levels the runs read (UA-613, UA-614): the Build store's, the engine's once it runs.
+  const items = new SwitchedItems(storeItems(store));
+  const heldConnectors = new HeldConnectors(items, keys);
   const device = thisDevice(runnerId, os.hostname());
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
   const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
   // An OpenAPI spec and its operations are fetched with Node's fetch, which hands a redirect back for the safe client to check.
   const specFetch: FetchDeps = { fetch: (url, init) => fetch(url, init) };
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
-  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors });
+  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors, items });
   localJobs.recover();
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
@@ -554,6 +557,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       return !!partition && store.knowsLocalServer(partition, serverId);
     },
   });
+  /** The connectors a job's MCP host calls, the partition's read afresh (the engine's while it runs). */
+  const heldFor = async (partition: string) => {
+    await items.load(partition);
+    return { held: heldConnectors, partition, remote, fetch: specFetch };
+  };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
@@ -641,7 +649,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
       level: run.level,
       secretsReadableAt: run.secretsReadableAt,
-      connectors: { held: heldConnectors, partition: localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION, remote, fetch: specFetch },
+      connectors: await heldFor(localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION),
       recordCall: (record) => void localJobs.recordMcpCall(job.jobId, record),
       secrets,
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
@@ -682,6 +690,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
   });
   engineSecrets = () => engine?.secrets() ?? [];
+  if (engine) items.use(engine.items);
   // Whether this Mac reaches the internet and our cloud (UA-625): the release feed, asked with a HEAD.
   const connectivity = new Connectivity({
     probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,

@@ -8,6 +8,7 @@ import type { LocalServer } from '../runner/mcpServers';
 import type { Secrets, SecretStore, VendorKeyNamespace } from '../runner/secrets';
 import type { BuildStore, McpServerRef } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from './gateway';
+import { ItemSource, storeItems } from './items';
 import type { CodingPort, KeysPort, McpCallResult, McpPort, McpServerManifest, PortJobEnd, StoredKeyName } from './hostServer';
 
 const ENDED = new Set(['finished', 'failed', 'stopped']);
@@ -20,9 +21,14 @@ function text(value: unknown, max = MAX_NAME): string | null {
   return typeof value === 'string' && value.trim() && value.length <= max ? value : null;
 }
 
-/** Where a job's level and servers are looked up: the Build store, and the connectors this Mac holds. */
+/**
+ * Where a job's level and servers are looked up: the saved levels and the Mac-run servers in `items`
+ * (the engine's item layer while it runs, engine/items.ts; the Build store when left out), the
+ * connectors this Mac holds, and the Build store's job records for the folder.
+ */
 export interface JobSources {
   store: BuildStore;
+  items?: Pick<ItemSource, 'localServer' | 'preference' | 'resolvePreference'>;
   connectors?: Pick<HeldConnectors, 'held'>;
 }
 
@@ -38,7 +44,7 @@ function serversFrom(sources: JobSources, partition: string, refs: McpServerRef[
       if (held) servers.push({ kind: 'connector', id: held.id, name: held.label });
       continue;
     }
-    const server = sources.store.localServer(partition, ref.id);
+    const server = (sources.items ?? sources.store).localServer(partition, ref.id);
     if (server) servers.push({ kind: 'local', id: server.id, name: server.name, command: server.command, args: server.args, secretNames: server.secretNames });
   }
   return servers;
@@ -92,21 +98,22 @@ export function jobFrom(body: unknown, partition: string, sources: JobSources, n
   const projectId = text(context.projectId);
   const agentId = text(context.agentId);
   const { store } = sources;
+  const items = sources.items ?? store;
   // The conversation is the sidecar's now (UA-614): its saved level is looked up by id, and its project's when it has none.
   const saved = conversationId
     ? (() => {
-      const chat = store.resolvePreference(partition, { conversationId });
-      const project = chat.source === 'none' && projectId ? store.preference(partition, 'project', projectId) : null;
+      const chat = items.resolvePreference(partition, { conversationId });
+      const project = chat.source === 'none' && projectId ? items.preference(partition, 'project', projectId) : null;
       return project
         ? { level: project.level, source: 'project' as const, conversationId, projectId, agentId: null, mcpServers: project.mcpServers }
         : { ...chat, projectId: chat.projectId ?? projectId };
     })()
-    : projectId && store.preference(partition, 'project', projectId)
+    : projectId && items.preference(partition, 'project', projectId)
       ? (() => {
-        const project = store.preference(partition, 'project', projectId)!;
+        const project = items.preference(partition, 'project', projectId)!;
         return { level: project.level, source: 'project' as const, conversationId: null, projectId, agentId: null, mcpServers: project.mcpServers };
       })()
-      : store.resolvePreference(partition, { conversationId: null, agentId });
+      : items.resolvePreference(partition, { conversationId: null, agentId });
   const workspace = named.includes(WORKSPACE_PLACEHOLDER) ? workspaceFor(store, partition, text(context.workspace), conversationId, agentId) : named;
   const jobId = typeof given.jobId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(given.jobId) ? given.jobId : newId();
   return {
@@ -129,13 +136,18 @@ export function jobFrom(body: unknown, partition: string, sources: JobSources, n
   };
 }
 
-/** The coding port over the Mac's own job queue: the job loop takes what is queued here, as it takes the local orchestrator's. */
-export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; connectors?: Pick<HeldConnectors, 'held'>; stopJob(jobId: string): void; newId?: () => string }): CodingPort {
+/**
+ * The coding port over the Mac's own job queue: the job loop takes what is queued here, as it takes
+ * the local orchestrator's. A job's level and servers are read from `items` (loaded first), the job
+ * records from the Build store.
+ */
+export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; items?: ItemSource; connectors?: Pick<HeldConnectors, 'held'>; stopJob(jobId: string): void; newId?: () => string }): CodingPort {
   const { jobs, store } = deps;
   const owned = (partition: string, jobId: string) => !!store.job(partition, jobId);
   return {
-    start(partition, body) {
-      const job = jobFrom(body, partition, { store, connectors: deps.connectors }, deps.newId);
+    async start(partition, body) {
+      await deps.items?.load(partition);
+      const job = jobFrom(body, partition, { store, ...(deps.items && { items: deps.items }), connectors: deps.connectors }, deps.newId);
       if (!job) return { status: 400, code: 'INVALID_INPUT' };
       if (jobs.knows(job.jobId)) return { status: 409, code: 'CODING_JOB_EXISTS' };
       jobs.enqueue(partition, job);
@@ -192,11 +204,16 @@ export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; co
 /** Runs one tool of a Mac-run server: started over stdio with its secrets, called, stopped. */
 export type LocalToolCall = (server: LocalServer, env: Record<string, string>, tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
 
-/** The MCP port over the Mac-run servers the Build store keeps for the partition, their secrets from the vault. */
-export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; env(): Promise<Record<string, string>>; call: LocalToolCall }): McpPort {
+/**
+ * The MCP port over the partition's Mac-run servers, their secrets from the vault: from `items` (the
+ * engine's item layer while it runs, loaded before each call), else the Build store.
+ */
+export function localMcpPort(deps: { store?: BuildStore; items?: Pick<ItemSource, 'load' | 'localServers' | 'localServer'>; secrets: SecretStore; env(): Promise<Record<string, string>>; call: LocalToolCall }): McpPort {
+  const items = deps.items ?? storeItems(deps.store!);
   return {
     async servers(partition): Promise<McpServerManifest[]> {
-      return deps.store.localServers(partition).map((server) => ({
+      await items.load(partition);
+      return items.localServers(partition).map((server) => ({
         id: server.id,
         name: server.name,
         tools: server.tools.map((tool) => ({ name: tool.name, ...(tool.description && { description: tool.description }), ...((tool as { inputSchema?: unknown }).inputSchema !== undefined && { inputSchema: (tool as { inputSchema?: unknown }).inputSchema }) })),
@@ -204,7 +221,8 @@ export function localMcpPort(deps: { store: BuildStore; secrets: SecretStore; en
       }));
     },
     async call(partition, serverId, tool, args) {
-      const stored = deps.store.localServer(partition, serverId);
+      await items.load(partition);
+      const stored = items.localServer(partition, serverId);
       if (!stored) return null;
       const env = { ...(await deps.env()) };
       for (const name of stored.secretNames) {

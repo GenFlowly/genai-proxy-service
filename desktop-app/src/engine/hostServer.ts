@@ -27,7 +27,7 @@ export interface PortJobQuestion {
 /** The coding port (P-UA-43): coding steps of the sidecar's graph run through Electron's runner and adapters. */
 export interface CodingPort {
   /** Queues the job for the job loop; its id, or a refusal code. */
-  start(partition: string, body: unknown): { jobId: string } | { status: number; code: string };
+  start(partition: string, body: unknown): { jobId: string } | { status: number; code: string } | Promise<{ jobId: string } | { status: number; code: string }>;
   /** The job's record and diff, or null when the partition has no such job. */
   get(partition: string, jobId: string): { record: unknown; diff: string } | null;
   /** The job's events from `fromSeq`, null when there is no such job. */
@@ -330,7 +330,7 @@ export class EngineHost implements HostSocket {
     if (parts.length === 2 && method === 'POST') {
       const body = await readJson(req).catch(() => undefined);
       if (body === undefined || body === null) return refuse(res, 400, 'INVALID_INPUT');
-      const started = coding.start(partition, body);
+      const started = await coding.start(partition, body);
       if ('code' in started) return refuse(res, started.status, started.code);
       this.options.log('engine coding job', { jobId: started.jobId });
       return send(res, 200, started);

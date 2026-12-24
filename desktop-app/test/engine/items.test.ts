@@ -1,0 +1,101 @@
+import { HeldConnectors } from '../../src/connectors/held';
+import { EngineItems, storeItems, SwitchedItems } from '../../src/engine/items';
+import { jobFrom, localMcpPort } from '../../src/engine/ports';
+import type { EngineReply, EngineRequest } from '../../src/engine/unixHttp';
+import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import { tempStore } from '../facade/handlers/fakeRequest';
+
+/** What the item layer answers for partition `local` (routes/connectors.py, mcp_servers.py, coding_preferences.py). */
+const ANSWERS: Record<string, unknown> = {
+  '/api/v1/connectors': { connectors: [
+    { id: 'linear', kind: 'mcp', label: 'Linear', ref: 'https://mcp.linear.example/sse', credentialRef: 'linear_key', connectedAt: '2026-12-01T00:00:00Z' },
+    { id: 'pets-example', kind: 'openapi', label: 'Pets', ref: 'https://pets.example/openapi.json', credentialRef: '', connectedAt: '2026-12-02T00:00:00Z' },
+    { id: 'files', kind: 'local', label: 'files' },
+  ] },
+  '/api/v1/tools': { tools: [
+    { name: 'linear', provider: 'mcp', request: JSON.stringify({ url: 'https://mcp.linear.example/sse', headers: { Authorization: 'Bearer {{credential.linear_key}}' } }), discoveredTools: JSON.stringify([{ name: 'list_issues', description: 'Lists' }]) },
+    { name: 'listPets', provider: 'http', origin: 'openapi', originRef: 'https://pets.example/openapi.json', request: JSON.stringify({ url: 'https://api.pets.example/pets', method: 'GET' }) },
+  ] },
+  '/api/v1/local-mcp-servers': { servers: [{ id: 'files', name: 'files', command: 'npx', args: ['-y', 'server-files'], secretNames: ['TOKEN'], tools: [{ name: 'read_file', description: null }], macs: [] }] },
+  '/api/v1/coding-preferences': { preferences: [{ scope: 'chat', id: 'c1', level: 'edit', mcpServers: [{ kind: 'local', id: 'files' }, { kind: 'connector', id: 'linear' }] }] },
+};
+
+function fakeEngine() {
+  const seen: EngineRequest[] = [];
+  let up = true;
+  const request = async (req: EngineRequest): Promise<EngineReply> => {
+    seen.push(req);
+    if (!up) throw new Error('The engine is not running.');
+    if (req.method === 'PUT') return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ ...JSON.parse(String(req.body)), setBy: 'local', setAt: 'now' })) };
+    const answer = ANSWERS[req.path];
+    return { status: answer ? 200 : 404, headers: {}, body: Buffer.from(JSON.stringify(answer ?? { code: 'ENGINE_ROUTE_UNKNOWN' })) };
+  };
+  return { seen, request, down: () => { up = false; } };
+}
+
+describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
+  it('reads the connectors, Mac-run servers and saved levels as the app, for the partition', async () => {
+    const engine = fakeEngine();
+    const items = new EngineItems(engine.request);
+    expect(items.localServers('local')).toEqual([]);
+    await items.load('local');
+    expect(engine.seen.map((r) => [r.path, r.partition, JSON.parse(r.headers!['x-identity']).mode])).toEqual([
+      ['/api/v1/connectors', 'local', 'local'], ['/api/v1/tools', 'local', 'local'], ['/api/v1/local-mcp-servers', 'local', 'local'], ['/api/v1/coding-preferences', 'local', 'local'],
+    ]);
+    expect(items.connector('local', 'linear')).toMatchObject({ kind: 'mcp', ref: 'https://mcp.linear.example/sse', credentialRef: 'linear_key', headers: { Authorization: 'Bearer {{credential.linear_key}}' }, tools: [{ name: 'list_issues' }] });
+    expect(items.connector('local', 'pets-example')).toMatchObject({ kind: 'openapi', operations: [{ name: 'listPets' }] });
+    expect(items.localServer('local', 'files')).toMatchObject({ command: 'npx', secretNames: ['TOKEN'], askBeforeAgentUse: true });
+    expect(items.resolvePreference('local', { conversationId: 'c1' })).toMatchObject({ level: 'edit', source: 'chat' });
+    expect(items.connector('cus_1', 'linear')).toBeNull();
+  });
+
+  it('a job takes its level and servers from the engine, and a connector only while the vault holds its key', async () => {
+    const engine = fakeEngine();
+    const items = new EngineItems(engine.request);
+    await items.load('local');
+    const t = tempStore();
+    try {
+      const keys = connectorKeys(new MemoryVault());
+      const held = new HeldConnectors(items, keys);
+      const body = { runId: 'r1', nodeId: 'n1', prompt: 'Fix it.', settings: { agent: 'codex', workspace: 'site' }, preferences: { conversationId: 'c1' } };
+      expect(jobFrom(body, 'local', { store: t.store, items, connectors: held })!.preferences).toMatchObject({ level: 'edit', mcpServers: [{ kind: 'local', id: 'files', command: 'npx' }] });
+      await keys.set('linear_key', { api_key: 'k' });
+      expect((jobFrom(body, 'local', { store: t.store, items, connectors: held })!.preferences!.mcpServers ?? []).map((s) => s.id)).toEqual(['files', 'linear']);
+      // The Build store has none of it.
+      expect(jobFrom(body, 'local', { store: t.store, connectors: new HeldConnectors(t.store, keys) })!.preferences).toMatchObject({ level: null, mcpServers: [] });
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('the MCP port lists and calls the engine\'s Mac-run servers, loading them first', async () => {
+    const engine = fakeEngine();
+    const called: string[] = [];
+    const port = localMcpPort({ items: new EngineItems(engine.request), secrets: { get: async () => 'tok', has: async () => true, set: async () => undefined, delete: async () => undefined } as never, env: async () => ({}), call: async (server, env, tool) => { called.push(`${server.id}:${tool}:${env.TOKEN}`); return { content: [], isError: false }; } });
+    expect((await port.servers('local')).map((s) => [s.id, s.tools.map((tool) => tool.name), s.askBeforeAgentUse])).toEqual([['files', ['read_file'], true]]);
+    await port.call('local', 'files', 'read_file', {});
+    expect(called).toEqual(['files:read_file:tok']);
+  });
+
+  it('keeps what it read last while the sidecar is down, saves a level through it, and switches from the Build store', async () => {
+    const engine = fakeEngine();
+    const items = new EngineItems(engine.request);
+    await items.load('local');
+    engine.down();
+    await items.load('local');
+    expect(items.localServer('local', 'files')).not.toBeNull();
+    const t = tempStore();
+    try {
+      const switched = new SwitchedItems(storeItems(t.store));
+      expect(switched.localServers('local')).toEqual([]);
+      switched.use(items);
+      expect(switched.localServers('local').map((s) => s.id)).toEqual(['files']);
+      const up = fakeEngine();
+      const saving = new EngineItems(up.request);
+      expect(await saving.savePreference('local', { scope: 'chat', id: 'c2', level: 'read' })).toMatchObject({ scope: 'chat', id: 'c2', level: 'read', setBy: 'local' });
+      expect(up.seen[0]).toMatchObject({ method: 'PUT', path: '/api/v1/coding-preferences/chat/c2' });
+    } finally {
+      t.cleanup();
+    }
+  });
+});
