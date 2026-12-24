@@ -54,6 +54,9 @@ export function openRequest(socketPath: string, token: string, request: EngineRe
   return req;
 }
 
+/** Every connection of each server, upgraded ones included, which http's own close no longer tracks. */
+const connections = new WeakMap<http.Server, Set<net.Socket>>();
+
 export type RequestHandler = (req: http.IncomingMessage, res: http.ServerResponse) => void | Promise<void>;
 export type UpgradeHandler = (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => void | Promise<void>;
 
@@ -78,7 +81,11 @@ export function authedServer(options: AuthedServerOptions): http.Server {
   const trusted = new WeakSet<net.Socket>();
   const server = http.createServer({ requestTimeout: 0 });
   server.headersTimeout = options.firstRequestMs ?? FIRST_REQUEST_MS;
+  const open = new Set<net.Socket>();
+  connections.set(server, open);
   server.on('connection', (socket: net.Socket) => {
+    open.add(socket);
+    socket.once('close', () => open.delete(socket));
     const timer = setTimeout(() => {
       if (trusted.has(socket)) return;
       options.onRefused?.({ method: '', reason: 'idle' });
@@ -132,5 +139,6 @@ export function closeServer(server: http.Server): Promise<void> {
   return new Promise((resolve) => {
     server.close(() => resolve());
     server.closeAllConnections();
+    for (const socket of connections.get(server) ?? []) socket.destroy();
   });
 }

@@ -1,0 +1,259 @@
+import type http from 'http';
+import type net from 'net';
+import type { LogFields } from '../runner/log';
+import type { VendorGateway } from './gateway';
+import type { HostSocket } from './supervisor';
+import { authedServer, closeServer, listenOn } from './unixHttp';
+
+/** One event of a coding job's record, numbered from 1. */
+export interface PortJobEvent {
+  seq: number;
+  event: unknown;
+}
+
+/** How a job's stream ends: the record's last status. */
+export interface PortJobEnd {
+  status: string;
+  code?: string;
+  params?: Record<string, string>;
+}
+
+/** The coding port (P-UA-43): coding steps of the sidecar's graph run through Electron's runner and adapters. */
+export interface CodingPort {
+  /** Queues the job for the job loop; its id, or a refusal code. */
+  start(partition: string, body: unknown): { jobId: string } | { status: number; code: string };
+  /** The job's record and diff, or null when the partition has no such job. */
+  get(partition: string, jobId: string): { record: unknown; diff: string } | null;
+  /** The job's events from `fromSeq`, null when there is no such job. */
+  events(partition: string, jobId: string, fromSeq: number): PortJobEvent[] | null;
+  /** How the job ended, or null while it runs. */
+  ended(partition: string, jobId: string): PortJobEnd | null;
+  /** Hears that the job has something new (events, a question, its end); the function returned stops listening. */
+  watch(jobId: string, listener: () => void): () => void;
+  answer(partition: string, jobId: string, body: unknown): boolean;
+  stop(partition: string, jobId: string): boolean;
+}
+
+export interface McpServerManifest {
+  id: string;
+  name: string;
+  tools: { name: string; description?: string; inputSchema?: unknown }[];
+}
+
+/** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. */
+export interface McpPort {
+  servers(partition: string): Promise<McpServerManifest[]>;
+  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean } | null>;
+}
+
+export interface EngineHostOptions {
+  gateway: VendorGateway;
+  coding: CodingPort;
+  mcp: McpPort;
+  /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
+  runActive(active: boolean): void;
+  partition(): string | null;
+  log(event: string, fields?: LogFields): void;
+}
+
+const MAX_BODY = 4 * 1024 * 1024;
+
+function send(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function refuse(res: http.ServerResponse, status: number, code: string): void {
+  send(res, status, { error: code, code });
+}
+
+function readJson(req: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new Error('too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      try {
+        resolve(text ? JSON.parse(text) : null);
+      } catch {
+        resolve(undefined);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+/** `/vendor/<vendor>/<rest>`: the vendor (which may be `connector:<id>`) and the rest, still as sent. */
+export function vendorRoute(pathname: string): { vendor: string; rest: string } | null {
+  const match = /^\/vendor\/([^/]+)(?:\/(.*))?$/.exec(pathname);
+  if (!match) return null;
+  let vendor: string;
+  try {
+    vendor = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  return { vendor, rest: match[2] ?? '' };
+}
+
+/**
+ * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
+ * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
+ * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`) and `/host/run-active`. There is no keys
+ * route: a key never leaves this process.
+ */
+export class EngineHost implements HostSocket {
+  private server: http.Server | null = null;
+
+  constructor(private readonly options: EngineHostOptions) {}
+
+  async start(socketPath: string, token: string): Promise<void> {
+    await this.stop();
+    const server = authedServer({
+      token,
+      onRequest: (req, res) => this.request(req, res),
+      onUpgrade: (req, socket, head) => this.upgrade(req, socket, head),
+      onRefused: ({ method, reason }) => this.options.log('engine host refused', { method, reason }),
+    });
+    await listenOn(server, socketPath);
+    this.server = server;
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    this.server = null;
+    if (server) await closeServer(server);
+  }
+
+  private async request(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://host');
+    const method = req.method ?? 'GET';
+    const vendor = vendorRoute(url.pathname);
+    if (vendor) return this.options.gateway.handle(req, res, vendor.vendor, vendor.rest, url.search);
+    if (url.pathname === '/host/run-active' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      const active = (body as { active?: unknown } | null)?.active;
+      if (typeof active !== 'boolean') return refuse(res, 400, 'INVALID_INPUT');
+      this.options.runActive(active);
+      return send(res, 200, { active });
+    }
+    const partition = this.options.partition();
+    if (url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/')) {
+      if (!partition) return refuse(res, 409, 'NO_IDENTITY');
+    }
+    if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
+    if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);
+    req.resume();
+    refuse(res, 404, 'NOT_FOUND');
+  }
+
+  private async upgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://host');
+    const vendor = vendorRoute(url.pathname);
+    if (!vendor) {
+      socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+      return;
+    }
+    await this.options.gateway.upgrade(req, socket, head, vendor.vendor, vendor.rest, url.search);
+  }
+
+  private async coding(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
+    const coding = this.options.coding;
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length === 2 && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      if (body === undefined || body === null) return refuse(res, 400, 'INVALID_INPUT');
+      const started = coding.start(partition, body);
+      if ('code' in started) return refuse(res, started.status, started.code);
+      this.options.log('engine coding job', { jobId: started.jobId });
+      return send(res, 200, started);
+    }
+    const jobId = parts[2] ? decodeURIComponent(parts[2]) : '';
+    if (!jobId) return refuse(res, 404, 'NOT_FOUND');
+    if (parts.length === 3 && method === 'GET') {
+      const job = coding.get(partition, jobId);
+      return job ? send(res, 200, job) : refuse(res, 404, 'CODING_JOB_NOT_FOUND');
+    }
+    if (parts.length === 4 && parts[3] === 'events' && method === 'GET') return this.events(req, res, url, partition, jobId);
+    if (parts.length === 4 && parts[3] === 'answer' && method === 'POST') {
+      const body = await readJson(req).catch(() => undefined);
+      return coding.answer(partition, jobId, body) ? send(res, 200, { answered: true }) : refuse(res, 409, 'CODING_QUESTION_NOT_OPEN');
+    }
+    if (parts.length === 4 && parts[3] === 'stop' && method === 'POST') {
+      req.resume();
+      return send(res, 200, { stopped: coding.stop(partition, jobId) });
+    }
+    req.resume();
+    refuse(res, 404, 'NOT_FOUND');
+  }
+
+  /**
+   * A job's events as server-sent events, `id:` its seq: from `?from=` (or after `Last-Event-ID`),
+   * then each new one as it is recorded, then `event: end` with how the job ended.
+   */
+  private events(req: http.IncomingMessage, res: http.ServerResponse, url: URL, partition: string, jobId: string): void {
+    const coding = this.options.coding;
+    const fromQuery = Number(url.searchParams.get('from'));
+    const lastId = Number(req.headers['last-event-id']);
+    let next = Number.isInteger(fromQuery) && fromQuery > 0 ? fromQuery : Number.isInteger(lastId) && lastId > 0 ? lastId + 1 : 1;
+    const first = coding.events(partition, jobId, next);
+    if (!first) return refuse(res, 404, 'CODING_JOB_NOT_FOUND');
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    res.flushHeaders();
+    let closed = false;
+    const flush = (events: PortJobEvent[]) => {
+      for (const { seq, event } of events) {
+        res.write(`id: ${seq}\ndata: ${JSON.stringify(event)}\n\n`);
+        next = seq + 1;
+      }
+      const end = coding.ended(partition, jobId);
+      if (end && !closed) {
+        closed = true;
+        res.end(`event: end\ndata: ${JSON.stringify(end)}\n\n`);
+        stop();
+      }
+    };
+    const stop = coding.watch(jobId, () => {
+      if (!closed) flush(coding.events(partition, jobId, next) ?? []);
+    });
+    res.on('close', () => {
+      closed = true;
+      stop();
+    });
+    flush(first);
+  }
+
+  private async mcp(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length === 2 && method === 'GET') {
+      return send(res, 200, { servers: await this.options.mcp.servers(partition) });
+    }
+    if (parts.length === 4 && parts[3] === 'call' && method === 'POST') {
+      const serverId = decodeURIComponent(parts[2]);
+      const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown } | null | undefined;
+      if (!body || typeof body.tool !== 'string' || (body.arguments !== undefined && (typeof body.arguments !== 'object' || body.arguments === null || Array.isArray(body.arguments)))) {
+        return refuse(res, 400, 'INVALID_INPUT');
+      }
+      const started = Date.now();
+      try {
+        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>);
+        this.options.log('engine mcp call', { ok: !!result && !result.isError, ms: Date.now() - started });
+        return result ? send(res, 200, result) : refuse(res, 404, 'MCP_SERVER_NOT_FOUND');
+      } catch {
+        this.options.log('engine mcp call', { ok: false, ms: Date.now() - started });
+        return refuse(res, 502, 'MCP_SERVER_FAILED');
+      }
+    }
+    req.resume();
+    refuse(res, 404, 'NOT_FOUND');
+  }
+}
