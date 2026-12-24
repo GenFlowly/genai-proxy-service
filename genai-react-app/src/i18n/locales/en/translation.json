@@ -2707,6 +2707,7 @@
             "cancel": "Cancel",
             "removedToast": "Removed from this Mac.",
             "keysRemovedToast": "Your keys for {{account}} were removed from this Mac.",
+            "updateRequiredTo": "Update Unbiase Code to {{version}} or later to sync.",
             "errors": {
                 "SYNC_UNREACHABLE": "Unbiase AI couldn't be reached.",
                 "SYNC_SERVER_ERROR": "Unbiase AI had a problem. Trying again later.",

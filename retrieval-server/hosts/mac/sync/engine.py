@@ -110,6 +110,8 @@ class SyncClient:
         self._wire: Optional[wire.Wire] = None
         self._phase = "signedOut"
         self._last_error: Optional[str] = None
+        # The version the proxy's 426 named, so the Account page can say which one to update to.
+        self._minimum_version: Optional[str] = None
         self._next_retry_at: Optional[str] = None
         self._attempt = 0
         self._running: Optional[asyncio.Task] = None
@@ -138,6 +140,7 @@ class SyncClient:
                 self._account = partition
                 self._attempt = 0
                 self._last_error = None
+                self._minimum_version = None
                 self._next_retry_at = None
             self._wire = self._wire_factory(api_origin, self._session, partition, wire.user_agent_for(app_version, runner_id))
             self._ensure_periodic()
@@ -191,6 +194,7 @@ class SyncClient:
             "lastSyncAt": _latest(state["last_push_at"], state["last_pull_at"]) if state else None,
             "pendingCount": self._state.pending_count(account) if account else 0,
             "lastError": self._last_error,
+            "minimumVersion": self._minimum_version,
             "nextRetryAt": self._next_retry_at,
             "local": self._local_counts(),
             "offer": None,
@@ -330,6 +334,7 @@ class SyncClient:
                 await self._push(partition)
             self._attempt = 0
             self._last_error = None
+            self._minimum_version = None
             self._state.set(partition, last_error=None, halted=0)
             self._set_phase("idle")
             logger.info("sync finished pending=%s", self._state.pending_count(partition))
@@ -346,6 +351,7 @@ class SyncClient:
             return
         if isinstance(error, UpdateRequired):
             self._last_error = CODES["UPDATE_REQUIRED"]
+            self._minimum_version = error.minimum_version
             self._state.set(partition, last_error=self._last_error, halted=1)
             logger.warning("sync halted: update required (minimum %s)", error.minimum_version)
             self._set_phase("halted")

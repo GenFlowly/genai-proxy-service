@@ -394,6 +394,7 @@ class PushAndPull(SyncTest):
 
         status = h.status()
         self.assertEqual((status["phase"], status["lastError"], status["nextRetryAt"]), ("halted", CODES["UPDATE_REQUIRED"], None))
+        self.assertEqual(status["minimumVersion"], "2.0.0", "the page names the version to update to")
         self.assertEqual(h.pending("Conversation"), [mine])
         self.assertEqual(h.timers.pending(), [PERIODIC_MS])
         h.edit(mine, title="Still stuck", at=1)
@@ -406,7 +407,7 @@ class PushAndPull(SyncTest):
         h.server.minimum_version = None
         await h.client.sync_now()
         status = h.status()
-        self.assertEqual((status["phase"], status["pendingCount"], status["lastError"]), ("idle", 0, None))
+        self.assertEqual((status["phase"], status["pendingCount"], status["lastError"], status["minimumVersion"]), ("idle", 0, None, None))
         self.assertEqual(h.server.conversations[mine]["title"], "Still stuck")
         self.assertFalse(h.state.get(P)["halted"])
 

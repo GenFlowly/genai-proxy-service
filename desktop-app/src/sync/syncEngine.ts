@@ -65,6 +65,8 @@ export interface SyncStatus {
   pendingCount: number;
   /** The last run's failure, as a message code; null after a good run. */
   lastError: string | null;
+  /** With DESKTOP_UPDATE_REQUIRED: the version the server asked for, so the page can name it; absent from an older engine. */
+  minimumVersion?: string | null;
   nextRetryAt: string | null;
   /** What the `local` partition holds, not attached to any account. */
   local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number; connectors: number };
@@ -222,6 +224,7 @@ const MAPPED_KINDS: { [K in IdKind]: MappedKind<K extends 'agent' ? StoredAgent 
 export class SyncEngine {
   private phase: SyncPhase = 'signedOut';
   private lastError: string | null = null;
+  private minimumVersion: string | null = null;
   private nextRetryAt: string | null = null;
   private attempt = 0;
   private running: Promise<void> | null = null;
@@ -308,6 +311,7 @@ export class SyncEngine {
       lastSyncAt: state ? latest(state.lastPushAt, state.lastPullAt) : null,
       pendingCount: account ? this.deps.store.pendingCount(account, PUSHED_TABLES) : 0,
       lastError: this.lastError,
+      minimumVersion: this.minimumVersion,
       nextRetryAt: this.nextRetryAt,
       local: { conversations: local.conversations, agents: local.localAgents, jobs: local.jobs, instructions: local.instructions, parts: local.parts, connectors: local.connectors },
       offer: this.offer,
@@ -552,6 +556,7 @@ export class SyncEngine {
       }
       this.attempt = 0;
       this.lastError = null;
+      this.minimumVersion = null;
       this.deps.store.setSyncState(partition, { lastError: null });
       this.setPhase('idle');
       this.deps.log('sync finished', { account: partition, pending: this.deps.store.pendingCount(partition, PUSHED_TABLES) });
@@ -567,6 +572,7 @@ export class SyncEngine {
     }
     if (error instanceof UpdateRequiredError) {
       this.lastError = SYNC_CODES.UPDATE_REQUIRED;
+      this.minimumVersion = error.minimumVersion;
       this.deps.store.setSyncState(partition, { lastError: this.lastError });
       this.deps.log('sync halted: update required', { minimumVersion: error.minimumVersion });
       this.setPhase('halted');

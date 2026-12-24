@@ -606,6 +606,8 @@ export interface MacSyncStatus {
     pendingCount: number
     /** The last run's failure as a message code, or null. */
     lastError: string | null
+    /** With DESKTOP_UPDATE_REQUIRED: the version to update to; absent from an older Mac app. */
+    minimumVersion?: string | null
     nextRetryAt: string | null
     /** What this Mac holds that belongs to no account yet. */
     local: {

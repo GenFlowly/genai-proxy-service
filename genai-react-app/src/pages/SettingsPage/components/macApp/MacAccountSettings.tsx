@@ -19,7 +19,8 @@ import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
 
 /** The page's own wording of a sync error code, else the server message's, else the code itself. */
-export function syncErrorText(code: string): string {
+export function syncErrorText(code: string, minimumVersion?: string | null): string {
+    if (code === 'DESKTOP_UPDATE_REQUIRED' && minimumVersion) return i18n.t('settingsPage.macAccount.updateRequiredTo', { version: minimumVersion })
     const key = `settingsPage.macAccount.errors.${code}`
     return i18n.exists(key) ? i18n.t(key) : serverMessageText({ code }, code)
 }
@@ -252,7 +253,7 @@ export function MacAccountSettings(): React.ReactElement {
                             />
                             <SettingsRow
                                 label={t('settingsPage.macAccount.lastError')}
-                                action={<span className={styles.meta} data-testid="mac-account-last-error">{status.lastError ? syncErrorText(status.lastError) : t('settingsPage.macAccount.noError')}</span>}
+                                action={<span className={styles.meta} data-testid="mac-account-last-error">{status.lastError ? syncErrorText(status.lastError, status.minimumVersion) : t('settingsPage.macAccount.noError')}</span>}
                                 stackOnNarrow={false}
                             />
                             <SettingsRow

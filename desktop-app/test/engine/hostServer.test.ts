@@ -7,7 +7,10 @@ import { VendorGateway } from '../../src/engine/gateway';
 import { AccountSession, EngineHost } from '../../src/engine/hostServer';
 import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
-import { LocalJobApi } from '../../src/runner/localJobApi';
+import type { ApiReply } from '../../src/runner/api';
+import type { Job } from '../../src/runner/job';
+import { JobSource } from '../../src/runner/jobSource';
+import { LocalJobApi, type JobApi } from '../../src/runner/localJobApi';
 import { MemorySecrets, MemoryVault } from '../../src/runner/secrets';
 import { LOCAL_PARTITION } from '../../src/store/buildStore';
 import { tempStore } from '../facade/handlers/fakeRequest';
@@ -198,6 +201,57 @@ describe('the coding and MCP ports on the host socket', () => {
     expect(text).toMatch(/event: question\ndata: \{[^\n]*"request_id":"q1"[^\n]*\}\n\n/);
     expect(text).toContain('"tool":"Bash"');
     expect(text).toMatch(/event: fail\ndata: \{"code":"CODING_AGENT_CRASHED","params":\{"exitStatus":"1"\}\}\n\n$/);
+  });
+
+  it("serves the cloud's job and the sidecar's through one runner, each reporting on its own channel (UA-640)", async () => {
+    // The cloud's transport is the proxy's runner API; here its side, noting every call made for a job.
+    const serverCalls: { call: string; jobId: string }[] = [];
+    const serverJob: Job = { jobId: 'job_cloud_1', runId: 'run_cloud', nodeId: 'code', status: 'running', prompt: 'From the web.', settings: { agent: 'codex', workspace: 'site' }, preferences: null };
+    const queue = [serverJob];
+    const note = (call: string, jobId: string): ApiReply => {
+      serverCalls.push({ call, jobId });
+      return { status: 200, body: {} };
+    };
+    const server: JobApi = {
+      nextJob: async () => (queue.length ? { status: 200, body: queue.shift() } : { status: 204, body: null }),
+      startJob: async (_r, jobId) => note('startJob', jobId),
+      sendEvents: async (_r, jobId) => note('sendEvents', jobId),
+      finish: async (_r, jobId) => note('finish', jobId),
+      fail: async (_r, jobId) => note('fail', jobId),
+      savePreference: async () => ({ status: 200, body: {} }),
+      askQuestion: async () => ({ status: 200, body: {} }),
+      questionAnswer: async () => ({ status: 204, body: null }),
+    };
+    const source = new JobSource({ server, hasServer: () => true, local: jobs, sleep: async () => undefined, backoffMs: [1] });
+
+    // The sidecar's job comes in over the host socket; the cloud's over the runner API. One source hands out both.
+    await call('POST', '/coding/jobs', JOB);
+    const handed = [await source.nextJob('runner', 0), await source.nextJob('runner', 0)];
+    const origins = handed.map((reply) => [(reply.body as Job).jobId, (reply.body as Job).source]).sort();
+    expect(origins).toEqual([['job_cloud_1', 'server'], ['job_from_port_1', 'local']]);
+
+    // Each job's reports go where it came from: the cloud's to the runner API, the sidecar's into its SSE stream.
+    await source.sendEvents('runner', 'job_cloud_1', [{ seq: 1, type: 'message', text: 'cloud' }]);
+    await source.finish('runner', 'job_cloud_1', { finalAnswer: 'cloud done' });
+    await source.sendEvents('runner', 'job_from_port_1', [{ seq: 1, type: 'message', text: 'local' }]);
+    await source.finish('runner', 'job_from_port_1', { finalAnswer: 'local done', exitStatus: 0 });
+    expect(serverCalls).toEqual([{ call: 'sendEvents', jobId: 'job_cloud_1' }, { call: 'finish', jobId: 'job_cloud_1' }]);
+    expect((await call('GET', '/coding/jobs/job_cloud_1')).status).toBe(404);
+    const local = await call('GET', '/coding/jobs/job_from_port_1');
+    expect(local.body.record).toMatchObject({ status: 'finished', finalAnswer: 'local done' });
+    const stream = await new Promise<string>((resolve, reject) => {
+      const req = openRequest(socket, token, { method: 'GET', path: '/coding/jobs/job_from_port_1/events', partition: LOCAL_PARTITION }, (res) => {
+        let out = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => { out += chunk; });
+        res.on('end', () => resolve(out));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(stream).toContain('"text":"local"');
+    expect(stream).not.toContain('"text":"cloud"');
+    expect(stream).toMatch(/event: finish\ndata: \{"result":\{"finalAnswer":"local done"/);
   });
 
   it('stops a job through the queue and the loop, and refuses an answer with no open question', async () => {

@@ -119,6 +119,8 @@ describe('MacAccountSettings', () => {
         pushStatus({ ...IDLE, phase: 'halted', lastError: 'DESKTOP_UPDATE_REQUIRED' })
         await waitFor(() => expect(screen.getByTestId('mac-account-phase')).toHaveTextContent('Update required'))
         expect(screen.getByTestId('mac-account-last-error')).toHaveTextContent('Update Unbiase Code to sync.')
+        pushStatus({ ...IDLE, phase: 'halted', lastError: 'DESKTOP_UPDATE_REQUIRED', minimumVersion: '0.5.0' })
+        await waitFor(() => expect(screen.getByTestId('mac-account-last-error')).toHaveTextContent('Update Unbiase Code to 0.5.0 or later to sync.'))
     })
 
     test('Sign out says which keys left this Mac when the Mac app reports some, and nothing otherwise (UA-636)', async () => {
