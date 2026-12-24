@@ -28,9 +28,9 @@ class SharedListTest(unittest.TestCase):
     def test_matches_the_proxy_copy_byte_for_byte(self):
         self.assertTrue(PROXY_COPY.exists(), f"proxy list missing at {PROXY_COPY}")
         self.assertEqual(
-            (ROOT / "graph" / "node_types.json").read_bytes(),
+            (ROOT / "engine" / "graph" / "node_types.json").read_bytes(),
             PROXY_COPY.read_bytes(),
-            "retrieval-server/graph/node_types.json must be a copy of the proxy's graph-node-types.json",
+            "retrieval-server/engine/graph/node_types.json must be a copy of the proxy's graph-node-types.json",
         )
 
     def test_allowed_types(self):
