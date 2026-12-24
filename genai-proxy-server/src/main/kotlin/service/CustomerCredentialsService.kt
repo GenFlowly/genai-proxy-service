@@ -13,6 +13,7 @@ import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyContext
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SealingKey
@@ -63,7 +64,7 @@ class CustomerCredentialsService(
     suspend fun storeApiKey(
         customerId: String, aiVendor: String, apiKey: String
     ): Boolean {
-        val encrypted = kmsProvider.encrypt(apiKey)
+        val encrypted = kmsProvider.encrypt(apiKey, KeyContext.customerKey(customerId, aiVendor))
         customerCredentialsRepository.saveCustomerApiKey(customerId, aiVendor, encrypted)
         return true
     }
@@ -119,7 +120,8 @@ class CustomerCredentialsService(
     private suspend fun stageAndValidate(
         customerId: String, storedVendor: String, provider: String, apiKey: String,
     ): KeyValidationResult {
-        customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, kmsProvider.encrypt(apiKey))
+        val encrypted = kmsProvider.encrypt(apiKey, KeyContext.customerKey(customerId, storedVendor))
+        customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, encrypted)
         val result = try {
             retrievalServerClient.validateStoredKey(provider, customerId = customerId, storedVendor = storedVendor, staged = true)
         } catch (e: Exception) {
@@ -427,8 +429,8 @@ class CustomerCredentialsService(
         endpoint: String,
         token: String
     ): Boolean {
-        val encryptedEndpoint = kmsProvider.encrypt(endpoint)
-        val encryptedToken = kmsProvider.encrypt(token)
+        val encryptedEndpoint = kmsProvider.encrypt(endpoint, KeyContext.UNBOUND)
+        val encryptedToken = kmsProvider.encrypt(token, KeyContext.UNBOUND)
         customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken)
         customerEntitlementService.refresh(customerId)
         return true
@@ -481,7 +483,7 @@ class CustomerCredentialsService(
         settings?.let { validateToolSettings(it) }
         val encrypted = when {
             sealed != null -> sealedValue(sealed)
-            !credentials.isNullOrEmpty() -> kmsProvider.encrypt(Json.encodeToString(credentials))
+            !credentials.isNullOrEmpty() -> kmsProvider.encrypt(Json.encodeToString(credentials), KeyContext.UNBOUND)
             else -> null
         }
         val settingsJson = settings?.let { Json.encodeToString(it) }
