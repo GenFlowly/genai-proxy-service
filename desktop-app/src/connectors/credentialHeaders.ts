@@ -51,5 +51,16 @@ export function redactForLog(text: string): string | null {
  */
 export function holdsPlainSecret(name: string, value: string): boolean {
   if (CREDENTIAL_HEADER_NAMES.includes(name.trim().toLowerCase()) && !value.includes(PLACEHOLDER_PREFIX)) return true;
-  return redactForLog(value.replace(PLACEHOLDER, '')) !== null;
+  return pieces(value).some((piece) => redactForLog(piece.replace(PLACEHOLDER, '')) !== null);
+}
+
+const FILE_PATH = /^(?:~|\.{1,2})?\/[^\s]*$/;
+
+/**
+ * A file path is judged one segment at a time: the whole of `/Users/john2/mcp/server.js` is one
+ * 32-character run of mixed letters and digits, but no segment of it is, while a key kept in a
+ * path still fills a segment of its own (UA-649).
+ */
+function pieces(value: string): string[] {
+  return FILE_PATH.test(value) ? value.split('/') : [value];
 }
