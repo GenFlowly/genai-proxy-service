@@ -64,3 +64,32 @@ class HostAgentTest(_Durable):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeldAgentEditedInPlaceTest(unittest.TestCase):
+    """A Code agent edited in the Build store keeps its version: the compiled
+    graph is built again from the new steps, never served from the cache."""
+
+    def test_an_edit_that_keeps_the_version_builds_again(self):
+        from unittest import mock
+
+        from graph import dynamic_graph
+
+        held = _held()
+        edited = json.loads(json.dumps(held))
+        edited["nodes"][0]["config"] = json.dumps({**json.loads(held["nodes"][0]["config"]), "agent": "claude-code"})
+        built = []
+
+        def build(record, nodes, *rest):
+            built.append(json.loads(nodes[0]["config"])["agent"])
+            return object(), 1
+
+        with mock.patch.object(dynamic_graph, "build_graph_for_customer", build), \
+                mock.patch.object(dynamic_graph, "build_durable_graph_for_customer", build):
+            for get in (dynamic_graph.get_or_build_graph,
+                        lambda c, g, n: dynamic_graph.get_or_build_durable_graph(c, g, n, None)):
+                dynamic_graph.invalidate_graph_cache("local")
+                get("local", held["graph"], held["nodes"])
+                get("local", held["graph"], held["nodes"])
+                get("local", edited["graph"], edited["nodes"])
+        self.assertEqual(built, ["codex", "claude-code", "codex", "claude-code"])

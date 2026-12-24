@@ -12,7 +12,7 @@ import { plant, scan } from '../helpers/secretScan';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
-import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP, WITH_ENGINE } from './webBuild';
 
 /*
  * The signed-in sync (UA-466), CI mode: the Mac web build against the fake server, whose sync
@@ -56,6 +56,8 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
   test.describe.configure({ mode: 'serial' });
   test.skip(LIVE, 'CI mode only');
   test.skip(!hasWebBuild(), WEB_BUILD_HELP);
+  // Sync carries the Build store; with the sidecar the page's rows are its own, and the sidecar's rows don't sync yet.
+  test.skip(WITH_ENGINE, "the sidecar's rows don't sync with the account yet: the sync engine reads the Build store");
 
   let guard: VendorGuard;
   let profile: string;

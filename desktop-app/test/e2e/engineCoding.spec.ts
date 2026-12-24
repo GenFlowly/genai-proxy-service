@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import type { ElectronApplication } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -7,8 +8,7 @@ import path from 'path';
 import { closeApp, launchApp, LaunchedApp, LIVE, realEngineEnv, screenshot, screenshotOnFailure, screenshotsDir } from './app';
 import {
   approveRun, bundledAgent, contractProblems, fakeCliEnv, frames, hasWebBuild, identityOf, pageReady, recordFrames, rows, runningJob, startTurn, turnFrames,
-  UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP,
-} from './webBuild';
+  UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP, pastFirstRun } from './webBuild';
 
 /*
  * Coding runs through the engine sidecar's graph (UA-614), CI mode: the real Mac web build from
@@ -83,6 +83,10 @@ test.describe('Coding runs through the engine sidecar (UA-614), CI mode', () => 
       env: { ...engine!, GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, ...fakeCliEnv(agent, fixture) },
     });
     await expect.poll(async () => (await engineOf(launched!.app))?.state.kind, { timeout: 120_000 }).toBe('ready');
+    await pageReady(launched.window);
+    await pastFirstRun(launched.app, launched.window, true);
+    // Chat is the home as This Mac too (I-9 rule 39); these turns run in Build.
+    await launched.window.goto(`${APP_SCHEME_ORIGIN}/build`);
     await pageReady(launched.window);
     return launched;
   }
