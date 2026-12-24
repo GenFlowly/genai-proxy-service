@@ -136,7 +136,8 @@ def build_fake_host(token: bytes, script: Script):
         prompt = _last_user_text(body)
         with script.lock:
             script.calls.append({"prompt": prompt, "auth": request.headers.get("x-api-key") or request.headers.get("authorization"), "vendor": "anthropic", "partition": request.headers.get("x-engine-partition"),
-                                 "tools": [t.get("name") for t in body.get("tools") or []], "at": time.time()})
+                                 "tools": [t.get("name") for t in body.get("tools") or []], "at": time.time(),
+                                 "body": body})
         text = script.answer_for(prompt)
         model = body.get("model") or "claude-test"
         usage = {"input_tokens": 5, "output_tokens": 3}

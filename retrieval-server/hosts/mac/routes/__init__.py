@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 MODULES = [
+    "attachments",
 ]
 
 ROUTE_UNKNOWN = "ENGINE_ROUTE_UNKNOWN"

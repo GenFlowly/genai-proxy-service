@@ -76,7 +76,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
 | `GET /engine/version` | `{"version"}` |
 | `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
-| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints and `blobs/<accountId>/`; the counts |
+| `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints, `blobs/<accountId>/` and `blobs/customers/<accountId>/`; the counts |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `{"results": [{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]}` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
@@ -84,6 +84,15 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
 
 **Routers:** `routes/__init__.py` lists the `/api/v1` router modules, one per line, alphabetical; `api.py` includes them in that order. Any other `/api/v1` path, or a served path with another method, answers 404 `{"code":"ENGINE_ROUTE_UNKNOWN"}`: Electron's relay then answers the call itself, with its route table, until this engine serves the route. A refusal raised with a code (`HTTPException(detail={"code": ...})`) answers that body itself, never FastAPI's `{"detail": ...}`. The relay's view of these answers is the golden file `desktop-app/test/facade/fixtures/relay.golden.json` (`tests/test_relay_contract.py`).
+
+**Attachments** (`routes/attachments.py`, UA-622): the proxy's routes with same-origin URLs in place of presigned S3 ones, the bytes in `blobs/` under the cloud's own key, `customers/<partition>/attachments/<attachmentId>`, where `generate_pdf` puts its files too.
+
+| Route | Answer |
+| -- | -- |
+| `POST /api/v1/attachments` | `{fileName, mediaType?, sizeBytes}` → `{attachmentId, s3Key, mediaType, uploadUrl}`; the type normalised as the proxy does (a passive image type or `application/pdf`, else `application/octet-stream`); 400 `ATTACHMENT_SIZE_TOO_SMALL`, `ATTACHMENT_UPLOAD_PDF_TOO_LARGE` (10 MiB), `ATTACHMENT_INVALID` |
+| `PUT /api/v1/attachments/{id}/content` | the bytes with `Content-Type` the answer's `mediaType`: once, for the partition that presigned it, within 15 minutes (403 `ATTACHMENT_INVALID` otherwise), a PDF's real size checked again |
+| `GET /api/v1/attachments/url?attachmentId=` | `{attachmentId, url}`, the content route; 404 `ATTACHMENT_NOT_FOUND` |
+| `GET /api/v1/attachments/{id}/content` | the bytes, typed by their magic number, `nosniff`, `CSP: sandbox`; an untyped file as a download |
 
 **Partitions:** both partition routes answer 409 `{"code":"PARTITION_BUSY"}` while any run is pending, because a pending run's input, checkpoints and reply name its partition. The app tells the person to let the runs finish or stop them, then calls again. Attach doesn't move `blobs/local/` yet; attachments sync in phase 4.
 
@@ -103,7 +112,8 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 
 * The turn's own checks are the engine's (`engine/turn_semantics`), the same codes the proxy sends: 400 for a bad request (for example `GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL`), and 403 `CONVERSATION_WRITE_FORBIDDEN` for a conversation that isn't the account's.
 * 400 `INVALID_BODY`.
-* 404 `ATTACHMENT_NOT_FOUND` for an attachment key outside `<partition>/`, `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
+* A turn's own attachments are checked as the proxy's `GenerationRequestValidator` checks them (400 `GENERATION_TOO_MANY_ATTACHMENTS`, `GENERATION_TOO_MANY_PDFS`, `GENERATION_ATTACHMENT_NOT_OWNED` for a key outside `customers/<partition>/`, `GENERATION_ATTACHMENT_TYPE_UNSUPPORTED`, `GENERATION_ATTACHMENT_NOT_UPLOADED`, `GENERATION_ATTACHMENT_NOT_PDF`, `GENERATION_PDF_TOO_LARGE`).
+* 404 `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`.
 
 ## Host socket routes (Electron serves, the sidecar calls)
 

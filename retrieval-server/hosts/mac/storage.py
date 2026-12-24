@@ -289,7 +289,7 @@ class SqliteStorage:
             self._forget_vectors()
         out["workflows"] = len(ids)
         if self.blobs is not None:
-            out["blobs"] = self.blobs.remove_prefix(account_id)
+            out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
         return out
 
     def _forget_vectors(self) -> None:

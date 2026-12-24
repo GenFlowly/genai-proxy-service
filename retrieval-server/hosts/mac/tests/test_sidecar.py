@@ -169,9 +169,9 @@ class SidecarTest(unittest.TestCase):
     def test_an_attachment_of_another_account_is_refused(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "mac",
                 "prompt": {"prompt": "look", "attachments": [
-                    {"attachmentId": "a1", "s3Key": "cust-9/C1/a.png", "mediaType": "image/png"}]}}
+                    {"attachmentId": "a1", "s3Key": "customers/cust-9/attachments/a1", "mediaType": "image/png"}]}}
         response = self.sidecar.post("/api/v1/generate-text-stream", json=body)
-        self.assertEqual((response.status_code, response.json()["code"]), (404, "ATTACHMENT_NOT_FOUND"))
+        self.assertEqual((response.status_code, response.json()["code"]), (400, "GENERATION_ATTACHMENT_NOT_OWNED"))
 
     def test_an_unknown_conversation_is_refused_as_the_proxy_refuses_it(self):
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"},

@@ -481,6 +481,8 @@ async def stream(run_id: str, from_seq: int = 0,
         clock = await run_events.elapsed_ms(run_id)
     except Exception:
         clock = None
+    # A run that has logged no step yet is at the start of its clock: the run frame always says where.
+    clock = 0 if clock is None else clock
     framer = frames.Framer()
     yield framer.frame({"kind": "run_started", "run_id": run_id, "from_seq": from_seq, "elapsed_ms": clock})
     collected = Collected()

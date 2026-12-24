@@ -48,9 +48,12 @@ export const ENGINE_SOURCE = path.join(APP_DIR, '..', 'retrieval-server');
 /**
  * The env that runs the real sidecar from this checkout's retrieval-server (the app's source mode,
  * src/engine/app.ts sourceEngine): its interpreter is GENFLOWLY_ENGINE_PYTHON, else the tree's
- * .venv-mac. Null when there is no interpreter: the spec skips then.
+ * .venv-mac. With E2E_ENGINE_TREE, a built engine tree instead. Null when there is neither: the spec skips then.
  */
 export function realEngineEnv(): Record<string, string> | null {
+  // A built engine tree (scripts/engine/build.js) instead, run as a package is: its own interpreter, under its Seatbelt profile.
+  const tree = process.env.E2E_ENGINE_TREE;
+  if (tree) return { GENFLOWLY_TEST_ENGINE_DIR: tree, GENFLOWLY_TEST_ENGINE_VERSION: fs.readFileSync(path.join(tree, 'hosts', 'mac', 'VERSION'), 'utf8').trim() };
   const python = process.env.GENFLOWLY_ENGINE_PYTHON || path.join(ENGINE_SOURCE, '.venv-mac', 'bin', 'python');
   if (!fs.existsSync(python)) return null;
   return { GENFLOWLY_ENGINE_SOURCE: ENGINE_SOURCE, GENFLOWLY_ENGINE_PYTHON: python };
