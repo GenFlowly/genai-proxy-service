@@ -68,12 +68,15 @@ export interface EngineHostOptions {
   mcp: McpPort;
   /** `POST /host/run-active`: a run of the sidecar's started or ended (the supervisor's powerSaveBlocker). */
   runActive(active: boolean): void;
+  /** `POST /host/crash-report`: an envelope the sidecar's crash reporting made, for the app's reporter to send on or drop. */
+  crashReport?(envelope: string): void;
   /** Whether a partition is one this Mac has: `local`, or an account the Build store knows. Any other is refused. */
   knownPartition(partition: string): boolean;
   log(event: string, fields?: LogFields): void;
 }
 
 const MAX_BODY = 4 * 1024 * 1024;
+const MAX_CRASH_REPORT = 1_000_000;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -82,6 +85,24 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
 
 function refuse(res: http.ServerResponse, status: number, code: string): void {
   send(res, status, { error: code, code });
+}
+
+function readText(req: http.IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
 }
 
 function readJson(req: http.IncomingMessage): Promise<unknown> {
@@ -125,7 +146,7 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
 /**
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
- * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`) and `/host/run-active`. There is no keys
+ * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), `/host/run-active` and `/host/crash-report`. There is no keys
  * route: a key never leaves this process.
  */
 export class EngineHost implements HostSocket {
@@ -174,6 +195,12 @@ export class EngineHost implements HostSocket {
       if (typeof active !== 'boolean') return refuse(res, 400, 'INVALID_INPUT');
       this.options.runActive(active);
       return send(res, 200, { active });
+    }
+    if (url.pathname === '/host/crash-report' && method === 'POST') {
+      const envelope = await readText(req, MAX_CRASH_REPORT).catch(() => null);
+      if (envelope === null) return refuse(res, 413, 'INVALID_INPUT');
+      this.options.crashReport?.(envelope);
+      return send(res, 202, {});
     }
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);

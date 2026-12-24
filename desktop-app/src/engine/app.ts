@@ -7,7 +7,7 @@ import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
-import { writeDiagnostics } from './diagnostics';
+import { exportDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { EngineHost } from './hostServer';
 import { EnginePackages, EnginePin, readPin } from './package';
@@ -46,6 +46,8 @@ export interface EngineAppDeps {
   log(event: string, fields?: LogFields): void;
   /** The secrets the app holds besides the engine's own, for the engine log's scrub list. */
   otherSecrets(): readonly (string | null | undefined)[];
+  /** Crash reports (UA-627): the setting the sidecar launches with, its envelopes, and its crashes. */
+  crashReports?: { on(): boolean; forward(envelope: string): void; engineExited(code: number | null, signal: string | null): void };
 }
 
 export interface EngineApp {
@@ -57,7 +59,8 @@ export interface EngineApp {
   gate(): EngineGate | null;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
-  exportDiagnostics(): Promise<string>;
+  /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
+  exportDiagnostics(file: string): Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -156,6 +159,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     runActive: (active) => holder.supervisor?.runActive(active),
+    crashReport: (envelope) => deps.crashReports?.forward(envelope),
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,
   });
@@ -180,6 +184,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     log: deps.log,
     output: (stream, line) => engineLog.write('engine output', { stream, line }),
     online: deps.online,
+    crashReports: () => deps.crashReports?.on() ?? false,
+    onCrash: (code, signal) => deps.crashReports?.engineExited(code, signal),
   });
   holder.supervisor = supervisor;
   return {
@@ -189,14 +195,14 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     gateway,
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
     secrets,
-    exportDiagnostics: async () => writeDiagnostics({
-      dir: deps.logsDir,
+    exportDiagnostics: async (file) => exportDiagnostics({
+      file,
+      logsDir: deps.logsDir,
       facts: {
         app: deps.appVersion, engine: pin.version, engineState: supervisor.state.kind,
         engineFailure: supervisor.state.kind === 'failed' ? supervisor.state.code : null,
         macOS: deps.macOS, arch: deps.arch,
       },
-      logs: [path.join(deps.logsDir, 'runner.log'), path.join(deps.logsDir, 'engine.log')],
       secrets: [...deps.otherSecrets(), ...secrets()],
     }),
     stop: async () => {

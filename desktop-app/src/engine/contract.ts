@@ -18,6 +18,8 @@ export interface LaunchMessage {
   modelsDir: string;
   /** The version the app is paired with: the health route must answer it, or the sidecar is `failed`. */
   engineVersion: string;
+  /** The person's "Send crash reports" setting at launch: the sidecar's SDK starts only when it is on. */
+  crashReports: boolean;
 }
 
 /** The module the sidecar runs as: `<engine>/bin/python3.11 -m hosts.mac`, in the package's root. */

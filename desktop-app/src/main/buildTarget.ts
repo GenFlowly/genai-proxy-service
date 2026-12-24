@@ -32,3 +32,18 @@ const NAME_SUFFIX: Record<BuildTarget, string> = { production: '', development: 
 export function targetAppName(productName: string, target: BuildTarget): string {
   return NAME_SUFFIX[target] ? `${productName} ${NAME_SUFFIX[target]}` : productName;
 }
+
+/**
+ * The Mac project's Sentry DSN (UA-627): written into build-target.json by `npm run package` from
+ * GENFLOWLY_SENTRY_DSN, so a release carries the one its workflow was given. An unpackaged app takes
+ * GENFLOWLY_SENTRY_DSN from the environment. None means crash reports never start.
+ */
+export function readSentryDsn(distDir: string, isPackaged: boolean, readFile = fs.readFileSync, env: Record<string, string | undefined> = process.env): string | null {
+  if (!isPackaged && env.GENFLOWLY_SENTRY_DSN) return env.GENFLOWLY_SENTRY_DSN;
+  try {
+    const parsed = JSON.parse(readFile(path.join(distDir, BUILD_TARGET_FILE), 'utf8'));
+    return typeof parsed?.sentryDsn === 'string' && parsed.sentryDsn ? parsed.sentryDsn : null;
+  } catch {
+    return null;
+  }
+}

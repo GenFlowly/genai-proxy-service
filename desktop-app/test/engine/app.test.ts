@@ -2,7 +2,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { enginePin, gateFor, PIN_FILE } from '../../src/engine/app';
-import { writeDiagnostics } from '../../src/engine/diagnostics';
+import { execFileSync } from 'child_process';
+import { diagnosticsFileName, exportDiagnostics } from '../../src/engine/diagnostics';
+import { plant, scan } from '../helpers/secretScan';
 
 describe('the engine in the app', () => {
   let dir: string;
@@ -30,21 +32,32 @@ describe('the engine in the app', () => {
     expect(gateFor({ kind: 'failed', code: 'ENGINE_CRASHED' }, null)).toEqual({ code: 'ENGINE_FAILED', retryAfterMs: null });
   });
 
-  it("writes diagnostics with the facts and the logs' tails, the token and keys taken out", () => {
-    const token = `tok-${'z'.repeat(40)}`;
-    const key = `sk-${'k'.repeat(30)}`;
-    const runnerLog = path.join(dir, 'runner.log');
-    const engineLog = path.join(dir, 'engine.log');
-    fs.writeFileSync(runnerLog, Array.from({ length: 500 }, (_, i) => `{"event":"line ${i}"}`).join('\n'));
-    fs.writeFileSync(engineLog, `{"event":"engine output","line":"key ${key} token ${token}"}\n`);
-    const file = writeDiagnostics({ dir, facts: { app: '0.4.1', engine: '1.0.0', engineState: 'failed', macOS: '14.5' }, logs: [runnerLog, engineLog, path.join(dir, 'none.log')], secrets: [token, key], now: new Date('2026-12-24T10:00:00Z') });
-    const text = fs.readFileSync(file, 'utf8');
-    expect(path.basename(file)).toBe('diagnostics-2026-12-24T10-00-00-000Z.txt');
+  it('exports a zip of the facts and every log, the tokens and keys taken out, to the file the person chose', async () => {
+    const d = plant('diagnostics');
+    const engineToken = `tok-${'z'.repeat(40)}`;
+    const logs = path.join(dir, 'logs');
+    fs.mkdirSync(logs);
+    fs.writeFileSync(path.join(logs, 'runner.log'), Array.from({ length: 6_000 }, (_, i) => `{"event":"line ${i}"}`).join('\n'));
+    fs.writeFileSync(path.join(logs, 'runner.1.log'), `{"event":"sync failed","detail":"Bearer ${d.token}"}\n`);
+    fs.writeFileSync(path.join(logs, 'engine.log'), `{"event":"engine output","line":"key ${d.key} token ${engineToken} pw ${d.password} at ${os.homedir()}/Projects/x"}\n`);
+    fs.writeFileSync(path.join(logs, 'notes.txt'), 'not a log');
+    const file = path.join(dir, 'out', diagnosticsFileName(new Date('2026-12-24T10:00:00Z')));
+    expect(path.basename(file)).toBe('Unbiase Code diagnostics 2026-12-24.zip');
+    expect(await exportDiagnostics({ file, logsDir: logs, facts: { app: '0.4.1', engine: '1.0.0', engineState: 'failed', macOS: '14.5' }, secrets: [engineToken, d.password], now: new Date('2026-12-24T10:00:00Z') })).toBe(file);
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    expect(text).toContain('engineState: failed');
-    expect(text).toContain('line 499');
-    expect(text).not.toContain('line 99"');
-    expect(text).not.toContain(key);
-    expect(text).not.toContain(token);
+    const unzipped = path.join(dir, 'unzipped');
+    execFileSync('/usr/bin/ditto', ['-x', '-k', file, unzipped]);
+    const names = fs.readdirSync(unzipped).sort();
+    expect(names).toEqual(['about.txt', 'engine.log', 'runner.1.log', 'runner.log']);
+    const files = names.map((name) => path.join(unzipped, name));
+    expect(fs.readFileSync(path.join(unzipped, 'about.txt'), 'utf8')).toContain('engineState: failed');
+    const runner = fs.readFileSync(path.join(unzipped, 'runner.log'), 'utf8');
+    expect(runner).toContain('line 5999');
+    expect(runner).not.toContain('line 999"');
+    expect(scan(d, { files })).toEqual([]);
+    const all = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    expect(all).not.toContain(engineToken);
+    expect(all).not.toContain(os.homedir());
+    expect(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('unbiase-diagnostics-'))).toEqual([]);
   });
 });
