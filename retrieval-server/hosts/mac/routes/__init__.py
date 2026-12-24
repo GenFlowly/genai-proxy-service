@@ -1,9 +1,11 @@
 """The item routes on the API socket, one module per feature.
 
 Each module in MODULES exposes `router`, an APIRouter under /api/v1 in the
-proxy's shapes. Add a module with one line, kept in alphabetical order. A
-/api/v1 path no module answers gets 404 ENGINE_ROUTE_UNKNOWN, so the Electron
-relay can fall back.
+proxy's shapes. Add a module with one line, kept in alphabetical order after
+`search`, whose literal paths (/parts/search, /instructions/search) must be
+registered before a module's parametrised ones (/parts/{part_id}) or FastAPI
+answers them as that item. A /api/v1 path no module answers gets 404
+ENGINE_ROUTE_UNKNOWN, so the Electron relay can fall back.
 """
 import importlib
 
@@ -12,6 +14,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 
 MODULES = [
+    "search",
     "agents",
     "attachments",
     "coding_preferences",
@@ -25,7 +28,6 @@ MODULES = [
     "onboard",
     "parts",
     "projects",
-    "search",
     "versions",
     "voice",
 ]

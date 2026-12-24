@@ -83,9 +83,10 @@ def prepare(launch, version: str):
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)
         await search.stop()
+        # Before DBOS goes: its shutdown takes the loop's thread executor with it, so a to_thread after it is refused.
+        await asyncio.to_thread(crash_reports.flush)
         await durable_runtime.shutdown()
         await awake.drain()
-        await asyncio.to_thread(crash_reports.flush)
         await host.aclose()
         database.close()
 
