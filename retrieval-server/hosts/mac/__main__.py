@@ -3,8 +3,8 @@
 Reads the launch line from stdin (config.py), refuses a version it isn't,
 takes the single-instance lock, installs the Mac's ports, constructs DBOS on
 the one SQLite file and serves the API on its Unix socket (0600). Exit codes:
-64 bad launch line, 65 version mismatch, 75 another sidecar holds the data
-folder, 70 boot failed.
+64 bad launch line, 65 version mismatch, 66 engine.sqlite is from a newer
+engine, 75 another sidecar holds the data folder, 70 startup failed.
 """
 import fcntl
 import logging
@@ -15,6 +15,8 @@ import sys
 
 EXIT_BAD_LAUNCH = 64
 EXIT_VERSION = 65
+EXIT_SCHEMA_TOO_NEW = 66
+EXIT_STARTUP = 70
 EXIT_LOCKED = 75
 TEN_YEARS_SEC = 10 * 365 * 24 * 3600
 
@@ -73,13 +75,26 @@ def main() -> None:
     os.environ.setdefault("APP_ENV", "mac")
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr)
-    lock_fd = _lock(launch.data_dir)
+    try:
+        lock_fd = _lock(launch.data_dir)
+    except OSError as e:
+        _fail(EXIT_STARTUP, f"the data folder can't be locked ({type(e).__name__})")
     config.set_current(launch)
 
     from hosts.mac import bootstrap
+    from hosts.mac.db import SchemaTooNew
 
-    app, boot, shutdown = bootstrap.prepare(launch, own)
-    sock = _listen(launch.api_socket)
+    try:
+        app, boot, shutdown = bootstrap.prepare(launch, own)
+    except SchemaTooNew as e:
+        _fail(EXIT_SCHEMA_TOO_NEW, str(e))
+    except Exception as e:
+        logging.getLogger("engine").exception("startup failed")
+        _fail(EXIT_STARTUP, f"startup failed ({type(e).__name__})")
+    try:
+        sock = _listen(launch.api_socket)
+    except OSError as e:
+        _fail(EXIT_STARTUP, f"the API socket can't be opened ({type(e).__name__}: {e.strerror})")
 
     import uvicorn
 

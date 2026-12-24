@@ -15,8 +15,9 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
 * Other exit codes:
   * 64: a bad launch line.
+  * 66: `engine.sqlite` was migrated by a newer engine. The app must not start an older engine on it.
   * 75: another sidecar holds `<dataDir>/engine.lock`.
-  * 70: startup failed after the socket was open (health showed `"error"` for half a second first).
+  * 70: startup failed. This covers the data folder or its file, the API socket path (for example, a file that isn't a socket is in the way), and anything after the socket was open; in that last case health shows `"error"` for half a second first.
 * Environment: Electron sets `LITELLM_LOCAL_MODEL_COST_MAP=True` and `PYTHONPYCACHEPREFIX=<dataDir>/pycache`. The sidecar sets the first itself if it is missing. `LOG_LEVEL` is optional.
 * The sidecar creates the API socket itself with mode 0600 and listens on it. A stale socket file at that path is removed first.
 * SIGTERM stops it gracefully: DBOS is shut down and the files are closed. A SIGKILL is safe as well, because runs recover at the next start.
@@ -147,7 +148,10 @@ Rules:
 * Attachments and generated files are in `<dataDir>/blobs/`.
 * Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
 * There is no resume timeout on the Mac.
-* DBOS runs with `application_version` = the engine version.
+* DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:
+  * With the same runs format, the run is adopted: it keeps its run id and is recovered from its recorded steps.
+  * Otherwise it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
+* A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
 Embeddings:
 

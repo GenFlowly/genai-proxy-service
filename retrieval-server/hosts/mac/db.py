@@ -38,7 +38,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         message_id          TEXT,
         response_message_id TEXT,
         generation_id       TEXT,
-        created_at          INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
+        created_at          INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
     );
     CREATE INDEX runs_by_account ON runs (account_id);
     CREATE INDEX runs_by_generation ON runs (generation_id);
@@ -48,7 +48,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         seq        INTEGER NOT NULL,
         event      TEXT    NOT NULL CHECK (json_valid(event)),
         terminal   INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+        created_at INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
         account_id TEXT    NOT NULL DEFAULT 'local',
         PRIMARY KEY (run_id, seq)
     );
@@ -58,7 +58,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         tbl        TEXT    NOT NULL,
         pk         TEXT    NOT NULL,
         body       TEXT    NOT NULL CHECK (json_valid(body)),
-        updated_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+        updated_at INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
         PRIMARY KEY (account_id, tbl, pk)
     );
     CREATE TABLE coding_jobs (
@@ -71,7 +71,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         last_seq   INTEGER NOT NULL DEFAULT 0,
         question   TEXT,
         turn_key   TEXT UNIQUE,
-        updated_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
+        updated_at INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
     );
     CREATE INDEX coding_jobs_by_run ON coding_jobs (run_id);
     CREATE TABLE vector_collections (
@@ -80,7 +80,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         dim           INTEGER NOT NULL,
         revision      TEXT,
         chunk_params  TEXT,
-        created_at    INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
+        created_at    INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
     );
     """),
 )

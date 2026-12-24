@@ -39,6 +39,9 @@ def prepare(launch, version: str):
 
     async def boot(state):
         await durable_runtime.startup()
+        from hosts.mac import turns
+
+        await turns.resume_finalizers()
         from graph import embedder
 
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)

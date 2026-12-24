@@ -6,6 +6,12 @@ them: hosts/cloud/ (Postgres) and hosts/mac/bind/ (SQLite, one file).
 """
 import importlib
 
+# The format of a durable run's recorded steps and checkpoints. An engine
+# adopts a parked or interrupted run of an earlier engine version when this
+# is the same; bump it with a change to runs.py or the graph runtime that
+# makes earlier runs unrecoverable.
+RUNS_FORMAT = 1
+
 MODULES = {
     "durable_runtime": (
         "config_present", "dbos_constructed", "is_ready", "get_checkpointer", "startup", "shutdown",

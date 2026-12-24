@@ -209,7 +209,7 @@ async def _end(job_id: str, status: str, code: Optional[str] = None) -> None:
         row = conn.execute("SELECT record FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
         record = {**json.loads(row["record"]), "status": status, "endedAt": _now(), "errorCode": code}
         conn.execute("UPDATE coding_jobs SET status = ?, record = ?, question = NULL,"
-                     " updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
+                     " updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
                      " ('finished', 'failed', 'stopped')", (status, json.dumps(record), job_id))
 
     await asyncio.to_thread(_db().write, end)
@@ -329,7 +329,7 @@ async def _dispatch(job_id: str, kind: str, seq: Optional[int], data: str) -> bo
         request_id = payload.get("request_id") or payload.get("requestId") or f"cq_{seq}"
         question = {**payload, "request_id": request_id}
         await asyncio.to_thread(_db().write, lambda conn: conn.execute(
-            "UPDATE coding_jobs SET question = ?, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+            "UPDATE coding_jobs SET question = ?, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
             " WHERE job_id = ?", (json.dumps(question), job_id)))
         await _advance(job_id, seq, RUNNING)
         await publish_question(job, question)
@@ -352,7 +352,7 @@ async def _advance(job_id: str, seq: Optional[int], status: str) -> None:
     def advance(conn):
         conn.execute(
             "UPDATE coding_jobs SET last_seq = MAX(last_seq, ?), status = CASE WHEN status = 'queued' THEN ?"
-            " ELSE status END, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE job_id = ?",
+            " ELSE status END, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ?",
             (seq if seq is not None else 0, status, job_id))
 
     await asyncio.to_thread(_db().write, advance)

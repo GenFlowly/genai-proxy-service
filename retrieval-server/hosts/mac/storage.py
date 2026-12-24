@@ -56,7 +56,7 @@ class SqliteStorage:
         body = {**item, "customerId": account_id}
         self.db.conn().execute(
             "INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, tbl, pk)"
-            " DO UPDATE SET body = excluded.body, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            " DO UPDATE SET body = excluded.body, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
             (account_id, table, _key_of(table, item), json.dumps(body, default=str)))
 
     def update_item(self, account_id, table, key, changes):
@@ -68,7 +68,7 @@ class SqliteStorage:
             if row is None:
                 return None
             body = {**json.loads(row[0]), **changes}
-            conn.execute("UPDATE items SET body = ?, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+            conn.execute("UPDATE items SET body = ?, updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
                          " WHERE account_id = ? AND tbl = ? AND pk = ?",
                          (json.dumps(body, default=str), account_id, table, pk))
             return body

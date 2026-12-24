@@ -180,6 +180,30 @@ class LaunchTest(unittest.TestCase):
         finally:
             cleanup(base)
 
+    def test_a_file_from_a_newer_engine_and_a_blocked_socket_path_have_their_codes(self):
+        import sqlite3
+
+        from hosts.mac import db
+
+        base = short_dir("eng")
+        try:
+            sidecar = Sidecar(base)
+            os.makedirs(sidecar.data_dir)
+            path = os.path.join(sidecar.data_dir, "engine.sqlite")
+            db.migrate(path)
+            conn = sqlite3.connect(path)
+            conn.execute("UPDATE engine_meta SET value = '999' WHERE key = 'schema_version'")
+            conn.commit()
+            conn.close()
+            self.assertEqual(self._run(sidecar.launch_line()).returncode, 66)
+            os.unlink(path)
+            with open(sidecar.api_socket, "w") as f:
+                f.write("not a socket")
+            out = self._run(sidecar.launch_line())
+            self.assertEqual(out.returncode, 70, out.stderr)
+        finally:
+            cleanup(base)
+
     def test_a_bad_launch_line_is_refused(self):
         self.assertEqual(self._run("not json\n").returncode, 64)
         self.assertEqual(self._run(json.dumps({"token": "x"}) + "\n").returncode, 64)

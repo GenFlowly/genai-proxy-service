@@ -69,6 +69,77 @@ def database_url() -> str:
     return f"sqlite:///{launch.current().db_path}"
 
 
+def application_version() -> str:
+    """DBOS recovers only runs of its own application_version: the engine
+    version, plus the runs format that says which earlier runs it can adopt."""
+    from hosts.mac import engine_version
+    from ports.durability import RUNS_FORMAT
+
+    return f"{engine_version()}+runs{RUNS_FORMAT}"
+
+
+ENGINE_UPDATED_ERROR = ("This run was started by an earlier version of the app and can't continue. "
+                        "Send the message again.")
+
+
+def adopt_earlier_runs(path: str) -> dict:
+    """Before DBOS launches: a run left PENDING by an earlier engine version
+    would never be recovered (DBOS takes only its own version's). One of the
+    same runs format becomes this version's, keeping its id (= the run id the
+    app reattaches and answers by; a DBOS fork would give it a new one), and
+    is recovered from its recorded steps like any interrupted run. Any other
+    is cancelled with its children, and its stream ends with an error event."""
+    import sqlite3
+
+    from ports.durability import RUNS_FORMAT
+
+    current = application_version()
+    suffix = f"+runs{RUNS_FORMAT}"
+    conn = sqlite3.connect(path, timeout=30, isolation_level=None)
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_status'").fetchone():
+            return {"adopted": [], "cancelled": []}
+        rows = conn.execute(
+            "SELECT workflow_uuid, application_version, parent_workflow_id FROM workflow_status"
+            " WHERE status IN ('PENDING', 'ENQUEUED') AND (application_version IS NULL OR application_version != ?)",
+            (current,)).fetchall()
+        adopted, cancelled = [], []
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for workflow_id, version, parent in rows:
+                if version and version.endswith(suffix):
+                    conn.execute("UPDATE workflow_status SET application_version = ? WHERE workflow_uuid = ?",
+                                 (current, workflow_id))
+                    adopted.append(workflow_id)
+                else:
+                    conn.execute("UPDATE workflow_status SET status = 'CANCELLED' WHERE workflow_uuid = ?",
+                                 (workflow_id,))
+                    cancelled.append(workflow_id)
+                    if parent is None:
+                        _end_stream(conn, workflow_id)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+    if adopted or cancelled:
+        logger.warning("Runs of earlier engine versions: %d adopted, %d cancelled", len(adopted), len(cancelled))
+    return {"adopted": adopted, "cancelled": cancelled}
+
+
+def _end_stream(conn, run_id: str) -> None:
+    import json
+
+    event = {"status": "error", "run_id": run_id, "generated_response": None, "error": ENGINE_UPDATED_ERROR,
+             "error_type": "engine_updated"}
+    conn.execute(
+        "INSERT INTO run_events (run_id, seq, event, terminal, account_id) VALUES "
+        "(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = ?), ?, 1,"
+        " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local'))",
+        (run_id, run_id, json.dumps(event), run_id))
+
+
 def _construct_dbos() -> None:
     global _dbos_constructed
     if _dbos_constructed or not config_present():
@@ -76,7 +147,6 @@ def _construct_dbos() -> None:
     from dbos import DBOS, DBOSConfig
 
     from graph.persisted_errors import ScrubbingSerializer
-    from hosts.mac import engine_version
 
     DBOS(config=DBOSConfig(
         name="unbiase-engine",
@@ -84,7 +154,7 @@ def _construct_dbos() -> None:
         system_database_url=database_url(),
         use_listen_notify=False,
         run_migrations=True,
-        application_version=engine_version(),
+        application_version=application_version(),
         scheduler_polling_interval_sec=_SCHEDULER_POLL_SEC,
     ))
     _dbos_constructed = True
@@ -163,6 +233,7 @@ async def startup() -> None:
 
     path = launch.current().db_path
     await asyncio.to_thread(db.migrate, path)
+    await asyncio.to_thread(adopt_earlier_runs, path)
     _saver_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000)
     await _saver_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")
     _checkpointer = AsyncSqliteSaver(_saver_conn)
@@ -214,7 +285,7 @@ async def pending_runs() -> int:
     if not _ready:
         return 0
     runs = await DBOS.list_workflows_async(status=["PENDING", "ENQUEUED"], name="agent_run",
-                                           load_input=False, load_output=False)
+                                           app_version=application_version(), load_input=False, load_output=False)
     return len(runs)
 
 

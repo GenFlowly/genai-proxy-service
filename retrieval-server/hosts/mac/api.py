@@ -14,7 +14,7 @@ from hosts.mac import auth, turns
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_MS = 1000
-EXIT_BOOT_FAILED = 70
+EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
 
 
 class State:

@@ -315,7 +315,7 @@ class ChildWorkflowTest(_Durable):
 
 
 class RetentionTest(_Durable):
-    env = {"RUN_RETENTION_SEC": "0", "RUN_CLEANUP_INTERVAL_SEC": "1", "ENGINE_VACUUM_INTERVAL_SEC": "0"}
+    env = {"RUN_RETENTION_SEC": "3600", "RUN_CLEANUP_INTERVAL_SEC": "3600", "ENGINE_VACUUM_INTERVAL_SEC": "0"}
 
     def test_f_ended_runs_are_swept_the_file_vacuumed_and_a_parked_run_kept(self):
         self.script.answers["FINAL"] = "done"
@@ -327,7 +327,12 @@ class RetentionTest(_Durable):
             self.done(run)
             ended.append(run)
         parked = self.turn("stay parked")
-        self.parked(parked)
+        asked = self.parked(parked)
+        self.assertEqual({self.status(r)[0] for r in ended}, {"SUCCESS"})
+        self.sidecar.stop()
+        self.sidecar.env["RUN_RETENTION_SEC"] = "0"
+        self.sidecar.start()
+        self.parked(parked, after_seq=asked["seq"])
         deadline = time.time() + 20
         while time.time() < deadline and any(self.status(r) for r in ended):
             time.sleep(0.2)
@@ -338,6 +343,10 @@ class RetentionTest(_Durable):
                 marks = ",".join("?" * len(ended))
                 left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} IN ({marks})", ended).fetchone()[0]
                 self.assertEqual(left, 0, table)
+            deadline = time.time() + 10
+            while time.time() < deadline and not conn.execute(
+                    "SELECT value FROM engine_meta WHERE key = 'last_vacuum_at'").fetchone():
+                time.sleep(0.2)
             self.assertTrue(conn.execute("SELECT value FROM engine_meta WHERE key = 'last_vacuum_at'").fetchone())
             self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         finally:
@@ -346,6 +355,72 @@ class RetentionTest(_Durable):
         self.assertTrue(self.events(parked))
         self.resume(parked)
         self.assertEqual(self.done(parked)["event"]["status"], "completed")
+
+
+class EngineUpdateTest(_Durable):
+    def _set_version(self, run_id: str, version: str) -> None:
+        import sqlite3
+
+        conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)
+        conn.execute("UPDATE workflow_status SET application_version = ? WHERE workflow_uuid = ?", (version, run_id))
+        conn.commit()
+        conn.close()
+
+    def test_a_run_parked_by_an_earlier_engine_of_the_same_format_is_adopted(self):
+        from ports.durability import RUNS_FORMAT
+
+        self.script.answers["FINAL"] = "adopted"
+        run = self.turn("park under an old engine")
+        self.parked(run)
+        self.sidecar.stop()
+        self._set_version(run, f"0.0.1+runs{RUNS_FORMAT}")
+        self.sidecar.start()
+        self.assertEqual(self.sidecar.get("/engine/health").json()["pendingRuns"], 1)
+        self.resume(run, "after the update")
+        end = self.done(run)
+        self.assertEqual(end["event"]["status"], "completed")
+        self.assertEqual(end["event"]["generated_response"], "adopted")
+
+    def test_a_run_of_another_format_ends_with_an_error_the_app_can_show(self):
+        run = self.turn("park under an incompatible engine")
+        self.parked(run)
+        self.sidecar.stop()
+        self._set_version(run, "0.0.1")
+        self.sidecar.start()
+        end = self.done(run)
+        self.assertEqual(end["event"]["status"], "error")
+        self.assertEqual(end["event"]["error_type"], "engine_updated")
+        self.assertEqual(self.status(run)[0], "CANCELLED")
+        refused = self.sidecar.post(f"/api/v1/runs/{run}/resume", json={"reply": "late"})
+        self.assertEqual(refused.status_code, 404)
+        self.assertEqual(self.sidecar.get("/engine/health").json()["pendingRuns"], 0)
+
+
+class RestartKeepsTheReplyTest(_Durable):
+    def test_a_reply_is_stored_when_its_run_finishes_after_a_sigkill(self):
+        self.script.answers["FINAL"] = "Stored after the crash."
+        run = self.turn("park then crash then answer")
+        first = self.parked(run)
+        self.sidecar.kill9()
+        self.sidecar.start()
+        self.parked(run, after_seq=first["seq"])
+        self.resume(run)
+        self.done(run)
+        conn = self.sidecar.db()
+        try:
+            reply_id = conn.execute("SELECT response_message_id FROM runs WHERE run_id = ?", (run,)).fetchone()[0]
+            deadline = time.time() + 20
+            body = {}
+            while time.time() < deadline:
+                row = conn.execute("SELECT body FROM items WHERE tbl = 'Message' AND pk = ?", (reply_id,)).fetchone()
+                body = json.loads(row[0])
+                if body.get("status") != "pending":
+                    break
+                time.sleep(0.2)
+        finally:
+            conn.close()
+        self.assertEqual(body["status"], "done")
+        self.assertEqual(body["text"], "Stored after the crash.")
 
 
 class ConcurrencyTest(_Durable):
