@@ -262,6 +262,40 @@ class PartitionTest(_Durable):
         self.assertEqual({c["partition"] for c in self.script.calls}, {"cust-A"})
 
 
+class AwakeTest(_Durable):
+    def wait_awake(self, expected: list, timeout: float = 20.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline and self.script.run_active != expected:
+            time.sleep(0.05)
+        self.assertEqual(self.script.run_active, expected)
+
+    def test_the_app_keeps_the_mac_awake_only_while_a_run_works(self):
+        cust = json.dumps({"mode": "signedIn", "partition": "cust-A", "user": {"id": "a"}})
+        _seed(self.sidecar, "cust-A")
+        self.script.hold["SLOW"] = 1.0
+        first = self.turn("first", identity=cust)
+        self.wait_awake([(True, "cust-A")])
+        second = self.turn("second", identity=cust)
+        self.parked(first)
+        self.parked(second)
+        self.wait_awake([(True, "cust-A"), (False, "cust-A")])
+        self.resume(first, identity=cust)
+        self.done(first)
+        self.wait_awake([(True, "cust-A"), (False, "cust-A"), (True, "cust-A"), (False, "cust-A")])
+        self.resume(second, identity=cust)
+        self.done(second)
+        self.wait_awake([(True, "cust-A"), (False, "cust-A")] * 3)
+
+    def test_a_failing_call_does_not_fail_the_run(self):
+        self.script.run_active_fails = True
+        self.script.answers["FINAL"] = "fine"
+        run = self.turn("the app can't be told")
+        self.parked(run)
+        self.resume(run)
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        self.assertEqual([active for active, _ in self.script.run_active][:2], [True, False])
+
+
 class ChildWorkflowTest(_Durable):
     def _spawning(self, hold: float):
         self.script.tool_calls["SPAWN"] = [{"id": "call_1", "type": "function", "function": {

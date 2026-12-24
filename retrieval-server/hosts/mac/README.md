@@ -128,6 +128,29 @@ Paths the engine uses:
 
 LiteLLM's long-tail providers are not on the gateway and are refused on the Mac.
 
+Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`). All are POST unless marked:
+
+| Vendor | Endpoints |
+| -- | -- |
+| openai | `/v1/chat/completions`; `/v1/responses` (the gpt-5 family runs on the Responses API); `/v1/embeddings`; `/v1/realtime` (WebSocket, voice) |
+| anthropic | `/v1/messages` (streams as SSE) |
+| google | `/v1beta/models/{model}:generateContent`, `/v1beta/models/{model}:streamGenerateContent` (with `?alt=sse`); the Gemini Live WebSocket path |
+| xai, mistral, deepseek, together_ai, nvidia_nim | `/v1/chat/completions` |
+| groq | `/openai/v1/chat/completions` |
+| fireworks_ai | `/inference/v1/chat/completions` |
+| cohere | `/compatibility/v1/chat/completions` |
+| perplexity | `/chat/completions` |
+| voyage | `/v1/embeddings` |
+| tavily | `/search` |
+
+**Run activity:** `POST /host/run-active {"active": bool}`, signed with `X-Engine-Partition` of the run that changed the count.
+
+* `true` is sent when the first run of the process becomes active, `false` when the last one stops.
+* A run is active from its first event until its terminal event, its cancel, or the end of its reply's finalizer.
+* A run parked on the person (its newest event asks for input) is not active; its next event makes it active again.
+* Electron holds a powerSaveBlocker against idle sleep while the count is above zero.
+* The call is best effort: a failed call is logged and never fails a run.
+
 **Coding runner:**
 
 * `POST /coding/jobs` with the job record: `{jobId, runId, nodeId, status, settings, prompt, preferences, lastSeq, createdAt, startedAt, endedAt, errorCode}`, the shape `coding_jobs.job_view` gives the runner today. Answers `{"jobId"}`.

@@ -49,7 +49,10 @@ def prepare(launch, version: str):
         state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
 
     async def shutdown():
+        from hosts.mac import awake
+
         await durable_runtime.shutdown()
+        await awake.drain()
         await host.aclose()
         database.close()
 

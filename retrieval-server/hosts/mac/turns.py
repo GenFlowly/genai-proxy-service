@@ -129,24 +129,25 @@ async def start_turn(ident: Identity, body: dict, ai_config: dict) -> Turn:
     now = _now_ms()
     if not test_run:
         if conversation_id:
-            if store.get_item(account, "Conversation", {"conversationId": conversation_id}) is None:
+            if await asyncio.to_thread(store.get_item, account, "Conversation",
+                                       {"conversationId": conversation_id}) is None:
                 raise TurnRefused(404, "CONVERSATION_NOT_FOUND")
         else:
             conversation_id = str(uuid.uuid4())
-            store.put_item(account, "Conversation", {
+            await asyncio.to_thread(store.put_item, account, "Conversation", {
                 "conversationId": conversation_id, "title": text.strip()[:80] or "New conversation",
                 "projectId": body.get("projectId"), "createdAt": now, "updatedAt": now,
             })
     message_id = body.get("regenerateMessageId") or str(uuid.uuid4())
     response_message_id = str(uuid.uuid4())
-    history = [] if test_run else _history(account, conversation_id, message_id)
+    history = [] if test_run else await asyncio.to_thread(_history, account, conversation_id, message_id)
     if not test_run:
         if not body.get("regenerateMessageId"):
-            store.put_item(account, "Message", {
+            await asyncio.to_thread(store.put_item, account, "Message", {
                 "messageId": message_id, "conversationId": conversation_id, "sender": "user", "text": text,
                 "createdAt": now, "attachments": prompt.get("attachments") or [],
             })
-        store.put_item(account, "Message", {
+        await asyncio.to_thread(store.put_item, account, "Message", {
             "messageId": response_message_id, "conversationId": conversation_id, "sender": "ai",
             "parentMessageId": message_id, "aiVendor": vendor, "model": model, "text": "", "status": "pending",
             "createdAt": now + 1,
@@ -245,6 +246,9 @@ async def _finalize(turn: Turn) -> dict:
         "inputTokens": usage.get("input_tokens"), "outputTokens": usage.get("output_tokens"),
         "error": frames.error_fields(terminal),
     }
+    from hosts.mac import awake
+
+    awake.ended(turn.run_id)
     await asyncio.to_thread(_storage().update_item, turn.account_id, "Message",
                             {"messageId": turn.response_message_id}, changes)
     await asyncio.to_thread(_storage().update_item, turn.account_id, "Conversation",
@@ -383,6 +387,9 @@ async def cancel_generation(request: Request, responseMessageId: Optional[str] =
 
     await DBOS.cancel_workflow_async(run_id, cancel_children=True)
     runs.signal_cancel(run_id)
+    from hosts.mac import awake
+
+    awake.ended(run_id)
     try:
         await coding_jobs.stop_run_jobs(run_id)
     except Exception:
