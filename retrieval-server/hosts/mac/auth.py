@@ -1,16 +1,25 @@
-"""The per-launch token on every request, both ways.
+"""The per-launch token on every request, both ways (auth contract v2).
 
-X-Engine-Nonce: 16 random bytes as 32 hex characters.
-X-Engine-Auth:  hex(HMAC-SHA256(token, method + "\n" + target + "\n" + nonce)),
-where target is the request target exactly as sent: the path, plus "?" and
-the query when there is one. A receiver also accepts the MAC over the path
-alone, so a sender that signs only the path still gets in.
+Headers:
+  X-Engine-Nonce:     16 random bytes as 32 lowercase hex characters
+  X-Engine-Time:      unix seconds, a decimal integer
+  X-Engine-Partition: the account id. Required on every call the sidecar
+                      makes to Electron; optional on Electron's calls, where,
+                      when present, it must equal the X-Identity partition
+  X-Engine-Auth:      hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" +
+                      NONCE + "\n" + TIME + "\n" + PARTITION))
 
-A bad MAC, a malformed nonce or a nonce seen in the last 10 minutes (the last
-10,000 kept) is refused with 401 and the connection is closed.
+TARGET is the path plus "?" and the query exactly as sent; PARTITION is the
+header's value, or "" when the header is absent.
+
+A receiver refuses, with 401 and the connection closed (1008 on a
+WebSocket): a malformed or non-ASCII header, a bad MAC, a time more than 300 s
+from its clock, a nonce already seen within the window, and any request while
+its nonce store is full (it refuses rather than forget a nonce early).
 """
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import threading
@@ -18,20 +27,32 @@ import time
 from collections import OrderedDict
 
 NONCE_HEADER = "x-engine-nonce"
+TIME_HEADER = "x-engine-time"
+PARTITION_HEADER = "x-engine-partition"
 AUTH_HEADER = "x-engine-auth"
+IDENTITY_HEADER = "x-identity"
 _NONCE = re.compile(r"^[0-9a-f]{32}$")
-NONCE_TTL_SEC = 600.0
+_MAC = re.compile(r"^[0-9a-f]{64}$")
+_TIME = re.compile(r"^[0-9]{1,12}$")
+_PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+SKEW_SEC = 300
+NONCE_TTL_SEC = 2 * SKEW_SEC
 NONCE_CAPACITY = 10_000
 
 
-def mac(token: bytes, method: str, target: str, nonce: str) -> str:
-    message = f"{method.upper()}\n{target}\n{nonce}".encode()
+def mac(token: bytes, method: str, target: str, nonce: str, at: str, partition: str = "") -> str:
+    message = f"{method.upper()}\n{target}\n{nonce}\n{at}\n{partition}".encode()
     return hmac.new(token, message, hashlib.sha256).hexdigest()
 
 
-def headers(token: bytes, method: str, target: str) -> dict[str, str]:
+def headers(token: bytes, method: str, target: str, partition: str | None) -> dict[str, str]:
     nonce = secrets.token_hex(16)
-    return {"X-Engine-Nonce": nonce, "X-Engine-Auth": mac(token, method, target, nonce)}
+    at = str(int(time.time()))
+    out = {"X-Engine-Nonce": nonce, "X-Engine-Time": at,
+           "X-Engine-Auth": mac(token, method, target, nonce, at, partition or "")}
+    if partition:
+        out["X-Engine-Partition"] = partition
+    return out
 
 
 class NonceCache:
@@ -43,15 +64,17 @@ class NonceCache:
         self._lock = threading.Lock()
 
     def first_use(self, nonce: str) -> bool:
-        """True the first time a nonce is seen; it is then remembered."""
+        """True the first time a nonce is seen within the window; it is then
+        remembered. False for a replay, and for every nonce while the store is
+        full of unexpired ones."""
         now = self._clock()
         with self._lock:
             while self._seen:
                 oldest, at = next(iter(self._seen.items()))
-                if now - at < self._ttl and len(self._seen) < self._capacity:
+                if now - at < self._ttl:
                     break
                 del self._seen[oldest]
-            if nonce in self._seen:
+            if nonce in self._seen or len(self._seen) >= self._capacity:
                 return False
             self._seen[nonce] = now
             return True
@@ -60,37 +83,62 @@ class NonceCache:
         return len(self._seen)
 
 
+def _ascii(value):
+    if value is None:
+        return None
+    try:
+        value.encode("ascii")
+    except UnicodeEncodeError:
+        return False
+    return value
+
+
 class Verifier:
-    def __init__(self, token: bytes, nonces: NonceCache | None = None):
+    def __init__(self, token: bytes, nonces: NonceCache | None = None, clock=time.time):
         self._token = token
         self.nonces = nonces or NonceCache()
+        self._clock = clock
 
-    def verify(self, method: str, path: str, query: str, nonce: str | None, given: str | None) -> bool:
-        if not nonce or not given or not _NONCE.match(nonce):
+    def verify(self, method: str, target: str, nonce, at, given, partition=None) -> bool:
+        nonce, at, given, partition = (_ascii(v) for v in (nonce, at, given, partition))
+        if False in (nonce, at, given, partition):
             return False
-        target = f"{path}?{query}" if query else path
-        ok = hmac.compare_digest(mac(self._token, method, target, nonce), given)
-        if not ok and query:
-            ok = hmac.compare_digest(mac(self._token, method, path, nonce), given)
+        if not nonce or not _NONCE.match(nonce) or not at or not _TIME.match(at) or not given or not _MAC.match(given):
+            return False
+        if partition is not None and not _PARTITION.match(partition):
+            return False
+        if abs(self._clock() - int(at)) > SKEW_SEC:
+            return False
+        try:
+            ok = hmac.compare_digest(mac(self._token, method, target, nonce, at, partition or ""), given)
+        except TypeError:
+            return False
         return ok and self.nonces.first_use(nonce)
 
 
-class AuthMiddleware:
-    """ASGI middleware: every HTTP request must carry a valid MAC and a fresh nonce."""
+def _identity_partition(raw):
+    try:
+        value = json.loads(raw or "")
+    except ValueError:
+        return None
+    return value.get("partition") if isinstance(value, dict) else None
 
-    def __init__(self, app, verifier: Verifier):
+
+class AuthMiddleware:
+    """ASGI middleware: every request must carry a valid MAC, a fresh time and
+    nonce, and no partition other than its identity's."""
+
+    def __init__(self, app, verifier: Verifier, *, require_partition: bool = False):
+        """The sidecar's API: the partition is optional and must match X-Identity.
+        require_partition: Electron's side, where every call names its partition."""
         self.app = app
         self.verifier = verifier
+        self.require_partition = require_partition
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
-        hdrs = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
-        method = scope.get("method", "GET") if scope["type"] == "http" else "GET"
-        raw_path = scope.get("raw_path")
-        path = raw_path.decode("latin-1") if raw_path else scope.get("path", "")
-        query = (scope.get("query_string") or b"").decode("latin-1")
-        if self.verifier.verify(method, path, query, hdrs.get(NONCE_HEADER), hdrs.get(AUTH_HEADER)):
+        if self._allowed(scope):
             return await self.app(scope, receive, send)
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
@@ -101,3 +149,21 @@ class AuthMiddleware:
             (b"connection", b"close"),
         ]})
         await send({"type": "http.response.body", "body": body})
+
+    def _allowed(self, scope) -> bool:
+        try:
+            hdrs = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
+            method = scope.get("method", "GET") if scope["type"] == "http" else "GET"
+            raw_path = scope.get("raw_path")
+            path = raw_path.decode("latin-1") if raw_path else scope.get("path", "")
+            query = (scope.get("query_string") or b"").decode("latin-1")
+            target = f"{path}?{query}" if query else path
+            partition = hdrs.get(PARTITION_HEADER)
+            if not self.verifier.verify(method, target, hdrs.get(NONCE_HEADER), hdrs.get(TIME_HEADER),
+                                        hdrs.get(AUTH_HEADER), partition):
+                return False
+            if self.require_partition:
+                return partition is not None
+            return partition is None or _identity_partition(hdrs.get(IDENTITY_HEADER)) == partition
+        except (TypeError, ValueError, UnicodeError):
+            return False

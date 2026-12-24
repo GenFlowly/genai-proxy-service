@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import unittest
 
 import httpx
@@ -56,23 +57,49 @@ class SidecarTest(unittest.TestCase):
         self.assertTrue({"run_events", "runs", "items", "coding_jobs", "checkpoints", "writes",
                          "workflow_status"} <= tables, tables)
 
-    def test_a_request_without_the_token_is_refused_and_closed(self):
+    def _raw(self, path, headers):
         with httpx.Client(transport=httpx.HTTPTransport(uds=self.sidecar.api_socket), base_url="http://engine") as c:
-            response = c.get("/engine/health")
-            self.assertEqual(response.status_code, 401)
-            self.assertEqual(response.headers.get("connection"), "close")
-            nonce = "ab" * 16
-            forged = c.get("/engine/health", headers={"X-Engine-Nonce": nonce,
-                                                      "X-Engine-Auth": auth.mac(b"x" * 32, "GET", "/engine/health", nonce)})
-            self.assertEqual(forged.status_code, 401)
+            return c.get(path, headers=headers)
+
+    def _signed(self, token, path="/engine/health", partition=None, at=None, nonce=None):
+        nonce = nonce or os.urandom(16).hex()
+        at = str(int(at if at is not None else time.time()))
+        headers = {"X-Engine-Nonce": nonce, "X-Engine-Time": at,
+                   "X-Engine-Auth": auth.mac(token, "GET", path, nonce, at, partition or "")}
+        if partition:
+            headers["X-Engine-Partition"] = partition
+        return headers
+
+    def test_a_request_without_the_token_is_refused_and_closed(self):
+        response = self._raw("/engine/health", {})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.headers.get("connection"), "close")
+        self.assertEqual(self._raw("/engine/health", self._signed(b"x" * 32)).status_code, 401)
+        stale = self._signed(self.sidecar.token, at=time.time() - 400)
+        self.assertEqual(self._raw("/engine/health", stale).status_code, 401)
+        good = self._signed(self.sidecar.token)
+        lines = [b"GET /engine/health HTTP/1.1", b"Host: engine"]
+        lines += [f"{k}: {v}".encode() for k, v in good.items() if k != "X-Engine-Auth"]
+        lines += [b"X-Engine-Auth: " + b"\xe9" * 64, b"", b""]
+        import socket
+
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.connect(self.sidecar.api_socket)
+            sock.sendall(b"\r\n".join(lines))
+            reply = sock.recv(4096)
+        self.assertTrue(reply.startswith(b"HTTP/1.1 401"), reply[:80])
+        self.assertIn(b"connection: close", reply.lower())
 
     def test_a_replayed_nonce_is_refused(self):
-        nonce = os.urandom(16).hex()
-        headers = {"X-Engine-Nonce": nonce,
-                   "X-Engine-Auth": auth.mac(self.sidecar.token, "GET", "/engine/health", nonce)}
-        with httpx.Client(transport=httpx.HTTPTransport(uds=self.sidecar.api_socket), base_url="http://engine") as c:
-            self.assertEqual(c.get("/engine/health", headers=headers).status_code, 200)
-            self.assertEqual(c.get("/engine/health", headers=headers).status_code, 401)
+        headers = self._signed(self.sidecar.token)
+        self.assertEqual(self._raw("/engine/health", headers).status_code, 200)
+        self.assertEqual(self._raw("/engine/health", headers).status_code, 401)
+
+    def test_a_partition_other_than_the_identitys_is_refused(self):
+        headers = {**self._signed(self.sidecar.token, "/engine/version", partition="cust-1"), "X-Identity": IDENTITY}
+        self.assertEqual(self._raw("/engine/version", headers).status_code, 401)
+        headers = {**self._signed(self.sidecar.token, "/engine/version", partition="local"), "X-Identity": IDENTITY}
+        self.assertEqual(self._raw("/engine/version", headers).status_code, 200)
 
     def test_an_api_request_needs_an_identity(self):
         with self.sidecar.client() as c:
@@ -99,6 +126,7 @@ class SidecarTest(unittest.TestCase):
         seqs = [f["s"] for f in frames if "s" in f and f["t"] != "run"]
         self.assertEqual(seqs, sorted(seqs))
         self.assertEqual(self.script.calls[-1]["auth"], "Bearer gateway")
+        self.assertEqual(self.script.calls[-1]["partition"], "local")
 
         conn = self.sidecar.db()
         for _ in range(50):

@@ -3,7 +3,7 @@
 
 
 class NoMcpHost:
-    def servers(self):
+    def servers(self, partition=None):
         return []
 
     async def call(self, server_id, tool, arguments, *, timeout=60.0):

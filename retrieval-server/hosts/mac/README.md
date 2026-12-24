@@ -21,21 +21,29 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 * The sidecar creates the API socket itself with mode 0600 and listens on it. A stale socket file at that path is removed first.
 * SIGTERM stops it gracefully: DBOS is shut down and the files are closed. A SIGKILL is safe as well, because runs recover at the next start.
 
-## The token, on every request in both directions
+## The token, on every request in both directions (auth contract v2)
 
-Two headers, on every request to the API socket and on every request the sidecar makes to the host socket:
+Four headers go on every request to the API socket and on every request the sidecar makes to the host socket:
 
 ```
-X-Engine-Nonce: <16 random bytes as 32 lowercase hex characters>
-X-Engine-Auth:  hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE))
+X-Engine-Nonce:     <16 random bytes as 32 lowercase hex characters>
+X-Engine-Time:      <unix seconds, a decimal integer>
+X-Engine-Partition: <the account id>
+X-Engine-Auth:      hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE + "\n" + TIME + "\n" + PARTITION))
 ```
 
 * `METHOD` is upper case.
-* `TARGET` is the request target exactly as it is sent: the path, plus `?` and the query string when there is one, as it appears on the request line, percent-encoding included.
-* The sidecar signs the full target. As a receiver it also accepts a MAC over the path alone.
-* The receiver answers a bad MAC, a malformed nonce, or a nonce it has already seen (it keeps the last 10,000 for 10 minutes) with 401, `{"code":"ENGINE_UNAUTHORIZED"}` and `Connection: close`.
-* A WebSocket upgrade with a bad token is closed with code 1008.
-* The token lives only in memory on both sides.
+* `TARGET` is the path plus `?` and the query string exactly as sent on the request line, percent-encoding included. There is no fallback that signs the path alone.
+* `PARTITION` is the value of the `X-Engine-Partition` header, or the empty string when that header is absent.
+* `X-Engine-Partition` is required on every call from the sidecar to Electron. It names the account whose key, servers or runner the call is for: the run's own account, even after the app has switched to another one. The sidecar refuses to send a call that has no partition.
+* On calls from Electron to the sidecar, `X-Engine-Partition` is optional. When it is present it must equal the `X-Identity` partition.
+* The receiver answers with 401, `{"code":"ENGINE_UNAUTHORIZED"}` and `Connection: close` (close code 1008 on a WebSocket) when:
+  * a header is malformed or not ASCII;
+  * the MAC doesn't match;
+  * `|now − TIME|` is more than 300 seconds;
+  * the nonce was already seen within the window (nonces are kept 600 s);
+  * the nonce store is full (10,000 nonces within the window). The receiver refuses rather than forget a nonce early.
+* The token lives only in memory on both sides. It is given to the sidecar on stdin only.
 
 ## Identity
 

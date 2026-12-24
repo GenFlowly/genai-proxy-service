@@ -11,22 +11,27 @@ _LIST_TTL_SEC = 10.0
 class HostMcp:
     def __init__(self, host):
         self.host = host
-        self._servers: tuple[float, list] | None = None
+        self._servers: dict[str, tuple[float, list]] = {}
 
-    def servers(self):
-        if self._servers is not None and time.monotonic() - self._servers[0] < _LIST_TTL_SEC:
-            return self._servers[1]
-        with self.host.client(timeout=10.0) as client:
+    def servers(self, partition=None):
+        """The partition's Mac-run servers (the context's when None)."""
+        from ports import partition as engine_partition
+
+        account = partition or engine_partition.current() or ""
+        hit = self._servers.get(account)
+        if hit is not None and time.monotonic() - hit[0] < _LIST_TTL_SEC:
+            return hit[1]
+        with self.host.client(timeout=10.0, partition=account or None) as client:
             response = client.get("/mcp/servers")
             response.raise_for_status()
             body = response.json()
         servers = body.get("servers") if isinstance(body, dict) else body
         servers = [s for s in servers or [] if isinstance(s, dict) and s.get("id")]
-        self._servers = (time.monotonic(), servers)
+        self._servers[account] = (time.monotonic(), servers)
         return servers
 
     def forget(self):
-        self._servers = None
+        self._servers.clear()
 
     async def call(self, server_id, tool, arguments, *, timeout=60.0):
         response = await self.host.shared().post(f"/mcp/servers/{server_id}/call",

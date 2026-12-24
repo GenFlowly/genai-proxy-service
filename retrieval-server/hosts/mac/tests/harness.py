@@ -43,6 +43,8 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
+        self.partitions: list = []
+        self.fail_answers = 0
 
     def answer_for(self, prompt: str) -> str:
         for key, text in self.answers.items():
@@ -75,6 +77,7 @@ def build_fake_host(token: bytes, script: Script):
         prompt = _last_user_text(body)
         with script.lock:
             script.calls.append({"prompt": prompt, "auth": request.headers.get("authorization"),
+                                 "partition": request.headers.get("x-engine-partition"),
                                  "tools": [t["function"]["name"] for t in body.get("tools") or []], "at": time.time()})
             failing = next((k for k, n in script.fail_first.items() if prompt.startswith(k) and n > 0), None)
             if failing:
@@ -129,7 +132,7 @@ def build_fake_host(token: bytes, script: Script):
         body = await request.json()
         prompt = _last_user_text(body)
         with script.lock:
-            script.calls.append({"prompt": prompt, "auth": request.headers.get("x-api-key") or request.headers.get("authorization"), "vendor": "anthropic",
+            script.calls.append({"prompt": prompt, "auth": request.headers.get("x-api-key") or request.headers.get("authorization"), "vendor": "anthropic", "partition": request.headers.get("x-engine-partition"),
                                  "tools": [t.get("name") for t in body.get("tools") or []], "at": time.time()})
         text = script.answer_for(prompt)
         model = body.get("model") or "claude-test"
@@ -158,7 +161,7 @@ def build_fake_host(token: bytes, script: Script):
     async def start_job(request: Request):
         job = await request.json()
         with script.lock:
-            script.jobs[job["jobId"]] = job
+            script.jobs[job["jobId"]] = {**job, "_partition": request.headers.get("x-engine-partition")}
         return {"jobId": job["jobId"]}
 
     @app.get("/coding/jobs/{job_id}/events")
@@ -185,16 +188,21 @@ def build_fake_host(token: bytes, script: Script):
 
     @app.post("/coding/jobs/{job_id}/answer")
     async def answer(job_id: str, request: Request):
+        if script.fail_answers:
+            script.fail_answers -= 1
+            return JSONResponse({"code": "BUSY"}, status_code=503)
         script.answers_to_questions.append({"job": job_id, **(await request.json())})
         return {"ok": True}
 
     @app.post("/coding/jobs/{job_id}/stop")
-    async def stop(job_id: str):
+    async def stop(job_id: str, request: Request):
         script.stopped.append(job_id)
+        script.partitions.append(request.headers.get("x-engine-partition"))
         return {"ok": True}
 
     @app.get("/mcp/servers")
-    async def servers():
+    async def servers(request: Request):
+        script.partitions.append(request.headers.get("x-engine-partition"))
         return {"servers": [{"id": "files", "name": "files", "tools": [
             {"name": "read_file", "description": "Read a file", "inputSchema": {
                 "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}]}
@@ -203,10 +211,11 @@ def build_fake_host(token: bytes, script: Script):
     async def mcp_call(server_id: str, request: Request):
         body = await request.json()
         script.mcp_calls.append({"server": server_id, **body})
+        script.partitions.append(request.headers.get("x-engine-partition"))
         return {"content": [{"type": "text", "text": f"contents of {body['arguments'].get('path')}"}],
                 "isError": False}
 
-    return auth.AuthMiddleware(app, auth.Verifier(token))
+    return auth.AuthMiddleware(app, auth.Verifier(token), require_partition=True)
 
 
 class FakeHost:
@@ -295,7 +304,7 @@ class Sidecar:
         from hosts.mac.hostclient import EngineAuth
 
         return httpx.Client(transport=httpx.HTTPTransport(uds=self.api_socket), base_url="http://engine",
-                            auth=EngineAuth(self.token), timeout=timeout)
+                            auth=EngineAuth(self.token, required=False), timeout=timeout)
 
     def get(self, path: str, **kw) -> httpx.Response:
         with self.client() as c:

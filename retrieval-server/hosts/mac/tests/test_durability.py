@@ -55,13 +55,13 @@ def _graphs() -> list[dict]:
     ]
 
 
-def _seed(sidecar: Sidecar) -> None:
+def _seed(sidecar: Sidecar, account: str = "local") -> None:
     import sqlite3
 
     conn = sqlite3.connect(f"{sidecar.data_dir}/engine.sqlite", timeout=30)
     for graph in _graphs():
-        conn.execute("INSERT OR REPLACE INTO items (account_id, tbl, pk, body) VALUES ('local', 'CustomerGraphs', ?, ?)",
-                     (graph["graphId"], json.dumps(graph)))
+        conn.execute("INSERT OR REPLACE INTO items (account_id, tbl, pk, body) VALUES (?, 'CustomerGraphs', ?, ?)",
+                     (account, graph["graphId"], json.dumps({**graph, "customerId": account})))
     conn.commit()
     conn.close()
 
@@ -82,13 +82,14 @@ class _Durable(unittest.TestCase):
         self.host.stop()
         cleanup(self.base)
 
-    def turn(self, prompt: str, graph: str = PARK_GRAPH, generation_id: str | None = None) -> str:
+    def turn(self, prompt: str, graph: str = PARK_GRAPH, generation_id: str | None = None,
+             identity: str = IDENTITY) -> str:
         """Starts a turn and returns its run id, leaving the stream."""
         body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "prompt": {"prompt": prompt},
                 "conversationId": "", "client": "mac", "agentId": graph, "generationId": generation_id}
         with self.sidecar.client(timeout=30) as c:
             with c.stream("POST", "/api/v1/generate-text-stream", json=body,
-                          headers={"X-Identity": IDENTITY}) as response:
+                          headers={"X-Identity": identity}) as response:
                 self.assertEqual(response.status_code, 200)
                 for line in response.iter_lines():
                     if line.strip():
@@ -129,8 +130,9 @@ class _Durable(unittest.TestCase):
         finally:
             conn.close()
 
-    def resume(self, run_id: str, reply: str = "yes") -> None:
-        response = self.sidecar.post(f"/api/v1/runs/{run_id}/resume", json={"reply": reply})
+    def resume(self, run_id: str, reply: str = "yes", identity: str = IDENTITY) -> None:
+        response = self.sidecar.post(f"/api/v1/runs/{run_id}/resume", json={"reply": reply},
+                                     headers={"X-Identity": identity})
         self.assertEqual(response.json(), {"resumed": True})
 
     def calls(self, label: str) -> int:
@@ -241,6 +243,23 @@ class CrashTest(_Durable):
         end = self.done(run)
         self.assertEqual(end["event"]["status"], "completed")
         self.assertIn("sent while down", next(c["prompt"] for c in self.script.calls if "FINAL" in c["prompt"]))
+
+
+class PartitionTest(_Durable):
+    def test_a_run_calls_out_for_its_own_account_after_a_switch_and_a_crash(self):
+        cust_a = json.dumps({"mode": "signedIn", "partition": "cust-A", "user": {"id": "a"}})
+        cust_b = json.dumps({"mode": "signedIn", "partition": "cust-B", "user": {"id": "b"}})
+        _seed(self.sidecar, "cust-A")
+        run = self.turn("draft for A", identity=cust_a)
+        self.parked(run)
+        self.sidecar.kill9()
+        self.sidecar.start()
+        self.parked(run, after_seq=self.parked(run)["seq"])
+        refused = self.sidecar.post(f"/api/v1/runs/{run}/resume", json={"reply": "B"}, headers={"X-Identity": cust_b})
+        self.assertEqual(refused.status_code, 404)
+        self.resume(run, "from A", identity=cust_a)
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        self.assertEqual({c["partition"] for c in self.script.calls}, {"cust-A"})
 
 
 class ChildWorkflowTest(_Durable):

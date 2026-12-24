@@ -3,48 +3,86 @@ the identity header and the proxy's frames (UA-596, UA-599)."""
 import base64
 import json
 import os
+import time
 import unittest
 
 from hosts.mac import auth, config, frames, identity
 
 
 class AuthTest(unittest.TestCase):
-    def test_the_mac_covers_method_target_and_nonce(self):
+    """Auth contract v2."""
+
+    def sign(self, token, method="GET", target="/x", partition=None, at=None, nonce=None):
+        nonce = nonce or os.urandom(16).hex()
+        at = str(int(at if at is not None else time.time()))
+        return nonce, at, auth.mac(token, method, target, nonce, at, partition or "")
+
+    def test_the_mac_covers_method_target_nonce_time_and_partition(self):
         token = os.urandom(32)
         verifier = auth.Verifier(token)
-        nonce = os.urandom(16).hex()
-        good = auth.mac(token, "POST", "/api/v1/runs/r/stream?fromSeq=3", nonce)
-        self.assertFalse(verifier.verify("GET", "/api/v1/runs/r/stream", "fromSeq=3", nonce, good))
-        self.assertTrue(verifier.verify("POST", "/api/v1/runs/r/stream", "fromSeq=3", nonce, good))
-        self.assertFalse(verifier.verify("POST", "/api/v1/runs/r/stream", "fromSeq=3", nonce, good))
+        nonce, at, good = self.sign(token, "POST", "/api/v1/runs/r/stream?fromSeq=3", "cust-1")
+        self.assertFalse(verifier.verify("GET", "/api/v1/runs/r/stream?fromSeq=3", nonce, at, good, "cust-1"))
+        self.assertFalse(verifier.verify("POST", "/api/v1/runs/r/stream", nonce, at, good, "cust-1"))
+        self.assertFalse(verifier.verify("POST", "/api/v1/runs/r/stream?fromSeq=3", nonce, at, good, "cust-2"))
+        self.assertFalse(verifier.verify("POST", "/api/v1/runs/r/stream?fromSeq=3", nonce, at, good, None))
+        self.assertTrue(verifier.verify("POST", "/api/v1/runs/r/stream?fromSeq=3", nonce, at, good, "cust-1"))
+        self.assertFalse(verifier.verify("POST", "/api/v1/runs/r/stream?fromSeq=3", nonce, at, good, "cust-1"))
 
-    def test_a_mac_over_the_path_alone_is_accepted(self):
+    def test_the_path_alone_is_not_enough(self):
         token = os.urandom(32)
-        nonce = os.urandom(16).hex()
-        self.assertTrue(auth.Verifier(token).verify("GET", "/x", "a=1", nonce, auth.mac(token, "GET", "/x", nonce)))
+        nonce, at, path_only = self.sign(token, target="/x")
+        self.assertFalse(auth.Verifier(token).verify("GET", "/x?a=1", nonce, at, path_only))
 
-    def test_a_malformed_nonce_is_refused(self):
+    def test_a_time_outside_five_minutes_is_refused(self):
         token = os.urandom(32)
-        for nonce in ("", "zz" * 16, "ab" * 15, "AB" * 16):
-            self.assertFalse(auth.Verifier(token).verify("GET", "/x", "", nonce, auth.mac(token, "GET", "/x", nonce)))
+        for skew in (-301, 301):
+            nonce, at, good = self.sign(token, at=time.time() + skew)
+            self.assertFalse(auth.Verifier(token).verify("GET", "/x", nonce, at, good))
+        nonce, at, good = self.sign(token, at=time.time() - 290)
+        self.assertTrue(auth.Verifier(token).verify("GET", "/x", nonce, at, good))
 
-    def test_nonces_are_kept_ten_minutes_and_at_most_ten_thousand(self):
+    def test_malformed_and_non_ascii_headers_are_refused(self):
+        token = os.urandom(32)
+        nonce, at, good = self.sign(token)
+        verifier = auth.Verifier(token)
+        for args in ((nonce.upper(), at, good), (nonce, "12.5", good), (nonce, at, good + "0"),
+                     (nonce, at, "é" * 64), ("é" * 32, at, good), (nonce, at, good, "cust/1"), (nonce, at, good, "ü")):
+            self.assertFalse(verifier.verify("GET", "/x", *args), args)
+
+    def test_a_full_nonce_store_refuses_instead_of_forgetting(self):
         now = [0.0]
-        cache = auth.NonceCache(capacity=3, ttl=600, clock=lambda: now[0])
+        cache = auth.NonceCache(capacity=2, ttl=600, clock=lambda: now[0])
         self.assertTrue(cache.first_use("a"))
+        self.assertTrue(cache.first_use("b"))
+        self.assertFalse(cache.first_use("c"))
         self.assertFalse(cache.first_use("a"))
         now[0] = 601
-        self.assertTrue(cache.first_use("a"))
-        for n in "bcd":
-            cache.first_use(n)
-        self.assertEqual(len(cache), 3)
-        self.assertEqual((auth.NONCE_CAPACITY, auth.NONCE_TTL_SEC), (10_000, 600.0))
+        self.assertTrue(cache.first_use("c"))
+        self.assertEqual((auth.NONCE_CAPACITY, auth.SKEW_SEC), (10_000, 300))
 
     def test_outgoing_headers_verify(self):
         token = os.urandom(32)
-        headers = auth.headers(token, "GET", "/coding/jobs/j/events?from=2")
-        self.assertTrue(auth.Verifier(token).verify("GET", "/coding/jobs/j/events", "from=2",
-                                                    headers["X-Engine-Nonce"], headers["X-Engine-Auth"]))
+        headers = auth.headers(token, "GET", "/coding/jobs/j/events?from=2", "cust-1")
+        self.assertEqual(headers["X-Engine-Partition"], "cust-1")
+        self.assertTrue(auth.Verifier(token).verify("GET", "/coding/jobs/j/events?from=2", headers["X-Engine-Nonce"],
+                                                    headers["X-Engine-Time"], headers["X-Engine-Auth"], "cust-1"))
+
+    def test_a_host_call_outside_any_partition_is_not_sent(self):
+        import httpx
+
+        from hosts.mac.hostclient import EngineAuth, NoPartition
+
+        sent = []
+        client = httpx.Client(transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200)),
+                              auth=EngineAuth(os.urandom(32)), base_url="http://engine-host")
+        with self.assertRaises(NoPartition):
+            client.get("/mcp/servers")
+        from ports import partition
+
+        with partition.use("cust-9"):
+            client.get("/mcp/servers")
+        self.assertEqual(sent[0].headers["x-engine-partition"], "cust-9")
+
 
 class LaunchLineTest(unittest.TestCase):
     def line(self, **over):

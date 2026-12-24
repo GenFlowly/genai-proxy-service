@@ -168,7 +168,7 @@ class SqliteStorage:
         records = self.query(account_id, "CustomerTools")
         if self.mcp is not None:
             try:
-                records += [host_mcp_record(server) for server in self.mcp.servers()]
+                records += [host_mcp_record(server) for server in self.mcp.servers(account_id)]
             except Exception:
                 logger.warning("The MCP host's servers could not be listed", exc_info=True)
         return records
