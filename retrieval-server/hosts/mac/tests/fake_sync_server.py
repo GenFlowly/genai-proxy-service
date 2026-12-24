@@ -7,7 +7,12 @@ servers, coding preferences, each Mac's keys) with their snapshot and hash, last
 writer wins by updatedAt, a clock clamp, a cursor over every change, the
 server's caps and codes, and the knobs a test turns (failures, dropped
 connections, lost replies, a minimum app version). In-process on a loopback
-port the OS picks. It answers Chat rows only when asked with `spaces`.
+port the OS picks. It answers Chat rows only when asked with `spaces`, and the
+memory operations only when asked with `kinds=memoryOps` (one CREATE per live
+memory the first time, the cursor remembering with a trailing `m`); a push's
+`memoryOps` apply once by id in the order they happened, a later change winning
+(UA-632), and its `usage` rows add to the rollup once each by the Mac's number
+(UA-639).
 
 Also the blob sync's server half (UA-638): `/api/v1/sync/blobs` answering
 presigned-looking URLs on this same server, and `/s3/<key>` taking a PUT and
@@ -39,6 +44,12 @@ SETTINGS_TABLES = ("connectors", "localMcpServers", "codingPreferences")
 SCOPES = ("chat", "project", "agent")
 LEVELS = ("read", "edit", "edit_and_run")
 BUILT_IN_TOOL_TYPES = {"WEB_SEARCH"}
+KINDS = ("memoryOps", "usage")
+MEMORY_OP_ID = re.compile(r"^MEMOP#[0-9]{13}#[0-9a-f-]{36}$", re.I)
+MEMORY_ID = re.compile(r"^MEM#[0-9a-f-]{36}$", re.I)
+MEMORY_OPS = ("CREATE", "SET_TEXT", "SET_PLACEMENTS", "DELETE")
+MEMORY_CHANGE_TYPES = ("LEARNED", "UPDATED", "ADDED_BY_YOU", "EDITED_BY_YOU", "MOVED", "COPIED", "REMOVED_FROM_PROJECT", "LEGACY", "REMOVED_BY_YOU")
+USAGE_DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}#[a-z_]+#[^#]{1,64}#[^#]{1,128}$")
 
 
 def iso(seconds: float) -> str:
@@ -74,6 +85,13 @@ class FakeSyncServer:
         self.local_servers: dict[str, dict] = {}
         self.preferences: dict[str, dict] = {}
         self.tool_credentials: set[str] = set()
+        # The memories by id and every operation by id (`seq` None for one taken without a change); ids to refuse as a lost race.
+        self.memories: dict[str, dict] = {}
+        self.memory_ops: dict[str, dict] = {}
+        self.memory_changed: set[str] = set()
+        # The usage rollup by `usageDate` and the last number added per Mac (the runner id).
+        self.usage: dict[str, dict] = {}
+        self.usage_seq: dict[str, int] = {}
         self.changes: list[tuple[int, str, str]] = []
         self.seq = 0
         self.pushes: list[dict] = []
@@ -383,6 +401,60 @@ class FakeSyncServer:
         digest = hashlib.sha256(json.dumps(body, separators=(",", ":")).encode("utf-8")).hexdigest()
         return {"hash": digest, **body}
 
+    # Memories, as the website does them: each change one numbered operation.
+    def put_memory(self, text: str, *, placements: Optional[list] = None, category: Optional[str] = None, at: Optional[str] = None,
+                   memory_id: Optional[str] = None, source_type: str = "USER") -> str:
+        with self.lock:
+            stamp = at or self.now_iso()
+            memory_id = memory_id or f"MEM#{uuid.uuid4()}"
+            placements = placements or [{"projectId": None, "kind": "CORE"}]
+            self.memories[memory_id] = {"memoryId": memory_id, "text": text, "placements": placements, "kind": placements[0]["kind"],
+                                        "category": category, "sourceType": source_type, "createdAt": stamp, "updatedAt": stamp, "version": 1}
+            self._memory_op(self._op_id(stamp), "CREATE", memory_id, "ADDED_BY_YOU" if source_type == "USER" else "LEARNED", stamp)
+            return memory_id
+
+    def edit_memory(self, memory_id: str, text: str, at: Optional[str] = None) -> str:
+        with self.lock:
+            stamp = at or self.now_iso()
+            memory = self.memories[memory_id]
+            previous = memory["text"]
+            memory.update({"text": text, "updatedAt": stamp, "version": memory["version"] + 1})
+            return self._memory_op(self._op_id(stamp), "SET_TEXT", memory_id, "EDITED_BY_YOU", stamp, previousText=previous)
+
+    def delete_memory(self, memory_id: str, at: Optional[str] = None) -> str:
+        with self.lock:
+            stamp = at or self.now_iso()
+            memory = self.memories.pop(memory_id)
+            return self._memory_op(self._op_id(stamp), "DELETE", memory_id, "REMOVED_BY_YOU", stamp, version=memory["version"] + 1)
+
+    def memory_history(self, memory_id: str) -> list[dict]:
+        """The numbered operations of one memory, oldest first."""
+        return sorted((o for o in self.memory_ops.values() if o["target"] == memory_id and o["seq"] is not None), key=lambda o: o["seq"])
+
+    @staticmethod
+    def _op_id(stamp: str) -> str:
+        from hosts.mac.sync.rows import _instant
+
+        return f"MEMOP#{int(_instant(stamp).timestamp() * 1000):013d}#{uuid.uuid4()}"
+
+    def _memory_op(self, op_id: str, op: str, memory_id: str, change_type: str, stamp: str, *, numbered: bool = True, **extra) -> str:
+        """Records one operation as the feed carries it: the memory's state after it, or a DELETE alone."""
+        memory = self.memories.get(memory_id)
+        row = {"id": op_id, "op": op, "target": memory_id, "type": change_type, "createdAt": stamp,
+               "version": extra.pop("version", None) or (memory or {}).get("version") or 1}
+        if memory is not None and op != "DELETE":
+            row.update({"text": memory["text"], "placements": memory["placements"], "kind": memory["kind"], "category": memory.get("category"),
+                        "sourceType": memory.get("sourceType")})
+        row.update({k: v for k, v in extra.items() if v is not None})
+        row = {k: v for k, v in row.items() if v is not None}
+        if numbered:
+            self._record("memoryOps", op_id)
+            row["seq"] = self.seq
+        else:
+            row["seq"] = None
+        self.memory_ops[op_id] = row
+        return op_id
+
     def _sequence_for(self, conversation_id: str) -> int:
         return sum(1 for m in self.messages.values() if m.get("conversationId") == conversation_id) + 1
 
@@ -407,17 +479,23 @@ class FakeSyncServer:
                 return self._blob_urls(json.loads(text))
             if method == "GET":
                 self.pulls.append({"since": query.get("since"), "limit": int(query.get("limit") or DEFAULT_LIMIT),
-                                   "settingsHash": query.get("settingsHash"), "spaces": query.get("spaces")})
+                                   "settingsHash": query.get("settingsHash"), "spaces": query.get("spaces"), "kinds": query.get("kinds")})
             if self.failures and self.failures.get("remaining", 0) > 0:
                 self.failures["remaining"] -= 1
                 return self.failures["status"], self.failures.get("body") or {"code": "FAILED"}
             if method == "GET":
                 since = query.get("since")
-                if since is not None and not since.isdigit():
+                had_history = bool(since) and since.endswith("m")
+                seq = since[:-1] if had_history else since
+                if seq is not None and not seq.isdigit():
                     return 400, {"code": "SYNC_CURSOR_INVALID"}
                 spaces = set((query.get("spaces") or "build").split(","))
-                return 200, self._pull_page(int(since) if since else 0, int(query.get("limit") or DEFAULT_LIMIT),
-                                            query.get("settingsHash"), spaces)
+                kinds = {k.strip() for k in (query.get("kinds") or "").split(",") if k.strip()}
+                unknown = next((k for k in kinds if k not in KINDS), None)
+                if unknown is not None:
+                    return 400, {"code": "SYNC_KIND_INVALID", "params": {"kind": unknown}}
+                return 200, self._pull_page(int(seq) if seq else 0, int(query.get("limit") or DEFAULT_LIMIT),
+                                            query.get("settingsHash"), spaces, kinds, had_history)
             if len(text) > MAX_BYTES:
                 return 413, {"code": "SYNC_TOO_LARGE"}
             body = json.loads(text)
@@ -427,7 +505,8 @@ class FakeSyncServer:
             bad = self._bad_id(body)
             if bad is not None:
                 return 400, bad
-            result = self._apply_push(body)
+            runner = re.search(r"runner/([0-9a-f-]{36})", headers.get("user-agent") or "")
+            result = self._apply_push(body, runner.group(1).lower() if runner else None)
             if self.lose_replies > 0:
                 self.lose_replies -= 1
                 return None
@@ -475,7 +554,7 @@ class FakeSyncServer:
                     return {"code": "SYNC_BAD_ID", "params": {"table": table, "id": str(item_id)}}
         return None
 
-    def _apply_push(self, body: dict) -> dict:
+    def _apply_push(self, body: dict, device_id: Optional[str] = None) -> dict:
         rejected: list[dict] = []
         clamped: list[dict] = []
         part_ids: dict[str, str] = {}
@@ -704,15 +783,140 @@ class FakeSyncServer:
         for row in rows("codingPreferences"):
             if f"{row.get('scope') or ''}#{row.get('id') or ''}" not in deleted("codingPreferences"):
                 settings.preference(row)
+        self._apply_memory_ops(rows("memoryOps"), rejected, limit)
+        usage_seq = self._apply_usage(rows("usage"), rejected, device_id)
         self.refusals.extend(rejected)
-        return {"cursor": str(self.seq), "partIds": part_ids, "instructionIds": instruction_ids, "agentIds": agent_ids,
-                "connectorIds": settings.connector_ids, "rejected": rejected, "clamped": clamped}
+        return {"cursor": str(self.seq) + ("m" if "memoryOps" in body else ""), "partIds": part_ids, "instructionIds": instruction_ids,
+                "agentIds": agent_ids, "connectorIds": settings.connector_ids, "rejected": rejected, "clamped": clamped,
+                **({"usageSeq": usage_seq} if usage_seq is not None else {})}
 
-    def _pull_page(self, since: int, limit_asked: int, settings_hash: Optional[str], spaces: set) -> dict:
+    def _apply_memory_ops(self, pushed: list[dict], rejected: list[dict], limit: str) -> None:
+        """MemorySyncService.apply: each once by id, in the order they happened; later wins; a beaten edit enters the history."""
+        from hosts.mac.sync.rows import after
+
+        def bad(op_id: str, field: str) -> None:
+            rejected.append({"table": "memoryOps", "id": op_id, "code": "SYNC_BAD_ROW", "params": {"table": "memoryOps", "field": field}})
+
+        parsed = []
+        for row in pushed:
+            op_id = str(row.get("id") or "")
+            if not MEMORY_OP_ID.match(op_id):
+                bad(op_id, "id")
+            elif row.get("op") not in MEMORY_OPS:
+                bad(op_id, "op")
+            elif not isinstance(row.get("target"), str) or not MEMORY_ID.match(row["target"]):
+                bad(op_id, "target")
+            elif row.get("type") not in MEMORY_CHANGE_TYPES:
+                bad(op_id, "type")
+            elif not isinstance(row.get("createdAt"), str):
+                bad(op_id, "createdAt")
+            else:
+                parsed.append({**row, "createdAt": min(row["createdAt"], limit)})
+        for row in sorted(parsed, key=lambda r: (r["createdAt"], r["id"])):
+            op_id, target, op = row["id"], row["target"], row["op"]
+            if op_id in self.memory_ops:
+                continue
+            if op_id in self.memory_changed:
+                rejected.append({"table": "memoryOps", "id": op_id, "code": "MEMORY_CHANGED"})
+                continue
+            memory = self.memories.get(target)
+            extra = {k: row.get(k) for k in ("previousText", "from", "to", "conversationId", "messageId", "noteKey", "reason", "runId")}
+            if op == "CREATE":
+                if not isinstance(row.get("text"), str) or not row["text"].strip():
+                    bad(op_id, "text")
+                    continue
+                if not row.get("placements"):
+                    bad(op_id, "placements")
+                    continue
+                if memory is not None:
+                    self._memory_op(op_id, op, target, row["type"], row["createdAt"], numbered=False, **extra)
+                    continue
+                self.memories[target] = {"memoryId": target, "text": row["text"], "placements": row["placements"],
+                                         "kind": row.get("kind") or row["placements"][0]["kind"], "category": row.get("category"),
+                                         "sourceType": row.get("sourceType") or "USER", "createdAt": row["createdAt"],
+                                         "updatedAt": row["createdAt"], "version": 1}
+                self._memory_op(op_id, op, target, row["type"], row["createdAt"], **extra)
+                continue
+            if op == "DELETE":
+                if memory is None or not after(row["createdAt"], memory["updatedAt"]):
+                    self._memory_op(op_id, op, target, row["type"], row["createdAt"], numbered=False, **extra)
+                    continue
+                self.memories.pop(target)
+                self._memory_op(op_id, op, target, row["type"], row["createdAt"], version=memory["version"] + 1, **extra)
+                continue
+            if memory is None:
+                bad(op_id, "target")
+                continue
+            if op == "SET_TEXT":
+                if not isinstance(row.get("text"), str) or not row["text"].strip():
+                    bad(op_id, "text")
+                    continue
+                same = row["text"] == memory["text"]
+                changes = {"text": row["text"]}
+            else:
+                if not row.get("placements"):
+                    bad(op_id, "placements")
+                    continue
+                same = row["placements"] == memory["placements"]
+                changes = {"placements": row["placements"], "kind": row["placements"][0]["kind"]}
+            if same:
+                self._memory_op(op_id, op, target, row["type"], row["createdAt"], numbered=False, **extra)
+                continue
+            if not after(row["createdAt"], memory["updatedAt"]):
+                # Beaten by a later change: the text stays in the history, the memory as it is.
+                self._memory_op(op_id, op, target, row["type"], row["createdAt"], text=row.get("text"), **extra)
+                continue
+            memory.update({**changes, "updatedAt": row["createdAt"], "version": memory["version"] + 1})
+            self._memory_op(op_id, op, target, row["type"], row["createdAt"], **extra)
+
+    def _apply_usage(self, pushed: list[dict], rejected: list[dict], device_id: Optional[str]) -> Optional[int]:
+        """UsageSyncRepository: the Mac's rows numbered past the last one added, each added once."""
+        if device_id is None:
+            for row in pushed:
+                rejected.append({"table": "usage", "id": str(row.get("seq") or ""), "code": "SYNC_BAD_ROW", "params": {"table": "usage", "field": "deviceId"}})
+            return None
+        last = self.usage_seq.get(device_id, 0)
+        parsed = []
+        for row in pushed:
+            seq, usage_date, counters = row.get("seq"), row.get("usageDate"), row.get("counters")
+            if not isinstance(seq, int) or seq < 1:
+                rejected.append({"table": "usage", "id": str(seq or ""), "code": "SYNC_BAD_ROW", "params": {"table": "usage", "field": "seq"}})
+            elif not isinstance(usage_date, str) or not USAGE_DATE.match(usage_date):
+                rejected.append({"table": "usage", "id": str(seq), "code": "SYNC_BAD_ROW", "params": {"table": "usage", "field": "usageDate"}})
+            elif not isinstance(counters, dict) or not counters or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in counters.values()):
+                rejected.append({"table": "usage", "id": str(seq), "code": "SYNC_BAD_ROW", "params": {"table": "usage", "field": "counters"}})
+            else:
+                parsed.append((seq, usage_date, counters))
+        for seq, usage_date, counters in sorted(parsed):
+            if seq <= last:
+                continue
+            _, category, vendor, dim3 = usage_date.split("#", 3)
+            row = self.usage.setdefault(usage_date, {"usageDate": usage_date, "category": category, "vendor": vendor, "dim3": dim3})
+            for name, value in counters.items():
+                row[name] = (row.get(name) or 0) + value
+            last = seq
+        self.usage_seq[device_id] = last
+        return last
+
+    def _pull_page(self, since: int, limit_asked: int, settings_hash: Optional[str], spaces: set, kinds: Optional[set] = None,
+                   had_history: bool = False) -> dict:
         limit = min(max(1, limit_asked or DEFAULT_LIMIT), MAX_LIMIT)
-        due = [c for c in self.changes if c[0] > since][:limit]
+        ops = "memoryOps" in (kinds or set())
+        due = [c for c in self.changes if c[0] > since and (ops or c[1] != "memoryOps")][:limit]
         page: dict = {"conversations": [], "messages": [], "projects": [], "pins": [], "tombstones": [], "agents": [], "parts": [],
                       "instructions": []}
+        if ops:
+            page["memoryOps"] = []
+            if not had_history:
+                # The first ask: every live memory as the CREATE a Mac rebuilds it from, the same id for the same state.
+                for memory in sorted(self.memories.values(), key=lambda m: (m["createdAt"], m["memoryId"])):
+                    page["memoryOps"].append({
+                        "id": f"MEMOP#{int(_ms(memory['updatedAt'])):013d}#{memory['memoryId'][len('MEM#'):]}", "op": "CREATE",
+                        "target": memory["memoryId"], "version": memory["version"],
+                        "type": "ADDED_BY_YOU" if memory.get("sourceType") == "USER" else "LEARNED", "createdAt": memory["updatedAt"],
+                        "text": memory["text"], "placements": memory["placements"], "kind": memory["kind"],
+                        **({"category": memory["category"]} if memory.get("category") else {}),
+                        **({"sourceType": memory["sourceType"]} if memory.get("sourceType") else {})})
         for _, table, item_id in due:
             if table == "conversations":
                 row = self.conversations[item_id]
@@ -749,10 +953,19 @@ class FakeSyncServer:
                     page["tombstones"].append({"table": "agents", "id": item_id, "deletedAt": row["deletedAt"]})
                 else:
                     page["agents"].append({"id": row["id"], "clientId": row.get("clientId"), "updatedAt": row["updatedAt"], "spec": row["spec"]})
+            elif table == "memoryOps" and had_history:
+                page["memoryOps"].append({k: v for k, v in self.memory_ops[item_id].items() if k != "seq"})
         last = due[-1][0] if due else since
         settings = self.settings()
-        return {"cursor": str(last), "hasMore": any(c[0] > last for c in self.changes), **page,
-                **({"settings": settings} if settings["hash"] != settings_hash else {})}
+        return {"cursor": str(last) + ("m" if ops or had_history else ""), "hasMore": any(c[0] > last and (ops or c[1] != "memoryOps") for c in self.changes),
+                **page, **({"settings": settings} if settings["hash"] != settings_hash else {})}
+
+
+def _ms(stamp: str) -> float:
+    from hosts.mac.sync.rows import _instant
+
+    at = _instant(stamp)
+    return at.timestamp() * 1000 if at else 0.0
 
 
 def _spec_generated(tool: dict) -> bool:

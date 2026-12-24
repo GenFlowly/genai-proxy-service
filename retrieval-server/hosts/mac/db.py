@@ -146,12 +146,30 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         PRIMARY KEY (account_id, item_id)
     );
     """),
+    # Memories cross as operations (hosts/mac/sync/memory_ops.py, UA-632): a Mac pushes none before
+    # it has pulled the account's memory history once.
+    (6, """
+    ALTER TABLE sync_state ADD COLUMN memory_history_pulled INTEGER NOT NULL DEFAULT 0;
+    """),
+    # The Macs' usage goes up as deltas (hosts/mac/sync/usage.py, UA-639): per rollup row, the counters the
+    # cloud has (`sent`) and, while a delta is in flight, its number and the totals it was taken to.
+    (7, """
+    ALTER TABLE sync_state ADD COLUMN usage_seq INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE usage_sync (
+        account_id TEXT    NOT NULL,
+        usage_date TEXT    NOT NULL,
+        sent       TEXT    NOT NULL CHECK (json_valid(sent)),
+        seq        INTEGER,
+        inflight   TEXT    CHECK (inflight IS NULL OR json_valid(inflight)),
+        PRIMARY KEY (account_id, usage_date)
+    );
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Our tables that hold account rows (vector tables are listed in vector_collections).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
-                  "vector_deletes")
+                  "vector_deletes", "usage_sync")
 
 
 def prepare_file(path: str) -> None:

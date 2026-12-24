@@ -9,8 +9,11 @@ Every row is a CustomerMemory item of the storage port, keyed by prefix:
 * `MEMOP#<13-digit ms>#<uuid>`: one operation of the change log, oldest first
   by key: CREATE, SET_TEXT, SET_PLACEMENTS or DELETE, with the memory's
   version after it, its text, where it applies, and the cause (who, the
-  conversation, message and run it came from). Phase 4 syncs memories as
-  these operations; a delete keeps only its DELETE (no text survives it).
+  conversation, message and run it came from). The sync carries memories as
+  these operations (hosts/mac/sync/memory_ops.py): one made here goes up once
+  (`syncPushed`), one the cloud's feed brought is applied by `apply_remote_op`
+  and kept with `syncOrigin: "cloud"`. A delete keeps only its DELETE (no text
+  survives it).
 * `MEMUSE#<uuid>#<turn>#<reply>`: one reply a memory went into (the MEMORY
   node and search_memories write them; hosts.mac.storage).
 * `MEMRUN#<runId>`: one extraction run, for "How it was inferred".
@@ -41,6 +44,10 @@ RUN = "MEMRUN#"
 MARK = "MEMMARK#"
 PROFILE = "PROFILE"
 KINDS = ("CORE", "EPISODIC")
+OPS = ("CREATE", "SET_TEXT", "SET_PLACEMENTS", "DELETE")
+SYNC_ORIGIN = "syncOrigin"
+SYNC_PUSHED = "syncPushed"
+CLOUD = "cloud"
 MAX_TEXT_CHARS = 500
 MAX_MEMORY_CHARS = 300
 MAX_QUOTE_CHARS = 280
@@ -99,6 +106,14 @@ def placement_map(placements: list[dict]) -> dict:
 def _kind(value, default: str = "EPISODIC") -> str:
     value = str(value or "").upper()
     return value if value in KINDS else default
+
+
+def _clean_placements(value) -> list[dict]:
+    """Placements as the wire carries them, each a project (or Profile) and a kind; anything else dropped."""
+    if not isinstance(value, list):
+        return []
+    return [{"projectId": p.get("projectId") or None, "kind": _kind(p.get("kind"))} for p in value
+            if isinstance(p, dict) and (p.get("projectId") is None or isinstance(p.get("projectId"), str))]
 
 
 def view(row: dict) -> dict:
@@ -214,13 +229,77 @@ class MemoryStore:
     def delete(self, account_id: str, memory: dict, cause: Cause) -> None:
         """The memory and its usage go, and its history with them; one DELETE operation stays for sync."""
         memory_id = memory["memoryId"]
+        self._remove(account_id, memory_id)
+        self._op(account_id, {"memoryId": memory_id, "version": int(memory.get("version") or 1) + 1}, "DELETE", cause)
+
+    def _remove(self, account_id: str, memory_id: str) -> None:
+        """The memory, its history and its usage go; what stands for it afterwards is the caller's one DELETE."""
         tail = memory_id[len(MEM):]
         for op in self.operations(account_id, memory_id):
             self.storage.delete_item(account_id, TABLE, {"memoryId": op["memoryId"]})
         for use in self.storage.query(account_id, TABLE, prefix=f"{USE}{tail}#"):
             self.storage.delete_item(account_id, TABLE, {"memoryId": use["memoryId"]})
         self.storage.delete_item(account_id, TABLE, {"memoryId": memory_id})
-        self._op(account_id, {"memoryId": memory_id, "version": int(memory.get("version") or 1) + 1}, "DELETE", cause)
+
+    def apply_remote_op(self, account_id: str, op: dict) -> bool:
+        """One operation the cloud's feed carries (the push's shape, `id` for the row key), applied
+        as the server applies a Mac's: once by id, a later change winning by `createdAt`. A beaten
+        SET_TEXT or SET_PLACEMENTS changes nothing but still enters the log, so the history shows
+        both texts; a memory the feed changes that isn't here (or whose DELETE here is older) is
+        rebuilt from the operation's state. The operation is kept as a `MEMOP#` row marked
+        `syncOrigin: cloud`, never pushed. Returns whether a memory changed."""
+        from hosts.mac.sync.rows import after
+
+        op_id, target, kind, created_at = op.get("id"), op.get("target"), op.get("op"), op.get("createdAt")
+        if not (isinstance(op_id, str) and op_id.startswith(OP) and isinstance(target, str) and target.startswith(MEM)):
+            return False
+        if kind not in OPS or not isinstance(created_at, str) or not created_at:
+            return False
+        if self.storage.get_item(account_id, TABLE, {"memoryId": op_id}) is not None:
+            return False
+        row = {**{k: v for k, v in op.items() if k != "id"}, "memoryId": op_id, SYNC_ORIGIN: CLOUD}
+        memory = self.get(account_id, target)
+        version = op.get("version") if isinstance(op.get("version"), int) and op["version"] > 0 else int((memory or {}).get("version") or 1) + 1
+        text = op.get("text") if isinstance(op.get("text"), str) and op.get("text") else None
+        placements = _clean_placements(op.get("placements"))
+        if memory is None:
+            if kind == "DELETE" or text is None or not placements:
+                return False
+            deleted = next((o for o in reversed(self.operations(account_id, target)) if o.get("op") == "DELETE"), None)
+            if deleted is not None and not after(created_at, deleted.get("createdAt")):
+                return False
+            stored = placement_map(placements)
+            self.storage.put_item(account_id, TABLE, {
+                "memoryId": target, "text": text, "kind": stored.get(PROFILE) or placements[0]["kind"], "placements": stored,
+                "category": op.get("category") if isinstance(op.get("category"), str) else None,
+                "sourceType": op.get("sourceType") if isinstance(op.get("sourceType"), str) else "USER",
+                "sourceId": op.get("conversationId") or op.get("noteKey"), "createdAt": created_at, "updatedAt": created_at,
+                "version": version, "hitCount": 0, SYNC_ORIGIN: CLOUD})
+            self.storage.put_item(account_id, TABLE, row)
+            return True
+        if kind == "CREATE":
+            return False
+        later = after(created_at, memory.get("updatedAt"))
+        if kind == "DELETE":
+            if not later:
+                return False
+            self._remove(account_id, target)
+            self.storage.put_item(account_id, TABLE, row)
+            return True
+        if kind == "SET_TEXT":
+            if text is None:
+                return False
+            changes = {"text": text}
+            row.setdefault("previousText", memory.get("text"))
+        else:
+            if not placements:
+                return False
+            stored = placement_map(placements)
+            changes = {"placements": stored, "kind": stored.get(PROFILE) or placements[0]["kind"]}
+        if later:
+            self.storage.update_item(account_id, TABLE, {"memoryId": target}, {**changes, "updatedAt": created_at, "version": version})
+        self.storage.put_item(account_id, TABLE, row)
+        return later
 
     def usage(self, account_id: str, memory_id: str) -> list[dict]:
         rows = self.storage.query(account_id, TABLE, prefix=f"{USE}{memory_id[len(MEM):]}#")

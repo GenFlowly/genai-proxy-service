@@ -20,7 +20,8 @@ import time
 from typing import Awaitable, Callable, Optional, Protocol
 
 from hosts.mac.config import env_int
-from hosts.mac.sync import items, rows, settings, wire
+from hosts.mac import memory
+from hosts.mac.sync import items, memory_ops, rows, settings, usage, wire
 from hosts.mac.sync.state import JOB_TABLES, PUSHED_TABLES, VERSIONED_TABLES, SyncState, is_applying, iso, key_of, mark_pk, tombstone_table
 
 logger = logging.getLogger(__name__)
@@ -215,10 +216,18 @@ class SyncClient:
         job's row (hosts/mac/coding.py), on the writer's thread. An account's row of a synced table
         is marked whatever the account (it goes up when that account syncs, as rows written before
         Electron said who the app is must); This Mac's rows never are. A versioned row's mark names
-        its item. Only the signed-in account's write makes a sync due, 10 s later."""
-        if account_id in UNSYNCED_PARTITIONS or (table not in PUSHED_TABLES and table not in JOB_TABLES):
+        its item. Only the signed-in account's write makes a sync due, 10 s later. A memory
+        operation or a usage row carries no mark (memory_ops.py and usage.py read what is due off
+        the rows) and makes a sync due the same way."""
+        if account_id in UNSYNCED_PARTITIONS or is_applying():
             return
-        if is_applying() or (table == "ItemTombstones" and tombstone_table(pk) is None):
+        if table == memory_ops.TABLE or table == usage.TABLE:
+            if table == usage.TABLE or pk.startswith(memory.OP):
+                self._due(account_id)
+            return
+        if table not in PUSHED_TABLES and table not in JOB_TABLES:
+            return
+        if table == "ItemTombstones" and tombstone_table(pk) is None:
             return
         pk = mark_pk(table, pk)
         if table in VERSIONED_TABLES:
@@ -231,6 +240,9 @@ class SyncClient:
             self._state.unmark(account_id, [(table, pk)])
             return
         self._state.mark(account_id, table, pk)
+        self._due(account_id)
+
+    def _due(self, account_id: str) -> None:
         if account_id == self._account and self._mode == "signedIn" and self._phase != "halted":
             self._timers.soon(self._debounce_run)
 
@@ -329,8 +341,9 @@ class SyncClient:
         try:
             self._keys_due = None
             requeued = await self._push(partition)
-            await self._pull(partition)
-            if requeued:
+            first_history = await self._pull(partition)
+            # What waited for the pull: a parent the server lacked, or the memory operations the first history pull gated.
+            if requeued or first_history:
                 await self._push(partition)
             self._attempt = 0
             self._last_error = None
@@ -449,11 +462,13 @@ class SyncClient:
             logger.warning("Could not tell the app about the connector keys (%s)", type(e).__name__)
 
     # --- pull ----------------------------------------------------------------------
-    async def _pull(self, partition: str) -> None:
+    async def _pull(self, partition: str) -> bool:
         """The server's changes from the stored cursor (the whole history on the first pull), page by
-        page, each applied as it comes; a refused cursor starts from the beginning once."""
+        page, each applied as it comes; a refused cursor starts from the beginning once. True when
+        this pull brought the account's memory history for the first time."""
         since = self._state.get(partition)["cursor"]
         restarted = False
+        had_history = self._state.get(partition)["memory_history_pulled"]
         while True:
             reply = await self._wire.pull(since, wire.MAX_PULL_LIMIT, self._state.get(partition)["settings_hash"])
             if reply.status == 200 and isinstance(reply.body, dict):
@@ -461,6 +476,7 @@ class SyncClient:
                 applied = await asyncio.to_thread(rows.apply_page, self._storage, self._state, partition, page)
                 written = sum(applied.values())
                 written += sum((await asyncio.to_thread(items.apply_page, self._storage, self._state, partition, page)).values())
+                written += await asyncio.to_thread(memory_ops.apply_page, self._storage, partition, page)
                 for applier in self.appliers:
                     try:
                         applier(partition, page)
@@ -473,7 +489,9 @@ class SyncClient:
                 if written:
                     self._emit()
                 if not page.get("hasMore"):
-                    return
+                    if not had_history:
+                        self._state.set(partition, memory_history_pulled=1)
+                    return not had_history
                 await asyncio.sleep(0)
                 continue
             if reply.status == 400 and reply.code == CODES["CURSOR_INVALID"] and not restarted:

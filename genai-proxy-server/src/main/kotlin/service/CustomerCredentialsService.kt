@@ -20,8 +20,11 @@ import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SealingKey
 import com.genflowly.providers.SealingKeyProvider
 import com.genflowly.providers.SealingUnavailableException
+import com.genflowly.DynamoDBConstants.KEY_SET_ON_WEBSITE
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.utils.desktopRunnerId
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -60,7 +63,19 @@ class CustomerCredentialsService(
     private val refusePlaintextCredentials: Boolean = false,
     private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
     private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
+    /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
+    private val devices: CustomerDeviceRepository? = null,
 ) {
+
+    /**
+     * Where a key saved by this caller was set: the Mac's name when the user agent carries a runner
+     * id the account registered, else the website. Settings shows it beside the key.
+     */
+    suspend fun setOnFor(customerId: String, userAgent: String?): String {
+        val runnerId = desktopRunnerId(userAgent) ?: return KEY_SET_ON_WEBSITE
+        val name = devices?.get(customerId, runnerId)?.device?.name?.trim().orEmpty()
+        return name.ifEmpty { KEY_SET_ON_WEBSITE }
+    }
 
     /**
      * An embedding key appeared or changed (UA-637): the account's vectors follow its model, re-embedded by
@@ -82,9 +97,9 @@ class CustomerCredentialsService(
 
     /** Stores the key without a vendor check: as typed ([apiKey], encrypted here) or [sealed] on the device. */
     suspend fun storeApiKey(
-        customerId: String, aiVendor: String, apiKey: String? = null, sealed: SealedCredential? = null,
+        customerId: String, aiVendor: String, apiKey: String? = null, sealed: SealedCredential? = null, setOn: String = KEY_SET_ON_WEBSITE,
     ): Boolean {
-        customerCredentialsRepository.saveCustomerApiKey(customerId, aiVendor, storedKeyValue(customerId, aiVendor, apiKey, sealed, "token"))
+        customerCredentialsRepository.saveCustomerApiKey(customerId, aiVendor, storedKeyValue(customerId, aiVendor, apiKey, sealed, "token"), setOn)
         return true
     }
 
@@ -115,8 +130,9 @@ class CustomerCredentialsService(
         vendor: AIVendor,
         apiKey: String?,
         sealed: SealedCredential? = null,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ): com.genflowly.models.AIVendorAPIKeyStatus {
-        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "llm")
+        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "llm", setOn)
 
         return if (result.valid) {
             logger.info { "API Key validated and stored for vendor $vendor" }
@@ -157,6 +173,7 @@ class CustomerCredentialsService(
      */
     private suspend fun stageAndValidate(
         customerId: String, storedVendor: String, provider: String, apiKey: String?, sealed: SealedCredential?, kind: String,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ): KeyValidationResult {
         val encrypted = storedKeyValue(customerId, storedVendor, apiKey, sealed, kind)
         customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, encrypted)
@@ -167,7 +184,7 @@ class CustomerCredentialsService(
             throw e
         }
         if (result.valid) {
-            customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor)
+            customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor, setOn)
         } else {
             customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor)
         }
@@ -331,11 +348,12 @@ class CustomerCredentialsService(
         vendor: com.genflowly.models.EmbeddingVendor,
         apiKey: String?,
         sealed: SealedCredential? = null,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ): com.genflowly.models.EmbeddingKeyStatus {
         if (!vendor.embeds) {
             // A Hub token is not an inference key — there is no provider call
             // to validate it against, and nothing to probe. Store as-is.
-            storeApiKey(customerId = customerId, aiVendor = vendor.name, apiKey = apiKey, sealed = sealed)
+            storeApiKey(customerId = customerId, aiVendor = vendor.name, apiKey = apiKey, sealed = sealed, setOn = setOn)
             logger.info { "Stored $vendor token without provider validation" }
             customerEntitlementService.refresh(customerId)
             return com.genflowly.models.EmbeddingKeyStatus(
@@ -345,7 +363,7 @@ class CustomerCredentialsService(
                 updateSuccessful = true
             )
         }
-        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "embedding")
+        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey, sealed, "embedding", setOn)
 
         return if (result.valid) {
             logger.info { "Embedding API key validated and stored for vendor $vendor" }
@@ -474,17 +492,18 @@ class CustomerCredentialsService(
         endpoint: String?,
         token: String?,
         sealed: SealedCredential? = null,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ): Boolean {
         requireInput(sealed == null || (endpoint.isNullOrEmpty() && token.isNullOrEmpty()), KeyMessage.KEY_SEALED_INVALID, "field" to "endpoint")
         if (sealed != null) {
-            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, sealedValue(sealed), encryptedToken = null)
+            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, sealedValue(sealed), encryptedToken = null, setOn = setOn)
         } else {
             requireInput(!endpoint.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "endpoint")
             requireInput(!token.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "token")
             Metrics.count("key_plaintext_received_total", 1.0, "kind" to "vector_db")
             val encryptedEndpoint = kmsProvider.encrypt(checkNotNull(endpoint), KeyContext.UNBOUND)
             val encryptedToken = kmsProvider.encrypt(checkNotNull(token), KeyContext.UNBOUND)
-            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken)
+            customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken, setOn)
         }
         customerEntitlementService.refresh(customerId)
         return true

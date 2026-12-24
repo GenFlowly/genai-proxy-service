@@ -1,6 +1,7 @@
 """What the sync client keeps in engine.sqlite (db.py migration 2): a mark per
 row waiting to go up (`sync_marks`, the pending rows) and one `sync_state` row
-per account (cursor, last push and pull, last error, settings hash, halted).
+per account (cursor, last push and pull, last error, settings hash, halted,
+whether the memory history has been pulled once, the usage rows' last number).
 
 A pull writes rows through the storage port like any route, so its writes
 would be marked too: it runs under `applying()`, which the storage listener
@@ -32,7 +33,9 @@ WIRE_TOMBSTONE = {wire: table for table, wire in TOMBSTONE_WIRE.items()}
 _applying: contextvars.ContextVar[bool] = contextvars.ContextVar("sync_applying", default=False)
 
 _STATE_FIELDS = {"cursor": "cursor", "last_push_at": "last_push_at", "last_pull_at": "last_pull_at",
-                 "last_error": "last_error", "settings_hash": "settings_hash", "halted": "halted"}
+                 "last_error": "last_error", "settings_hash": "settings_hash", "halted": "halted",
+                 "memory_history_pulled": "memory_history_pulled", "usage_seq": "usage_seq"}
+_FLAGS = ("halted", "memory_history_pulled")
 
 
 @contextlib.contextmanager
@@ -131,9 +134,16 @@ class SyncState:
         row = self.db.conn().execute("SELECT * FROM sync_state WHERE account_id = ?", (account_id,)).fetchone()
         if row is None:
             return {"cursor": None, "last_push_at": None, "last_pull_at": None, "last_error": None,
-                    "settings_hash": None, "halted": False}
+                    "settings_hash": None, "halted": False, "memory_history_pulled": False, "usage_seq": 0}
         return {"cursor": row["cursor"], "last_push_at": row["last_push_at"], "last_pull_at": row["last_pull_at"],
-                "last_error": row["last_error"], "settings_hash": row["settings_hash"], "halted": bool(row["halted"])}
+                "last_error": row["last_error"], "settings_hash": row["settings_hash"], "halted": bool(row["halted"]),
+                "memory_history_pulled": bool(row["memory_history_pulled"]), "usage_seq": int(row["usage_seq"] or 0)}
+
+    def next_usage_seq(self, account_id: str) -> int:
+        """The next number for a usage delta of this account, taken durably before the delta goes."""
+        return self.db.conn().execute(
+            "INSERT INTO sync_state (account_id, usage_seq) VALUES (?, 1)"
+            " ON CONFLICT (account_id) DO UPDATE SET usage_seq = usage_seq + 1 RETURNING usage_seq", (account_id,)).fetchone()[0]
 
     def set(self, account_id: str, **fields) -> None:
         unknown = set(fields) - set(_STATE_FIELDS)
@@ -142,7 +152,7 @@ class SyncState:
         if not fields:
             return
         columns = list(fields)
-        values = [int(v) if k == "halted" else v for k, v in fields.items()]
+        values = [int(v) if k in _FLAGS else v for k, v in fields.items()]
         self.db.conn().execute(
             f"INSERT INTO sync_state (account_id, {', '.join(columns)}) VALUES (?, {', '.join('?' * len(columns))})"
             f" ON CONFLICT (account_id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in columns)}",
@@ -152,5 +162,6 @@ class SyncState:
         def remove(conn):
             conn.execute("DELETE FROM sync_marks WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM sync_state WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM usage_sync WHERE account_id = ?", (account_id,))
 
         self.db.write(remove)

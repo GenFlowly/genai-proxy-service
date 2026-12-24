@@ -15,8 +15,13 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SealingKeyProvider
+import com.genflowly.models.api.CustomerDevice
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.CustomerDeviceRepository
+import com.genflowly.repository.DeviceRecord
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
+import io.ktor.http.HttpHeaders
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -71,11 +76,12 @@ class SealedVendorKeysTest {
     private val kms = mockk<KMSProvider>()
     private val repository = mockk<CustomerCredentialsRepository>(relaxed = true)
     private val retrieval = mockk<RetrievalServerClient>()
+    private val devices = mockk<CustomerDeviceRepository>()
     private val staged = slot<String>()
     private val service = CustomerCredentialsService(
         kms, repository, mockk(relaxed = true), mockk(relaxed = true), retrieval,
         mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true),
-        sealingKeys = SealingKeyProvider(kmsClient, keyArn),
+        sealingKeys = SealingKeyProvider(kmsClient, keyArn), devices = devices,
     )
     private val secret = "sk-not-a-real-key-" + "y".repeat(16)
 
@@ -88,6 +94,7 @@ class SealedVendorKeysTest {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
         coEvery { repository.saveStagedApiKey(any(), any(), capture(staged)) } returns Unit
         coEvery { retrieval.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = true)
+        coEvery { devices.get(any(), any()) } returns null
     }
 
     /** Seals [plaintext] as an app does, under the row's AAD. */
@@ -209,7 +216,33 @@ class SealedVendorKeysTest {
         coVerify(exactly = 0) { kms.encrypt(any(), any()) }
     }
 
-    private fun post(route: String, body: String): Pair<HttpStatusCode, String> {
+    @Test
+    fun `a key saved from a Mac is recorded as set on that Mac, one from anywhere else on the website`() {
+        val mac = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+        coEvery { devices.get(CUSTOMER, mac) } returns DeviceRecord(
+            CustomerDevice(mac, "Studio", "0.4.3", "2026-12-20T00:00:00Z", "2026-12-24T00:00:00Z"), "pk", "ES256",
+        )
+        val llm = Json.encodeToString(seal(secret, "gfy-vendor-key:v1\n$CUSTOMER\nOPENAI"))
+        val hub = Json.encodeToString(seal(secret, "gfy-vendor-key:v1\n$CUSTOMER\nHUGGINGFACE"))
+        val vectorDb = Json.encodeToString(seal("""{"endpoint":"e","token":"t"}""", "gfy-vectordb:v1\n$CUSTOMER\nZilliz"))
+        val fromMac = "GenflowlyDesktop/0.4.3 runner/$mac"
+
+        assertEquals(HttpStatusCode.OK, post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","sealed":$llm}""", fromMac).first)
+        assertEquals(HttpStatusCode.OK, post("/api/v1/store-embedding-key", """{"vendor":"HUGGINGFACE","sealed":$hub}""", fromMac).first)
+        assertEquals(HttpStatusCode.OK, post("/api/v1/store-vector-db-config", """{"vendor":"Zilliz","sealed":$vectorDb}""", fromMac).first)
+        coVerify { repository.promoteStagedApiKey(CUSTOMER, "OPENAI", "Studio") }
+        coVerify { repository.saveCustomerApiKey(CUSTOMER, "HUGGINGFACE", any(), "Studio") }
+        coVerify { repository.saveCustomerVectorDBConfig(CUSTOMER, "Zilliz", any(), null, "Studio") }
+
+        // A Mac the account never registered, and a browser: the website.
+        val unknownMac = "GenflowlyDesktop/0.4.3 runner/00000000-0000-4000-8000-000000000000"
+        assertEquals(HttpStatusCode.OK, post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","sealed":$llm}""", unknownMac).first)
+        assertEquals(HttpStatusCode.OK, post("/api/v1/store-vector-db-config", """{"vendor":"Zilliz","sealed":$vectorDb}""").first)
+        coVerify(exactly = 1) { repository.promoteStagedApiKey(CUSTOMER, "OPENAI", "website") }
+        coVerify(exactly = 1) { repository.saveCustomerVectorDBConfig(CUSTOMER, "Zilliz", any(), null, "website") }
+    }
+
+    private fun post(route: String, body: String, userAgent: String? = null): Pair<HttpStatusCode, String> {
         var result: Pair<HttpStatusCode, String>? = null
         testApplication {
             install(ContentNegotiation) { json() }
@@ -225,6 +258,7 @@ class SealedVendorKeysTest {
             val response = client.post(route) {
                 bearerAuth("gfy_test")
                 contentType(ContentType.Application.Json)
+                userAgent?.let { header(HttpHeaders.UserAgent, it) }
                 setBody(body)
             }
             result = response.status to response.bodyAsText()

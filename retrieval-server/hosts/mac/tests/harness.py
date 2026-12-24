@@ -60,6 +60,10 @@ class Script:
         # Keys the cloud re-wrapped for this Mac, as the sidecar handed them over (UA-634), and what the app answers.
         self.wrapped_keys: list[dict] = []
         self.wrapped_answer = lambda items: {"accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items], "kept": []}
+        # Keys the sidecar asked the app to seal and upload (keys up, UA-634), and what the app answers.
+        self.uploaded_keys: list[dict] = []
+        self.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"], "uploadedAt": "2026-12-24T12:30:00Z"} for i in items],
+                                            "failed": []}
         self.searches: list[dict] = []
         # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
         self.unreachable: set[str] = set()
@@ -212,6 +216,13 @@ def build_fake_host(token: bytes, script: Script):
         items = body.get("keys") or []
         script.wrapped_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
         return script.wrapped_answer(items)
+
+    @app.post("/host/keys/upload")
+    async def upload_keys(request: Request):
+        body = await request.json()
+        items = body.get("keys") or []
+        script.uploaded_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
+        return script.upload_answer(items)
 
     @app.post("/host/keys/{namespace}/{vendor}/promote")
     async def promote_key(namespace: str, vendor: str, request: Request):

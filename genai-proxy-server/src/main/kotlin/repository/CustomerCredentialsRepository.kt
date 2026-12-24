@@ -169,7 +169,7 @@ class CustomerCredentialsRepository(
      * [saveCustomerApiKey] so the customer's model config on the row is
      * kept), and the staging item goes. False when there is nothing staged.
      */
-    suspend fun promoteStagedApiKey(customerId: String, aiVendor: String): Boolean {
+    suspend fun promoteStagedApiKey(customerId: String, aiVendor: String, setOn: String = KEY_SET_ON_WEBSITE): Boolean {
         val encrypted = withContext(Dispatchers.IO) {
             dynamoDbClient.getItem(
                 GetItemRequest.builder()
@@ -182,7 +182,7 @@ class CustomerCredentialsRepository(
                     .build()
             ).item()?.get("apiKey")?.s()
         } ?: return false
-        saveCustomerApiKey(customerId, aiVendor, encrypted)
+        saveCustomerApiKey(customerId, aiVendor, encrypted, setOn)
         deleteStagedApiKey(customerId, aiVendor)
         return true
     }
