@@ -22,10 +22,11 @@ class GatewayPort(Protocol):
     def base_url(self, vendor: str) -> str:
         """The URL an SDK uses as its base (http://engine-gateway/vendor/<vendor>)."""
 
-    def http_client(self, vendor: str, *, timeout: Optional[float] = None):
-        """An httpx.Client whose transport reaches the gateway."""
+    def http_client(self, vendor: str, *, timeout: Optional[float] = None, module=None):
+        """An httpx.Client whose transport reaches the gateway; `module` names
+        another httpx-shaped package (httpx2, which the Anthropic SDK requires)."""
 
-    def async_http_client(self, vendor: str, *, timeout: Optional[float] = None):
+    def async_http_client(self, vendor: str, *, timeout: Optional[float] = None, module=None):
         """An httpx.AsyncClient whose transport reaches the gateway."""
 
     def websocket_url(self, vendor: str, path: str) -> str: ...

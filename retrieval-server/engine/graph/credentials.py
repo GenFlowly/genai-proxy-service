@@ -223,6 +223,8 @@ def resolve_credentials(customer_id: str, provider: str) -> dict:
     from the pool as PooledCredentials, else NoPlatformKey. While PAYGO is
     off every customer is unclassified (paygo.account_of reads nothing):
     their own key only."""
+    if (port := ports.installed("credentials")) is not None:
+        return port.llm(customer_id, provider)
     account = paygo.account_of(customer_id)
     tier = account.platform_tier
     if tier is not None:

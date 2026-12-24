@@ -57,15 +57,24 @@ def anthropic_class(gateway):
         class GatewayChatAnthropic(ChatAnthropic):
             @cached_property
             def _client(self) -> anthropic.Client:
-                return anthropic.Client(**{**self._client_params, "http_client": _gateway().http_client("anthropic")})
+                return anthropic.Client(**{**self._client_params, "http_client": _gateway().http_client(
+                    "anthropic", module=_anthropic_httpx())})
 
             @cached_property
             def _async_client(self) -> anthropic.AsyncClient:
-                return anthropic.AsyncClient(**{**self._client_params,
-                                                "http_client": _gateway().async_http_client("anthropic")})
+                return anthropic.AsyncClient(**{**self._client_params, "http_client": _gateway().async_http_client(
+                    "anthropic", module=_anthropic_httpx())})
 
         _anthropic_class = GatewayChatAnthropic
     return _anthropic_class
+
+
+def _anthropic_httpx():
+    """The httpx package the installed Anthropic SDK takes clients of: httpx2
+    from SDK 2.x, plain httpx (None) before."""
+    from anthropic import _base_client
+
+    return getattr(_base_client, "httpx2", None)
 
 
 def google_class(gateway):
