@@ -64,6 +64,9 @@ class Script:
         # The account sessions Electron would hand out, by partition: {"token", "expiresAt", "userAgent"}.
         self.account_sessions: dict[str, dict] = {}
         self.account_asks: list = []
+        # Partitions whose token the sidecar reported refused, and every SyncStatus it posted.
+        self.tokens_rejected: list = []
+        self.sync_statuses: list[dict] = []
         self.realtime: list[dict] = []
         self.realtime_fail_with_transcription = False
 
@@ -346,6 +349,16 @@ def build_fake_host(token: bytes, script: Script):
         if session is None:
             return JSONResponse({"code": "ACCOUNT_NOT_SIGNED_IN"}, status_code=401)
         return session
+
+    @app.post("/host/account/token-rejected")
+    async def token_rejected(request: Request):
+        script.tokens_rejected.append(request.headers.get("x-engine-partition"))
+        return {"rejected": True}
+
+    @app.post("/host/sync-status")
+    async def sync_status(request: Request):
+        script.sync_statuses.append(await request.json())
+        return {}
 
     @app.get("/agents/{graph_id}")
     async def agent(graph_id: str, request: Request):
