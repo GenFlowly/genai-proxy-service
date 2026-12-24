@@ -148,7 +148,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
           pip install --no-deps -r hosts/mac/requirements.lock.txt
-          python -m unittest discover -s tests -t . -v
+          # The Mac tree has no boto3, pymilvus or psycopg-pool, so the cloud suite is not run here
+          # (dev-proxy-server.yml runs it on Linux); the layout test proves the engine imports
+          # without them, and the Mac suite proves the host.
+          python -m unittest tests.test_layout -v
           python -m unittest discover -s hosts/mac/tests -t . -v
 
       - name: Set up Node
