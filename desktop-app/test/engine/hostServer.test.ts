@@ -44,7 +44,7 @@ describe('the coding and MCP ports on the host socket', () => {
         env: async () => ({ PATH: '/usr/bin:/bin' }),
         call: async (_server, env, tool, args) => {
           calls.push({ env, tool, args });
-          return { text: 'contents', isError: false };
+          return { content: [{ type: 'text', text: 'contents' }], isError: false };
         },
       }),
       runActive: (value) => active.push(value),
@@ -131,9 +131,33 @@ describe('the coding and MCP ports on the host socket', () => {
       req.end();
     });
     expect(text).not.toContain('"one"');
-    expect(text).toContain('id: 2\ndata: {"seq":2,"type":"message","text":"two"}\n\n');
-    expect(text).toContain('id: 3\n');
-    expect(text).toMatch(/event: end\ndata: \{"status":"finished"\}\n\n$/);
+    expect(text).toContain('id: 2\nevent: event\ndata: {"seq":2,"type":"message","text":"two"}\n\n');
+    expect(text).toContain('id: 3\nevent: event\n');
+    expect(text).toMatch(/event: finish\ndata: \{"result":\{"finalAnswer":"done","exitStatus":0,.*"diff":"".*\}\}\n\n$/);
+    expect(text.split('event: finish')[1]).not.toContain('id:');
+  });
+
+  it("sends an open question as event: question with request_id, and a failed job's end as event: fail", async () => {
+    await call('POST', '/coding/jobs', { ...JOB, preferences: { conversationId: null } });
+    await jobs.nextJob('runner', 0);
+    const asked = await jobs.askQuestion('runner', 'job_from_port_1', { request_id: 'q1', kind: 'permission', tool: 'Bash' });
+    expect(asked.status).toBe(200);
+    const text = await new Promise<string>((resolve, reject) => {
+      const req = openRequest(socket, token, { method: 'GET', path: '/coding/jobs/job_from_port_1/events', partition: LOCAL_PARTITION }, (res) => {
+        let out = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          out += chunk;
+          if (out.includes('event: question') && !out.includes('event: fail')) void jobs.fail('runner', 'job_from_port_1', 'CODING_AGENT_CRASHED', { exitStatus: '1' });
+        });
+        res.on('end', () => resolve(out));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(text).toMatch(/event: question\ndata: \{[^\n]*"request_id":"q1"[^\n]*\}\n\n/);
+    expect(text).toContain('"tool":"Bash"');
+    expect(text).toMatch(/event: fail\ndata: \{"code":"CODING_AGENT_CRASHED","params":\{"exitStatus":"1"\}\}\n\n$/);
   });
 
   it('stops a job through the queue and the loop, and refuses an answer with no open question', async () => {
@@ -146,7 +170,7 @@ describe('the coding and MCP ports on the host socket', () => {
   it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
     expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }] }] });
     const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
-    expect(reply.body).toEqual({ text: 'contents', isError: false });
+    expect(reply.body).toEqual({ content: [{ type: 'text', text: 'contents' }], isError: false });
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
     expect((await call('POST', '/mcp/servers/none/call', { tool: 'read' })).status).toBe(404);
     expect((await call('POST', '/mcp/servers/files/call', { tool: 1 })).status).toBe(400);
