@@ -121,6 +121,16 @@ export class LambdaStack extends cdk.Stack {
         });
         const systemApiKeyUsageTable = dynamodb.Table.fromTableName(this, 'SystemApiKeyUsageTable', props.systemApiKeyUsageTableName);
         const customerPreferencesTable = dynamodb.Table.fromTableName(this, 'CustomerPreferencesTable', props.customerPreferencesTableName);
+        // Stored vendor keys are KMS-encrypted by the proxy with one key
+        // (genai-proxy-server-cdk KmsStack, export KMSKeyArn): the lambdas may
+        // decrypt with that key and no other (UA-510).
+        const vendorKeyArn = cdk.Fn.importValue('KMSKeyArn');
+        const grantVendorKeyDecrypt = (fn: lambda.IFunction) => {
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['kms:Decrypt'],
+                resources: [vendorKeyArn],
+            }));
+        };
         // Platform keys: the pool reads the kindIndex, marks a key the vendor
         // rejects INVALID and writes lastUsedAt (UpdateItem), and per-key
         // usage is kept with ADD.
@@ -289,10 +299,7 @@ export class LambdaStack extends cdk.Stack {
         customerApiKeyTable.grantReadData(this.parseAndChunkLambda);
         grantSystemApiKeys(this.parseAndChunkLambda);
         grantPaygo(this.parseAndChunkLambda);
-        this.parseAndChunkLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'],
-        }));
+        grantVendorKeyDecrypt(this.parseAndChunkLambda);
 
         /**
          * Create-and-Store Lambda: embeds a Map-state batch and inserts it
@@ -339,10 +346,7 @@ export class LambdaStack extends cdk.Stack {
         // embed call, reads AIModelCatalog to price it.
         customerApiUsageTable.grantReadWriteData(this.createAndStoreLambda);
         aiModelCatalogTable.grantReadData(this.createAndStoreLambda);
-        this.createAndStoreLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'],
-        }));
+        grantVendorKeyDecrypt(this.createAndStoreLambda);
 
         // CloudFormation updates these downstream-first (create-and-store,
         // parse-and-chunk, ingest-notes) so no step receives a payload its
@@ -423,10 +427,7 @@ export class LambdaStack extends cdk.Stack {
         // catalog's batch-discounted rate.
         customerApiUsageTable.grantReadWriteData(this.pollVoyageBatchesLambda);
         aiModelCatalogTable.grantReadData(this.pollVoyageBatchesLambda);
-        this.pollVoyageBatchesLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'],
-        }));
+        grantVendorKeyDecrypt(this.pollVoyageBatchesLambda);
 
         // Accumulator: sweeps CustomerNotes for pending batch-mode notes, packs
         // them into one Voyage job per model, stages payload + records a row.
@@ -459,10 +460,7 @@ export class LambdaStack extends cdk.Stack {
         customerApiKeyTable.grantReadData(this.accumulateVoyageNotesLambda);
         grantSystemApiKeys(this.accumulateVoyageNotesLambda);
         grantPaygo(this.accumulateVoyageNotesLambda);
-        this.accumulateVoyageNotesLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'],
-        }));
+        grantVendorKeyDecrypt(this.accumulateVoyageNotesLambda);
 
         // Sweep on a schedule (less frequent than the poller — accumulate first,
         // then let the poller reconcile). Cadence tunable per cost/latency needs.
@@ -504,10 +502,7 @@ export class LambdaStack extends cdk.Stack {
         customerVectorDBConfigTable.grantReadData(this.createCollectionsLambda);
         grantPlatformVectorDb(this.createCollectionsLambda, false);
         grantVectorDbUsage(this.createCollectionsLambda);
-        this.createCollectionsLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'], 
-        }));
+        grantVendorKeyDecrypt(this.createCollectionsLambda);
 
         /**
          * Purge Vectors Lambda (PDF plan 3.9)
@@ -540,10 +535,7 @@ export class LambdaStack extends cdk.Stack {
         customerVectorDBConfigTable.grantReadData(this.purgeVectorsLambda);
         grantPlatformVectorDb(this.purgeVectorsLambda, false);
         grantVectorDbUsage(this.purgeVectorsLambda);
-        this.purgeVectorsLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'],
-        }));
+        grantVendorKeyDecrypt(this.purgeVectorsLambda);
 
         /**
          * Zilliz Heartbeat Lambda
@@ -574,10 +566,7 @@ export class LambdaStack extends cdk.Stack {
         // to each cluster's row.
         systemApiKeysTable.grantReadData(this.zillizHeartbeatLambda);
         systemApiKeysTable.grant(this.zillizHeartbeatLambda, 'dynamodb:UpdateItem');
-        this.zillizHeartbeatLambda.addToRolePolicy(new iam.PolicyStatement({
-            actions: ['kms:Decrypt'],
-            resources: ['*'],
-        }));
+        grantVendorKeyDecrypt(this.zillizHeartbeatLambda);
 
         new events.Rule(this, 'ZillizHeartbeatSchedule', {
             ruleName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-zilliz-heartbeat`,

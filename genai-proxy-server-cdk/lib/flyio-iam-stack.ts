@@ -185,9 +185,11 @@ export class FlyioIamStack extends cdk.Stack {
             ],
         });
 
-        // Grant access to KMS key
-        props.kmsKey.grantEncryptDecrypt(flyioUser);
-        props.kmsKey.grantEncryptDecrypt(retrievalServerUser);
+        // Stored vendor keys: the proxy only encrypts what a customer or admin
+        // types and never decrypts one (UA-508); the retrieval server only reads
+        // them (UA-510). Neither may re-encrypt or make data keys.
+        props.kmsKey.grant(flyioUser, 'kms:Encrypt');
+        props.kmsKey.grantDecrypt(retrievalServerUser);
 
         // Sealed connector keys: the proxy reads the public key, only the retrieval
         // server opens them (UA-580). The retrieval app deploys with its own user's keys.

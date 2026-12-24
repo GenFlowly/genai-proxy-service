@@ -12,7 +12,6 @@ import com.genflowly.repository.ModelCatalogRepository
 import com.genflowly.repository.NotesRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.RequestAgentMapRepository
-import com.genflowly.repository.SystemVendorApiKeysRepository
 import com.genflowly.service.AgentResolutionService
 import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.GenerationAgentExecutor
@@ -192,7 +191,6 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.CustomerToolsRepository(get(), get()) }
     single { com.genflowly.repository.EmbeddingModelCatalogRepository(get(), get()) }
     single { DeveloperApiKeyRepository(get(), get()) }
-    single { SystemVendorApiKeysRepository(get()) }
     single { com.genflowly.repository.SystemApiKeysRepository(get()) }
     single { ModelCatalogRepository(get(), get()) }
     single { com.genflowly.repository.SystemApiKeyUsageRepository(get()) }
@@ -369,7 +367,6 @@ fun appModule(): Module = module {
     single { com.genflowly.service.NotesService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }
     single { com.genflowly.service.PlatformKeyPool(get(), get(), cacheVersionService = get()) }
-    single { com.genflowly.service.SystemApiKeysMigration(get(), get()) }
     single { com.genflowly.service.PlatformKeyUsageRecorder(get(), get(), get()) }
     single { com.genflowly.repository.PlatformVectorDbAssignmentRepository(get()) }
     single { com.genflowly.providers.VectorDbEndpoints(get<AppConfig>().vectorDbHostSuffixes) }

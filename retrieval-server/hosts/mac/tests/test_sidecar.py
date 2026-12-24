@@ -1,9 +1,11 @@
 """The sidecar as Electron runs it: the launch line, the token on every
 request, health and version, and a Chat turn against a fake gateway (UA-596,
 UA-599)."""
+import fcntl
 import json
 import os
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -56,6 +58,23 @@ class SidecarTest(unittest.TestCase):
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         self.assertTrue({"run_events", "runs", "items", "coding_jobs", "checkpoints", "writes",
                          "workflow_status"} <= tables, tables)
+
+    @unittest.skipUnless(sys.platform == "darwin", "the Mac host's file locks")
+    def test_the_engine_keeps_its_lock_on_the_database_file(self):
+        """SQLite's shared lock on the file is what tells a connection closing in
+        another process that it is not the last one, so it leaves the WAL. The
+        engine must hold it once started: a bare open and close of the file
+        (prepare_file, run again by the durable runtime's migrate) drops every
+        lock the process has on it."""
+        shared_first = 0x40000000 + 2
+        fd = os.open(os.path.join(self.sidecar.data_dir, "engine.sqlite"), os.O_RDWR)
+        try:
+            # struct flock on Darwin: l_start, l_len, l_pid, l_type, l_whence
+            probe = struct.pack("qqihh", shared_first, 510, 0, fcntl.F_WRLCK, os.SEEK_SET)
+            _, _, pid, kind, _ = struct.unpack("qqihh", fcntl.fcntl(fd, fcntl.F_GETLK, probe))
+        finally:
+            os.close(fd)
+        self.assertEqual((kind, pid), (fcntl.F_RDLCK, self.sidecar.proc.pid))
 
     def _raw(self, path, headers):
         with httpx.Client(transport=httpx.HTTPTransport(uds=self.sidecar.api_socket), base_url="http://engine") as c:

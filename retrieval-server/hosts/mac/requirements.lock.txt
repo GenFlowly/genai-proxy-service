@@ -167,7 +167,7 @@ fsspec==2026.9.0
     # via
     #   -c requirements.lock.txt
     #   huggingface-hub
-genflowly-encoding-library==0.1.51
+genflowly-encoding-library==0.1.52
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt

@@ -77,16 +77,15 @@ class PlatformKeyPoolTest {
     }
 
     @Test
-    fun `the boot step runs before the first load, and its failure doesn't stop the load`() = runBlocking {
-        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
-        coEvery { repository.queryKind(any()) } answers { order += "load"; emptyList() }
+    fun `started, the pool loads in the background`() = runBlocking {
+        coEvery { repository.queryKind(any()) } answers { tableRows.filter { it.kind == firstArg<SystemKeyKind>() } }
+        tableRows = listOf(key("K1"))
 
-        val job = pool.start { order += "migrate"; error("boom") }
+        val job = pool.start()
         assertTrue(pool.awaitLoaded(java.time.Duration.ofSeconds(10)))
         job.cancel()
 
-        assertEquals("migrate", order.first())
-        assertTrue("load" in order)
+        assertEquals(listOf("K1"), pool.keys().map { it.keyId })
     }
 
     @Test

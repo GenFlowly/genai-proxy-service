@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --require ts-node/register --test test/*.test.ts",
     "prettier-check": "prettier --check .",
     "pretty": "prettier --write .",
     "prepare": "husky",

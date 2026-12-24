@@ -239,8 +239,8 @@ class KmsDecryptTest(unittest.TestCase):
 
 class EncryptionContextTest(unittest.TestCase):
     """A row's ciphertext is read under its EncryptionContext (UA-510): one
-    copied from another row fails, a context-less one written before the
-    migration is still read and counted, and the cache keeps them apart."""
+    copied from another row fails, so does one never bound to a row, with one
+    KMS call and no second try, and the cache keeps contexts apart."""
 
     def setUp(self):
         secrets_cache.cache.clear()
@@ -263,20 +263,16 @@ class EncryptionContextTest(unittest.TestCase):
 
         self.assertEqual([c.kwargs.get("EncryptionContext") for c in kms.decrypt.call_args_list], [a, b])
 
-    def test_a_ciphertext_written_before_the_migration_is_read_without_one_and_counted(self):
-        kms = MagicMock()
-        kms.decrypt.side_effect = [self._invalid(), {"Plaintext": b"sk-legacy"}]
-        with patch.object(secrets_cache, "count") as counted:
-            plain = secrets_cache.kms_decrypt(base64.b64encode(b"old").decode(), kms, context={"keyId": "SAK1"})
-        self.assertEqual(plain, "sk-legacy")
-        self.assertEqual(kms.decrypt.call_args_list[1].kwargs, {"CiphertextBlob": b"old"})
-        counted.assert_any_call(secrets_cache.METRIC_DECRYPT_LEGACY_TOTAL)
-
-    def test_a_ciphertext_bound_to_another_row_fails(self):
-        kms = MagicMock()
-        kms.decrypt.side_effect = [self._invalid(), self._invalid()]
-        with self.assertRaises(Exception):
-            secrets_cache.kms_decrypt(base64.b64encode(b"theirs").decode(), kms, context={"keyId": "SAK2"})
+    def test_a_ciphertext_bound_to_another_row_or_to_none_fails_without_a_second_try(self):
+        from botocore.exceptions import ClientError
+        for blob in (b"theirs", b"never-bound"):
+            kms = MagicMock()
+            kms.decrypt.side_effect = [self._invalid(), {"Plaintext": b"sk-must-not-be-read"}]
+            with self.assertRaises(ClientError):
+                secrets_cache.kms_decrypt(base64.b64encode(blob).decode(), kms, context={"keyId": "SAK2"})
+            self.assertEqual(kms.decrypt.call_count, 1)
+            self.assertEqual(kms.decrypt.call_args.kwargs["EncryptionContext"], {"keyId": "SAK2"})
+        self.assertEqual(secrets_cache.entry_count(), 0)
 
     def test_another_kms_error_is_not_retried_without_the_context(self):
         kms = MagicMock()

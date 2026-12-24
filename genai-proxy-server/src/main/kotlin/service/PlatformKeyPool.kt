@@ -126,23 +126,10 @@ class PlatformKeyPool(
     private val coolingUntil = ConcurrentHashMap<String, Long>()
     private val lastUsedWritten = ConcurrentHashMap<String, Long>()
 
-    /**
-     * Loads the pool in the background and keeps it fresh; never delays
-     * startup. [beforeFirstLoad] (the boot migration) runs first, and its
-     * failure only logs.
-     */
-    fun start(beforeFirstLoad: (suspend () -> Unit)? = null): Job = appScope.launch {
+    /** Loads the pool in the background and keeps it fresh; never delays startup. */
+    fun start(): Job = appScope.launch {
         Metrics.gauge("platform_key_pool_keys", this@PlatformKeyPool) { pool ->
             pool.entries.values.count { it.row.status.selectable }.toDouble()
-        }
-        beforeFirstLoad?.let { step ->
-            try {
-                step()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn { "Platform key pool: the step before the first load failed (${e.javaClass.simpleName})" }
-            }
         }
         var lastFullLoad = Long.MIN_VALUE
         while (isActive) {

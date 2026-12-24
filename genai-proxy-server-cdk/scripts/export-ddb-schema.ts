@@ -54,9 +54,11 @@ function tableSchema(properties: Json): Json {
 /** Every table the stack defines must be in dynamoDbTableList, which FlyioIamStack grants the proxy. */
 function checkGranted(stack: DynamoDBStack, tableNames: string[]): void {
     const granted = new Set(
-        stack.dynamoDbTableList.map((table) =>
-            literal((table.node.defaultChild as cdk.aws_dynamodb.CfnTable).tableName, 'dynamoDbTableList TableName')
-        )
+        stack.dynamoDbTableList.map((table) => {
+            // A table referenced by name (a grant slot) has no CfnTable of its own.
+            const defined = table.node.defaultChild as cdk.aws_dynamodb.CfnTable | undefined;
+            return literal(defined ? defined.tableName : table.tableName, 'dynamoDbTableList TableName');
+        })
     );
     const missing = tableNames.filter((name) => !granted.has(name));
     if (missing.length > 0) {

@@ -193,7 +193,6 @@ def _default_kms_client():
 
 
 STAGED_SUFFIX = "#PENDING"
-METRIC_DECRYPT_LEGACY_TOTAL = "kms_decrypt_legacy_total"
 
 
 def customer_key_context(customer_id: str, vendor: str) -> Dict[str, str]:
@@ -210,10 +209,6 @@ def platform_key_context(key_id: str) -> Dict[str, str]:
     return {"keyId": key_id}
 
 
-def _error_code(error: BaseException) -> Optional[str]:
-    return (getattr(error, "response", None) or {}).get("Error", {}).get("Code")
-
-
 def kms_decrypt(ciphertext_b64: str, kms_client=None, context: Optional[Dict[str, str]] = None) -> str:
     """The plaintext of a base64 KMS ciphertext, read through the process-wide
     cache. `kms_client` is used only on a miss and defaults to a shared boto3
@@ -221,23 +216,16 @@ def kms_decrypt(ciphertext_b64: str, kms_client=None, context: Optional[Dict[str
     KMS failures propagate and are not cached.
 
     `context` is the row's EncryptionContext (customer_key_context,
-    platform_key_context), so a ciphertext copied from another row fails to
-    decrypt (UA-510). A ciphertext written before rows were bound to their
-    context is read without one, until the re-encrypt migration has run;
-    each such read counts kms_decrypt_legacy_total, so its end is visible."""
+    platform_key_context): a ciphertext copied from another row, or one never
+    bound to a row, fails with InvalidCiphertextException (UA-510). Every
+    stored vendor key is bound; secrets stored without a context (tool
+    credentials, customers' own vector DB configs) are read without one."""
     def decrypt() -> bytes:
         client = kms_client if kms_client is not None else _default_kms_client()
         blob = base64.b64decode(ciphertext_b64)
         if not context:
             return client.decrypt(CiphertextBlob=blob)["Plaintext"]
-        try:
-            return client.decrypt(CiphertextBlob=blob, EncryptionContext=context)["Plaintext"]
-        except Exception as e:
-            if _error_code(e) != "InvalidCiphertextException":
-                raise
-        plaintext = client.decrypt(CiphertextBlob=blob)["Plaintext"]
-        count(METRIC_DECRYPT_LEGACY_TOTAL)
-        return plaintext
+        return client.decrypt(CiphertextBlob=blob, EncryptionContext=context)["Plaintext"]
 
     return cache.get_or_decrypt(ciphertext_b64, decrypt, context)
 
