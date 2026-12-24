@@ -5,6 +5,8 @@ import { APIKeyStatus } from '../models/storeCustomerVendorAPIKeys.models'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { vendorKeyAad } from '../utils/credentialSealing'
+import { forgetSealingKey, sealForAccount } from './keySealing'
 
 // The probed embedding-model catalog is derived from which keys exist — any
 // key change makes it stale, so mutations invalidate it here, never at the
@@ -92,22 +94,28 @@ export async function getEmbeddingModels(token: string): Promise<GetEmbeddingMod
     return (await response.json()) as GetEmbeddingModelsResponse
 }
 
-/** Validate and store one embedding provider's API key. */
+/**
+ * Validate and store one embedding provider's API key. The key is sealed in this browser for the
+ * account and vendor, so the request never carries it in plain text; in the Mac app it goes to the
+ * Mac as typed, which keeps or seals it itself.
+ */
 export async function storeEmbeddingKey(
     token: string,
     vendor: EmbeddingVendor,
     apiKey: string
 ): Promise<StoreEmbeddingKeyResponse> {
+    const sealed = await sealForAccount(token, apiKey, customerId => vendorKeyAad(customerId, vendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeEmbeddingKey, {
         method: HttpMethod.POST,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ vendor, apiKey }),
+        body: JSON.stringify(sealed ? { vendor, sealed } : { vendor, apiKey }),
     })
 
     if (!response.ok) {
+        forgetSealingKey()
         throw await serverMessageErrorFrom(response, 'Store embedding key failed')
     }
 

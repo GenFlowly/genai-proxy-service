@@ -4,11 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genflowly-encoding-library"
-version = "0.1.52"
+version = "0.1.53"
 description = "Text encoding and chunking library."
 dependencies = [
     "requests>=2.31.0",
     "boto3",
+    # Opens keys sealed on the device (utils.sealed_keys): AES-GCM is not in the stdlib.
+    "cryptography",
     "pydantic",
     "langchain-text-splitters",
     "tiktoken",

@@ -70,7 +70,8 @@ fun Route.registerEmbeddingKeyRoutes(
             summary = "Store an embedding provider API key"
             description = "Validates the key against the provider and stores it encrypted if " +
                     "valid. Invalid keys are not stored; the response reports the validation " +
-                    "status either way."
+                    "status either way. Takes the key as typed (apiKey) or sealed on the device " +
+                    "(sealed, see GET tool-credentials/sealing-key; AAD gfy-vendor-key:v1\\n{customerId}\\n{vendor}), never both."
             request {
                 body<StoreCustomerEmbeddingKeyRequest> {
                     description = "Embedding provider and the API key to store"
@@ -92,7 +93,8 @@ fun Route.registerEmbeddingKeyRoutes(
             val keyStatus = customerCredentialsService.validateAndStoreEmbeddingKey(
                 customerId = customerId,
                 vendor = request.vendor,
-                apiKey = request.apiKey
+                apiKey = request.apiKey,
+                sealed = request.sealed,
             )
             call.respond(StoreCustomerEmbeddingKeyResponse(keyStatus = keyStatus))
         }

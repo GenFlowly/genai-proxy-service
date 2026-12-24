@@ -7,6 +7,7 @@ import {
 } from '../../services/embeddingKeysService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
+import { forgetSealingKey } from '../../services/keySealing';
 
 jest.mock('../../utils/apiUtils');
 
@@ -17,6 +18,7 @@ describe('embeddingKeysService', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        forgetSealingKey();
     });
 
     test('getEmbeddingKeys fetches the status list', async () => {
@@ -57,9 +59,13 @@ describe('embeddingKeysService', () => {
         await expect(getEmbeddingModels(mockToken)).rejects.toThrow('Get embedding models failed: 502 Bad Gateway');
     });
 
-    test('storeEmbeddingKey posts the vendor and key', async () => {
+    // The key route answers `local` in the Mac app, where the key goes to the Mac as typed; the
+    // website's sealed body is covered in keySealing.test.ts.
+    test('storeEmbeddingKey posts the vendor and key when the Mac app takes the plain key', async () => {
         const mockResponse = { keyStatus: { vendor: 'HUGGINGFACE', isAPIKeyValid: true, status: 'API key is valid', updateSuccessful: true } };
-        mockFetchWithRetry.mockResolvedValue({ ok: true, json: jest.fn().mockResolvedValue(mockResponse) });
+        mockFetchWithRetry
+            .mockResolvedValueOnce({ ok: true, status: 200, json: jest.fn().mockResolvedValue({ local: true }) })
+            .mockResolvedValueOnce({ ok: true, json: jest.fn().mockResolvedValue(mockResponse) });
 
         const result = await storeEmbeddingKey(mockToken, EmbeddingVendor.HUGGINGFACE, 'hf_abc');
 
@@ -74,7 +80,9 @@ describe('embeddingKeysService', () => {
     });
 
     test('storeEmbeddingKey throws when the response is not ok', async () => {
-        mockFetchWithRetry.mockResolvedValue({ ok: false, status: 400, statusText: 'Bad Request' });
+        mockFetchWithRetry
+            .mockResolvedValueOnce({ ok: true, status: 200, json: jest.fn().mockResolvedValue({ local: true }) })
+            .mockResolvedValueOnce({ ok: false, status: 400, statusText: 'Bad Request' });
 
         await expect(storeEmbeddingKey(mockToken, EmbeddingVendor.VOYAGE, 'pa-key'))
             .rejects.toThrow('Store embedding key failed: 400 Bad Request');

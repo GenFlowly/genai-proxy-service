@@ -2,7 +2,11 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageText } from '../utils/serverMessage'
-import { SealedCredential, SealingPublicKey, sealCredentials } from '../utils/credentialSealing'
+import { SealedCredential, sealCredentials } from '../utils/credentialSealing'
+import { forgetSealingKey, sealingKey, SealingKeyResponse } from './keySealing'
+
+export { forgetSealingKey }
+export type { SealingKeyResponse }
 
 // Mirrors genai-proxy-server models/api/CustomerTool.kt and the CustomerTools
 // table contract. The four structured fields (parameters, request,
@@ -128,12 +132,6 @@ export interface StoreToolCredentialsRequest {
 export interface StoreToolCredentialsResponse {
     toolCredentialStatus: ToolCredentialStatus
 }
-
-/**
- * `GET /tool-credentials/sealing-key`: the cloud's public key, or, from the Mac
- * app, `local` — the Mac app takes the plain map in-process and seals it itself.
- */
-export type SealingKeyResponse = SealingPublicKey | { local: true }
 
 /** What is posted: the request with its credentials sealed in place of the plain map. */
 type StoredCredentialsBody = StoreToolCredentialsRequest & { sealed?: SealedCredential }
@@ -446,36 +444,6 @@ export async function getToolCredentialStatuses(
     }
 
     return (await response.json()) as GetToolCredentialStatusListResponse
-}
-
-const SEALING_UNAVAILABLE = 'KEY_SEALING_UNAVAILABLE'
-const SEALING_UNAVAILABLE_TEXT = "Keys can't be saved right now. Try again shortly."
-
-// Asked once per page load; a failed save asks again, in case the key was rotated
-let sealingKeyRequest: Promise<SealingKeyResponse> | null = null
-
-/** Forgets the sealing key this page holds, so the next save asks for it again. */
-export function forgetSealingKey(): void {
-    sealingKeyRequest = null
-}
-
-/** The key to seal with. Without one nothing is saved: a key never leaves this page in plain text. */
-async function sealingKey(token: string): Promise<SealingKeyResponse> {
-    if (!sealingKeyRequest) {
-        sealingKeyRequest = (async () => {
-            const response = await fetchWithRetry(endpoints.toolCredentialSealingKey, {
-                method: HttpMethod.GET,
-                headers: { Authorization: `Bearer ${token}` },
-            })
-            if (response.status === 404) {
-                throw new ServerMessageError(serverMessageText({ error: SEALING_UNAVAILABLE_TEXT, code: SEALING_UNAVAILABLE }, SEALING_UNAVAILABLE_TEXT), response.status, SEALING_UNAVAILABLE)
-            }
-            if (!response.ok) throw await errorFrom(response, 'Get sealing key failed')
-            return (await response.json()) as SealingKeyResponse
-        })()
-        sealingKeyRequest.catch(forgetSealingKey)
-    }
-    return sealingKeyRequest
 }
 
 async function storedBody(

@@ -1066,6 +1066,18 @@ struct StoreCustomerVendorApiKeyRequest: Codable {
     var apiKey: String
 }
 
+/// `POST /store-api-key` as sent: the key sealed on this device in place of `apiKey` (UA-635).
+struct StoreCustomerVendorApiKeyBody: Encodable {
+    var aiVendor: String
+    var sealed: SealedCredential
+}
+
+/// `POST /store-vector-db-config` as sent: the `{endpoint, token}` document sealed on this device (UA-635).
+struct StoreCustomerVectorDBConfigBody: Encodable {
+    var vendor: String
+    var sealed: SealedCredential
+}
+
 struct StoreCustomerVendorApiKeyResponse: Codable {
     var apiKeyStatus: AIVendorAPIKeyStatus
 }

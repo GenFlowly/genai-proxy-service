@@ -24,6 +24,8 @@ export interface SealedCredential {
 }
 
 const AAD_PREFIX = 'gfy-tool-credential:v1'
+const VENDOR_KEY_AAD_PREFIX = 'gfy-vendor-key:v1'
+const VECTOR_DB_AAD_PREFIX = 'gfy-vectordb:v1'
 const AES_KEY_BYTES = 32
 const IV_BYTES = 12
 
@@ -40,6 +42,16 @@ export function fromBase64(text: string): Uint8Array {
 /** Binds the ciphertext to one account and one tool, so a copied blob opens nowhere else. */
 export function sealingAad(customerId: string, toolType: string): Uint8Array {
     return new TextEncoder().encode(`${AAD_PREFIX}\n${customerId}\n${toolType}`)
+}
+
+/** An LLM or embedding key's row in the cloud: the account and the vendor as the cloud stores it (OPENAI, CLAUDE, VOYAGE, ...). */
+export function vendorKeyAad(customerId: string, vendor: string): Uint8Array {
+    return new TextEncoder().encode(`${VENDOR_KEY_AAD_PREFIX}\n${customerId}\n${vendor}`)
+}
+
+/** The account's vector database connection, sealed as one `{endpoint, token}` document. */
+export function vectorDbAad(customerId: string, vendor: string): Uint8Array {
+    return new TextEncoder().encode(`${VECTOR_DB_AAD_PREFIX}\n${customerId}\n${vendor}`)
 }
 
 function subtle(): SubtleCrypto {
@@ -66,14 +78,19 @@ export async function sealCredentials(
     toolType: string,
     sealingKey: SealingPublicKey
 ): Promise<SealedCredential> {
+    return sealText(JSON.stringify(credentials), sealingAad(customerId, toolType), sealingKey)
+}
+
+/** Seals one text (a key, or a JSON document) under `aad`, with a fresh AES key and IV each time. */
+export async function sealText(text: string, aad: Uint8Array, sealingKey: SealingPublicKey): Promise<SealedCredential> {
     if (sealingKey.algorithm !== SEALING_ALGORITHM) {
         throw new Error(`The cloud asked for ${sealingKey.algorithm}, which this page cannot seal with.`)
     }
     const rawKey = globalThis.crypto.getRandomValues(new Uint8Array(AES_KEY_BYTES))
     const iv = globalThis.crypto.getRandomValues(new Uint8Array(IV_BYTES))
     try {
-        const plaintext = new TextEncoder().encode(JSON.stringify(credentials))
-        const ciphertext = await aesGcmEncrypt(rawKey, iv, plaintext, sealingAad(customerId, toolType))
+        const plaintext = new TextEncoder().encode(text)
+        const ciphertext = await aesGcmEncrypt(rawKey, iv, plaintext, aad)
         const publicKey = await subtle().importKey(
             'spki',
             fromBase64(sealingKey.publicKey),

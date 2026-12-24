@@ -38,16 +38,34 @@ nonisolated enum CredentialSealing {
         Data("gfy-tool-credential:v1\n\(customerId)\n\(toolType)".utf8)
     }
 
+    /// An LLM or embedding key's row in the cloud: the account and the vendor as the cloud stores it (OPENAI, CLAUDE, VOYAGE, ...).
+    static func vendorKeyAad(customerId: String, vendor: String) -> Data {
+        Data("gfy-vendor-key:v1\n\(customerId)\n\(vendor)".utf8)
+    }
+
+    /// The account's vector database connection, sealed as one `{endpoint, token}` document.
+    static func vectorDbAad(customerId: String, vendor: String) -> Data {
+        Data("gfy-vectordb:v1\n\(customerId)\n\(vendor)".utf8)
+    }
+
     static func seal(_ credentials: [String: String], customerId: String, toolType: String, with key: SealingKey) throws -> SealedCredential {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try seal(try encoder.encode(credentials), aad: aad(customerId: customerId, toolType: toolType), with: key)
+    }
+
+    /// Seals one text (a key, or a JSON document) under `aad`.
+    static func seal(text: String, aad: Data, with key: SealingKey) throws -> SealedCredential {
+        try seal(Data(text.utf8), aad: aad, with: key)
+    }
+
+    static func seal(_ plaintext: Data, aad: Data, with key: SealingKey) throws -> SealedCredential {
         guard key.algorithm == algorithm else { throw CredentialSealingError.unsupportedAlgorithm }
         guard let spki = Data(base64Encoded: key.publicKey) else { throw CredentialSealingError.badPublicKey }
         let publicKey = try rsaPublicKey(spki: spki)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let plaintext = try encoder.encode(credentials)
         let aesKey = SymmetricKey(size: .bits256)
         let nonce = AES.GCM.Nonce()
-        let ciphertext = try encrypt(plaintext, key: aesKey, nonce: nonce, aad: aad(customerId: customerId, toolType: toolType))
+        let ciphertext = try encrypt(plaintext, key: aesKey, nonce: nonce, aad: aad)
         let rawKey = aesKey.withUnsafeBytes { Data($0) }
         var error: Unmanaged<CFError>?
         guard let wrapped = SecKeyCreateEncryptedData(publicKey, .rsaEncryptionOAEPSHA256, rawKey as CFData, &error) as Data? else {
