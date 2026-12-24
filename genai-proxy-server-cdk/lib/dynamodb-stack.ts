@@ -60,17 +60,6 @@ export class DynamoDBStack extends cdk.Stack {
             sortKey: { name: 'aiVendor', type: dynamodb.AttributeType.STRING },
         };
 
-        // The old one-key-per-vendor platform key table SystemApiKeys replaced.
-        // Nothing reads it since UA-510 and it still holds the old unbound copies
-        // of two platform keys, so it is deleted in two deploys (below).
-        const systemVendorApiKeyTableProps: CreateTableProps = {
-            tableName: 'SystemVendorApiKeys',
-            partitionKey: {
-                name: 'aiVendor',
-                type: dynamodb.AttributeType.STRING
-            },
-        };
-
         // Platform API keys managed from the admin panel, any number per
         // vendor. PK=keyId. kindIndex: PK kind, SK kindSort
         // "<vendor>#<status>#<keyId>", so the key pool loads one kind with one
@@ -1180,16 +1169,11 @@ export class DynamoDBStack extends cdk.Stack {
 
         const customerTable = createDefaultDynamoDbTable(this, createCustomerTableProps);
         const customerApiKeyTable = createDefaultDynamoDbTable(this, createCustomerApiKeyTableProps);
-        // Deploy 1 of 2: CloudFormation may delete the table (point-in-time
-        // recovery keeps a 35-day backup of it), its ARN export stays for the
-        // FlyioIamStack deployed before this one, and its slot in the grant
-        // list names it by name, so no other table moves between policies.
-        // Deploy 2 removes the table and the pinned export, which deletes it.
-        const systemVendorApiKeyTable = createDefaultDynamoDbTable(this, systemVendorApiKeyTableProps);
-        systemVendorApiKeyTable.applyRemovalPolicy(cdk.RemovalPolicy.DESTROY);
-        this.exportValue(systemVendorApiKeyTable.tableArn);
+        // SystemVendorApiKeys, the one-key-per-vendor table SystemApiKeys
+        // replaced, was deleted (UA-510). Its slot in the grant list stays, by
+        // name, so no table after it moves between FlyioIamStack's policies.
         const systemVendorApiKeyGrantSlot = dynamodb.Table.fromTableName(
-            this, 'SystemVendorApiKeysGrantSlot', systemVendorApiKeyTableProps.tableName,
+            this, 'SystemVendorApiKeysGrantSlot', 'SystemVendorApiKeys',
         );
         const aiModelCatalogTable = createDefaultDynamoDbTable(this, aiModelCatalogTableProps);
         const customerApiUsageTable = createDefaultDynamoDbTable(this, customerApiUsageTableProps);

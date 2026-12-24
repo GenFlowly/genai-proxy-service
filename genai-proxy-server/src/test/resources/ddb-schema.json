@@ -1637,22 +1637,6 @@
       "GlobalSecondaryIndexes": []
     },
     {
-      "TableName": "SystemVendorApiKeys",
-      "AttributeDefinitions": [
-        {
-          "AttributeName": "aiVendor",
-          "AttributeType": "S"
-        }
-      ],
-      "KeySchema": [
-        {
-          "AttributeName": "aiVendor",
-          "KeyType": "HASH"
-        }
-      ],
-      "GlobalSecondaryIndexes": []
-    },
-    {
       "TableName": "UsageRateCard",
       "AttributeDefinitions": [
         {
