@@ -15,6 +15,8 @@ enum class KeyMessage(override val english: String) : ServerMessage {
     KEY_EMBEDDING_MODEL_UNSUPPORTED("Embedding model '{model}' is not supported by your {vendor} key. Supported: {supported}"),
     KEY_TOOL_CREDENTIALS_EMPTY("Provide credentials and/or settings"),
     KEY_TOOL_SETTING_OUT_OF_RANGE("{setting} must be an integer between 1 and 20"),
+    /** The engine couldn't re-wrap the account's keys for a Mac (UA-634); the Mac pulls again later. */
+    KEY_STORE_UNAVAILABLE("Keys can't be read right now. Try again shortly."),
     KEY_SEALED_INVALID("The key wasn't encrypted in a form we can store ({field}). Save it again."),
     KEY_SEALING_KEY_CHANGED("This key was encrypted with an older setup. Save it again."),
     KEY_SEALING_UNAVAILABLE("Keys can't be saved right now. Try again shortly."),

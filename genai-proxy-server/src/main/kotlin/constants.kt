@@ -26,6 +26,10 @@ object DynamoDBConstants {
     const val CUSTOMER_API_KEY_TABLE = "CustomerVendorApiKeys"
     const val CUSTOMER_ID_KEY = "customerId"
     const val AI_VENDOR_KEY = "aiVendor"
+    // Where a key row was last set (UA-634): "website", or the name of the Mac whose push set it.
+    // On CustomerVendorApiKeys, CustomerVectorDBConfig and CustomerToolCredentials rows.
+    const val KEY_SET_ON = "setOn"
+    const val KEY_SET_ON_WEBSITE = "website"
 
     // System-wide (not per-customer) AI vendor API keys, managed from the
     // admin panel. PK=aiVendor so retrieval is a single O(1) GetItem.

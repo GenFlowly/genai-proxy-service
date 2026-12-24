@@ -4,6 +4,7 @@ import com.genflowly.Routes
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.DeviceMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.GetDeviceAuditResponse
@@ -14,6 +15,8 @@ import com.genflowly.repository.DeviceRecord
 import com.genflowly.repository.DeviceRegistration
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
+import com.genflowly.service.DeviceKeyDeliveryService
+import com.genflowly.service.KeyDeliveryUnavailableException
 import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -26,6 +29,7 @@ import io.ktor.server.request.userAgent
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.json.Json
+import java.time.Instant
 import java.util.Base64
 
 /** A Mac's name, as long as a host name gets. */
@@ -51,6 +55,7 @@ fun Route.registerDeviceRoutes(
     devices: CustomerDeviceRepository,
     customerProfileService: CustomerProfileService,
     releases: DesktopReleaseService? = null,
+    keyDelivery: DeviceKeyDeliveryService? = null,
 ) {
     desktopRunnerRoutes(releases) {
         post(Routes.DEVICES, {
@@ -111,6 +116,33 @@ fun Route.registerDeviceRoutes(
             devices.get(customerId, deviceId)
                 ?: return@get call.respondMessage(HttpStatusCode.NotFound, DeviceMessage.DEVICE_NOT_FOUND, "deviceId" to deviceId)
             call.respond(GetDeviceAuditResponse(devices.deliveries(customerId, deviceId)))
+        }
+
+        if (keyDelivery != null) get(Routes.DEVICE_KEYS, {
+            tags("Devices")
+            summary = "The account's keys for this Mac"
+            description = "Mac app only: the caller's runner id must be {deviceId}. ?since=<instant> narrows to keys set after it. " +
+                "{ keys[{ kind, vendor, updatedAt, setOn, blob }], now }: each key encrypted for this Mac's device key by the engine " +
+                "(the proxy can't open it), one audit delivery per key. 403 DEVICE_REVOKED once the account revoked the Mac, " +
+                "404 DEVICE_NOT_FOUND for one it never registered, 503 KEY_STORE_UNAVAILABLE while the engine can't re-wrap."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val deviceId = call.deviceIdOrReject() ?: return@get
+            if (desktopRunnerId(call.request.userAgent()) != deviceId) {
+                return@get call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.FORBIDDEN)
+            }
+            val since = call.request.queryParameters["since"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { Instant.parse(raw) }.getOrNull()
+                    ?: return@get call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
+            }
+            val record = devices.get(customerId, deviceId)
+                ?: return@get call.respondMessage(HttpStatusCode.NotFound, DeviceMessage.DEVICE_NOT_FOUND, "deviceId" to deviceId)
+            if (record.device.revokedAt != null) return@get call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_REVOKED)
+            try {
+                call.respond(keyDelivery.deliver(customerId, record, since))
+            } catch (e: KeyDeliveryUnavailableException) {
+                call.respondMessage(HttpStatusCode.ServiceUnavailable, KeyMessage.KEY_STORE_UNAVAILABLE)
+            }
         }
     }
 }

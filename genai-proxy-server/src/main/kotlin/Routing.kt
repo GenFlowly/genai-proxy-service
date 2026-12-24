@@ -143,6 +143,7 @@ object Routes {
     const val DEVICES = "$API_V1/devices"
     const val DEVICE_REVOKE = "$API_V1/devices/{deviceId}/revoke"
     const val DEVICE_AUDIT = "$API_V1/devices/{deviceId}/audit"
+    const val DEVICE_KEYS = "$API_V1/devices/{deviceId}/keys"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
@@ -379,6 +380,7 @@ fun Application.configureRouting(
     desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
     buildSync: com.genflowly.service.BuildSyncService? = null,
     devices: com.genflowly.repository.CustomerDeviceRepository? = null,
+    deviceKeys: com.genflowly.service.DeviceKeyDeliveryService? = null,
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
@@ -423,7 +425,7 @@ fun Application.configureRouting(
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
-        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases) }
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }

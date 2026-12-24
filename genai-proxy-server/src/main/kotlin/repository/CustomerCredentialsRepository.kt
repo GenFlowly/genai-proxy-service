@@ -5,6 +5,8 @@ import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_API_KEY_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE
+import com.genflowly.DynamoDBConstants.KEY_SET_ON
+import com.genflowly.DynamoDBConstants.KEY_SET_ON_WEBSITE
 import com.genflowly.DynamoDBConstants.VENDOR_KEY
 import com.genflowly.models.AIVendor
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +53,8 @@ class CustomerCredentialsRepository(
     suspend fun saveCustomerApiKey(
         customerId: String,
         aiVendor: String,
-        encryptedKey: String
+        encryptedKey: String,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ) = withContext(Dispatchers.IO) {
         try {
             // UpdateItem (not PutItem) so re-saving a key preserves the
@@ -65,13 +68,15 @@ class CustomerCredentialsRepository(
                         AI_VENDOR_KEY to AttributeValue.builder().s(aiVendor).build()
                     ))
                     .updateExpression(
-                        "SET apiKey = :k, isAPIKeyValid = :v, updatedAt = :now, " +
+                        "SET apiKey = :k, isAPIKeyValid = :v, updatedAt = :now, #setOn = :setOn, " +
                                 "createdAt = if_not_exists(createdAt, :now)"
                     )
+                    .expressionAttributeNames(mapOf("#setOn" to KEY_SET_ON))
                     .expressionAttributeValues(mapOf(
                         ":k" to AttributeValue.builder().s(encryptedKey).build(),
                         ":v" to AttributeValue.builder().bool(true).build(),
-                        ":now" to AttributeValue.builder().s(now).build()
+                        ":now" to AttributeValue.builder().s(now).build(),
+                        ":setOn" to AttributeValue.builder().s(setOn).build(),
                     ))
                     .build()
             )
@@ -421,7 +426,8 @@ class CustomerCredentialsRepository(
         customerId: String,
         vendor: String,
         encryptedEndpoint: String,
-        encryptedToken: String
+        encryptedToken: String,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ) = withContext(Dispatchers.IO) {
         try {
             val now = java.time.Instant.now().toString()
@@ -431,11 +437,11 @@ class CustomerCredentialsRepository(
                     .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
                     .updateExpression(
                         "SET #vendor = :vendor, #endpoint = :endpoint, #token = :token, #valid = :valid, " +
-                            "updatedAt = :now, createdAt = if_not_exists(createdAt, :now)"
+                            "updatedAt = :now, #setOn = :setOn, createdAt = if_not_exists(createdAt, :now)"
                     )
                     .expressionAttributeNames(mapOf(
                         "#vendor" to VENDOR_KEY, "#endpoint" to VECTOR_DB_ENDPOINT, "#token" to VECTOR_DB_TOKEN,
-                        "#valid" to VECTOR_DB_CONFIG_VALID,
+                        "#valid" to VECTOR_DB_CONFIG_VALID, "#setOn" to KEY_SET_ON,
                     ))
                     .expressionAttributeValues(mapOf(
                         ":vendor" to AttributeValue.builder().s(vendor).build(),
@@ -443,6 +449,7 @@ class CustomerCredentialsRepository(
                         ":token" to AttributeValue.builder().s(encryptedToken).build(),
                         ":valid" to AttributeValue.builder().bool(true).build(),
                         ":now" to AttributeValue.builder().s(now).build(),
+                        ":setOn" to AttributeValue.builder().s(setOn).build(),
                     ))
                     .build()
             )
@@ -451,6 +458,20 @@ class CustomerCredentialsRepository(
             logger.error("Failed to save Vector DB config to DynamoDB", e)
             throw e
         }
+    }
+
+    /**
+     * The customer's vector DB row as stored (vendor, encrypted endpoint and token, updatedAt,
+     * setOn), or null without one holding an endpoint: a platform cluster assignment alone is none.
+     */
+    suspend fun getCustomerVectorDBConfigItem(customerId: String): Map<String, AttributeValue>? = withContext(Dispatchers.IO) {
+        val item = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
+                .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).item()
+        item?.takeIf { !it[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank() && !it[VECTOR_DB_TOKEN]?.s().isNullOrBlank() }
     }
 
     /**
@@ -525,6 +546,7 @@ class CustomerCredentialsRepository(
         authType: String,
         encryptedCredentials: String?,
         settingsJson: String? = null,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ) = withContext(Dispatchers.IO) {
         try {
             val now = java.time.Instant.now().toString()
@@ -539,10 +561,13 @@ class CustomerCredentialsRepository(
             if (encryptedCredentials != null) {
                 sets += "#credentials = :credentials"
                 sets += "#authType = :authType"
+                sets += "#setOn = :setOn"
                 names["#credentials"] = DynamoDBConstants.TOOL_CREDENTIALS_KEY
                 names["#authType"] = DynamoDBConstants.TOOL_AUTH_TYPE_KEY
+                names["#setOn"] = KEY_SET_ON
                 values[":credentials"] = AttributeValue.builder().s(encryptedCredentials).build()
                 values[":authType"] = AttributeValue.builder().s(authType).build()
+                values[":setOn"] = AttributeValue.builder().s(setOn).build()
             }
             if (settingsJson != null) {
                 sets += "#settings = :settings"
@@ -653,12 +678,12 @@ class CustomerCredentialsRepository(
             logger.info("Removed tool credentials for $customerId / $toolType, kept its settings")
         }
 
-    private companion object {
+    companion object {
         /** Sort-key suffix of a key's staging item while the vendor checks it (UA-507). */
-        const val STAGED_SUFFIX = "#PENDING"
-        const val STAGED_FLAG = "staged"
+        private const val STAGED_SUFFIX = "#PENDING"
+        private const val STAGED_FLAG = "staged"
         const val VECTOR_DB_ENDPOINT = "endpoint"
         const val VECTOR_DB_TOKEN = "token"
-        const val VECTOR_DB_CONFIG_VALID = "isConfigValid"
+        private const val VECTOR_DB_CONFIG_VALID = "isConfigValid"
     }
 }
