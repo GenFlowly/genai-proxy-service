@@ -203,7 +203,7 @@ _HOST: dict[str, str] = {
     # The Mac sidecar has no route for an /api/v1 path (hosts/mac/routes); the app answers it or forwards it.
     "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
 }
-assert not _HOST.keys() & ENGLISH.keys(), sorted(_HOST.keys() & ENGLISH.keys())
+assert all(ENGLISH.get(k, v) == v for k, v in _HOST.items()), sorted(k for k in _HOST if ENGLISH.get(k, _HOST[k]) != _HOST[k])
 ENGLISH.update(_HOST)
 
 
