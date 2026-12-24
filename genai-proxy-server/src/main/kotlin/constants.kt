@@ -442,6 +442,14 @@ object DynamoDBConstants {
     const val LOCAL_MCP_SERVERS_TABLE = "CustomerLocalMcpServers"
     const val LOCAL_MCP_SERVER_ID_KEY = "serverId"
 
+    // The Macs signed in to an account (UA-633). PK customerId, SK deviceId (the Mac app's
+    // runner id): the Mac's name, its P-256 public key, when it registered and was last seen,
+    // and when it was revoked. The keys delivered to a Mac are audit rows in the same partition,
+    // SK "AUDIT#<deviceId>#<time>#<rand>". The account purge deletes the partition.
+    const val CUSTOMER_DEVICES_TABLE = "CustomerDevices"
+    const val DEVICE_ID_KEY = "deviceId"
+    const val DEVICE_AUDIT_PREFIX = "AUDIT#"
+
     // Request-type → agent-graph mapping. PK=scope ("SYSTEM" for global
     // defaults, a customerId for future per-customer overrides), SK=requestType.
     const val REQUEST_AGENT_MAP_TABLE = "RequestAgentMap"

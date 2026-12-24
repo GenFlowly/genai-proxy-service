@@ -2733,6 +2733,10 @@
 "serverMessages.DESKTOP_ENGINE_UNAVAILABLE" = "The engine {{version}} isn't available for download.";
 "serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
 
+"serverMessages.DEVICE_REVOKED" = "This Mac was removed from the account. It gets no more keys for it.";
+"serverMessages.DEVICE_NOT_FOUND" = "No Mac '{{deviceId}}' is registered on this account.";
+"serverMessages.DEVICE_INVALID" = "A Mac registers with its name (at most {{maxName}} characters), its P-256 public key and the app's version.";
+
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";

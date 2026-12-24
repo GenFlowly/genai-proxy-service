@@ -1,0 +1,137 @@
+package com.genflowly.activity.desktop
+
+import com.genflowly.Routes
+import com.genflowly.messages.DesktopMessage
+import com.genflowly.messages.DeviceMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
+import com.genflowly.models.api.CustomerDevice
+import com.genflowly.models.api.GetDeviceAuditResponse
+import com.genflowly.models.api.GetDevicesResponse
+import com.genflowly.models.api.RegisterDeviceRequest
+import com.genflowly.repository.CustomerDeviceRepository
+import com.genflowly.repository.DeviceRecord
+import com.genflowly.repository.DeviceRegistration
+import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DesktopReleaseService
+import com.genflowly.utils.desktopRunnerId
+import com.genflowly.utils.isRunnerId
+import com.genflowly.utils.requireAuthenticatedCustomerId
+import io.github.smiley4.ktoropenapi.get
+import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveText
+import io.ktor.server.request.userAgent
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import kotlinx.serialization.json.Json
+import java.util.Base64
+
+/** A Mac's name, as long as a host name gets. */
+const val MAX_DEVICE_NAME_CHARS = 128
+
+/** A P-256 SPKI public key is 91 bytes; anything much longer isn't one. */
+private const val MAX_PUBLIC_KEY_CHARS = 512
+private const val MAX_APP_VERSION_CHARS = 64
+
+/** The one curve a device key is made on. */
+const val DEVICE_KEY_ALG = "P-256"
+
+private val deviceJson = Json { ignoreUnknownKeys = true }
+
+/**
+ * The Macs signed in to an account (UA-633). A Mac registers its device key at an interactive
+ * sign-in; the web app lists the account's Macs, revokes one, and reads which keys the cloud
+ * handed it. Signed in like the runner's routes: the Mac app's bearer or the web app's, with the
+ * Mac app's minimum version gate ([DesktopVersionGate]) for the Mac app alone. The Mac that
+ * asks is `current` in the list, known by the runner id in its user agent.
+ */
+fun Route.registerDeviceRoutes(
+    devices: CustomerDeviceRepository,
+    customerProfileService: CustomerProfileService,
+    releases: DesktopReleaseService? = null,
+) {
+    desktopRunnerRoutes(releases) {
+        post(Routes.DEVICES, {
+            tags("Devices")
+            summary = "Register this Mac on the account"
+            description = "Body { deviceId (the Mac app's runner id), name (at most $MAX_DEVICE_NAME_CHARS characters), " +
+                "publicKey (P-256 SPKI, base64), alg (\"$DEVICE_KEY_ALG\"), appVersion }. Creates the Mac's row or " +
+                "refreshes it: a Mac registers again at every sign-in. 403 DEVICE_REVOKED once the account revoked it."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val body = runCatching { deviceJson.decodeFromString<RegisterDeviceRequest>(call.receiveText()) }.getOrNull()
+                ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
+            if (!isRunnerId(body.deviceId)) {
+                return@post call.respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_RUNNER_ID_INVALID, "runnerId" to body.deviceId)
+            }
+            if (!body.isValid()) return@post call.respondMessage(HttpStatusCode.BadRequest, DeviceMessage.DEVICE_INVALID, "maxName" to MAX_DEVICE_NAME_CHARS)
+            val registration = DeviceRegistration(body.deviceId, body.name.trim(), body.publicKey, body.alg, body.appVersion.trim())
+            val record = devices.register(customerId, registration)
+                ?: return@post call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_REVOKED)
+            call.respond(record.shown(call))
+        }
+
+        get(Routes.DEVICES, {
+            tags("Devices")
+            summary = "The Macs signed in to this account"
+            description = "{ devices[{ id, name, appVersion, registeredAt, lastSeenAt, revokedAt, current }] }, oldest first; " +
+                "current is the Mac that asks."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            call.respond(GetDevicesResponse(devices.list(customerId).map { it.shown(call) }))
+        }
+
+        post(Routes.DEVICE_REVOKE, {
+            tags("Devices")
+            summary = "Revoke a Mac"
+            description = "The Mac gets no more keys for this account, and its next registration is refused " +
+                "(DEVICE_REVOKED), on which it deletes the account's keys it holds. Revoking twice changes nothing. " +
+                "404 DEVICE_NOT_FOUND for a Mac this account never registered."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val deviceId = call.deviceIdOrReject() ?: return@post
+            if (!devices.revoke(customerId, deviceId)) {
+                return@post call.respondMessage(HttpStatusCode.NotFound, DeviceMessage.DEVICE_NOT_FOUND, "deviceId" to deviceId)
+            }
+            val record = devices.get(customerId, deviceId)
+                ?: return@post call.respondMessage(HttpStatusCode.NotFound, DeviceMessage.DEVICE_NOT_FOUND, "deviceId" to deviceId)
+            call.respond(record.shown(call))
+        }
+
+        get(Routes.DEVICE_AUDIT, {
+            tags("Devices")
+            summary = "The keys handed to a Mac"
+            description = "{ deliveries[{ keyKind, vendor, at }] }, newest first, at most ${CustomerDeviceRepository.MAX_DELIVERIES}. " +
+                "404 DEVICE_NOT_FOUND for a Mac this account never registered."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val deviceId = call.deviceIdOrReject() ?: return@get
+            devices.get(customerId, deviceId)
+                ?: return@get call.respondMessage(HttpStatusCode.NotFound, DeviceMessage.DEVICE_NOT_FOUND, "deviceId" to deviceId)
+            call.respond(GetDeviceAuditResponse(devices.deliveries(customerId, deviceId)))
+        }
+    }
+}
+
+private fun RegisterDeviceRequest.isValid(): Boolean {
+    val trimmedName = name.trim()
+    if (trimmedName.isEmpty() || trimmedName.length > MAX_DEVICE_NAME_CHARS) return false
+    if (alg != DEVICE_KEY_ALG) return false
+    if (appVersion.isBlank() || appVersion.length > MAX_APP_VERSION_CHARS) return false
+    if (publicKey.isBlank() || publicKey.length > MAX_PUBLIC_KEY_CHARS) return false
+    return runCatching { Base64.getDecoder().decode(publicKey) }.getOrNull()?.isNotEmpty() == true
+}
+
+/** The device as the caller sees it: current when the caller is that Mac. */
+private fun DeviceRecord.shown(call: ApplicationCall): CustomerDevice =
+    device.copy(current = desktopRunnerId(call.request.userAgent()) == device.id)
+
+/** The path's device id, or null after answering 400 for one that isn't a runner id. */
+private suspend fun ApplicationCall.deviceIdOrReject(): String? {
+    val deviceId = parameters["deviceId"]?.lowercase()
+    if (isRunnerId(deviceId)) return deviceId
+    respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_RUNNER_ID_INVALID, "runnerId" to deviceId)
+    return null
+}
