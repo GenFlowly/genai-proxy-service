@@ -261,6 +261,7 @@ describe('the keys port on the host socket (UA-615)', () => {
   const token = newToken();
   const scrubbed: string[] = [];
   const lines: string[] = [];
+  const uploads: { partition: string; items: unknown[] }[] = [];
   let partition: string | null = LOCAL_PARTITION;
 
   beforeEach(async () => {
@@ -269,6 +270,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     vault = new MemoryVault();
     scrubbed.length = 0;
     lines.length = 0;
+    uploads.length = 0;
     partition = LOCAL_PARTITION;
     const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
     host = new EngineHost({
@@ -276,6 +278,10 @@ describe('the keys port on the host socket (UA-615)', () => {
       coding: noCoding,
       mcp: { servers: async () => [], call: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
+      uploadKeys: async (p, items) => {
+        uploads.push({ partition: p, items });
+        return { uploaded: items.map((i) => ({ kind: i.kind, vendor: i.vendor, uploadedAt: '2026-12-24T12:30:00Z' })), failed: [] };
+      },
       runActive: () => undefined,
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
       log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
@@ -321,6 +327,45 @@ describe('the keys port on the host socket (UA-615)', () => {
     expect(await vault.get('llm', 'local/openai#staged')).toBeNull();
     await call('DELETE', '/host/keys/llm/openai');
     expect((await call('GET', '/host/keys')).body.keys).toEqual([]);
+  });
+
+  it('hands the named keys of the partition to the uploader and answers what it said, never a value; refuses a bad item, 404 without an uploader', async () => {
+    partition = 'cus_other';
+    const items = [
+      { kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai' },
+      { kind: 'vectordb', vendor: 'Zilliz', endpoint: 'https://z.example', namespace: 'vectordb', name: 'zilliz' },
+      { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settings: { maxResults: '5' } },
+    ];
+    expect(await call('POST', '/host/keys/upload', { keys: items })).toEqual({ status: 200, body: {
+      uploaded: [{ kind: 'llm', vendor: 'OPENAI', uploadedAt: '2026-12-24T12:30:00Z' }, { kind: 'vectordb', vendor: 'Zilliz', uploadedAt: '2026-12-24T12:30:00Z' },
+        { kind: 'search', vendor: 'WEB_SEARCH', uploadedAt: '2026-12-24T12:30:00Z' }],
+      failed: [],
+    } });
+    expect(uploads).toEqual([{ partition: 'cus_other', items }]);
+    expect(lines.some((line) => line.startsWith('engine keys uploaded {"uploaded":3,"failed":0}'))).toBe(true);
+    for (const bad of [
+      { kind: 'ssh', vendor: 'X', namespace: 'llm', name: 'openai' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'connector', name: 'openai' },
+      { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'Open..AI' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', settings: { a: 1 } },
+    ]) expect((await call('POST', '/host/keys/upload', { keys: [bad] })).status).toBe(400);
+    expect((await call('POST', '/host/keys/upload', { keys: 'x' })).status).toBe(400);
+    expect(uploads).toHaveLength(1);
+
+    const bareSocket = path.join(dir, 'bare.sock');
+    const bare = new EngineHost({
+      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      coding: { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false },
+      mcp: { servers: async () => [], call: async () => null },
+      runActive: () => undefined,
+      knownPartition: () => true,
+      log: () => undefined,
+    });
+    await bare.start(bareSocket, token);
+    try {
+      const reply = await engineRequest(bareSocket, token, { method: 'POST', path: '/host/keys/upload', partition, body: JSON.stringify({ keys: items }), headers: { 'content-type': 'application/json' } });
+      expect(reply.status).toBe(404);
+    } finally {
+      await bare.stop();
+    }
   });
 
   it('refuses a bad namespace, vendor or value, an unknown partition, and a call with no partition', async () => {

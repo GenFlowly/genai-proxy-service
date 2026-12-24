@@ -5,6 +5,7 @@ import type { LogFields } from '../runner/log';
 import type { WrappedKeyItem, WrappedKeysPort } from './deviceKeys';
 import { isWrappedBlob } from './deviceKeys';
 import type { VendorKeyNamespace } from '../runner/secrets';
+import { isVendorKeyUploadItem, type VendorKeyUploadItem, type VendorKeyUploadOutcome } from '../sync/vendorKeyUpload';
 import { GATEWAY_CODES, HOST_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
@@ -115,6 +116,8 @@ export interface EngineHostOptions {
   keys?: KeysPort;
   /** `POST /host/keys/wrapped`: keys the cloud encrypted for this Mac's device key (UA-634); without it the route answers 404. */
   wrappedKeys?: WrappedKeysPort;
+  /** `POST /host/keys/upload`: the named keys of the partition, read from the vault, sealed and saved in the cloud (UA-634, keys up); without it the route answers 404. */
+  uploadKeys?(partition: string, items: VendorKeyUploadItem[]): Promise<VendorKeyUploadOutcome>;
   agents?: AgentsPort;
   /** `GET /host/account`: the partition's session while the app is signed in to that account; null otherwise. Without it the route answers 404. */
   account?(partition: string): Promise<AccountSession | null>;
@@ -141,6 +144,7 @@ const MAX_KEY_LENGTH = 16 * 1024;
 const KEY_NAMESPACES: ReadonlySet<string> = new Set<VendorKeyNamespace>(['llm', 'embedding', 'vectordb', 'search']);
 const KEY_VENDOR = /^[a-z0-9_]{1,40}$/;
 const MAX_WRAPPED_KEYS = 200;
+const MAX_UPLOADED_KEYS = 50;
 const CLOUD_VENDOR = /^[A-Za-z0-9_.-]{1,64}$/;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -358,13 +362,16 @@ export class EngineHost implements HostSocket {
    * with `{"value", "staged"?}` keeps a value; `POST …/promote` makes the staged one the key;
    * `DELETE …` (with `?staged=1` for the staged one) removes it; `POST /host/keys/wrapped` with
    * `{"keys": [...]}` opens keys the cloud encrypted for this Mac's device key and answers which were
-   * taken (`{accepted, kept}`). No answer ever carries a value, and the log has the namespace and
-   * the vendor only.
+   * taken (`{accepted, kept}`); `POST /host/keys/upload` with `{"keys": [{kind, vendor, namespace,
+   * name, ...}]}` seals the named keys for the cloud and saves them there, answering
+   * `{uploaded, failed}`. No answer ever carries a value, and the log has the namespace and the
+   * vendor only.
    */
   private async keys(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const keys = this.options.keys;
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts.length === 3 && parts[2] === 'wrapped' && method === 'POST') return this.wrappedKeys(req, res, partition);
+    if (parts.length === 3 && parts[2] === 'upload' && method === 'POST') return this.uploadKeys(req, res, partition);
     if (!keys) {
       req.resume();
       return refuse(res, 404, 'NOT_FOUND');
@@ -424,6 +431,25 @@ export class EngineHost implements HostSocket {
       return send(res, 200, outcome);
     } catch {
       this.options.log('engine wrapped keys not opened', { count: items.length });
+      return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
+    }
+  }
+
+  private async uploadKeys(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
+    const upload = this.options.uploadKeys;
+    // The body is read before any answer, so a sidecar sending one hears the answer rather than a closed socket.
+    const body = await readJson(req).catch(() => undefined) as { keys?: unknown } | null | undefined;
+    if (!upload) return refuse(res, 404, 'NOT_FOUND');
+    const items = body?.keys;
+    if (!Array.isArray(items) || items.length > MAX_UPLOADED_KEYS || !items.every((item) => isVendorKeyUploadItem(item, CLOUD_VENDOR, KEY_VENDOR, KEY_NAMESPACES))) {
+      return refuse(res, 400, 'INVALID_INPUT');
+    }
+    try {
+      const outcome = await upload(partition, items);
+      this.options.log('engine keys uploaded', { uploaded: outcome.uploaded.length, failed: outcome.failed.length });
+      return send(res, 200, outcome);
+    } catch {
+      this.options.log('engine keys not uploaded', { count: items.length });
       return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
     }
   }

@@ -744,6 +744,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     deviceKey: () => appSecrets.get(APP_SECRET_NAMES.deviceKey),
     notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins),
     syncKeys: (body) => engineSync?.keysPosted(body),
+    // Keys set on this Mac go up sealed, as the sidecar names them; the sidecar never sees a value.
+    vendorKeyUpload: { client: syncClient, tokenRejected: () => identityService.tokenRejected(identityService.token()) },
     // Which Mac-run servers this Mac holds every secret of (the sync's macKeys); the sidecar never sees a value.
     macKeys: async (_partition, servers) => {
       const held: string[] = [];

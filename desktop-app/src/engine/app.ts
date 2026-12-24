@@ -13,6 +13,7 @@ import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
+import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { AccountSession, EngineHost } from './hostServer';
 import { EnginePartitions, enginePartitions } from './partitions';
@@ -55,6 +56,8 @@ export interface EngineAppDeps {
   deviceKey?(): Promise<string | null>;
   /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
   notice?(code: string, params: Record<string, string>): void;
+  /** Keys set on this Mac go up (`POST /host/keys/upload`, UA-634): our API as the account, and the token's refusal. */
+  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected'>;
   /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
   syncKeys?(body: Record<string, unknown>): void;
   /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
@@ -252,6 +255,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         kept: (value) => gateway.scrubAlso(value),
         log: deps.log,
       }),
+    }),
+    ...(deps.vendorKeyUpload && {
+      uploadKeys: (partition, items) => new VendorKeyUploader({ ...deps.vendorKeyUpload!, keys, log: deps.log }).upload(partition, items),
     }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
     ...(deps.account && { account: deps.account }),

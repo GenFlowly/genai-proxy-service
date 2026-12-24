@@ -182,6 +182,11 @@ export class SyncClient {
     return this.call('POST', TOOL_CREDENTIALS_PATH, JSON.stringify(body));
   }
 
+  /** One POST to our API as the account with the desktop marker: a vendor key's sealed save (sync/vendorKeyUpload.ts). */
+  post(path: string, body: unknown): Promise<ApiReply> {
+    return this.call('POST', path, JSON.stringify(body));
+  }
+
   /** Whether our API origin answers at all: any reply short of a server error. */
   async probe(): Promise<boolean> {
     try {
