@@ -48,6 +48,7 @@ describe('the coding and MCP ports on the host socket', () => {
         },
       }),
       runActive: (value) => active.push(value),
+      knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
       log: () => undefined,
     });
     await host.start(socket, token);

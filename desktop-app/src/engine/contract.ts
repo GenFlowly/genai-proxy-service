@@ -76,4 +76,6 @@ export const GATEWAY_CODES = {
   VENDOR_TLS: 'VENDOR_TLS',
   /** A vendor, coding or MCP call that names no partition (X-Engine-Partition). */
   PARTITION_REQUIRED: 'PARTITION_REQUIRED',
+  /** A call for a partition this Mac doesn't have (not `local`, not an account the Build store knows). */
+  PARTITION_UNKNOWN: 'PARTITION_UNKNOWN',
 } as const;

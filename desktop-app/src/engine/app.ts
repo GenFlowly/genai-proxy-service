@@ -6,7 +6,7 @@ import { LogFields, RunnerLog } from '../runner/log';
 import type { LocalJobApi } from '../runner/localJobApi';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
-import type { BuildStore } from '../store/buildStore';
+import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { writeDiagnostics } from './diagnostics';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { EngineHost } from './hostServer';
@@ -149,6 +149,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       },
     }),
     runActive: (active) => holder.supervisor?.runActive(active),
+    knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,
   });
   const sandboxOff = !deps.isPackaged && deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0';

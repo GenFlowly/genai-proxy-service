@@ -122,6 +122,8 @@ export function authedServer(options: AuthedServerOptions): http.Server {
     });
   });
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
+    // A sidecar that hangs up mid-upgrade (while a key is read from the Keychain) must not throw EPIPE out of the main process.
+    socket.on('error', () => socket.destroy());
     const checked = options.onUpgrade ? verify(options.token, nonces, req.method ?? '', req.url ?? '', req.headers) : ({ ok: false, reason: 'malformed' } as const);
     if (!checked.ok) {
       options.onRefused?.({ method: req.method ?? '', reason: checked.reason });
