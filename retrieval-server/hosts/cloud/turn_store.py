@@ -1,0 +1,143 @@
+"""The engine turn's rows on DynamoDB, as the proxy keeps them
+(ConversationRepository): Conversation by (customerId, conversationId),
+Message by (conversationId, messageId), pendingRuns and vendors as String
+Sets changed atomically, and the admin's model catalog over the bundled
+price map for cost."""
+import os
+import time
+from decimal import Decimal
+
+from ports.cloud.lazy import boto3
+from turn_semantics.turn import now_iso
+
+_CATALOG_TTL_SEC = 300.0
+_RATE_FIELDS = {
+    "input": "inputCostPerMTok", "output": "outputCostPerMTok", "cache_read": "cacheReadCostPerMTok",
+    "cache_write": "cacheWriteCostPerMTok", "input_audio": "inputAudioCostPerMTok",
+    "output_audio": "outputAudioCostPerMTok", "cache_read_audio": "cacheReadAudioCostPerMTok",
+}
+
+
+def _dynamo(value):
+    """Floats as Decimal, as boto3's resource layer needs them."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        return {k: _dynamo(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_dynamo(v) for v in value]
+    return value
+
+
+def _plain(value):
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, set):
+        return sorted(_plain(v) for v in value)
+    return value
+
+
+class DynamoTurnStore:
+    def __init__(self, dynamodb=None):
+        self._dynamodb = dynamodb
+        self._catalog: dict = {}
+
+    def _db(self):
+        if self._dynamodb is None:
+            self._dynamodb = boto3.resource("dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"))
+        return self._dynamodb
+
+    def _conversations(self):
+        return self._db().Table(os.getenv("CONVERSATION_TABLE", "Conversation"))
+
+    def _messages(self):
+        return self._db().Table(os.getenv("MESSAGE_TABLE", "Message"))
+
+    def conversation(self, account_id, conversation_id):
+        item = self._conversations().get_item(
+            Key={"customerId": account_id, "conversationId": conversation_id}, ConsistentRead=True).get("Item")
+        return _plain(item) if item else None
+
+    def create_conversation(self, account_id, row):
+        self._conversations().put_item(Item=_dynamo({**row, "customerId": account_id}))
+
+    def conversation_messages(self, account_id, conversation_id):
+        from ports.cloud.lazy import Key
+
+        kwargs = {"KeyConditionExpression": Key("conversationId").eq(conversation_id), "ConsistentRead": True}
+        items = []
+        while True:
+            response = self._messages().query(**kwargs)
+            items.extend(_plain(i) for i in response.get("Items", []))
+            last = response.get("LastEvaluatedKey")
+            if not last:
+                return items
+            kwargs["ExclusiveStartKey"] = last
+
+    def put_message(self, account_id, item):
+        stamp = now_iso()
+        self._messages().put_item(Item=_dynamo({**item, "createdAt": stamp, "updatedAt": stamp}))
+
+    def _update(self, account_id, conversation_id, expression, names, values):
+        try:
+            self._conversations().update_item(
+                Key={"customerId": account_id, "conversationId": conversation_id},
+                UpdateExpression=expression, ConditionExpression="attribute_exists(#cid)",
+                ExpressionAttributeNames={**names, "#cid": "conversationId"},
+                ExpressionAttributeValues=values,
+            )
+        except self._db().meta.client.exceptions.ConditionalCheckFailedException:
+            pass
+
+    def touch_conversation(self, account_id, conversation_id, vendors, replied):
+        names = {"#ua": "updatedAt", "#st": "lastReplyAt" if replied else "lastReadAt"}
+        values = {":now": now_iso()}
+        expression = "SET #ua = :now, #st = :now"
+        if vendors:
+            expression += " ADD #v :vendors"
+            names["#v"] = "vendors"
+            values[":vendors"] = set(vendors)
+        self._update(account_id, conversation_id, expression, names, values)
+
+    def add_pending_run(self, account_id, conversation_id, entry):
+        self._update(account_id, conversation_id, "ADD #pr :e", {"#pr": "pendingRuns"}, {":e": {entry}})
+
+    def remove_pending_run(self, account_id, conversation_id, entry):
+        self._update(account_id, conversation_id, "DELETE #pr :e", {"#pr": "pendingRuns"}, {":e": {entry}})
+
+    def set_title(self, account_id, conversation_id, title):
+        try:
+            self._conversations().update_item(
+                Key={"customerId": account_id, "conversationId": conversation_id},
+                UpdateExpression="SET #t = :t",
+                ConditionExpression="attribute_exists(#cid) AND attribute_not_exists(#t)",
+                ExpressionAttributeNames={"#t": "title", "#cid": "conversationId"},
+                ExpressionAttributeValues={":t": title},
+            )
+        except self._db().meta.client.exceptions.ConditionalCheckFailedException:
+            pass
+
+    def catalog_rates(self, vendor: str, model: str):
+        """The admin's AIModelCatalog rates, cached for a few minutes."""
+        from turn_semantics.ids import vendor_name
+
+        key = (vendor_name(vendor), model)
+        hit = self._catalog.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _CATALOG_TTL_SEC:
+            return hit[1]
+        try:
+            item = self._db().Table(os.getenv("AI_MODEL_CATALOG_TABLE", "AIModelCatalog")).get_item(
+                Key={"aiVendor": key[0], "model": model}).get("Item")
+        except Exception:
+            item = None
+        rates = None
+        if item:
+            rates = {name: float(item[field]) for name, field in _RATE_FIELDS.items() if item.get(field) is not None}
+        self._catalog[key] = (time.monotonic(), rates)
+        return rates

@@ -15,6 +15,9 @@ from ports.storage import TABLE_KEYS
 PARTITION_KEY = "customerId"
 # The tables the cloud writes through this port (the turn persistence).
 SORT_KEYS = {name: TABLE_KEYS[name] for name in ("Conversation", "Message", "CustomerMemories", "CustomerAIUsage")}
+# Where DynamoDB's keys differ from the port's (account, key field): Message
+# is keyed (conversationId, messageId), and its customerId is an attribute.
+HASH_KEYS = {"Message": "conversationId"}
 
 
 class CloudStorage:
@@ -69,7 +72,22 @@ class CloudStorage:
 
     def _key(self, account_id: str, table: str, key: dict) -> dict:
         sort = SORT_KEYS[table]
+        hash_key = HASH_KEYS.get(table)
+        if hash_key:
+            return {hash_key: key[hash_key], sort: key[sort]}
         return {PARTITION_KEY: account_id, sort: key[sort]}
+
+    def conversation_messages(self, account_id, conversation_id):
+        condition = Key("conversationId").eq(conversation_id)
+        kwargs = {"KeyConditionExpression": condition, "ConsistentRead": True}
+        items: list[dict] = []
+        while True:
+            response = self._table("Message").query(**kwargs)
+            items.extend(i for i in response.get("Items", []) if i.get(PARTITION_KEY, account_id) == account_id)
+            last = response.get("LastEvaluatedKey")
+            if not last:
+                return items
+            kwargs["ExclusiveStartKey"] = last
 
     def get_item(self, account_id, table, key):
         return self._table(table).get_item(Key=self._key(account_id, table, key), ConsistentRead=True).get("Item")

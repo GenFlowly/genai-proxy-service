@@ -66,3 +66,8 @@ class StoragePort(Protocol):
         """The partition's rows of `table`, by sort key (optionally starting with `prefix`)."""
 
     def batch_get(self, account_id: str, table: str, keys: Iterable[dict]) -> list[dict]: ...
+
+    def conversation_messages(self, account_id: str, conversation_id: str) -> list[dict]:
+        """Every Message row of one of the account's conversations (a turn's
+        thread and sequence): the cloud keys Message by conversation, the Mac
+        by message, so this read has its own call."""

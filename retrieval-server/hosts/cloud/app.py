@@ -85,6 +85,11 @@ except Exception:
         "runs router import failed — durable /runs endpoints disabled"
     )
 try:
+    from routes.turns import router as turns_router
+except Exception:
+    turns_router = None
+    logging.getLogger(__name__).exception("turns router import failed — the engine's turn route is disabled")
+try:
     from routes.coding import router as coding_router
 except Exception:
     coding_router = None
@@ -167,6 +172,8 @@ if runs_router is not None:
     app.include_router(runs_router)
 if coding_router is not None:
     app.include_router(coding_router)
+if turns_router is not None:
+    app.include_router(turns_router)
 app.include_router(models_router)
 app.include_router(probe_models_router)
 app.include_router(providers_router)

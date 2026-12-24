@@ -97,6 +97,12 @@ class SqliteStorage:
     def batch_get(self, account_id, table, keys: Iterable[dict]):
         return [item for key in keys if (item := self.get_item(account_id, table, key)) is not None]
 
+    def conversation_messages(self, account_id, conversation_id):
+        rows = self.db.conn().execute(
+            "SELECT body FROM items WHERE account_id = ? AND tbl = 'Message'"
+            " AND json_extract(body, '$.conversationId') = ?", (account_id, conversation_id)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
     # --- read side -----------------------------------------------------------
     def _graph(self, account_id: str, graph_id: str):
         item = self.get_item(account_id, "CustomerGraphs", {"graphId": graph_id})
