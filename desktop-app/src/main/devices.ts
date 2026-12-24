@@ -16,6 +16,9 @@ export const DEVICE_KEY_ALG = 'P-256';
 /** The server's answer to a Mac the account revoked. */
 export const DEVICE_REVOKED_CODE = 'DEVICE_REVOKED';
 
+/** The page's notice when the signed-in account no longer exists on the server (UA-636). */
+export const ACCOUNT_DELETED_CODE = 'ACCOUNT_DELETED';
+
 /** The vault namespaces an account's vendor keys live in, keyed `<partition>/<vendor>` (I-9 rule 2). */
 const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
 
@@ -61,6 +64,20 @@ export async function removeAccountKeys(vault: Secrets, partition: string): Prom
     }
   }
   return removed;
+}
+
+/**
+ * The account was deleted on the server (identity.accountGone): its vendor keys leave the vault,
+ * its Build data stays on this Mac as a detached partition, and the page is told once. How many keys went.
+ */
+export async function accountDeleted(
+  deps: { vault: Secrets; notice(code: string, params: Record<string, string>): void; log(event: string, fields?: LogFields): void },
+  user: HostUser,
+): Promise<{ keysRemoved: number }> {
+  const keysRemoved = await removeAccountKeys(deps.vault, user.id);
+  deps.log('account deleted on the server: its keys left this Mac', { account: user.id, keysRemoved });
+  deps.notice(ACCOUNT_DELETED_CODE, { account: user.name });
+  return { keysRemoved };
 }
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>

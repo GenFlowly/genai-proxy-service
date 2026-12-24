@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { MemoryVault } from '../runner/secrets';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, MemoryAppSecrets } from './appSecrets';
-import { DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
+import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
 
 const USER = { id: 'cus_1', name: 'Neel K' };
 const DEVICE = { id: '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f', name: 'Studio' };
@@ -142,6 +142,27 @@ describe('registering this Mac', () => {
     const t = setup({ status: 426, body: { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.5.0' } } });
     expect(await t.registrar.register(USER)).toBe('refused');
     expect(t.log).toHaveBeenCalledWith('device registration refused', expect.objectContaining({ status: 426, minimumVersion: '0.5.0' }));
+  });
+});
+
+describe('accountDeleted (UA-636)', () => {
+  it("removes the account's vendor keys, leaves every other secret, and tells the page once in the catalog's words", async () => {
+    const vault = new MemoryVault();
+    await fillVault(vault);
+    const notice = jest.fn();
+    const log = jest.fn();
+
+    expect(await accountDeleted({ vault, notice, log }, USER)).toEqual({ keysRemoved: 5 });
+
+    expect(vault.names('llm')).toEqual(['cus_2/openai', 'local/openai']);
+    expect(vault.names('embedding')).toEqual([]);
+    expect(vault.names('mcp')).toEqual(['lms_1/GITHUB_TOKEN']);
+    expect(vault.names('connector')).toEqual(['GITHUB']);
+    expect(await vault.get('app', APP_SECRET_NAMES.refreshToken)).toBe('rt');
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice).toHaveBeenCalledWith(ACCOUNT_DELETED_CODE, { account: 'Neel K' });
+    expect(ACCOUNT_DELETED_CODE).toBe('ACCOUNT_DELETED');
+    expect(log).toHaveBeenCalledWith('account deleted on the server: its keys left this Mac', { account: 'cus_1', keysRemoved: 5 });
   });
 });
 

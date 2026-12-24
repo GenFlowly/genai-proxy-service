@@ -50,6 +50,8 @@ export interface IdentityDeps {
   signedIn?(user: HostUser): void;
   /** The account signed out: its vendor keys leave this Mac (UA-636); what went. */
   signedOut?(user: HostUser): Promise<SignOutEffects>;
+  /** Our server says the account no longer exists (UA-636), once: its vendor keys leave this Mac, its data stays. */
+  accountGone?(user: HostUser): Promise<SignOutEffects>;
   now?: () => number;
   timers?: Timers;
 }
@@ -208,10 +210,17 @@ export class IdentityService {
 
   /** A good token got 404 or 410 for the account: it was deleted on the server. */
   accountGone(): void {
-    if (this.record.detached || !this.record.user) return;
+    const user = this.record.user;
+    if (this.record.detached || !user) return;
     this.record = { ...this.record, detached: true };
     this.deps.record.write(this.record);
+    this.detach(user);
+  }
+
+  /** The account's data on this Mac stays as a detached partition; its keys go, and the page hears of it (deps.accountGone). */
+  private detach(user: HostUser): void {
     this.deps.log('account gone from the server');
+    void this.deps.accountGone?.(user).catch((error: Error) => this.deps.log('account gone: keys not removed', { reason: error.message }));
   }
 
   /**
@@ -278,7 +287,9 @@ export class IdentityService {
       throw new SignInFailed('Unbiase AI did not accept the sign-in.');
     }
     const user = this.userOf(claims, answer.kind === 'ok' ? answer.body : null);
+    const wasDetached = this.record.detached;
     await this.keep(tokens, user, answer.kind === 'gone');
+    if (answer.kind === 'gone' && !wasDetached) this.detach(user);
     this.set(answer.kind === 'unreachable' ? { mode: 'cached', user } : { mode: 'signedIn', user });
     this.deps.log('signed in', { user: user.id, onboard: answer.kind });
     this.scheduleRefresh();

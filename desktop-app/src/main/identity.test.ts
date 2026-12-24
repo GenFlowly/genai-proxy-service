@@ -27,6 +27,7 @@ function tokens(n: number, options: { refresh?: boolean; claims?: Record<string,
 function setup(options: { record?: Partial<IdentityRecord>; refreshToken?: string } = {}) {
   const signedIn = jest.fn();
   const signedOut = jest.fn(async () => ({ keysRemoved: 2 }));
+  const accountGone = jest.fn(async () => ({ keysRemoved: 3 }));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-'));
   const file = new JsonFile<IdentityRecord>(path.join(dir, 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   if (options.record) file.write({ ...EMPTY_IDENTITY_RECORD, ...options.record });
@@ -43,14 +44,14 @@ function setup(options: { record?: Partial<IdentityRecord>; refreshToken?: strin
   const browser = jest.fn(async () => ({ code: 'the-code', state: 'st' }));
   const onboard = jest.fn(async (): Promise<{ status: number; body: unknown }> => ({ status: 200, body: { customerId: 'cus_1', customerName: 'Neel K' } }));
   const log = jest.fn();
-  const deps: IdentityDeps = { auth0, secrets, record: file, redirectUri: REDIRECT, browser, onboard, log, signedIn, signedOut, now: () => NOW };
+  const deps: IdentityDeps = { auth0, secrets, record: file, redirectUri: REDIRECT, browser, onboard, log, signedIn, signedOut, accountGone, now: () => NOW };
   const service = new IdentityService(deps);
   const states: HostIdentity['mode'][] = [];
   service.onChange((identity) => states.push(identity.mode));
   const tokenEvents = jest.fn();
   service.onToken(tokenEvents);
   return {
-    service, auth0, browser, onboard, log, secrets, file, states, tokenEvents, dir, signedIn, signedOut,
+    service, auth0, browser, onboard, log, secrets, file, states, tokenEvents, dir, signedIn, signedOut, accountGone,
     recordText: () => fs.readFileSync(path.join(dir, 'identity.json'), 'utf8'),
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
@@ -155,6 +156,10 @@ describe('IdentityService', () => {
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'auth0|u1', name: 'Neel', email: 'n@example.com', picture: 'https://img.example/n.png' } });
       expect(t.service.detached).toBe(true);
       expect((JSON.parse(t.recordText()) as IdentityRecord).detached).toBe(true);
+      // Gone at sign-in counts once too: a later 404 from a route adds nothing.
+      expect(t.accountGone).toHaveBeenCalledTimes(1);
+      t.service.accountGone();
+      expect(t.accountGone).toHaveBeenCalledTimes(1);
     } finally {
       t.cleanup();
     }
@@ -408,11 +413,17 @@ describe('IdentityService', () => {
       await t.service.start();
       t.service.accountGone();
       expect(t.service.detached).toBe(false);
+      expect(t.accountGone).not.toHaveBeenCalled();
       await t.service.signIn();
       t.service.accountGone();
       t.service.accountGone();
       expect(t.service.detached).toBe(true);
       expect(t.log.mock.calls.filter(([event]) => event === 'account gone from the server')).toHaveLength(1);
+      // The account's keys leave once (UA-636); who was signed in stays on disk, so its data is a detached partition, not gone.
+      expect(t.accountGone).toHaveBeenCalledTimes(1);
+      expect(t.accountGone).toHaveBeenCalledWith(expect.objectContaining({ id: 'cus_1', name: 'Neel K' }));
+      expect((JSON.parse(t.recordText()) as IdentityRecord).user).toEqual(expect.objectContaining({ id: 'cus_1' }));
+      expect(t.service.state.mode).toBe('signedIn');
       await t.service.signOut();
       t.service.testSignIn(at(9));
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'test', name: 'Test account' } });

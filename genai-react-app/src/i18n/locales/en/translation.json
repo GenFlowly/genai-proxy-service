@@ -3208,6 +3208,7 @@
         "ACCOUNT_DELETE_FAILED": "Failed to delete the account",
         "ACCOUNT_DELETE_ADMIN_PANEL_REFUSED": "Admin-panel accounts can't be deleted here",
         "ACCOUNT_PROFILE_NOT_FOUND": "Profile not found",
+        "ACCOUNT_DELETED": "This account no longer exists. Its keys were removed from this Mac; its data stays here.",
         "ACCOUNT_USERNAME_TAKEN": "Username is already taken",
         "ADMIN_NO_MAPPING_TO_DISABLE": "No mapping to disable",
         "ADMIN_REQUEST_TYPE_UNKNOWN": "Unknown requestType: {{requestType}}. Valid: {{validTypes}}",

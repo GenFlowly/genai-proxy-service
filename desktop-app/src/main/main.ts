@@ -70,7 +70,7 @@ import { KeyUploader } from '../sync/keyUpload';
 import { AttachOffer, SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
-import { DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
+import { accountDeleted, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
@@ -446,10 +446,11 @@ function parseJson(text: string): unknown {
 /** The page's own fetch, for Auth0 and our API from the main process. */
 const mainFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => net.fetch(url, init);
 
-/** What follows a sign-in and a sign-out on this Mac (UA-633, UA-636): the device registration, the account's keys leaving. */
+/** What follows a sign-in, a sign-out and a deleted account on this Mac (UA-633, UA-636): the device registration, the account's keys leaving. */
 interface AccountHooks {
   signedIn(user: HostUser): void;
   signedOut(user: HostUser): Promise<SignOutEffects>;
+  accountGone(user: HostUser): Promise<SignOutEffects>;
 }
 
 /**
@@ -485,6 +486,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secr
     log: (event, fields) => log.write(event, fields),
     signedIn: (user) => account.signedIn(user),
     signedOut: (user) => account.signedOut(user),
+    accountGone: (user) => account.accountGone(user),
   });
 }
 
@@ -556,6 +558,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const identityService = startIdentity(config, log, runnerId, appSecrets, {
     signedIn: (user) => void devices?.register(user).catch((error: Error) => log.write('device registration failed', { message: error.message.slice(0, 200) })),
     signedOut: async (user) => ({ keysRemoved: await removeAccountKeys(vault, user.id) }),
+    // The account was deleted on the server: its keys go the same way, its data stays, and the page hears one sentence.
+    accountGone: (user) => accountDeleted({ vault, notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user),
   });
   if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
