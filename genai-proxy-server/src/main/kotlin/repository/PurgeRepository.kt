@@ -60,35 +60,23 @@ class PurgeRepository(
         )
 
     /**
-     * Deletes a chat conversation's row. A build conversation's row stays as its tombstone, the
-     * one the Mac app's sync pulls (ConversationRepository.tombstoneBuildConversation numbers it
-     * for that before the deletion is requested): archived, with nothing of its content left.
-     * Only the account purge ([deleteConversation]) takes it. Answers 1 for a row deleted.
+     * Leaves a conversation's row as its tombstone: archived, with nothing of its content left,
+     * and its activity moved to now so the Mac app's sync pull carries the deletion (a build row
+     * was numbered for that by ConversationRepository.tombstoneBuildConversation before the
+     * deletion was requested; a chat row's time feed reads it by updatedAt). Only the account
+     * purge ([deleteConversation]) takes the row itself.
      */
-    suspend fun deleteConversationRow(customerId: String, conversationId: String): Int = withContext(Dispatchers.IO) {
+    suspend fun deleteConversationRow(customerId: String, conversationId: String): Unit = withContext(Dispatchers.IO) {
         val key = mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CONVERSATION_ID_KEY to s(conversationId))
-        try {
-            dynamoDbClient.deleteItem(
-                DeleteItemRequest.builder()
-                    .tableName(DynamoDBConstants.CONVERSATION_TABLE)
-                    .key(key)
-                    .conditionExpression("attribute_not_exists(#sp) OR #sp <> :build")
-                    .expressionAttributeNames(mapOf("#sp" to DynamoDBConstants.SPACE_KEY))
-                    .expressionAttributeValues(mapOf(":build" to s(com.genflowly.models.Space.BUILD.wire)))
-                    .build()
-            )
-            return@withContext 1
-        } catch (e: ConditionalCheckFailedException) {
-        }
         try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder()
                     .tableName(DynamoDBConstants.CONVERSATION_TABLE)
                     .key(key)
-                    .updateExpression("SET #aa = if_not_exists(#aa, :now) REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
+                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
                     .conditionExpression("attribute_exists(#cid)")
                     .expressionAttributeNames(mapOf(
-                        "#cid" to DynamoDBConstants.CONVERSATION_ID_KEY, "#aa" to DynamoDBConstants.ARCHIVED_AT_KEY, "#t" to "title",
+                        "#cid" to DynamoDBConstants.CONVERSATION_ID_KEY, "#aa" to DynamoDBConstants.ARCHIVED_AT_KEY, "#ua" to "updatedAt", "#t" to "title",
                         "#pa" to DynamoDBConstants.PINNED_AT_KEY, "#pid" to DynamoDBConstants.PROJECT_ID_KEY, "#v" to DynamoDBConstants.VENDORS_KEY,
                         "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
                         "#rd" to DynamoDBConstants.LAST_READ_AT_KEY, "#ag" to DynamoDBConstants.CONVERSATION_AGENT_ID_KEY,
@@ -98,7 +86,6 @@ class PurgeRepository(
             )
         } catch (e: ConditionalCheckFailedException) {
         }
-        0
     }
 
     suspend fun deleteMessages(conversationId: String): Int =

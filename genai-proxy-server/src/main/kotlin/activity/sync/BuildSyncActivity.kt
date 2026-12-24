@@ -7,6 +7,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.Space
 import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
@@ -43,12 +44,14 @@ fun Route.registerBuildSyncRoutes(
     desktopRunnerRoutes(releases) {
         post(Routes.SYNC_BUILD, {
             tags("Sync")
-            summary = "Push the Mac's offline Build changes"
+            summary = "Push the Mac's offline changes"
             description = "Body { parts[], instructions[], agents[], conversations[], messages[], projects[], pins[], tombstones[], jobs[], " +
                 "connectors[], localMcpServers[], codingPreferences[], macKeys[] }: " +
                 "every id a UUID the Mac made, or the server's id of a part (PRT-), an instruction (INS-) or a project (400 " +
                 "SYNC_BAD_ID), at most $MAX_SYNC_ROWS_PER_TABLE rows per table and ${MAX_SYNC_PUSH_BYTES / 1024 / 1024} MB in all (413 " +
-                "SYNC_TOO_LARGE). Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
+                "SYNC_TOO_LARGE). A conversation, pin, project or tombstone names its space (space: build | chat; none is build); a " +
+                "message's space is its conversation's; a chat row is the account's ordinary one, read by the web and the iPhone. " +
+                "Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
                 "back as partIds, instructionIds and agentIds { macId: serverId }; parts and instructions are last-writer-wins by " +
                 "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
                 "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
@@ -79,11 +82,14 @@ fun Route.registerBuildSyncRoutes(
 
         get(Routes.SYNC_BUILD, {
             tags("Sync")
-            summary = "Pull the account's Build changes"
-            description = "Everything of the account's build space changed after ?since (a cursor from a push or a pull; none " +
-                "reads the whole history), at most ?limit conversations a page with their messages: { cursor, hasMore, " +
-                "conversations[], messages[], projects[], pins[], tombstones[{table, id, deletedAt}], agents[{id, clientId, updatedAt, " +
-                "spec}], parts[] and instructions[] ({id, clientId, name, version, role, creatorName, updatedAt, snapshot}) }. Code " +
+            summary = "Pull the account's changes"
+            description = "Everything of the account's Build and Chat spaces changed after ?since (a cursor from a push or a pull; none " +
+                "reads the whole history: Build's, then Chat's), at most ?limit conversations a page and space with their messages: " +
+                "{ cursor, hasMore, conversations[], messages[], projects[], pins[], tombstones[{table, id, space, deletedAt}], each with " +
+                "space: build | chat, agents[{id, clientId, updatedAt, spec}], parts[] and instructions[] ({id, clientId, name, version, " +
+                "role, creatorName, updatedAt, snapshot}) }. ?spaces=build,chat asks for the Chat space too (absent or build: the " +
+                "Build space alone, as before; another value is 400 SPACE_INVALID). Chat changes are read by time; a row changed within the last " +
+                "${BuildSyncService.CHAT_WATERMARK_LAG.seconds} s may come again on the next pull, last-writer-wins by updatedAt. Code " +
                 "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
                 "place. settings { hash, connectors[], localMcpServers[], codingPreferences[] } is the whole of those three, " +
                 "answered when its hash isn't ?settingsHash: a row missing from it was removed. 400 SYNC_CURSOR_INVALID for a " +
@@ -92,13 +98,16 @@ fun Route.registerBuildSyncRoutes(
                 queryParameter<String>("since") { description = "The cursor to continue from"; required = false }
                 queryParameter<Int>("limit") { description = "Conversations per page"; required = false }
                 queryParameter<String>("settingsHash") { description = "The settings snapshot's hash the Mac has"; required = false }
+                queryParameter<String>("spaces") { description = "The spaces to answer, comma-separated: build (the default) and chat"; required = false }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val page = try {
+                val spaces = call.request.queryParameters["spaces"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                    ?.map { Space.parse(it) }?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf(Space.BUILD)
                 sync.pull(
                     customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]),
-                    settingsHash = call.request.queryParameters["settingsHash"],
+                    settingsHash = call.request.queryParameters["settingsHash"], spaces = spaces,
                 )
             } catch (e: InvalidInputException) {
                 return@get call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)

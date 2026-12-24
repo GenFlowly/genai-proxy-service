@@ -303,7 +303,7 @@ fun appModule(): Module = module {
         com.genflowly.service.BuildSyncService(
             get(), get(), get(), get(), get(), get(), get(), get(), codingAudit = get(),
             parts = get(), instructions = get(), versioning = get(), syncChanges = get(),
-            connectors = get(), localServers = get(), codingPreferences = get(),
+            connectors = get(), localServers = get(), codingPreferences = get(), cacheVersions = get(),
         )
     }
     single { GenerationRequestValidator(get()) }

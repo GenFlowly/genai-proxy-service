@@ -7,6 +7,7 @@ import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.models.Space
 import com.genflowly.models.api.Project
 import com.genflowly.models.generateProjectId
@@ -19,7 +20,6 @@ import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
-import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -145,9 +145,9 @@ class ProjectRepository(
                 UpdateItemRequest.builder()
                     .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
                     .key(projectKey(customerId, projectId))
-                    .updateExpression("SET #name = :name, #updatedAt = :now")
+                    .updateExpression("SET #name = :name, #updatedAt = :now, #su = :now")
                     .conditionExpression("attribute_exists($PROJECT_ID_KEY) AND attribute_not_exists(#da)")
-                    .expressionAttributeNames(mapOf("#name" to PROJECT_NAME_KEY, "#updatedAt" to "updatedAt", "#da" to DELETED_AT_KEY))
+                    .expressionAttributeNames(mapOf("#name" to PROJECT_NAME_KEY, "#updatedAt" to "updatedAt", "#su" to SYNC_UPDATED_AT_KEY, "#da" to DELETED_AT_KEY))
                     .expressionAttributeValues(
                         mapOf(
                             ":name" to AttributeValue.builder().s(name).build(),
@@ -165,17 +165,21 @@ class ProjectRepository(
     }
 
     /**
-     * Deletes the project row only. Returns false when it no longer exists.
-     * Unassigning the project's conversations is the service's job, done
-     * before this call so a mid-crash leaves a retryable state.
+     * Leaves a chat project's row as its tombstone, deleted now and read as gone from then on, so
+     * the Mac app's sync pull carries the deletion by its updatedAt. Returns false when it no
+     * longer exists. Unassigning the project's conversations is the service's job, done before
+     * this call so a mid-crash leaves a retryable state. A build project's is [tombstoneBuildProject].
      */
     suspend fun deleteProject(customerId: String, projectId: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            dynamoDbClient.deleteItem(
-                DeleteItemRequest.builder()
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
                     .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
                     .key(projectKey(customerId, projectId))
-                    .conditionExpression("attribute_exists($PROJECT_ID_KEY)")
+                    .updateExpression("SET #da = :now, #ua = :now")
+                    .conditionExpression("attribute_exists(#pid) AND attribute_not_exists(#da)")
+                    .expressionAttributeNames(mapOf("#pid" to PROJECT_ID_KEY, "#da" to DELETED_AT_KEY, "#ua" to "updatedAt"))
+                    .expressionAttributeValues(mapOf(":now" to s(Instant.now().toString())))
                     .build()
             )
             logger.info { "Deleted project $projectId for customer $customerId" }
@@ -217,29 +221,54 @@ class ProjectRepository(
     }
 
     /**
-     * Writes a Mac's build project: created when the server has none, else renamed when
-     * [updatedAt] is later than the row's. False when the server's stood (the same or a later
-     * updatedAt, or a deleted project).
+     * Writes a Mac's project of [space]: created when the server has none, else renamed when
+     * [updatedAt] is later than the row's clock. False when the server's stood (the same or a
+     * later clock, a deleted project, or one of the other space). A build row's clock is its
+     * updatedAt, the Mac's time; a chat row keeps the Mac's time as its sync clock
+     * ([SYNC_UPDATED_AT_KEY], falling back to updatedAt for a row the web made before any sync)
+     * and moves its updatedAt to now, so the pull's time feed carries the change.
      */
-    suspend fun upsertBuildProject(customerId: String, projectId: String, name: String, createdAt: String, updatedAt: String): Boolean =
-        requireSync().allocate(customerId) { seq ->
+    suspend fun upsertSyncedProject(customerId: String, projectId: String, name: String, createdAt: String, updatedAt: String, space: Space = Space.BUILD): Boolean {
+        val names = mutableMapOf(
+            "#pid" to PROJECT_ID_KEY, "#name" to PROJECT_NAME_KEY, "#sp" to SPACE_KEY, "#da" to DELETED_AT_KEY,
+            "#ca" to "createdAt", "#ua" to "updatedAt",
+        )
+        val values = mutableMapOf(":name" to s(name), ":build" to s(Space.BUILD.wire), ":ca" to s(createdAt), ":u" to s(updatedAt))
+        val update = if (space == Space.BUILD) Update.builder()
+            .updateExpression("SET #name = :name, #sp = :build, #ca = if_not_exists(#ca, :ca), #ua = :u")
+            .conditionExpression("attribute_not_exists(#pid) OR (#sp = :build AND attribute_not_exists(#da) AND #ua < :u)")
+        else Update.builder()
+            .updateExpression("SET #name = :name, #ca = if_not_exists(#ca, :ca), #ua = :now, #su = :u")
+            .conditionExpression(
+                "attribute_not_exists(#pid) OR ((attribute_not_exists(#sp) OR #sp <> :build) AND attribute_not_exists(#da) AND " +
+                    "((attribute_not_exists(#su) AND #ua < :u) OR #su < :u))"
+            )
+            .also { names["#su"] = SYNC_UPDATED_AT_KEY; values[":now"] = s(Instant.now().toString()) }
+        val built = update.tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE).key(projectKey(customerId, projectId))
+            .expressionAttributeNames(names).expressionAttributeValues(values).build()
+        if (space == Space.BUILD) return requireSync().allocate(customerId) { seq ->
             listOf(
-                Update.builder()
-                    .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
-                    .key(projectKey(customerId, projectId))
-                    .updateExpression("SET #name = :name, #sp = :build, #ca = if_not_exists(#ca, :ca), #ua = :u, #ss = :seq")
-                    .conditionExpression("attribute_not_exists(#pid) OR (#sp = :build AND attribute_not_exists(#da) AND #ua < :u)")
-                    .expressionAttributeNames(mapOf(
-                        "#pid" to PROJECT_ID_KEY, "#name" to PROJECT_NAME_KEY, "#sp" to SPACE_KEY, "#da" to DELETED_AT_KEY,
-                        "#ca" to "createdAt", "#ua" to "updatedAt", "#ss" to SYNC_SEQ_KEY,
-                    ))
-                    .expressionAttributeValues(mapOf(
-                        ":name" to s(name), ":build" to s(Space.BUILD.wire), ":ca" to s(createdAt), ":u" to s(updatedAt), ":seq" to n(seq),
-                    ))
+                built.toBuilder()
+                    .updateExpression(built.updateExpression() + ", #ss = :seq")
+                    .expressionAttributeNames(names + ("#ss" to SYNC_SEQ_KEY))
+                    .expressionAttributeValues(values + (":seq" to n(seq)))
                     .build()
                     .asItem()
             )
         } != null
+        return withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder().tableName(built.tableName()).key(built.key()).updateExpression(built.updateExpression())
+                        .conditionExpression(built.conditionExpression()).expressionAttributeNames(built.expressionAttributeNames())
+                        .expressionAttributeValues(built.expressionAttributeValues()).build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+    }
 
     /**
      * Leaves a build project's row as its tombstone, deleted at [deletedAt] and numbered for the
@@ -260,13 +289,13 @@ class ProjectRepository(
             )
         } != null
 
-    /** Every build project row of the customer, tombstones included, as stored. */
-    suspend fun listBuildProjectRows(customerId: String): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
+    /** Every project row of the customer in [space], tombstones included, as stored. */
+    suspend fun listProjectRows(customerId: String, space: Space = Space.BUILD): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
         dynamoDbClient.queryPaginator(
             QueryRequest.builder()
                 .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
                 .keyConditionExpression("#cid = :cid")
-                .filterExpression("#sp = :build")
+                .filterExpression(if (space == Space.BUILD) "#sp = :build" else "attribute_not_exists(#sp) OR #sp <> :build")
                 .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#sp" to SPACE_KEY))
                 .expressionAttributeValues(mapOf(":cid" to s(customerId), ":build" to s(Space.BUILD.wire)))
                 .consistentRead(true)
