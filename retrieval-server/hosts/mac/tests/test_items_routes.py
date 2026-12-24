@@ -157,5 +157,17 @@ class ProjectRoutesTest(ItemRoutes):
         self.assertEqual(agent_space(self.store, "cust-1", "g1"), "chat")
 
 
+class TurnBookkeepingTest(ItemRoutes):
+    def test_a_turn_with_an_agent_counts_its_use_and_the_reference_is_seeded_once(self):
+        import reference
+        from turn_semantics import turn
+
+        self.assertTrue(reference.seed(self.store))
+        self.assertFalse(reference.seed(self.store))
+        turn._record_agent_use("local", "g1")
+        turn._record_agent_use("local", "g1")
+        self.assertEqual(self.store.get_item("local", "CustomerAgentUsage", {"graphId": "g1"})["usageCount"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

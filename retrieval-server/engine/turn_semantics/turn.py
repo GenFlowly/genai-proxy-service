@@ -283,6 +283,21 @@ def _agent_space(account_id: str, agent_id) -> str:
         return "chat"
 
 
+def _record_agent_use(account_id: str, agent_id: str) -> None:
+    """One more turn ran the agent (GraphRepository.recordAgentUse), best effort."""
+    import ports
+
+    storage = ports.installed("storage")
+    if storage is None:
+        return
+    try:
+        from items.agents import record_use
+
+        record_use(storage, account_id, agent_id)
+    except Exception:
+        logger.warning("The use of agent %s was not counted", agent_id, exc_info=True)
+
+
 async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, *,
                 run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None) -> Turn:
     import runs
@@ -384,6 +399,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
                 previous, str(prompt.get("instructionId") or ""), str(prompt.get("instructionVersion") or ""),
                 sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0])
     await runs.start_run(run_id, run_input)
+    if body.get("agentId") and not test_run:
+        await asyncio.to_thread(_record_agent_use, account, body["agentId"])
     if not test_run:
         turn.pending_entry = pending_run_entry(response_message_id, run_id, vendor, model)
         await asyncio.to_thread(store.add_pending_run, account, conversation_id, turn.pending_entry)

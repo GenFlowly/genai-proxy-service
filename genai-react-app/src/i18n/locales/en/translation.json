@@ -3933,6 +3933,7 @@
         "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac without the server yet.",
         "ENGINE_STARTING": "Starting the engine…",
         "ENGINE_FAILED": "The engine couldn't start.",
+        "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
         "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again."
     },
     "serverMessageParams": {

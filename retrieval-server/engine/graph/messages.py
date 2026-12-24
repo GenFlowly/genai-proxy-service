@@ -200,6 +200,8 @@ _HOST: dict[str, str] = {
         "newly offered (not approved): {added}; description changed: {reworded}). "
         "Re-connect it to approve the current list."
     ),
+    # The Mac sidecar has no route for an /api/v1 path (hosts/mac/routes); the app answers it or forwards it.
+    "ENGINE_ROUTE_UNKNOWN": "This isn't available on this Mac yet.",
 }
 assert not _HOST.keys() & ENGLISH.keys(), sorted(_HOST.keys() & ENGLISH.keys())
 ENGLISH.update(_HOST)

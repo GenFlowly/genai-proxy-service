@@ -3127,6 +3127,7 @@
 "serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac without the server yet.";
 "serverMessages.ENGINE_STARTING" = "Starting the engine…";
 "serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
+"serverMessages.ENGINE_ROUTE_UNKNOWN" = "This isn't available on this Mac yet.";
 "serverMessages.PARTITION_BUSY" = "Runs are still going on this Mac. Let them finish or stop them, then try again.";
 /* The agent editor's Steps view: the component library's AgentEditor labels (AgentStepsWidget DEFAULT_*_LABELS). */
 "agentsPage.detailsSheet.editSteps" = "Edit steps";

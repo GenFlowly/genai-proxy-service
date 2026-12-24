@@ -42,6 +42,7 @@ def prepare(launch, version: str):
 
     price_map.assert_local()
     _import_build_store(database, store, launch.data_dir)
+    _seed_reference(store)
 
     from hosts.mac import api
 
@@ -74,3 +75,13 @@ def _import_build_store(database, store, data_dir: str) -> None:
         build_import.run(database, store, build_import.snapshot_path(data_dir))
     except Exception:
         logger.exception("The Build store could not be imported; the next launch tries again")
+
+
+def _seed_reference(store) -> None:
+    """The System agents and helpers of this engine's reference data, before any route reads them."""
+    import reference
+
+    try:
+        reference.seed(store)
+    except Exception:
+        logger.exception("The reference data could not be seeded; the item routes seed it when first asked")
