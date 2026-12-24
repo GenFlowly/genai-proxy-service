@@ -1,0 +1,354 @@
+"""DBOS and LangGraph on the one SQLite file, through the real sidecar: the
+spike's scenarios a-g (UA-596).
+
+  a  a run parks on a Human check; its clock stops while it waits
+  b  an answer resumes it, from the API or from another process
+  c  SIGKILL in the middle of an LLM step: recovered, marked restarted, the
+     finished steps not called again
+  d  SIGKILL while parked, then an answer; and an answer sent while the
+     sidecar is down is kept
+  e  Stop while a subagent runs: the child workflow is cancelled with it; a
+     crash while the child runs recovers both
+  f  retention: ended runs, their events and checkpoints are swept, the file
+     vacuumed, a parked run kept
+  g  ten runs at once: no lock errors, every run's events in order
+"""
+import json
+import threading
+import time
+import unittest
+
+import httpx
+
+from hosts.mac.tests.harness import IDENTITY, FakeHost, Script, Sidecar, cleanup, frames_of, short_dir
+
+PARK_GRAPH = "GRpark"
+SPAWN_GRAPH = "GRspawn"
+
+
+def _graphs() -> list[dict]:
+    park_nodes = [
+        {"nodeId": "slow", "nodeType": "GENERATION", "name": "Draft", "config": json.dumps(
+            {"input_template": "SLOW {original_query}", "output_key": "draft", "include_conversation_history": False})},
+        {"nodeId": "ask", "nodeType": "HUMAN_INPUT", "name": "Check", "config": json.dumps(
+            {"prompt": "Approve the draft?"})},
+        {"nodeId": "final", "nodeType": "RESPONSE_GENERATOR", "name": "Answer", "config": json.dumps(
+            {"input_template": "FINAL {draft} / {human_response}", "output_key": "generated_response",
+             "is_streaming": True, "include_conversation_history": False})},
+    ]
+    spawn_nodes = [
+        {"nodeId": "generator", "nodeType": "RESPONSE_GENERATOR", "name": "Answer", "config": json.dumps(
+            {"input_template": "{original_query}", "output_key": "generated_response", "is_streaming": True,
+             "include_conversation_history": False, "tools": ["spawn_agent"]})},
+        {"nodeId": "tools", "nodeType": "TOOL_EXECUTOR", "name": "Tools", "config": json.dumps(
+            {"tools": ["spawn_agent"], "subagents": []})},
+    ]
+    return [
+        {"graphId": PARK_GRAPH, "customerId": "local", "name": "Park", "isDefault": False, "entryPoint": "slow",
+         "maxIterations": 10, "nodes": park_nodes, "edges": json.dumps({"edges": [
+             {"from": "slow", "to": "ask"}, {"from": "ask", "to": "final"}, {"from": "final", "to": "__end__"}]})},
+        {"graphId": SPAWN_GRAPH, "customerId": "local", "name": "Spawn", "isDefault": False,
+         "entryPoint": "generator", "maxIterations": 10, "nodes": spawn_nodes, "edges": json.dumps({
+             "edges": [{"from": "tools", "to": "generator"}],
+             "conditional_edges": [{"from": "generator", "condition_type": "tool_route",
+                                    "routes": {"builtin": "tools", "caller": "__end__", "none": "__end__"}}]})},
+    ]
+
+
+def _seed(sidecar: Sidecar) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(f"{sidecar.data_dir}/engine.sqlite", timeout=30)
+    for graph in _graphs():
+        conn.execute("INSERT OR REPLACE INTO items (account_id, tbl, pk, body) VALUES ('local', 'CustomerGraphs', ?, ?)",
+                     (graph["graphId"], json.dumps(graph)))
+    conn.commit()
+    conn.close()
+
+
+class _Durable(unittest.TestCase):
+    env: dict = {}
+
+    def setUp(self):
+        self.base = short_dir("eng")
+        self.sidecar = Sidecar(self.base, env=self.env)
+        self.script = Script()
+        self.host = FakeHost(self.sidecar.host_socket, self.sidecar.token, self.script).start()
+        self.sidecar.start()
+        _seed(self.sidecar)
+
+    def tearDown(self):
+        self.sidecar.stop()
+        self.host.stop()
+        cleanup(self.base)
+
+    def turn(self, prompt: str, graph: str = PARK_GRAPH, generation_id: str | None = None) -> str:
+        """Starts a turn and returns its run id, leaving the stream."""
+        body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "prompt": {"prompt": prompt},
+                "conversationId": "", "client": "mac", "agentId": graph, "generationId": generation_id}
+        with self.sidecar.client(timeout=30) as c:
+            with c.stream("POST", "/api/v1/generate-text-stream", json=body,
+                          headers={"X-Identity": IDENTITY}) as response:
+                self.assertEqual(response.status_code, 200)
+                for line in response.iter_lines():
+                    if line.strip():
+                        frame = json.loads(line)
+                        if frame["t"] == "run":
+                            return frame["v"]
+        raise AssertionError("no run frame")
+
+    def events(self, run_id: str) -> list[dict]:
+        conn = self.sidecar.db()
+        try:
+            return [{"seq": r[0], "event": json.loads(r[1]), "terminal": bool(r[2])} for r in conn.execute(
+                "SELECT seq, event, terminal FROM run_events WHERE run_id = ? ORDER BY seq", (run_id,))]
+        finally:
+            conn.close()
+
+    def wait_event(self, run_id: str, test, timeout: float = 60.0, after_seq: int = 0) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for row in self.events(run_id):
+                if row["seq"] > after_seq and test(row):
+                    return row
+            time.sleep(0.1)
+        raise AssertionError(f"{run_id}: not seen in {[r['event'] for r in self.events(run_id)]}")
+
+    def parked(self, run_id: str, timeout: float = 60.0, after_seq: int = 0) -> dict:
+        return self.wait_event(run_id, lambda r: "awaiting_input" in r["event"], timeout, after_seq)
+
+    def done(self, run_id: str, timeout: float = 60.0) -> dict:
+        return self.wait_event(run_id, lambda r: r["terminal"], timeout)
+
+    def status(self, run_id: str):
+        conn = self.sidecar.db()
+        try:
+            row = conn.execute("SELECT status, recovery_attempts FROM workflow_status WHERE workflow_uuid = ?",
+                               (run_id,)).fetchone()
+            return (row[0], row[1]) if row else None
+        finally:
+            conn.close()
+
+    def resume(self, run_id: str, reply: str = "yes") -> None:
+        response = self.sidecar.post(f"/api/v1/runs/{run_id}/resume", json={"reply": reply})
+        self.assertEqual(response.json(), {"resumed": True})
+
+    def calls(self, label: str) -> int:
+        return sum(1 for c in self.script.calls if c["prompt"].startswith(label))
+
+    def assert_in_order(self, run_id: str) -> list[dict]:
+        rows = self.events(run_id)
+        self.assertEqual([r["seq"] for r in rows], list(range(1, len(rows) + 1)))
+        self.assertTrue(rows[-1]["terminal"])
+        self.assertEqual(sum(r["terminal"] for r in rows), 1)
+        return rows
+
+    def clock(self, run_id: str) -> int | None:
+        with self.sidecar.client(timeout=10) as c:
+            with c.stream("GET", f"/api/v1/runs/{run_id}/stream", headers={"X-Identity": IDENTITY}) as response:
+                for line in response.iter_lines():
+                    if line.strip():
+                        return json.loads(line).get("ms")
+        return None
+
+    def no_lock_errors(self) -> None:
+        bad = [line for line in self.sidecar.logs().splitlines() if "database is locked" in line.lower()]
+        self.assertEqual(bad, [])
+
+
+class ParkAndResumeTest(_Durable):
+    def test_a_a_parked_run_waits_with_its_clock_stopped(self):
+        self.script.answers["FINAL"] = "Approved and done."
+        run = self.turn("draft a plan")
+        ask = self.parked(run)
+        self.assertEqual(ask["event"]["awaiting_input"]["run_id"], run)
+        self.assertEqual(self.status(run)[0], "PENDING")
+        first = self.clock(run)
+        time.sleep(1.2)
+        self.assertEqual(self.clock(run), first)
+        self.assertEqual(self.sidecar.get("/engine/health").json()["pendingRuns"], 1)
+        self.resume(run, "approved")
+        end = self.done(run)
+        self.assertEqual(end["event"]["status"], "completed")
+        self.assertEqual(end["event"]["generated_response"], "Approved and done.")
+        self.assertEqual(self.status(run)[0], "SUCCESS")
+        self.assert_in_order(run)
+        self.assertEqual((self.calls("SLOW"), self.calls("FINAL")), (1, 1))
+        self.assertIn("approved", next(c["prompt"] for c in self.script.calls if "FINAL" in c["prompt"]))
+
+    def test_b_an_answer_from_another_process_resumes_the_run(self):
+        from dbos import DBOSClient
+
+        run = self.turn("draft a plan")
+        self.parked(run)
+        client = DBOSClient(system_database_url=f"sqlite:///{self.sidecar.data_dir}/engine.sqlite")
+        try:
+            client.send(run, {"reply": "from elsewhere"}, topic="resume")
+        finally:
+            client.destroy()
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        self.assertIn("from elsewhere", next(c["prompt"] for c in self.script.calls if "FINAL" in c["prompt"]))
+
+
+class CrashTest(_Durable):
+    def test_c_sigkill_mid_step_recovers_and_finished_steps_are_not_called_again(self):
+        self.script.fail_first["SLOW"] = 1
+        self.script.hold["SLOW"] = 6.0
+        run = self.turn("crash me mid-step")
+        deadline = time.time() + 30
+        while self.calls("SLOW") < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.calls("SLOW"), 2)
+        time.sleep(2.0)
+        self.sidecar.kill9()
+        self.script.hold["SLOW"] = 0.5
+        self.sidecar.start()
+        self.parked(run, timeout=60)
+        self.assertEqual(self.calls("SLOW"), 3)
+        self.resume(run)
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        rows = self.assert_in_order(run)
+        self.assertEqual(sum(1 for r in rows if "run_restarted" in r["event"]), 1)
+        self.assertEqual((self.calls("SLOW"), self.calls("FINAL")), (3, 1))
+        self.no_lock_errors()
+
+    def test_d_sigkill_while_parked_then_an_answer(self):
+        run = self.turn("park then crash")
+        first = self.parked(run)
+        self.sidecar.kill9()
+        self.sidecar.start()
+        self.parked(run, after_seq=first["seq"])
+        self.assertEqual(self.status(run)[0], "PENDING")
+        self.assertEqual(self.calls("SLOW"), 1)
+        self.resume(run, "after the crash")
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        rows = self.assert_in_order(run)
+        self.assertEqual(sum(1 for r in rows if "run_restarted" in r["event"]), 1)
+        self.assertEqual((self.calls("SLOW"), self.calls("FINAL")), (1, 1))
+
+    def test_d_an_answer_sent_while_the_sidecar_is_down_is_kept(self):
+        from dbos import DBOSClient
+
+        run = self.turn("park then go down")
+        self.parked(run)
+        self.sidecar.kill9()
+        client = DBOSClient(system_database_url=f"sqlite:///{self.sidecar.data_dir}/engine.sqlite")
+        try:
+            client.send(run, {"reply": "sent while down"}, topic="resume")
+        finally:
+            client.destroy()
+        self.sidecar.start()
+        end = self.done(run)
+        self.assertEqual(end["event"]["status"], "completed")
+        self.assertIn("sent while down", next(c["prompt"] for c in self.script.calls if "FINAL" in c["prompt"]))
+
+
+class ChildWorkflowTest(_Durable):
+    def _spawning(self, hold: float):
+        self.script.tool_calls["SPAWN"] = [{"id": "call_1", "type": "function", "function": {
+            "name": "spawn_agent", "arguments": json.dumps({"purpose": "Check the child", "prompt": "CHILD task"})}}]
+        self.script.answers["SPAWN"] = "The parent's answer."
+        self.script.answers["CHILD"] = "The child's report."
+        self.script.hold["CHILD"] = hold
+
+    def _children(self, run_id: str) -> list[tuple]:
+        conn = self.sidecar.db()
+        try:
+            return conn.execute("SELECT workflow_uuid, status FROM workflow_status WHERE parent_workflow_id = ?",
+                                (run_id,)).fetchall()
+        finally:
+            conn.close()
+
+    def test_e_stop_cancels_the_running_child(self):
+        self._spawning(30.0)
+        run = self.turn("SPAWN a child", graph=SPAWN_GRAPH, generation_id="gen-e")
+        deadline = time.time() + 30
+        while not self.calls("CHILD") and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.calls("CHILD"), 1)
+        time.sleep(1.0)
+        response = self.sidecar.post("/api/v1/generations/cancel", params={"responseMessageId": "gen-e"})
+        self.assertEqual(response.json(), {"cancelled": True})
+        deadline = time.time() + 15
+        while time.time() < deadline and not (self._children(run) and all(
+                s == "CANCELLED" for _, s in self._children(run)) and self.status(run)[0] == "CANCELLED"):
+            time.sleep(0.1)
+        self.assertEqual(self.status(run)[0], "CANCELLED")
+        self.assertTrue(self._children(run))
+        self.assertTrue(all(status == "CANCELLED" for _, status in self._children(run)), self._children(run))
+        self.assertEqual(self.calls("CHILD"), 1)
+
+    def test_e_a_crash_while_the_child_runs_recovers_both(self):
+        self._spawning(4.0)
+        run = self.turn("SPAWN a child", graph=SPAWN_GRAPH)
+        deadline = time.time() + 30
+        while not self.calls("CHILD") and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(1.5)
+        self.sidecar.kill9()
+        self.script.hold["CHILD"] = 0.2
+        self.sidecar.start()
+        end = self.done(run, timeout=90)
+        self.assertEqual(end["event"]["status"], "completed")
+        self.assertEqual(end["event"]["generated_response"], "The parent's answer.")
+        self.assertEqual(self.calls("CHILD"), 2)
+        self.assertTrue(all(status == "SUCCESS" for _, status in self._children(run)), self._children(run))
+
+
+class RetentionTest(_Durable):
+    env = {"RUN_RETENTION_SEC": "0", "RUN_CLEANUP_INTERVAL_SEC": "1", "ENGINE_VACUUM_INTERVAL_SEC": "0"}
+
+    def test_f_ended_runs_are_swept_the_file_vacuumed_and_a_parked_run_kept(self):
+        self.script.answers["FINAL"] = "done"
+        ended = []
+        for i in range(5):
+            run = self.turn(f"run {i}")
+            self.parked(run)
+            self.resume(run)
+            self.done(run)
+            ended.append(run)
+        parked = self.turn("stay parked")
+        self.parked(parked)
+        deadline = time.time() + 20
+        while time.time() < deadline and any(self.status(r) for r in ended):
+            time.sleep(0.2)
+        self.assertEqual([self.status(r) for r in ended], [None] * 5)
+        conn = self.sidecar.db()
+        try:
+            for table, column in (("run_events", "run_id"), ("checkpoints", "thread_id"), ("writes", "thread_id")):
+                marks = ",".join("?" * len(ended))
+                left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} IN ({marks})", ended).fetchone()[0]
+                self.assertEqual(left, 0, table)
+            self.assertTrue(conn.execute("SELECT value FROM engine_meta WHERE key = 'last_vacuum_at'").fetchone())
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        finally:
+            conn.close()
+        self.assertEqual(self.status(parked)[0], "PENDING")
+        self.assertTrue(self.events(parked))
+        self.resume(parked)
+        self.assertEqual(self.done(parked)["event"]["status"], "completed")
+
+
+class ConcurrencyTest(_Durable):
+    def test_g_ten_runs_at_once(self):
+        self.script.hold["SLOW"] = 1.0
+        self.script.answers["FINAL"] = "ok"
+        runs = []
+        threads = [threading.Thread(target=lambda i=i: runs.append(self.turn(f"concurrent {i}"))) for i in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        self.assertEqual(len(runs), 10)
+        for run in runs:
+            self.parked(run, timeout=90)
+        for run in runs:
+            self.resume(run)
+        for run in runs:
+            self.assertEqual(self.done(run, timeout=90)["event"]["status"], "completed")
+            self.assert_in_order(run)
+        self.no_lock_errors()
+
+
+if __name__ == "__main__":
+    unittest.main()

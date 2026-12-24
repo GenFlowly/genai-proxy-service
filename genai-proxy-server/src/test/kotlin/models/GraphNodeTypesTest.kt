@@ -45,7 +45,7 @@ class GraphNodeTypesTest {
     @Test
     fun `the retrieval server ships the same file`() {
         val proxy = File("src/main/resources/config/graph-node-types.json")
-        val retrieval = File("../retrieval-server/graph/node_types.json")
+        val retrieval = File("../retrieval-server/engine/graph/node_types.json")
         assertTrue(retrieval.exists(), "missing ${retrieval.absolutePath}")
         assertEquals(proxy.readText(), retrieval.readText())
     }

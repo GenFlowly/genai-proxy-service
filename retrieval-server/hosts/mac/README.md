@@ -1,0 +1,169 @@
+# The Mac host: the engine as the Mac app's sidecar
+
+`python -m hosts.mac` runs the engine on the Mac. Electron starts and supervises it. The sidecar holds no vendor key and makes no network call of its own: every vendor call goes through Electron's gateway on the host socket. This file is the contract between the two sides. Change it only together with the Electron side.
+
+## Launch
+
+Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working directory at the engine's root. It writes one JSON line to the process's stdin, then closes stdin:
+
+```json
+{"token": "<base64 of 32 random bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
+ "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>"}
+```
+
+* Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
+* The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
+* Other exit codes:
+  * 64: a bad launch line.
+  * 75: another sidecar holds `<dataDir>/engine.lock`.
+  * 70: startup failed after the socket was open (health showed `"error"` for half a second first).
+* Environment: Electron sets `LITELLM_LOCAL_MODEL_COST_MAP=True` and `PYTHONPYCACHEPREFIX=<dataDir>/pycache`. The sidecar sets the first itself if it is missing. `LOG_LEVEL` is optional.
+* The sidecar creates the API socket itself with mode 0600 and listens on it. A stale socket file at that path is removed first.
+* SIGTERM stops it gracefully: DBOS is shut down and the files are closed. A SIGKILL is safe as well, because runs recover at the next start.
+
+## The token, on every request in both directions
+
+Two headers, on every request to the API socket and on every request the sidecar makes to the host socket:
+
+```
+X-Engine-Nonce: <16 random bytes as 32 lowercase hex characters>
+X-Engine-Auth:  hex(HMAC-SHA256(token, METHOD + "\n" + TARGET + "\n" + NONCE))
+```
+
+* `METHOD` is upper case.
+* `TARGET` is the request target exactly as it is sent: the path, plus `?` and the query string when there is one, as it appears on the request line, percent-encoding included.
+* The sidecar signs the full target. As a receiver it also accepts a MAC over the path alone.
+* The receiver answers a bad MAC, a malformed nonce, or a nonce it has already seen (it keeps the last 10,000 for 10 minutes) with 401, `{"code":"ENGINE_UNAUTHORIZED"}` and `Connection: close`.
+* A WebSocket upgrade with a bad token is closed with code 1008.
+* The token lives only in memory on both sides.
+
+## Identity
+
+Every `/api/v1` request from Electron carries:
+
+```
+X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<customerId>", "user": {"id", "name", "email"} | null}
+```
+
+* The partition is the `account_id` of every row the request reads or writes.
+* Mode `local` always has partition `local`.
+* A missing or bad header gets 400 `{"code":"ENGINE_IDENTITY_MISSING"}`.
+
+## API socket routes
+
+| Route | Answer |
+| -- | -- |
+| `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
+| `GET /engine/version` | `{"version"}` |
+| `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
+| `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `[{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]` |
+| `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
+| `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
+| `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
+
+**While starting:** until durable runs are up, every `/api/v1` route answers 503 `{"code":"ENGINE_STARTING","retryAfterMs":1000}` with `Retry-After: 1`.
+
+**Turn streams** are `text/plain`. They begin with one space byte, then one JSON frame per line, the proxy's protocol (`StreamChunkNdjson.kt`):
+
+* `run` opens the run: `v` is the run id, `s` the from-seq, `ms` the turn clock.
+* `c` content, `cr` content reset, `sr` stop reason, `ac` activity, `tc` tool calls, `ws` web sources, `ga` generated files, `ai` awaiting input.
+* `err` an error: `v` text, `c` code, `p` params, `d` detail.
+* `done` is terminal: `status` is `ok | error | cancelled`, with `m` and `c` for an error.
+* Every frame carries `s`, the run event's seq. A bare space is a keepalive while the run waits on the person.
+
+Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Message-Id`, `X-Ai-Vendor`, and `X-Instruction-Id` / `X-Instruction-Version` when the prompt names an instruction.
+
+**Refusals:** a refusal is JSON `{"code", "params"?}`:
+
+* 400 `GENERATION_EMPTY_PROMPT`, `GENERATION_NO_AI_VENDOR`, `INVALID_BODY`
+* 404 `CONVERSATION_NOT_FOUND`, `GENERATION_RUN_NOT_FOUND`, `GENERATION_RUN_NOT_ACTIVE`
+
+## Host socket routes (Electron serves, the sidecar calls)
+
+**Vendor gateway:** `ANY /vendor/{vendor}/<vendor-relative path>`.
+
+* `vendor` is one of: openai, anthropic, google, xai, mistral, groq, deepseek, cohere, perplexity, together_ai, fireworks_ai, nvidia_nim, voyage, tavily, or `connector:<connectorId>`.
+* The gateway injects the partition's key and forwards to the vendor's host over TLS. Request and response bodies and SSE pass through unchanged.
+* The sidecar sends the literal key `gateway` where an SDK puts the key (`Authorization: Bearer gateway`, `x-api-key: gateway`, `?key=gateway`). The gateway replaces it.
+* WebSocket upgrade is used on `/vendor/openai/v1/realtime` and on the Gemini Live path.
+
+Paths the engine uses:
+
+| Provider | Base URL the SDK is given |
+| -- | -- |
+| openai | `/vendor/openai/v1` |
+| anthropic | `/vendor/anthropic` (the SDK adds `/v1/messages`) |
+| gemini | `/vendor/google` (the SDK adds `/v1beta/...`) |
+| xai, mistral, deepseek, together_ai, nvidia_nim | `/vendor/<v>/v1` (OpenAI-compatible API) |
+| groq | `/vendor/groq/openai/v1` |
+| fireworks_ai | `/vendor/fireworks_ai/inference/v1` |
+| cohere | `/vendor/cohere/compatibility/v1` |
+| perplexity | `/vendor/perplexity` |
+| tavily | `/vendor/tavily/search` |
+| voyage, openai embeddings | `/vendor/<v>/v1/embeddings` |
+
+LiteLLM's long-tail providers are not on the gateway and are refused on the Mac.
+
+**Coding runner:**
+
+* `POST /coding/jobs` with the job record: `{jobId, runId, nodeId, status, settings, prompt, preferences, lastSeq, createdAt, startedAt, endedAt, errorCode}`, the shape `coding_jobs.job_view` gives the runner today. Answers `{"jobId"}`.
+* `GET /coding/jobs/{id}/events?from=<seq>` is SSE. Each message has `id: <seq>` and `event: <kind>`:
+  * `event`: `data` is one CLI event, as the runner posts events today.
+  * `question`: `data` is the question, as the runner posts it today, with `request_id`.
+  * `finish`: `data` is `{"result": {...}}`, as `/finish` takes it today.
+  * `fail`: `data` is `{"code", "params"}`.
+  * The stream ends after `finish` or `fail`. A 404 means the runner has lost the job, and the sidecar fails the step with `CODING_AGENT_DISCONNECTED`. The sidecar reconnects with `from` after a drop.
+* `POST /coding/jobs/{id}/answer` with `{"requestId", "reply", "selections"}`: the person's answer to the open question.
+* `POST /coding/jobs/{id}/stop`: the run was stopped, or the step's time limit ran out.
+* `GET /coding/jobs/{id}`: the record and its diff.
+
+**MCP host:**
+
+* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}]}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
+* `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
+
+**Keys:** there is no route. The sidecar never asks for a key.
+
+## Storage
+
+One SQLite file, `<dataDir>/engine.sqlite`: WAL, mode 0600, `journal_size_limit` set, the WAL truncated at each sweep. It holds:
+
+* our tables: `runs`, `run_events`, `items`, `coding_jobs`, `vector_collections` and one `vec_*` table per embedding model;
+* DBOS's system tables;
+* the LangGraph saver's `checkpoints` and `writes`.
+
+Rules:
+
+* Every data table of ours has `account_id`.
+* Our schema migrates forward only. A file from a newer engine is refused.
+* Attachments and generated files are in `<dataDir>/blobs/`.
+* Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
+* There is no resume timeout on the Mac.
+* DBOS runs with `application_version` = the engine version.
+
+Embeddings:
+
+* Granite is read from `<modelsDir>/granite-embedding-small-english-r2/` (its `manifest.json` must name the pinned revision).
+* CLS via `sentence_embedding`, cut at 512 tokens, unit length, at batch 1. The int8 model quantizes per batch, so batch 1 keeps a text's vector the same everywhere.
+* Chunks come from the engine's one chunker (`graph/chunker.py`, the port of `desktop-app/src/search/chunker.ts`), with ids `<item id>#<n>`.
+
+## Layout
+
+* `config.py`: the launch line. `auth.py`: the token. `identity.py`: X-Identity.
+* `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
+* `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
+* `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
+* `api.py`: health. `turns.py` and `frames.py`: `/api/v1`.
+* `bootstrap.py`: wiring. `__main__.py`: the process.
+* The Mac tree is `requirements.txt` / `requirements.lock.txt` in this folder. It excludes boto3, pymilvus and the Postgres pool and saver, and is installed with `pip install --no-deps -r requirements.lock.txt`.
+
+## Tests
+
+On macOS, no docker:
+
+```
+uv venv --python 3.11 .venv-mac && uv pip install --python .venv-mac/bin/python --no-deps -r hosts/mac/requirements.lock.txt
+ENGINE_TEST_MODELS_DIR=<folder with granite-embedding-small-english-r2/> .venv-mac/bin/python -m unittest discover -s hosts/mac/tests -t .
+```
+
+The suite runs real sidecar processes against a fake Electron host socket (`tests/harness.py`): DBOS scenarios a–g (crash mid-step, crash while parked, cancel with a child workflow, retention, ten concurrent runs), a graph with an LLM step, a Mac-run MCP tool and a Coding agent step, and Chat turns through the gateway.

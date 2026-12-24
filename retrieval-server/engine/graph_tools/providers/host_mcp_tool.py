@@ -1,0 +1,71 @@
+"""HostMcpTool: a tool of an MCP server the host runs (the Mac app's MCP host).
+
+The engine never spawns an MCP server; it calls the host's MCP port
+(ports/mcp.py) with the tool's name and arguments. Names are `<server>_<tool>`
+like McpTool's, from the manifest the host reports for the server.
+"""
+import json
+import logging
+from types import SimpleNamespace
+
+import ports
+from graph_tools.base import GraphTool, ToolContext, ToolResult
+from graph_tools.providers.http_tool import ToolDefinitionError
+from graph_tools.providers.mcp_tool import MAX_RESULT_CHARS, _flatten_content, _tool_name
+
+logger = logging.getLogger(__name__)
+
+
+class HostMcpTool(GraphTool):
+    def __init__(self, *, local_name: str, remote_name: str, description: str, parameters: dict,
+                 server_id: str, timeout: float = 60.0):
+        self.name = local_name
+        self.remote_name = remote_name
+        self.description = description
+        self.parameters = parameters
+        self.server_id = server_id
+        self.timeout = timeout
+
+    async def run(self, args: dict, context: ToolContext) -> ToolResult:
+        host = ports.installed("mcp")
+        if host is None:
+            return ToolResult(content=f"'{self.name}' runs on the Mac app, which isn't connected.")
+        try:
+            result = await host.call(self.server_id, self.remote_name, args or {}, timeout=self.timeout)
+        except Exception as e:
+            logger.warning("HostMcpTool %s: the call failed (%s)", self.name, type(e).__name__)
+            return ToolResult(content=f"'{self.name}' failed to reach its server. Try again, or answer "
+                                      "without it and say the call did not go through.")
+        result = result if isinstance(result, dict) else {}
+        text = _flatten_content([_Block(b) for b in result.get("content") or []])
+        if not text and result.get("structuredContent"):
+            text = json.dumps(result["structuredContent"], indent=2, default=str)
+        if result.get("isError"):
+            return ToolResult(content=f"'{self.name}' reported an error: {text[:2000]}")
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[:MAX_RESULT_CHARS] + "\n\n[truncated]"
+        return ToolResult(content=text or "The call succeeded but returned no content.")
+
+
+def _Block(raw) -> SimpleNamespace:
+    """An MCP content block from JSON, read like the SDK's objects."""
+    raw = raw if isinstance(raw, dict) else {}
+    return SimpleNamespace(type=raw.get("type"), text=raw.get("text"))
+
+
+def host_mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
+    record_name = (record.get("name") or "").strip()
+    server_id = record.get("serverId")
+    if not record_name or not server_id:
+        raise ToolDefinitionError("TOOL_DEFINITION_NAME_REQUIRED")
+    tools = {}
+    for spec in record.get("discoveredTools") or []:
+        remote = spec.get("name") if isinstance(spec, dict) else None
+        if not remote:
+            continue
+        name = _tool_name(record_name, remote)
+        tools[name] = HostMcpTool(
+            local_name=name, remote_name=remote, description=spec.get("description") or remote,
+            parameters=spec.get("inputSchema") or {"type": "object", "properties": {}}, server_id=server_id,
+        )
+    return tools

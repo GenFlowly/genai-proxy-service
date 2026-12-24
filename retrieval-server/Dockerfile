@@ -14,21 +14,26 @@ FROM python:3.11-slim
 WORKDIR /app
 
 COPY --from=builder /install /usr/local
-COPY app.py .
-COPY content_logging.py .
-COPY durable_runtime.py .
-COPY coding_jobs.py .
-COPY mcp_bridge.py .
-COPY run_cleanup.py .
-COPY run_events.py .
-COPY runs.py .
-COPY models.py .
-COPY streaming.py .
-COPY activity/ ./activity/
-COPY routes/ ./routes/
-COPY graph/ ./graph/
-COPY graph_tools/ ./graph_tools/
-COPY voice/ ./voice/
+# The source tree keeps the engine, the cloud host and the ports apart
+# (engine/, hosts/cloud/, ports/); the image copies both source roots flat into
+# /app, so every module keeps its top-level name, as before the split.
+COPY hosts/cloud/app.py .
+COPY hosts/cloud/coding_jobs.py .
+COPY hosts/cloud/durable_runtime.py .
+COPY hosts/cloud/mcp_bridge.py .
+COPY hosts/cloud/run_cleanup.py .
+COPY hosts/cloud/run_events.py .
+COPY hosts/cloud/routes/ ./routes/
+COPY engine/content_logging.py .
+COPY engine/models.py .
+COPY engine/runs.py .
+COPY engine/streaming.py .
+COPY engine/turn_setup.py .
+COPY engine/activity/ ./activity/
+COPY engine/graph/ ./graph/
+COPY engine/graph_tools/ ./graph_tools/
+COPY engine/voice/ ./voice/
+COPY ports/ ./ports/
 
 EXPOSE 5001
 

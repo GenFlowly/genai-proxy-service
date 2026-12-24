@@ -17,7 +17,7 @@ function serverCodes(): string[] {
         .map((file) => fs.readFileSync(path.join(kotlinDir, file), 'utf8'))
         .filter((text) => text.includes(') : ServerMessage {'))
         .flatMap((text) => Array.from(text.matchAll(/^ {4}([A-Z][A-Z0-9_]+)\(/gm), (m) => m[1]))
-    const retrieval = ['retrieval-server/graph/messages.py', 'retrieval-server/graph_tools/messages.py']
+    const retrieval = ['retrieval-server/engine/graph/messages.py', 'retrieval-server/engine/graph_tools/messages.py']
         .map((file) => fs.readFileSync(path.join(repo, file), 'utf8'))
         .flatMap((text) => Array.from(text.matchAll(/^ {4}"([A-Z][A-Z0-9_]+)":/gm), (m) => m[1]))
     const facade = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/types.ts'), 'utf8')
