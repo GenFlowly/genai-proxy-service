@@ -81,7 +81,12 @@ export function vaultHalf(deps: VaultHalfDeps) {
       const toolType = isString(body.toolType) ? body.toolType.trim() : '';
       if (builtIn(toolType)) return { body: bytes, headers };
       if (body.sealed !== undefined) return message(400, 'INVALID_REQUEST');
-      if (!toolType) return message(400, 'MISSING_PARAMETER', { name: 'toolType' });
+      if (!toolType) {
+        // Nothing to keep: the sidecar refuses it in its own words, sent no value.
+        const rest = Object.fromEntries(Object.entries(body).filter(([name]) => name !== 'credentials'));
+        headers.set('content-type', 'application/json');
+        return { body: Buffer.from(JSON.stringify(rest), 'utf8'), headers };
+      }
       const credentials = stringMap(body.credentials);
       const settings = stringMap(body.settings);
       if (!credentials || !settings) return message(400, 'INVALID_REQUEST_FORMAT');
