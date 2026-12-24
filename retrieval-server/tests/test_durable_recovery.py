@@ -44,14 +44,14 @@ class DurableRecoveryTest(unittest.TestCase):
         env["PYTHONUNBUFFERED"] = "1"
         return env
 
-    def _start_and_kill(self, release: str, mode: str, until: str):
+    def _start_and_kill(self, release: str, mode: str, until: tuple[str, ...]):
         child = subprocess.Popen(
             [sys.executable, str(CHILD), self.db, release, mode, self.log],
             env=self._env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
             deadline = time.monotonic() + 60
-            while until not in self._lines():
+            while not set(until) <= set(self._lines()):
                 if child.poll() is not None:
                     self.fail(f"the run's process exited early ({child.returncode})")
                 if time.monotonic() > deadline:
@@ -71,7 +71,7 @@ class DurableRecoveryTest(unittest.TestCase):
         return status[-1]
 
     def test_killed_while_parked_the_finished_tool_calls_replay_and_the_run_finishes(self):
-        self._start_and_kill("v1", "start", until="park")
+        self._start_and_kill("v1", "start", until=("park",))
         self.assertEqual(self._recover("v1"), "STATUS SUCCESS v1")
 
         lines = self._lines()
@@ -81,7 +81,8 @@ class DurableRecoveryTest(unittest.TestCase):
         self.assertEqual(lines.count("finished"), 1, lines)
 
     def test_killed_mid_call_only_the_unfinished_call_runs_again(self):
-        self._start_and_kill("v1", "start-slow", until="write_file:start")
+        # The calls run side by side: kill once the first has finished and the second is mid-call.
+        self._start_and_kill("v1", "start-slow", until=("charge:done", "write_file:start"))
         self.assertEqual(self._recover("v1"), "STATUS SUCCESS v1")
 
         lines = self._lines()
@@ -90,7 +91,7 @@ class DurableRecoveryTest(unittest.TestCase):
         self.assertEqual(lines.count("write_file:done"), 1, lines)
 
     def test_a_new_release_adopts_the_run_an_earlier_release_left(self):
-        self._start_and_kill("v1", "start", until="park")
+        self._start_and_kill("v1", "start", until=("park",))
         self.assertEqual(self._recover("v2"), "STATUS SUCCESS v2")
 
         lines = self._lines()
@@ -98,7 +99,7 @@ class DurableRecoveryTest(unittest.TestCase):
         self.assertEqual(lines.count("finished"), 1, lines)
 
     def test_without_a_pinned_release_a_changed_version_strands_the_run(self):
-        self._start_and_kill("v1", "start", until="park")
+        self._start_and_kill("v1", "start", until=("park",))
         self.assertEqual(self._recover("-"), "STATUS PENDING v1")
         self.assertNotIn("finished", self._lines())
 
