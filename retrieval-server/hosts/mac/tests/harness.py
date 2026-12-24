@@ -1,0 +1,344 @@
+"""A fake Electron host socket and a real sidecar process for the Mac tests."""
+import asyncio
+import base64
+import json
+import os
+import secrets
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRATCH = Path(os.environ.get("ENGINE_TEST_TMP") or tempfile.gettempdir())
+MODELS_DIR = os.environ.get("ENGINE_TEST_MODELS_DIR", "")
+
+
+def short_dir(prefix: str) -> Path:
+    """A folder with a short path: Unix socket paths stop at 104 bytes."""
+    base = Path("/tmp") if len(str(SCRATCH)) > 40 else SCRATCH
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+
+
+class Script:
+    """What the fake vendor answers, by how the call's last user message starts."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.calls: list[dict] = []
+        self.delay_sec = 0.0
+        self.hold: dict[str, float] = {}
+        self.fail_first: dict[str, int] = {}
+        self.tool_calls: dict[str, list] = {}
+        self.answers: dict[str, str] = {}
+        self.coding: dict[str, list] = {}
+        self.jobs: dict[str, dict] = {}
+        self.answers_to_questions: list[dict] = []
+        self.stopped: list[str] = []
+        self.mcp_calls: list[dict] = []
+
+    def answer_for(self, prompt: str) -> str:
+        for key, text in self.answers.items():
+            if prompt.startswith(key):
+                return text
+        return f"echo: {prompt[-40:]}"
+
+
+def _last_user_text(body: dict) -> str:
+    for message in reversed(body.get("messages") or []):
+        if message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, list):
+                return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+            return content or ""
+    return ""
+
+
+def build_fake_host(token: bytes, script: Script):
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    from hosts.mac import auth
+
+    app = FastAPI()
+
+    @app.post("/vendor/openai/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        prompt = _last_user_text(body)
+        with script.lock:
+            script.calls.append({"prompt": prompt, "auth": request.headers.get("authorization"),
+                                 "tools": [t["function"]["name"] for t in body.get("tools") or []], "at": time.time()})
+            failing = next((k for k, n in script.fail_first.items() if prompt.startswith(k) and n > 0), None)
+            if failing:
+                script.fail_first[failing] -= 1
+        if failing:
+            return JSONResponse({"error": {"message": "overloaded", "type": "overloaded_error"}}, status_code=529)
+        hold = next((s for k, s in script.hold.items() if prompt.startswith(k)), 0.0)
+        tool_calls = next((c for k, c in script.tool_calls.items() if prompt.startswith(k)
+                           and not any(m.get("role") == "tool" for m in body.get("messages") or [])), None)
+        text = script.answer_for(prompt)
+        model = body.get("model") or "gpt-test"
+
+        def chunk(delta, finish=None):
+            return "data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model,
+                                          "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
+
+        if not body.get("stream"):
+            message = {"role": "assistant", "content": None if tool_calls else text}
+            if tool_calls:
+                message["tool_calls"] = tool_calls
+            await asyncio.sleep(hold)
+            return {"id": "c1", "object": "chat.completion", "created": 0, "model": model,
+                    "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if tool_calls else "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}}
+
+        async def stream():
+            yield chunk({"role": "assistant", "content": ""})
+            if hold:
+                waited = 0.0
+                while waited < hold:
+                    await asyncio.sleep(0.1)
+                    waited += 0.1
+            if tool_calls:
+                for i, call in enumerate(tool_calls):
+                    yield chunk({"tool_calls": [{"index": i, **call}]})
+                yield chunk({}, "tool_calls")
+            else:
+                for piece in [text[i:i + 6] for i in range(0, len(text), 6)]:
+                    if script.delay_sec:
+                        await asyncio.sleep(script.delay_sec)
+                    yield chunk({"content": piece})
+                yield chunk({}, "stop")
+            yield "data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model,
+                                         "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3,
+                                                                  "total_tokens": 8}}) + "\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/vendor/anthropic/v1/messages")
+    async def messages(request: Request):
+        body = await request.json()
+        prompt = _last_user_text(body)
+        with script.lock:
+            script.calls.append({"prompt": prompt, "auth": request.headers.get("x-api-key") or request.headers.get("authorization"), "vendor": "anthropic",
+                                 "tools": [t.get("name") for t in body.get("tools") or []], "at": time.time()})
+        text = script.answer_for(prompt)
+        model = body.get("model") or "claude-test"
+        usage = {"input_tokens": 5, "output_tokens": 3}
+        if not body.get("stream"):
+            return {"id": "msg_1", "type": "message", "role": "assistant", "model": model,
+                    "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
+
+        def event(kind, data):
+            return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n"
+
+        async def stream():
+            yield event("message_start", {"message": {"id": "msg_1", "type": "message", "role": "assistant",
+                                                      "model": model, "content": [], "stop_reason": None,
+                                                      "usage": {"input_tokens": 5, "output_tokens": 0}}})
+            yield event("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}})
+            for piece in [text[i:i + 6] for i in range(0, len(text), 6)]:
+                yield event("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": piece}})
+            yield event("content_block_stop", {"index": 0})
+            yield event("message_delta", {"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})
+            yield event("message_stop", {})
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/coding/jobs")
+    async def start_job(request: Request):
+        job = await request.json()
+        with script.lock:
+            script.jobs[job["jobId"]] = job
+        return {"jobId": job["jobId"]}
+
+    @app.get("/coding/jobs/{job_id}/events")
+    async def job_events(job_id: str, request: Request):
+        start = int(request.query_params.get("from") or 0)
+        if job_id not in script.jobs:
+            return JSONResponse({"code": "NOT_FOUND"}, status_code=404)
+        events = list(script.coding.get("default", []))
+
+        async def stream():
+            for seq, (kind, data, wait) in enumerate(events, start=1):
+                if seq <= start:
+                    continue
+                if wait == "answer":
+                    while not script.answers_to_questions:
+                        await asyncio.sleep(0.1)
+                else:
+                    await asyncio.sleep(wait)
+                yield f"id: {seq}\nevent: {kind}\ndata: {json.dumps(data)}\n\n"
+                if kind in ("finish", "fail"):
+                    return
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/coding/jobs/{job_id}/answer")
+    async def answer(job_id: str, request: Request):
+        script.answers_to_questions.append({"job": job_id, **(await request.json())})
+        return {"ok": True}
+
+    @app.post("/coding/jobs/{job_id}/stop")
+    async def stop(job_id: str):
+        script.stopped.append(job_id)
+        return {"ok": True}
+
+    @app.get("/mcp/servers")
+    async def servers():
+        return {"servers": [{"id": "files", "name": "files", "tools": [
+            {"name": "read_file", "description": "Read a file", "inputSchema": {
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}]}
+
+    @app.post("/mcp/servers/{server_id}/call")
+    async def mcp_call(server_id: str, request: Request):
+        body = await request.json()
+        script.mcp_calls.append({"server": server_id, **body})
+        return {"content": [{"type": "text", "text": f"contents of {body['arguments'].get('path')}"}],
+                "isError": False}
+
+    return auth.AuthMiddleware(app, auth.Verifier(token))
+
+
+class FakeHost:
+    def __init__(self, socket_path: str, token: bytes, script: Script):
+        import uvicorn
+
+        self.socket_path = socket_path
+        self.script = script
+        config = uvicorn.Config(build_fake_host(token, script), uds=socket_path, log_level="warning",
+                                lifespan="off")
+        self.server = uvicorn.Server(config)
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+        deadline = time.time() + 10
+        while not os.path.exists(self.socket_path):
+            if time.time() > deadline:
+                raise RuntimeError("the fake host did not start")
+            time.sleep(0.02)
+        return self
+
+    def stop(self):
+        self.server.should_exit = True
+        self.thread.join(5)
+
+
+IDENTITY = json.dumps({"mode": "local", "partition": "local", "user": None})
+
+
+class Sidecar:
+    """`python -m hosts.mac` with a launch line, and a signed client to its socket."""
+
+    def __init__(self, base: Path, *, env: dict | None = None, models_dir: str = ""):
+        self.base = base
+        self.token = secrets.token_bytes(32)
+        self.api_socket = str(base / "api.sock")
+        self.host_socket = str(base / "host.sock")
+        self.data_dir = str(base / "data")
+        self.models_dir = models_dir or str(base / "models")
+        self.env = {**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                    "PYTHONPYCACHEPREFIX": str(base / "pycache"), **(env or {})}
+        self.proc: subprocess.Popen | None = None
+        self.starts = 0
+        from hosts.mac import engine_version
+
+        self.version = engine_version()
+
+    def launch_line(self, **overrides) -> str:
+        line = {"token": base64.b64encode(self.token).decode(), "apiSocket": self.api_socket,
+                "hostSocket": self.host_socket, "dataDir": self.data_dir, "modelsDir": self.models_dir,
+                "engineVersion": self.version, **overrides}
+        return json.dumps(line) + "\n"
+
+    def spawn(self, line: str | None = None) -> subprocess.Popen:
+        self.starts += 1
+        log = open(self.base / f"sidecar-{self.starts}.log", "w")
+        proc = subprocess.Popen([sys.executable, "-m", "hosts.mac"], cwd=str(ROOT), env=self.env,
+                                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc.stdin.write((line or self.launch_line()).encode())
+        proc.stdin.close()
+        self.proc = proc
+        return proc
+
+    def start(self, timeout: float = 60.0) -> dict:
+        self.spawn()
+        return self.wait_ready(timeout)
+
+    def wait_ready(self, timeout: float = 60.0) -> dict:
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"the sidecar exited {self.proc.returncode}: {self.logs()[-3000:]}")
+            try:
+                health = self.get("/engine/health").json()
+                last = health
+                if health.get("ready"):
+                    return health
+            except (httpx.HTTPError, ValueError):
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"the sidecar was not ready: {last} {self.logs()[-3000:]}")
+
+    def client(self, timeout: float | None = 30.0) -> httpx.Client:
+        from hosts.mac.hostclient import EngineAuth
+
+        return httpx.Client(transport=httpx.HTTPTransport(uds=self.api_socket), base_url="http://engine",
+                            auth=EngineAuth(self.token), timeout=timeout)
+
+    def get(self, path: str, **kw) -> httpx.Response:
+        with self.client() as c:
+            return c.get(path, **kw)
+
+    def post(self, path: str, **kw) -> httpx.Response:
+        with self.client() as c:
+            return c.post(path, headers={"X-Identity": IDENTITY, **kw.pop("headers", {})}, **kw)
+
+    def kill9(self) -> None:
+        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+
+    def stop(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        os.killpg(self.proc.pid, signal.SIGTERM)
+        try:
+            self.proc.wait(15)
+        except subprocess.TimeoutExpired:
+            self.kill9()
+
+    def logs(self) -> str:
+        return "\n".join((self.base / f"sidecar-{i}.log").read_text() for i in range(1, self.starts + 1)
+                         if (self.base / f"sidecar-{i}.log").exists())
+
+    def db(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(f"file:{self.data_dir}/engine.sqlite?mode=ro", uri=True, timeout=30)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+
+def frames_of(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0) -> tuple[httpx.Response, list[dict]]:
+    with sidecar.client(timeout=timeout) as c:
+        with c.stream("POST", "/api/v1/generate-text-stream", json=body,
+                      headers={"X-Identity": IDENTITY}) as response:
+            text = "".join(response.iter_text())
+    return response, frames_of(text)
+
+
+def cleanup(path: Path) -> None:
+    shutil.rmtree(path, ignore_errors=True)

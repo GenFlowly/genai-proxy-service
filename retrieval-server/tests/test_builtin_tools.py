@@ -11,7 +11,7 @@ import unittest
 from graph.tools_runtime import get_registry
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-LIST = ROOT / "graph" / "builtin_tools.json"
+LIST = ROOT / "engine" / "graph" / "builtin_tools.json"
 PROXY_COPY = ROOT.parent / "genai-proxy-server" / "src" / "main" / "resources" / "config" / "builtin-tools.json"
 
 

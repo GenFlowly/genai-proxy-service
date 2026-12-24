@@ -14,7 +14,7 @@ from pathlib import Path
 
 from graph.dynamic_graph import _build_workflow, recursion_limit_for
 
-_TEMPLATE = Path(__file__).resolve().parent.parent / "graph" / "templates" / "agent_loop.json"
+_TEMPLATE = Path(__file__).resolve().parent.parent / "engine" / "graph" / "templates" / "agent_loop.json"
 
 
 def _load():

@@ -7,6 +7,8 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+ENGINE = ROOT / "engine"
+APP = ROOT / "hosts" / "cloud" / "app.py"
 
 _IMPORT_WITH_NETWORK_BLOCKED = """
 import json, socket
@@ -33,7 +35,7 @@ def _run(env_flag):
         env["LITELLM_LOCAL_MODEL_COST_MAP"] = env_flag
     out = subprocess.run(
         [sys.executable, "-c", _IMPORT_WITH_NETWORK_BLOCKED],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=True,
+        cwd=ENGINE, env=env, capture_output=True, text=True, timeout=120, check=True,
     )
     import json
     return json.loads(out.stdout.strip().splitlines()[-1])
@@ -55,7 +57,7 @@ class PriceMapTest(unittest.TestCase):
         self.assertIn("LITELLM_LOCAL_MODEL_COST_MAP", result["error"])
 
     def test_app_imports_price_map_before_any_third_party_or_local_module(self):
-        tree = ast.parse((ROOT / "app.py").read_text())
+        tree = ast.parse(APP.read_text())
         stdlib = {"asyncio", "logging", "os", "sys", "threading", "contextlib", "socket"}
         for node in tree.body:
             if isinstance(node, ast.Import):

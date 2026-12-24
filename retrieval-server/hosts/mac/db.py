@@ -1,0 +1,206 @@
+"""The one SQLite file: <dataDir>/engine.sqlite, WAL, mode 0600.
+
+Three schema systems share it: ours (this module, forward-only migrations
+numbered below), DBOS's system tables and the LangGraph saver's checkpoints and
+writes. The app pins the engine version, so an engine never opens a file a
+newer engine migrated: a schema newer than this code is refused.
+
+Every data table of ours has `account_id`: the partition, `local` for This
+Mac or the customer id once signed in.
+"""
+import os
+import sqlite3
+import threading
+import time
+
+from hosts.mac.config import env_int
+
+# The WAL is truncated to this size after a checkpoint (journal_size_limit).
+WAL_LIMIT_BYTES = env_int("ENGINE_WAL_LIMIT_BYTES", 64 * 1024 * 1024)
+BUSY_TIMEOUT_MS = env_int("ENGINE_BUSY_TIMEOUT_MS", 30_000)
+
+
+class SchemaTooNew(RuntimeError):
+    pass
+
+
+MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, """
+    CREATE TABLE engine_meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE runs (
+        run_id              TEXT PRIMARY KEY,
+        account_id          TEXT NOT NULL,
+        kind                TEXT NOT NULL DEFAULT 'agent_run',
+        conversation_id     TEXT,
+        message_id          TEXT,
+        response_message_id TEXT,
+        generation_id       TEXT,
+        created_at          INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
+    );
+    CREATE INDEX runs_by_account ON runs (account_id);
+    CREATE INDEX runs_by_generation ON runs (generation_id);
+    CREATE INDEX runs_by_response ON runs (response_message_id);
+    CREATE TABLE run_events (
+        run_id     TEXT    NOT NULL,
+        seq        INTEGER NOT NULL,
+        event      TEXT    NOT NULL CHECK (json_valid(event)),
+        terminal   INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+        account_id TEXT    NOT NULL DEFAULT 'local',
+        PRIMARY KEY (run_id, seq)
+    );
+    CREATE INDEX run_events_by_account ON run_events (account_id);
+    CREATE TABLE items (
+        account_id TEXT    NOT NULL,
+        tbl        TEXT    NOT NULL,
+        pk         TEXT    NOT NULL,
+        body       TEXT    NOT NULL CHECK (json_valid(body)),
+        updated_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+        PRIMARY KEY (account_id, tbl, pk)
+    );
+    CREATE TABLE coding_jobs (
+        job_id     TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        run_id     TEXT NOT NULL,
+        node_id    TEXT NOT NULL,
+        status     TEXT NOT NULL,
+        record     TEXT NOT NULL CHECK (json_valid(record)),
+        last_seq   INTEGER NOT NULL DEFAULT 0,
+        question   TEXT,
+        turn_key   TEXT UNIQUE,
+        updated_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
+    );
+    CREATE INDEX coding_jobs_by_run ON coding_jobs (run_id);
+    CREATE TABLE vector_collections (
+        model         TEXT PRIMARY KEY,
+        table_name    TEXT NOT NULL UNIQUE,
+        dim           INTEGER NOT NULL,
+        revision      TEXT,
+        chunk_params  TEXT,
+        created_at    INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
+    );
+    """),
+)
+
+SCHEMA_VERSION = MIGRATIONS[-1][0]
+# Our tables that hold account rows (vector tables are listed in vector_collections).
+ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs")
+
+
+def prepare_file(path: str) -> None:
+    """Create the file 0600 before SQLite does, so its first byte is private."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    os.close(fd)
+    os.chmod(path, 0o600)
+
+
+def configure(conn: sqlite3.Connection) -> None:
+    conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute(f"PRAGMA journal_size_limit = {WAL_LIMIT_BYTES}")
+
+
+def connect(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    configure(conn)
+    return conn
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'engine_meta'").fetchone()
+    if not exists:
+        return 0
+    row = conn.execute("SELECT value FROM engine_meta WHERE key = 'schema_version'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def migrate(path: str) -> int:
+    """Bring the file to SCHEMA_VERSION; returns the version it had."""
+    prepare_file(path)
+    conn = connect(path)
+    try:
+        found = schema_version(conn)
+        if found > SCHEMA_VERSION:
+            raise SchemaTooNew(f"engine.sqlite is at schema {found}; this engine knows {SCHEMA_VERSION}")
+        for version, script in MIGRATIONS:
+            if version <= found:
+                continue
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in _statements(script):
+                    conn.execute(statement)
+                conn.execute("INSERT INTO engine_meta (key, value) VALUES ('schema_version', ?)"
+                             " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (str(version),))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return found
+    finally:
+        conn.close()
+
+
+def _statements(script: str) -> list[str]:
+    return [s.strip() for s in script.split(";") if s.strip()]
+
+
+class Database:
+    """Synchronous access for the ports: one connection per thread."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._local = threading.local()
+        self._all: list[sqlite3.Connection] = []
+        self._lock = threading.Lock()
+
+    def conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = connect(self.path)
+            self._local.conn = conn
+            with self._lock:
+                self._all.append(conn)
+        return conn
+
+    def write(self, fn):
+        """Run fn(conn) in one IMMEDIATE transaction, retrying a busy file."""
+        conn = self.conn()
+        for attempt in range(5):
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                break
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        try:
+            out = fn(conn)
+            conn.execute("COMMIT")
+            return out
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+
+    def meta(self, key: str):
+        row = self.conn().execute("SELECT value FROM engine_meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)"
+                            " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def close(self) -> None:
+        with self._lock:
+            for conn in self._all:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._all.clear()
+        self._local = threading.local()

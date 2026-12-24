@@ -28,6 +28,7 @@ if RELEASE != "-":
 os.environ.setdefault("DBOS_INTERNAL_QUEUE_POLL_SEC", "0.2")
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
+import hosts.cloud  # noqa: E402,F401  puts the engine and cloud roots on sys.path
 import durable_runtime  # noqa: E402  constructs DBOS on the SQLite file
 from dbos import DBOS, SetWorkflowID  # noqa: E402
 from langgraph.graph import END, StateGraph  # noqa: E402
