@@ -90,7 +90,7 @@ class _Durable(unittest.TestCase):
         with self.sidecar.client(timeout=30) as c:
             with c.stream("POST", "/api/v1/generate-text-stream", json=body,
                           headers={"X-Identity": identity}) as response:
-                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.status_code, 200, self.sidecar.logs()[-4000:] if response.status_code >= 500 else None)
                 for line in response.iter_lines():
                     if line.strip():
                         frame = json.loads(line)

@@ -492,6 +492,8 @@ def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0) -> tuple[ht
         with c.stream("POST", "/api/v1/generate-text-stream", json=body,
                       headers={"X-Identity": IDENTITY}) as response:
             text = "".join(response.iter_text())
+    if response.status_code >= 500:
+        raise AssertionError(f"the turn answered {response.status_code}: {text[:500]}\n{sidecar.logs()[-4000:]}")
     return response, frames_of(text)
 
 
