@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from
 import path from 'path';
 import { JobDialogs, PathRequest } from '../runner/jobLoop';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
-import { APPROVE_URL, approvalPage, CONFIRM_URL, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, CONFIRM_URL, RUN_BUTTON, RUN_HOLD_MS, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
@@ -192,8 +192,19 @@ export class ElectronJobDialogs implements JobDialogs {
         if (!window.isDestroyed()) window.close();
       };
       closeOnAbort(window, signal, answer);
+      // Run is enabled RUN_HOLD_MS after the page loads; a Run before that is ignored.
+      let released = false;
+      window.webContents.once('did-finish-load', () => {
+        const timer = setTimeout(() => {
+          if (window.isDestroyed()) return;
+          released = true;
+          void window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(RUN_BUTTON)}).disabled = false`).catch(() => undefined);
+        }, RUN_HOLD_MS);
+        window.once('closed', () => clearTimeout(timer));
+      });
       window.webContents.on('will-navigate', (event, url) => {
         event.preventDefault();
+        if (url.startsWith(`${APPROVE_URL}run`) && !released) return;
         answer(url.startsWith(APPROVE_URL) ? parseApproval(url, request) : null);
       });
       window.on('closed', () => answer(null));

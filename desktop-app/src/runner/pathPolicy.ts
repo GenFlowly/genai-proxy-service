@@ -122,6 +122,19 @@ export function holdsGuarded(target: string, scope: PathScope): 'app' | 'credent
   return null;
 }
 
+/** Why a folder can't be a run's workspace: it holds, or is inside, the app's data or saved credentials; null when it is neither. */
+export function guardedWorkspace(folder: string, scope: Omit<PathScope, 'folder' | 'extra'>): 'app' | 'credentials' | null {
+  const full: PathScope = { ...scope, folder, extra: [] };
+  const holds = holdsGuarded(folder, full);
+  if (holds) return holds;
+  const spellings = [...new Set([path.resolve(folder), realTarget(folder)])];
+  for (const { dir, why } of guardedFolders(full)) {
+    if (why === 'app' && dir.toLowerCase() === path.join(scope.home, 'Library', 'Application Support').toLowerCase()) continue;
+    if (spellings.some((p) => withinAnyCase(p, dir))) return why;
+  }
+  return spellings.some((p) => inAppProfile(p, scope.home)) ? 'app' : null;
+}
+
 function judgeOne(given: string, access: 'read' | 'write', scope: PathScope): PathVerdict {
   const real = realTarget(given);
   const spellings = [...new Set([given, real])];

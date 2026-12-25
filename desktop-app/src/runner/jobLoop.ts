@@ -8,7 +8,7 @@ import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import type { LocalLevelRecord } from './localLevels';
-import { holdsGuarded, judgePaths, PathScope } from './pathPolicy';
+import { guardedWorkspace, judgePaths, PathScope } from './pathPolicy';
 import { LogFields } from './log';
 import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
 import { McpServerOption, serverKey } from './mcpServers';
@@ -94,6 +94,9 @@ export const APPROVAL_ASK_MS = 5 * 60_000;
  * there (UA-689): no level from the cloud is carried in for them, so they open the run once here.
  */
 export const APPROVAL_NEEDED_CODE = 'CODING_AGENT_APPROVAL_NEEDED';
+
+/** The run dialog's note when only the MCP servers are asked: the level runs here without asking. */
+export const SERVERS_ONLY_NOTE = 'It runs at this level without asking. Choose the MCP servers it may use on this Mac.';
 
 /** What a job ends with when its folder holds the app's own data or saved credentials (the home folder, Library): no run works there. */
 export const WORKSPACE_REFUSED_CODE = 'CODING_AGENT_WORKSPACE_REFUSED';
@@ -565,17 +568,26 @@ export class JobLoop {
     if (!levels.length) return null;
     const resolved = job.preferences?.level;
     let saved: { level: PermissionLevel; source: string } | null = null;
+    // A saved level chosen here whose servers weren't (Read only, or a choice kept before servers were): the dialog asks for those.
+    let serversUnchosen = false;
+    const attended = !this.options.attended || this.options.attended();
     if (resolved && PERMISSION_LEVELS.includes(resolved)) {
       const level = levels.includes(resolved) ? resolved : levels[levels.length - 1];
+      const approval = { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) };
       if (level === 'read' || this.options.localLevels.allows(folder, job.preferences, level)) {
         // Without the dialog, the run's servers are those the person ticked here for this chat or project, of the ones the cloud sends.
-        keepServers(job, new Set(this.options.localLevels.servers(folder, job.preferences)));
-        return { level, approval: { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) } };
+        const chosen = this.options.localLevels.servers(folder, job.preferences);
+        if (chosen !== null || !job.preferences?.mcpServers?.length || !attended) {
+          if (chosen === null && job.preferences?.mcpServers?.length) this.options.log('servers not chosen on this Mac, left out', { jobId: job.jobId });
+          keepServers(job, new Set(chosen ?? []));
+          return { level, approval };
+        }
+        serversUnchosen = true;
       }
       saved = { level, source: job.preferences?.source ?? 'saved' };
-      this.options.log('saved level not chosen on this Mac', { jobId: job.jobId, level, source: saved.source });
+      if (!serversUnchosen) this.options.log('saved level not chosen on this Mac', { jobId: job.jobId, level, source: saved.source });
     }
-    if (this.options.attended && !this.options.attended()) {
+    if (!attended) {
       this.options.log('run dialog needed, nobody at this Mac', { jobId: job.jobId });
       return 'needed here';
     }
@@ -604,14 +616,17 @@ export class JobLoop {
       cli: adapter.name,
       folder,
       prompt: job.prompt.length > PROMPT_PREVIEW_CHARS ? `${job.prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : job.prompt,
-      levels,
+      ...(serversUnchosen && saved ? { levels: [saved.level], suggested: saved.level, note: SERVERS_ONLY_NOTE } : {
+        levels,
+        ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
+        // The lowest level: a level saved in the account is said in the dialog, not chosen in it.
+        suggested: levels[0],
+        ...(saved && { saved }),
+      }),
       ...(adapter.levelDetails && { levelDetails: adapter.levelDetails }),
       ...(adapter.serverSecretsReadableAt && { serverSecretsReadableAt: adapter.serverSecretsReadableAt }),
-      ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
-      suggested: saved?.level ?? (levels.includes('edit') ? 'edit' : levels[levels.length - 1]),
       remember,
       servers,
-      ...(saved && { saved }),
     }, asking.signal), asking.signal).finally(() => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onEnd);
@@ -620,7 +635,7 @@ export class JobLoop {
       this.options.log('run dialog not answered in time', { jobId: job.jobId });
       return 'needed here';
     }
-    if (!answer || !levels.includes(answer.level)) return null;
+    if (!answer || !levels.includes(answer.level) || (serversUnchosen && answer.level !== saved?.level)) return null;
     const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
     if (id && answer.remember !== 'run') {
       try {
@@ -778,9 +793,9 @@ export class JobLoop {
     };
   }
 
-  /** Why a folder can't be a run's: it holds the app's own data or saved credentials; null when it holds neither. */
+  /** Why a folder can't be a run's: it holds, or is inside, the app's own data or saved credentials; null when neither. */
   private guardedFolder(folder: string): 'app' | 'credentials' | null {
-    return holdsGuarded(folder, { folder, extra: [], home: this.options.home ?? os.homedir(), appDirs: this.options.appDirs });
+    return guardedWorkspace(folder, { home: this.options.home ?? os.homedir(), appDirs: this.options.appDirs });
   }
 
   /** Asks on this Mac about one path outside the folder; no answer within PATH_ASK_MS, or the job ending, is a refusal. */

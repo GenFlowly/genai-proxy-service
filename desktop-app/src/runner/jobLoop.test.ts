@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, APPROVAL_NEEDED_CODE, WORKSPACE_REFUSED_CODE, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
+import { allowedLevels, Approval, APPROVAL_NEEDED_CODE, SERVERS_ONLY_NOTE, WORKSPACE_REFUSED_CODE, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { LOCAL_LEVELS_FILE, LocalLevels } from './localLevels';
 import { Workspaces } from './workspaces';
@@ -575,7 +575,7 @@ describe('JobLoop', () => {
       await until(() => t.finished.length === 1);
       expect(t.approvals[0]).toEqual({
         agentName: 'Site fixer', stepName: 'Fix the build', cli: 'Fake Code', folder: t.repo,
-        prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'edit', remember: ['chat', 'project', 'run'],
+        prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'read', remember: ['chat', 'project', 'run'],
         servers: [],
       });
       expect(t.starts[0].level).toBe('edit_and_run');
@@ -644,7 +644,7 @@ describe('JobLoop', () => {
       cleanup = asked.cleanup;
       asked.loop.start();
       await until(() => asked.finished.length === 1);
-      expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'edit' });
+      expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'read' });
       asked.cleanup();
 
       const saved = setup([job({ preferences: { level: 'edit_and_run', source: 'chat', conversationId: 'C1' } })], { levels });
@@ -1269,17 +1269,17 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
       ...extra,
     });
     const done = t.cleanup;
-    return { ...t, localLevels, mcpJobs, cleanup: () => { done(); fs.rmSync(records, { recursive: true, force: true }); } };
+    return { ...t, localLevels, levelsFile: path.join(records, LOCAL_LEVELS_FILE), mcpJobs, cleanup: () => { done(); fs.rmSync(records, { recursive: true, force: true }); } };
   }
 
-  it('a synced Edit files and run commands opens the run dialog, filled in with that level and its servers ticked, instead of running', async () => {
+  it('a synced Edit files and run commands opens the run dialog, which says that level but chooses the lowest, its servers ticked, instead of running (round 3)', async () => {
     const t = withRecord([synced('edit_and_run')], { approval: { level: 'edit', remember: 'run', servers: [{ kind: 'connector', id: 'mcp-github' }] } });
     cleanup = t.cleanup;
     t.loop.start();
     await until(() => t.finished.length === 1);
     expect(t.approvals).toHaveLength(1);
     expect(t.approvals[0]).toMatchObject({
-      suggested: 'edit_and_run', saved: { level: 'edit_and_run', source: 'chat' },
+      suggested: 'read', saved: { level: 'edit_and_run', source: 'chat' },
       servers: [{ kind: 'connector', id: 'mcp-github', name: 'GitHub', ticked: true }, { kind: 'local', id: 'lms_1', name: 'Jira', ticked: true, hasSecrets: true }],
     });
     // The person's answer is the run's: its level, and only the servers left ticked; none is sent again to be saved by id.
@@ -1299,12 +1299,44 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
   });
 
   it('a synced Read only runs without asking', async () => {
-    const t = withRecord([synced('read')]);
+    const t = withRecord([synced('read', { preferences: { ...synced('read').preferences!, mcpServers: [] } })]);
     cleanup = t.cleanup;
     t.loop.start();
     await until(() => t.finished.length === 1);
     expect(t.approvals).toEqual([]);
     expect(t.started[0].start).toMatchObject({ level: 'read', approval: { source: 'chat' } });
+  });
+
+  it('a synced Read only with servers not chosen here asks for the servers only, once: the next run uses the record (round 3)', async () => {
+    const t = withRecord([synced('read'), synced('read', { jobId: 'job_2' })], { approval: { level: 'read', remember: 'chat', servers: [{ kind: 'connector', id: 'mcp-github' }] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 2);
+    expect(t.approvals).toHaveLength(1);
+    expect(t.approvals[0]).toMatchObject({ levels: ['read'], suggested: 'read', note: SERVERS_ONLY_NOTE, servers: [{ id: 'mcp-github', ticked: true }, { id: 'lms_1', ticked: true }] });
+    expect(t.approvals[0].saved).toBeUndefined();
+    expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([['mcp-github'], ['mcp-github']]);
+    expect(t.localLevels.servers(t.repo, { conversationId: 'C1' })).toEqual(['connector:mcp-github']);
+  });
+
+  it('a level kept here before servers were (a bare level) covers no servers: when the cloud sends some, the dialog asks for them once, at that level; with nobody here it runs without them (round 3)', async () => {
+    const t = withRecord([synced('edit'), synced('edit', { jobId: 'job_2' })], { approval: { level: 'edit', remember: 'chat', servers: [{ kind: 'local', id: 'lms_1' }] } });
+    cleanup = t.cleanup;
+    fs.writeFileSync(t.levelsFile, JSON.stringify({ version: 1, folders: { [t.repo]: { 'chat:C1': 'edit' } } }));
+    t.loop.start();
+    await until(() => t.finished.length === 2);
+    expect(t.approvals).toHaveLength(1);
+    expect(t.approvals[0]).toMatchObject({ levels: ['edit'], suggested: 'edit', note: SERVERS_ONLY_NOTE });
+    expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([['lms_1'], ['lms_1']]);
+
+    const away = withRecord([synced('edit', { jobId: 'job_3' })], {}, { attended: () => false });
+    const first = cleanup;
+    cleanup = () => { first(); away.cleanup(); };
+    fs.writeFileSync(away.levelsFile, JSON.stringify({ version: 1, folders: { [away.repo]: { 'chat:C1': 'edit' } } }));
+    away.loop.start();
+    await until(() => away.finished.length === 1);
+    expect(away.approvals).toEqual([]);
+    expect(away.mcpJobs[0].preferences?.mcpServers).toEqual([]);
   });
 
   it('a level the person chose for the chat in this folder runs without asking next time; a higher one, or another folder, asks again', async () => {
@@ -1331,7 +1363,7 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
     const jira = { kind: 'local' as const, id: 'lms_1', name: 'Jira', command: '/bin/sh', args: ['-c', 'true'], secretNames: ['JIRA_TOKEN'] };
     const github = { kind: 'connector' as const, id: 'mcp-github', name: 'GitHub' };
     const t = withRecord([
-      // Read only runs without asking, and the record has no servers for it yet: none.
+      // Read only runs without asking a level; the record has no servers for it yet, so the dialog asks for them: none ticked.
       synced('read'),
       // Nothing saved: the dialog; nothing ticked, so none of the payload's.
       synced('read', { jobId: 'job_2', preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1', agentId: null, mcpServers: [github, jira] } }),
@@ -1343,6 +1375,7 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
     cleanup = t.cleanup;
     t.dialogs.approve
       .mockResolvedValueOnce({ level: 'read', remember: 'run', servers: [] })
+      .mockResolvedValueOnce({ level: 'read', remember: 'run', servers: [] })
       .mockResolvedValueOnce({ level: 'edit', remember: 'chat', servers: [{ kind: 'connector', id: 'mcp-github' }] });
     t.api.startJob.mockImplementation(async (_r: string, jobId: string) => (jobId === 'job_3' ? { status: 200, body: { mcpServers: [github, jira] } } : { status: 204, body: null }));
     t.loop.start();
@@ -1352,7 +1385,7 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
   });
 
   it('a run dialog nobody answers in time ends the job with a code that says to open the run on this Mac, and the next job is taken', async () => {
-    const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2' })], {}, { approvalAskMs: 150 });
+    const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2', preferences: { ...synced('read').preferences!, mcpServers: [] } })], {}, { approvalAskMs: 150 });
     cleanup = t.cleanup;
     t.dialogs.approve.mockImplementationOnce((_request: ApprovalRequest, signal?: AbortSignal) => new Promise<Approval | null>((resolve) => signal?.addEventListener('abort', () => resolve(null))));
     t.loop.start();
@@ -1395,6 +1428,6 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
     cleanup = t.cleanup;
     t.loop.start();
     await until(() => t.finished.length === 1);
-    expect(t.approvals[0]).toMatchObject({ suggested: 'edit', saved: { level: 'edit' }, levels: ['read', 'edit'] });
+    expect(t.approvals[0]).toMatchObject({ suggested: 'read', saved: { level: 'edit' }, levels: ['read', 'edit'] });
   });
 });

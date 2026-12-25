@@ -40,6 +40,7 @@ footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}p.note{colo
 progress.download{display:block;width:100%;height:6px;margin:8px 0 0;accent-color:var(--accent)}
 a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg);text-decoration:none;cursor:default}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+button:disabled{opacity:.45}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}
 td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}
 td ul{list-style:none;margin:6px 0 0;padding:0}td ul li{padding:2px 0}td ul a,td small+a{margin-left:8px;color:var(--accent);text-decoration:none}
@@ -56,6 +57,18 @@ export function page(title: string, body: string, formAction: string): string {
 }
 
 /** The dialog that asks how far the coding agent may go before it starts. */
+/**
+ * How long the run dialog's Run button stays disabled once the page has loaded, so a key press or a
+ * click aimed at what was there before can't start a run. The page has no script: ElectronJobDialogs
+ * enables RUN_BUTTON after this, and ignores a Run that comes sooner.
+ */
+export const RUN_HOLD_MS = 1000;
+export const RUN_BUTTON = 'button[data-run]';
+
+/**
+ * The run dialog. Cancel has the focus, Run is disabled for RUN_HOLD_MS, and the lowest level is
+ * chosen: a level saved in the account is only said (savedElsewhere), never chosen for the person.
+ */
 export function approvalPage(request: ApprovalRequest): string {
   const facts = [
     request.agentName && ['Agent', request.agentName],
@@ -82,7 +95,7 @@ ${request.saved ? `<p class="warn" data-testid="saved-elsewhere">${escapeText(sa
 <h2>What it may do</h2><fieldset>${levels}</fieldset>${request.note ? `<p class="note">${escapeText(request.note)}</p>` : ''}
 ${servers ? `<h2>MCP servers it may use</h2><fieldset>${servers}</fieldset>` : ''}
 <h2>Remember this choice</h2><fieldset>${remember}</fieldset>
-<footer><a class="button" href="${APPROVE_URL}cancel">Cancel</a><button class="primary" type="submit" autofocus>Run</button></footer>
+<footer><a class="button" href="${APPROVE_URL}cancel" autofocus>Cancel</a><button class="primary" type="submit" data-run disabled>Run</button></footer>
 </form>`, APPROVE_URL));
 }
 

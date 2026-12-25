@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { globBase, holdsGuarded, judgePaths, realTarget } from './pathPolicy';
+import { globBase, guardedWorkspace, holdsGuarded, judgePaths, realTarget } from './pathPolicy';
 
 describe("the path policy for a coding agent's file requests (UA-681)", () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paths-')));
@@ -48,5 +48,16 @@ describe("the path policy for a coding agent's file requests (UA-681)", () => {
     expect(holdsGuarded(path.join(home, '.ssh', '..'), scope)).not.toBeNull();
     expect(holdsGuarded(folder, scope)).toBeNull();
     expect(holdsGuarded(path.join(root, 'profile', '..'), scope)).toBe('app');
+  });
+
+  it("refuses a workspace that holds the app's data or saved credentials, or is inside them; a project folder is fine (round 3)", () => {
+    const where = { home, appDirs: scope.appDirs };
+    expect(guardedWorkspace(home, where)).toBe('app');
+    expect(guardedWorkspace(path.join(home, 'Library'), where)).toBe('app');
+    expect(guardedWorkspace(path.join(home, 'Library', 'Application Support', 'Unbiase Code', 'agent-data'), where)).toBe('app');
+    expect(guardedWorkspace(path.join(scope.appDirs[0], 'learned'), where)).toBe('app');
+    expect(guardedWorkspace(path.join(home, '.ssh', 'keys'), where)).toBe('credentials');
+    expect(guardedWorkspace(folder, where)).toBeNull();
+    expect(guardedWorkspace(path.join(home, 'Library', 'Application Support', 'Other App'), where)).toBeNull();
   });
 });
