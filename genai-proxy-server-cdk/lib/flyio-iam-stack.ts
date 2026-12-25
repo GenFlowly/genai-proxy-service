@@ -18,13 +18,15 @@ const DELETED_TABLES = new Set(['SystemVendorApiKeys']);
 
 export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
 
-// Raising a stage's number replaces both Fly users' access keys on that stage's next deploy:
-// CloudFormation creates the new keys, the secrets below take them, and the old keys are
-// deleted when the deploy finishes. 0 leaves the keys as first created (no Serial).
-export const FLY_ACCESS_KEY_SERIAL: Record<STAGES, number> = {
-    [STAGES.BETA]: 1,
-    [STAGES.GAMMA]: 0,
-    [STAGES.PROD]: 1,
+// Each Fly user holds one access key per generation listed for its stage, and the secrets
+// below carry the newest one. A rotation takes two deploys so the apps never hold a deleted
+// key: first add a generation (the apps move to its key while the old key still works), then
+// drop the old generation. Generation 0 is the key each user was created with. Generation 1
+// replaces the keys printed in CI logs before UA-678; generation 0 is dropped by a later push.
+export const FLY_ACCESS_KEY_GENERATIONS: Record<STAGES, number[]> = {
+    [STAGES.BETA]: [0, 1],
+    [STAGES.GAMMA]: [0],
+    [STAGES.PROD]: [0, 1],
 };
 
 // The Fly apps' credentials live only in these Secrets Manager secrets: never in a stack
@@ -42,8 +44,8 @@ export interface FlyioIamStackProps extends cdk.StackProps {
     sealingKey: IKey;
     attachmentsBucket: IBucket;
     desktopReleasesBucket: IBucket;
-    /** Defaults to FLY_ACCESS_KEY_SERIAL for the stage. */
-    accessKeySerial?: number;
+    /** Defaults to FLY_ACCESS_KEY_GENERATIONS for the stage. */
+    accessKeyGenerations?: number[];
 }
 
 export class FlyioIamStack extends cdk.Stack {
@@ -247,15 +249,17 @@ export class FlyioIamStack extends cdk.Stack {
             resources: [adminAuditLogArn],
         }));
 
-        const serial = props.accessKeySerial ?? FLY_ACCESS_KEY_SERIAL[props.stage];
-        const accessKey = new iam.AccessKey(this, 'FlyioUserAccessKey', {
-            user: flyioUser,
-            serial: serial || undefined,
-        });
-        const retrievalAccessKey = new iam.AccessKey(this, 'RetrievalServerAccessKey', {
-            user: retrievalServerUser,
-            serial: serial || undefined,
-        });
+        const generations = [...new Set(props.accessKeyGenerations ?? FLY_ACCESS_KEY_GENERATIONS[props.stage])];
+        if (generations.length < 1 || generations.length > 2 || generations.some((g) => !Number.isInteger(g) || g < 0)) {
+            throw new Error('Each Fly user holds one or two access key generations, numbered from 0');
+        }
+        const newest = Math.max(...generations);
+        const newestKeyOf = (user: iam.User, id: string) => {
+            const keys = new Map(generations.map((g) => [g, new iam.AccessKey(this, g === 0 ? id : `${id}G${g}`, { user })]));
+            return keys.get(newest)!;
+        };
+        const accessKey = newestKeyOf(flyioUser, 'FlyioUserAccessKey');
+        const retrievalAccessKey = newestKeyOf(retrievalServerUser, 'RetrievalServerAccessKey');
 
         const secretNames = flyioSecretNames(props.stage);
         const proxyKeySecret = new secretsmanager.Secret(this, 'ProxyAwsAccessKeySecret', {

@@ -16,7 +16,7 @@ export function acknowledgeNag(scope: IConstruct, rule: string, reason: string):
 const STATIC_DEPLOY_USER = 'GitHub Actions deploys as a static IAM user with access keys; the OIDC role replaces it (UA-694)';
 const STATIC_FLY_USERS = 'The Fly.io apps sign in with static IAM user keys; roles assumed through Fly OIDC replace them (UA-678)';
 const NAMED_RESOURCES_ONLY = 'Each wildcard is the objects of one named bucket or the indexes of one named table; no action is a wildcard';
-const ACCESS_KEY_SECRET = 'Holds an IAM user access key, replaced by bumping the key serial, not by a rotation Lambda; the static users are retired by UA-678 and UA-694';
+const ACCESS_KEY_SECRET = 'Holds an IAM user access key, replaced by adding a key generation (FLY_ACCESS_KEY_GENERATIONS), not by a rotation Lambda; the static users are retired by UA-678 and UA-694';
 const FLY_MANAGED_POLICIES = /^(FlyioDynamoDbAccess\d*|FlyioAttachmentsBucketAccess|FlyioDesktopReleasesRead|RetrievalAttachmentsBucketAccess|ProxyCustomerDocumentsPurge)$/;
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
