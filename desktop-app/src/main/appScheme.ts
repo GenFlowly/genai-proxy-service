@@ -55,26 +55,55 @@ export function contentTypeFor(file: string): string {
 }
 
 /**
+ * Where the page may send an attachment's bytes besides the scheme: the attachments bucket's S3
+ * host, which a presign from the cloud points at when no engine sidecar answers the upload (the
+ * sidecar answers with a same-origin URL). A deployment names its own bucket's host
+ * (readAttachmentOrigins in buildTarget.ts); this is the default.
+ */
+export const DEFAULT_ATTACHMENT_ORIGINS: readonly string[] = ['https://*.s3.amazonaws.com'];
+
+/** A connect-src source the page may get: https and a host, or `*.` and one; no path, port or bare wildcard. */
+const HTTPS_SOURCE = /^https:\/\/(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * A deployment's attachment origins, a list or a comma-separated string: null when there is none
+ * or any entry isn't an https host source (so the default stays), an empty list when it names none.
+ */
+export function parseAttachmentOrigins(value: unknown): string[] | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' && !value.trim()) return [];
+  const entries = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : null;
+  if (!entries || entries.some((entry) => typeof entry !== 'string')) return null;
+  const origins = (entries as string[]).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  return origins.every((origin) => HTTPS_SOURCE.test(origin)) ? [...new Set(origins)] : null;
+}
+
+/**
  * The page's Content-Security-Policy: scripts only from the scheme; styles from the scheme and
  * inline, which the composer's editor (CodeMirror) needs for the style elements it makes; API calls
- * only same-origin, so the facade sees every one; images from the scheme, data URLs and, for
- * account pictures and attachments, https; fonts from the scheme and data URLs. No frames, no other
- * base, no plugins.
+ * only same-origin, so the facade sees every one, and an attachment's bytes also to the attachments
+ * bucket (`attachmentOrigins`); images from the scheme, data URLs and, for account pictures and
+ * attachments, https; fonts from the scheme and data URLs. No frames, no other base, no plugins.
  */
-export const CONTENT_SECURITY_POLICY = [
-  "default-src 'none'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "connect-src 'self'",
-  "img-src 'self' data: blob: https:",
-  "font-src 'self' data:",
-  "media-src 'self' data: blob:",
-  "worker-src 'self' blob:",
-  "manifest-src 'self'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join('; ');
+export function contentSecurityPolicy(attachmentOrigins: readonly string[] = DEFAULT_ATTACHMENT_ORIGINS): string {
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    ["connect-src 'self'", ...attachmentOrigins].join(' '),
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "media-src 'self' data: blob:",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+/** The policy with the default attachment origins. */
+export const CONTENT_SECURITY_POLICY = contentSecurityPolicy();
 
 /** A hashed asset of the build, under /static/ or named with a content hash: safe to cache for good. */
 const HASHED_ASSET = /^\/static\/|\.[0-9a-f]{8,}\.[a-z0-9]+$/i;
@@ -84,6 +113,8 @@ export interface AppSchemeOptions {
   webBuildDir: string | null;
   /** Answers every request under /api/. */
   api: (request: Request) => Promise<Response>;
+  /** Where the page may send an attachment's bytes besides the scheme; DEFAULT_ATTACHMENT_ORIGINS when absent. */
+  attachmentOrigins?: readonly string[];
   readFile?: (file: string) => Promise<Buffer>;
 }
 
@@ -129,6 +160,7 @@ async function staysInside(root: string, file: string): Promise<boolean> {
  */
 export function createAppSchemeHandler(options: AppSchemeOptions): (request: Request) => Promise<Response> {
   const readFile = options.readFile ?? ((file: string) => fs.promises.readFile(file));
+  const policy = contentSecurityPolicy(options.attachmentOrigins ?? DEFAULT_ATTACHMENT_ORIGINS);
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     if (url.host !== APP_SCHEME_HOST) return notFound();
@@ -152,7 +184,7 @@ export function createAppSchemeHandler(options: AppSchemeOptions): (request: Req
       'cache-control': html ? 'no-store' : HASHED_ASSET.test(url.pathname) ? 'public, max-age=31536000, immutable' : 'no-cache',
       'x-content-type-options': 'nosniff',
     };
-    if (html) headers['content-security-policy'] = CONTENT_SECURITY_POLICY;
+    if (html) headers['content-security-policy'] = policy;
     return new Response(request.method === 'HEAD' ? null : new Uint8Array(bytes), { status: 200, headers });
   };
 }

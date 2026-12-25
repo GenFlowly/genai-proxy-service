@@ -214,14 +214,29 @@ function commandDomains(env = process.env) {
   return domains;
 }
 
+/**
+ * Where the bundled page may send an attachment's bytes: GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS, https
+ * hosts separated by commas (the attachments bucket's, as the web build's ATTACHMENT_UPLOAD_ORIGINS),
+ * read with the app's own parser from dist; null when it isn't set, and the app keeps its default.
+ * A list the parser refuses stops the build.
+ */
+function attachmentOrigins(env = process.env) {
+  if (env.GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS === undefined) return null;
+  const { parseAttachmentOrigins } = require(path.join(ROOT, 'dist', 'main', 'appScheme.js'));
+  const origins = parseAttachmentOrigins(env.GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS);
+  if (!origins) throw new Error('GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS must be https hosts separated by commas, such as https://my-bucket.s3.amazonaws.com.');
+  return origins;
+}
+
 /** Builds with the target written where the app reads it, then removes it so unpackaged runs stay local. */
 async function packageApp(target, options = {}) {
   if (!TARGETS.includes(target)) throw new Error(`Unknown target "${target}". Use one of: ${TARGETS.join(', ')}`);
   const webBuild = stageWebBuild(target, options.web);
   const models = stageModels(target);
   const domains = commandDomains();
+  const uploads = attachmentOrigins();
   const marker = path.join(ROOT, 'dist', 'build-target.json');
-  fs.writeFileSync(marker, JSON.stringify({ target, ...(process.env.GENFLOWLY_SENTRY_DSN && { sentryDsn: process.env.GENFLOWLY_SENTRY_DSN }), ...(domains && { commandDomains: domains }) }));
+  fs.writeFileSync(marker, JSON.stringify({ target, ...(process.env.GENFLOWLY_SENTRY_DSN && { sentryDsn: process.env.GENFLOWLY_SENTRY_DSN }), ...(domains && { commandDomains: domains }), ...(uploads && { attachmentUploadOrigins: uploads }) }));
   try {
     const { packager } = await import('@electron/packager');
     return await packager(packagerOptions(target, { ...options, webBuild, models }));
@@ -230,7 +245,7 @@ async function packageApp(target, options = {}) {
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, parseArgs, commandDomains };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, WEB_BUILD_RESOURCE, MODELS_RESOURCE, BUNDLED_MODEL, bundleId, appName, packagerOptions, packageApp, stageWebBuild, stageModels, modelFetched, parseArgs, commandDomains, attachmentOrigins };
 
 if (require.main === module) {
   const { target, web } = parseArgs(process.argv.slice(2));

@@ -2,7 +2,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { COMMAND_DOMAINS } from '../adapters/commandRules';
-import { readBuildTarget, readCommandDomains, targetAppName } from './buildTarget';
+import { DEFAULT_ATTACHMENT_ORIGINS } from './appScheme';
+import { readAttachmentOrigins, readBuildTarget, readCommandDomains, targetAppName } from './buildTarget';
 import { APP_ORIGINS, APP_SCHEME_ORIGIN, APP_START_URL, AUTH0_ORIGIN, AUTH0_TARGETS, auth0Target, BuildTarget, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS, SIGN_IN_REDIRECT_URI } from './config';
 
 describe('resolveConfig', () => {
@@ -220,5 +221,26 @@ describe('the prod-local target', () => {
     expect(readBuildTarget('/dist', true, noFile, { GENFLOWLY_BUILD_TARGET: 'prod-local' })).toBe('production');
     const marked = (() => JSON.stringify({ target: 'development' })) as unknown as typeof fs.readFileSync;
     expect(readBuildTarget('/dist', true, marked, { GENFLOWLY_BUILD_TARGET: 'prod-local' })).toBe('development');
+  });
+});
+
+describe('readAttachmentOrigins', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-target-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it("takes the deployment's attachments host from the package script's file, else the default", () => {
+    expect(readAttachmentOrigins(dir, true)).toBe(DEFAULT_ATTACHMENT_ORIGINS);
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'production', attachmentUploadOrigins: ['https://prod-attachments.s3.amazonaws.com'] }));
+    expect(readAttachmentOrigins(dir, true)).toEqual(['https://prod-attachments.s3.amazonaws.com']);
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'production', attachmentUploadOrigins: ['http://evil.example'] }));
+    expect(readAttachmentOrigins(dir, true)).toBe(DEFAULT_ATTACHMENT_ORIGINS);
+  });
+
+  it('an unpackaged app takes GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS; a packaged one never reads the environment', () => {
+    expect(readAttachmentOrigins(dir, false, fs.readFileSync, { GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS: 'https://dev.s3.amazonaws.com' })).toEqual(['https://dev.s3.amazonaws.com']);
+    expect(readAttachmentOrigins(dir, true, fs.readFileSync, { GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS: 'https://dev.s3.amazonaws.com' })).toBe(DEFAULT_ATTACHMENT_ORIGINS);
   });
 });

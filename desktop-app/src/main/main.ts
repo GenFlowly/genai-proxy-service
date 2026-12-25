@@ -78,7 +78,7 @@ import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
 import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
-import { readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
+import { readAttachmentOrigins, readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
@@ -1343,6 +1343,7 @@ async function start(): Promise<void> {
   wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, ...(engine && { engine: relayHandler(engine.link) }) });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
+    attachmentOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     // The same facade answers the main process's own calls as This Mac (localCall).
     api: pageApi = createFacade({
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),
