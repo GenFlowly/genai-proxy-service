@@ -1,0 +1,106 @@
+# genai-proxy-server: contract for the public API (Kotlin, Ktor)
+
+Read the root `AGENTS.md` first. This is the only service the internet reaches; it decides who
+the caller is and what they may touch. `development.md` is the developer guide.
+
+## Layout (`src/main/kotlin`)
+
+- `activity/<domain>/XxxActivity.kt`: one `fun Route.registerXxxRoutes(...)` per file, wired in
+  `Routing.kt` (`configureRouting`). Route paths are constants in `object Routes` (`Routing.kt`).
+- `service/`: business logic and access checks. `repository/`: DynamoDB access.
+- `models/api/`: `@Serializable` DTOs. `messages/`: `XxxMessage` enums (server message codes).
+- `utils/`: identity helpers (`AuthorizationUtils.kt`, `AdminAuthorizationUtils.kt`), redaction.
+- `config/`: `AppConfig`, `Cors.kt`, `RequestErrors.kt`, `PublicRoute.kt`. `providers/`: outbound
+  clients (engine, encoding server, KMS, S3). `di/Modules.kt`: Koin, including the one shared
+  `HttpClient` (services never build their own).
+
+## Routes: copy this shape
+
+```kotlin
+fun Route.registerThingRoutes(service: ThingService, customerProfileService: CustomerProfileService) {
+    authenticate("auth0", "apiKey") {             // "auth0" only for web-app-only routes
+        get(Routes.GET_THING, { /* OpenAPI: tags, summary, request, responses */ }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)  // 403 + throws when unknown
+            call.respond(service.get(customerId, call.request.queryParameters["thingId"]))
+        }
+    }
+}
+```
+
+- Route builders come from `io.github.smiley4.ktoropenapi` (`get`, `post`, ...), not Ktor's.
+- Identity: `getAuthenticatedCustomerId` / `requireAuthenticatedCustomerId` (developer key or
+  JWT), `authenticatedSub()`, `authenticatedAzp()`. Never a `customerId`, `email`, `role`,
+  `isAdmin`, `command` or `level` from the body: the semgrep rules
+  `privilege-field-from-request` and `request-dto-privilege-field` block them. A target id is
+  `targetCustomerId`; a privilege enum is whitelisted before use (`ShareRole` in VIEW/EDIT only).
+- Admin routes: only inside `adminRoutes(adminGuard) { ... }` (`activity/admin/AdminGuard.kt`:
+  auth0 only, then origin, azp, profile, allowlist, rate limit, audit). Handlers read
+  `call.adminCustomerId`, wrap work in `respondingAdminErrors`, and call `auditTarget()` /
+  `auditRead()`. Never decide admin status anywhere else (`isAdminProfile` reads the stored
+  profile email, which must never come from a client-supplied body).
+- Mac app routes: inside `desktopRunnerRoutes(releases) { ... }` (auth plus the version gate).
+- Errors: `call.respondMessage(status, XxxMessage.CODE, "param" to value)`,
+  `call.respondInternalError(e)`, or throw `invalidInput`/`notFound`/`forbidden`. A 4xx body is
+  a code plus params, never exception text; a 5xx carries only the request id. Register new
+  enums in `messages/AllServerMessages.kt` and add the text to
+  `genai-react-app/src/i18n/locales/en/translation.json` (`serverMessages`) and
+  `IOS App/AI Wrapper/en.lproj/Localizable.strings`.
+- Tokens come from the `Authorization` header. Do not widen the `access_token` query fallback in
+  `Application.kt` (semgrep `access-token-query-param`, F-28).
+- CORS (`config/Cors.kt`): origins come from config; no `anyHost()` (semgrep `cors-anyhost`).
+
+## Public routes (no credential, or optional credential)
+
+A route outside `authenticate(...)` / `adminRoutes` / `desktopRunnerRoutes`, or under
+`optional = true`, is accepted by semgrep only when its registration function carries
+`@PublicRoute("<reason>")` (`config/PublicRoute.kt`), or it is one of the infrastructure
+endpoints the rule itself allows (`/`, `/health`, `/metrics`, `/docs`). Add a row here in the
+same change.
+
+| Route | Registered in | Why it is public | What an anonymous caller gets |
+| -- | -- | -- | -- |
+| `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string |
+| `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy |
+| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec |
+| `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) |
+| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares (F-10 narrows them) | the shared conversation, redacted for non-authors |
+| `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only |
+
+The four optional-auth registrations and `DesktopReleaseActivity` still need their
+`@PublicRoute` annotation (the share routes with F-10, UA-688); until then the semgrep
+inventory lists them.
+
+## Data access
+
+- Repository methods take `customerId` first and put it in the key condition
+  (`ProjectRepository.getProject(customerId, projectId)`,
+  `ConversationRepository.getConversationRow(customerId, conversationId)`). A lookup by
+  another key (`getConversationById`) is followed by the access check in the service before any
+  side effect.
+- Every new route, repository method or share path gets a negative test: another customer gets
+  403/404. Copy `src/test/kotlin/activity/GenerationWriteAccessRoutesTest.kt` (routes) or
+  `src/test/kotlin/contract/*ContractTest.kt` (DynamoDB Local).
+- Invariant tests to extend: `activity/admin/RouteTableTest.kt` (walks the real route tree),
+  `messages/ServerMessageTest.kt`, `config/InternalErrorsTest.kt`, `config/CorsTest.kt`,
+  `contract/DynamoDbSchemaContractTest.kt`.
+
+## Logs and outbound calls
+
+- Never log a token, key, email, prompt or message text in production: user content is logged
+  only when `logContent` (= not production) is set; use `LogSanitize.sub()`, `SecretRedaction`
+  and `redactedForLog()`; `LogValueMasker` scrubs every line as a last resort. Prove it with a
+  `ListAppender` test (`utils/SecretRedactionTest.kt`).
+- The proxy never fetches a customer-supplied URL itself: previews and discovery go to the
+  engine's `safe_client`. Customer endpoints are validated on write (`VectorDbEndpoints.normalize`
+  is the strict pattern: https, no IPs or localhost, host allowlist).
+- Calls to the engine (`providers/Engine*Client.kt`, `RunsClient`, `CodingJobsClient`,
+  `RetrievalServerClient`) must carry the signed service identity the engine verifies (F-02);
+  never rely on the private network, and never send a customer id the engine trusts without it.
+
+## Commands
+
+```sh
+./gradlew test                                   # JDK 17, Docker running (contract tests)
+./gradlew test --tests 'com.genflowly.activity.admin.RouteTableTest'
+./gradlew compileKotlin
+```
