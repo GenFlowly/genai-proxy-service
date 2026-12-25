@@ -488,6 +488,80 @@ class VoiceInitTest(unittest.TestCase):
         self.assertEqual(resolve.call_args.args[:2], ("openai", "CU-1"))
 
 
+class AttachmentKeyTest(unittest.TestCase):
+    """UA-718: the engine reads an attachment only from the signed customer's own prefix."""
+
+    def test_a_key_is_owned_only_under_the_customers_own_segment(self):
+        from routes.attachment_keys import owned
+
+        self.assertTrue(owned("CU-1", "customers/CU-1/attachments/abc"))
+        for key in ("customers/CU-10/attachments/abc", "customers/CU-1", "customers/CU-1/", "x/customers/CU-1/a",
+                    "customers/CU-1/../CU-2/attachments/abc", "customers/CU-1//abc", "customers/CU-1/./abc",
+                    "customers/CU-2/attachments/abc", "", None, 7):
+            with self.subTest(key=key):
+                self.assertFalse(owned("CU-1", key))
+        self.assertFalse(owned("", "customers//a"))
+        self.assertFalse(owned("CU-1/attachments", "customers/CU-1/attachments/abc"))
+
+    def _retrieve(self, raw_data, tool_results=()):
+        import routes.retrieve as retrieve_route
+
+        client = signed_client(guarded_app(retrieve_route.router))
+        body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "raw_data": raw_data,
+                "llm_provider": "openai", "llm_model": "m", "stream": False, "agentic": False,
+                "tool_results": list(tool_results)}
+        with patch.object(retrieve_route, "_direct_graph", side_effect=AssertionError("graph must not run")) as graph:
+            response = client.post("/retrieve", json=body)
+        return response, graph
+
+    def test_retrieve_refuses_another_customers_image_or_file_before_anything_runs(self):
+        for raw_data in ({"query_data": "q", "images": [{"s3_key": "customers/CU-2/attachments/a", "media_type": "image/png"}]},
+                         {"query_data": "q", "files": [{"s3_key": "customers/CU-2/attachments/b", "media_type": "application/pdf"}]}):
+            with self.subTest(raw_data=raw_data):
+                response, graph = self._retrieve(raw_data)
+                self.assertEqual((response.status_code, response.json()),
+                                 (403, {"detail": {"code": "GENERATION_ATTACHMENT_NOT_OWNED"}}))
+                graph.assert_not_called()
+
+    def test_retrieve_refuses_another_customers_tool_result_image(self):
+        response, graph = self._retrieve({"query_data": "q"}, [{"tool_call_id": "t1", "content": "",
+                                                                 "images": [{"s3_key": "customers/CU-2/shot.png"}]}])
+        self.assertEqual(response.json(), {"detail": {"code": "GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED"}})
+        graph.assert_not_called()
+
+    def test_a_run_with_another_customers_attachment_is_never_started(self):
+        import routes.runs as runs_route
+
+        client = signed_client(guarded_app(runs_route.router))
+        body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "llm_provider": "openai", "llm_model": "m",
+                "raw_data": {"query_data": "q", "images": [{"s3_key": "customers/CU-2/attachments/a", "media_type": "image/png"}]}}
+        with patch.object(runs_route, "_require_ready", lambda: None), \
+                patch.object(runs_route.runs_module, "start_run", AsyncMock()) as start:
+            refused = client.post("/runs", json=body)
+            body["raw_data"]["images"][0]["s3_key"] = "customers/CU-1/attachments/a"
+            mine = client.post("/runs", json=body)
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(mine.status_code, 200)
+        self.assertEqual(start.await_count, 1)
+
+    def test_an_engine_turn_with_another_customers_attachment_is_refused(self):
+        import routes.turns as turns_route
+
+        client = signed_client(guarded_app(turns_route.router))
+        prompt = {"prompt": "what is this?", "attachments": [
+            {"attachmentId": "a1", "s3Key": "customers/CU-2/attachments/a1", "mediaType": "image/png"}]}
+        tool_results = [{"toolCallId": "t1", "content": "", "images": [{"s3Key": "customers/CU-2/shot.png"}]}]
+        with patch.object(turns_route, "_ready", return_value=True), \
+                patch.object(turns_route, "_start", AsyncMock(side_effect=AssertionError("turn must not start"))):
+            attached = client.post("/turns/generate-text-stream", json={"aiConfig": {"aiVendor": "OPENAI"}, "prompt": prompt},
+                                   headers={"X-Customer-Id": "CU-1"})
+            tooled = client.post("/turns/generate-text", json={"aiConfig": [{"aiVendor": "OPENAI"}], "prompt": {"prompt": "x"},
+                                                               "toolResults": tool_results},
+                                 headers={"X-Customer-Id": "CU-1"})
+        self.assertEqual((attached.status_code, attached.json()), (403, {"code": "GENERATION_ATTACHMENT_NOT_OWNED"}))
+        self.assertEqual((tooled.status_code, tooled.json()), (403, {"code": "GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED"}))
+
+
 _PROBE = """
 import json, sys
 sys.path.insert(0, "hosts/cloud")

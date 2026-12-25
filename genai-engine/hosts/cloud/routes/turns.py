@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import service_auth
+from routes import attachment_keys
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,8 @@ async def generate_text_stream(request: Request):
     body = await _body(request)
     if ident is None or body is None:
         return _refused(400, "INVALID_REQUEST")
+    if (unowned := attachment_keys.refused_code(ident.account_id, *attachment_keys.turn_body_keys(body))) is not None:
+        return _refused(403, unowned)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
     try:
@@ -105,6 +108,8 @@ async def generate_text(request: Request):
     body = await _body(request)
     if ident is None or body is None:
         return _refused(400, "INVALID_REQUEST")
+    if (unowned := attachment_keys.refused_code(ident.account_id, *attachment_keys.turn_body_keys(body))) is not None:
+        return _refused(403, unowned)
     configs = body.get("aiConfig") if isinstance(body.get("aiConfig"), list) else []
     if not configs:
         return _refused(400, "GENERATION_NO_AI_VENDOR")

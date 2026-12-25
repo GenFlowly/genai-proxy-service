@@ -1926,7 +1926,7 @@ class LlmWiringTests(unittest.IsolatedAsyncioTestCase):
         req = retrieve_route.RetrieveRequest(
             customer_id="cust-1", client="web", data_type="text",
             raw_data={"query_data": "what is this?",
-                      "images": [{"s3_key": "cust-1/att", "media_type": "application/octet-stream"}]},
+                      "images": [{"s3_key": "customers/cust-1/attachments/att", "media_type": "application/octet-stream"}]},
             llm_provider="anthropic", llm_model="claude-test", stream=False, agentic=False,
         )
         failure = UnsupportedImageError("ATTACHMENT_NOT_AN_IMAGE_VECTOR", found="detected: SVG")

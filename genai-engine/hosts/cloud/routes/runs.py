@@ -34,6 +34,7 @@ import runs as runs_module
 import service_auth
 from encoding_library.observability import redact
 from models import RunRequest
+from routes import attachment_keys
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ async def start_run(req: RunRequest, request: Request):
     """Start a durable run and return its id immediately; the run executes in
     the background (surviving crashes/redeploys) and is consumed via /stream."""
     req.customer_id = service_auth.require_customer(request, req.customer_id)
+    attachment_keys.refuse_unowned(req.customer_id, *attachment_keys.request_keys(req))
     if req.run_id and not req.run_id.startswith(f"{_CALLER_RUN_PREFIX}{req.customer_id}_"):
         raise HTTPException(status_code=400, detail={"code": "RUN_ID_NOT_ALLOWED"})
     _require_ready()

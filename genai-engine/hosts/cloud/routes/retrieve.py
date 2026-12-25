@@ -14,6 +14,7 @@ from graph.graph_loader import get_graph_and_nodes_by_id
 from graph.image_normalize import ImageNormalizationError
 from graph.other_keys import OtherKeyUsage
 from models import ExecuteAgentGraphRequest, RetrieveRequest
+from routes import attachment_keys
 from routes.body_keys import refuse_body_key
 from streaming import stream_response
 from turn_setup import (  # noqa: F401  (the durable workflows and tests import them from here)
@@ -41,6 +42,7 @@ router = APIRouter()
 @router.post("/retrieve")
 async def retrieve(req: RetrieveRequest, request: Request):
     req.customer_id = service_auth.require_customer(request, req.customer_id)
+    attachment_keys.refuse_unowned(req.customer_id, *attachment_keys.request_keys(req))
     refuse_body_key(req.llm_credentials, source="retrieve", vendor=req.llm_provider)
     # Anchor for the "thinking" duration: request receipt → first generated token
     request_start = time.monotonic()
