@@ -106,7 +106,7 @@ export function gateFor(state: EngineState, retryAfterMs: number | null): Engine
   return { code: 'ENGINE_STARTING', retryAfterMs: retryAfterMs ?? 1_000 };
 }
 
-/** The engine an unpackaged app runs from a source tree (sourceEngine): retrieval-server and the interpreter of its Mac venv. */
+/** The engine an unpackaged app runs from a source tree (sourceEngine): genai-engine and the interpreter of its Mac venv. */
 export interface EngineSource {
   root: string;
   python: string;
@@ -116,7 +116,7 @@ export interface EngineSource {
 export const SOURCE_VENV_PYTHON = path.join('.venv-mac', 'bin', 'python');
 
 /**
- * The engine an unpackaged app runs straight from a retrieval-server checkout, for development and
+ * The engine an unpackaged app runs straight from a genai-engine checkout, for development and
  * the e2e suite: GENFLOWLY_ENGINE_SOURCE names the tree and GENFLOWLY_ENGINE_PYTHON its interpreter
  * (the tree's `.venv-mac` when left out). Its version is the tree's hosts/mac/VERSION. A packaged app
  * never reads either.
@@ -130,14 +130,14 @@ export function sourceEngine(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): (
   try {
     version = fs.readFileSync(path.join(root, 'hosts', 'mac', 'VERSION'), 'utf8').trim();
   } catch {
-    throw new Error(`GENFLOWLY_ENGINE_SOURCE (${root}) is not a retrieval-server tree: it has no hosts/mac/VERSION.`);
+    throw new Error(`GENFLOWLY_ENGINE_SOURCE (${root}) is not a genai-engine tree: it has no hosts/mac/VERSION.`);
   }
   if (!fs.existsSync(python)) throw new Error(`The engine's interpreter ${python} is missing: make the Mac venv (hosts/mac/README.md) or set GENFLOWLY_ENGINE_PYTHON.`);
   return { root, python, version };
 }
 
 /**
- * The pin this build runs: resources/engine/engine.json; in an unpackaged app, a retrieval-server
+ * The pin this build runs: resources/engine/engine.json; in an unpackaged app, a genai-engine
  * tree (GENFLOWLY_ENGINE_SOURCE, see sourceEngine) or, under test, a tree of its own
  * (GENFLOWLY_TEST_ENGINE_DIR, the fake sidecar), each run unchecked. Null when there is none of
  * them: this build runs no engine, and nothing of it starts.

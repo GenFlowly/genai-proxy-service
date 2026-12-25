@@ -4,7 +4,7 @@
     "as. The proxy rejects any other type on write (graphs, nodes, presets) and",
     "the retrieval server refuses to build a graph holding one.",
     "",
-    "retrieval-server/graph/node_types.json is a byte-identical copy (each",
+    "genai-engine/graph/node_types.json is a byte-identical copy (each",
     "service builds from its own folder); retrieval-server's",
     "tests/test_node_types.py fails when the two differ.",
     "",

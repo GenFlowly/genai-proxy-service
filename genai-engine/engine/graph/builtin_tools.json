@@ -1,7 +1,7 @@
 {
   "_comment": [
     "The built-in tools an agent step may list, by name. A step may also list",
-    "its owner's own tools. retrieval-server/graph/builtin_tools.json is a",
+    "its owner's own tools. genai-engine/graph/builtin_tools.json is a",
     "byte-identical copy; retrieval-server's tests/test_builtin_tools.py fails",
     "when the two differ or when its tool registry names other tools."
   ],

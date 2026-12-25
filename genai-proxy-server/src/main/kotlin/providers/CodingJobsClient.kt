@@ -30,7 +30,7 @@ data class CodingReply(val status: Int, val body: String) {
 }
 
 /**
- * Client for the retrieval server's coding job API (retrieval-server/routes/coding.py). The
+ * Client for the retrieval server's coding job API (genai-engine/routes/coding.py). The
  * proxy has already authenticated the person; every call carries their customer id and, for a
  * runner's own calls, its runner id, so another account's runner or job is simply not found.
  * Job and runner objects come back in the runner's shape and are passed through unchanged.

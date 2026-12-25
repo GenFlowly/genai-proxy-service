@@ -26,7 +26,7 @@ export class S3Stack extends Stack {
             removalPolicy: RemovalPolicy.RETAIN,
             lifecycleRules: [
                 {
-                    // Agent scratch files (retrieval-server graph/fs_tools.py tags
+                    // Agent scratch files (genai-engine graph/fs_tools.py tags
                     // them) belong to one request, which no later request can
                     // address, and nothing records their conversation, so a
                     // conversation delete can't find them: they expire instead.
@@ -73,7 +73,8 @@ export class S3Stack extends Stack {
             removalPolicy: RemovalPolicy.RETAIN,
         });
 
-        // The Mac app's release workflow (desktop-app-release.yml) runs as the user the CDK deploys
+        // The Mac app's release workflows (mac-app-release.yml, mac-engine-publish.yml and
+        // mac-model-publish.yml) run as the user the CDK deploys
         // use: it reads releases.json, uploads the release's files, then writes releases.json. It
         // never deletes. ListBucket makes a missing manifest a 404, not a 403.
         new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {

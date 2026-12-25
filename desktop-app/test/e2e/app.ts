@@ -43,10 +43,10 @@ export const FAKE_CODEX_ENV: Record<string, string> = {
 };
 
 /** This checkout's engine source, for the specs that run the real sidecar (realEngineEnv). */
-export const ENGINE_SOURCE = path.join(APP_DIR, '..', 'retrieval-server');
+export const ENGINE_SOURCE = path.join(APP_DIR, '..', 'genai-engine');
 
 /**
- * The env that runs the real sidecar from this checkout's retrieval-server (the app's source mode,
+ * The env that runs the real sidecar from this checkout's genai-engine (the app's source mode,
  * src/engine/app.ts sourceEngine): its interpreter is GENFLOWLY_ENGINE_PYTHON, else the tree's
  * .venv-mac. With E2E_ENGINE_TREE, a built engine tree instead. Null when there is neither: the spec skips then.
  */

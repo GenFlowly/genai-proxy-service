@@ -110,7 +110,7 @@ client ──WS──> genai-proxy-server ──WS──> retrieval-server /voic
 4. Events flow back as JSON frames: `session.ready` (with required audio sample
    rates), `output_audio.delta`, `transcript.delta`/`transcript.done`,
    `tool.started`/`tool.completed`, `usage`, `interrupted`, `error`. The full
-   protocol is documented in `retrieval-server/voice/session.py`.
+   protocol is documented in `genai-engine/voice/session.py`.
 5. The proxy persists every `transcript.done` as a user/assistant `Message`
    chained onto the conversation. Adapters emit each turn's `usage` event
    *before* the assistant transcript, so token usage (input, output, cache,
@@ -150,7 +150,7 @@ resampler, gapless playback, barge-in handling, live transcript) lives in
 
 REST endpoints are documented inline with their routes (smiley4 ktor-openapi).
 The voice session WebSocket cannot be described by OpenAPI; its contract lives
-in this README and `retrieval-server/voice/session.py`.
+in this README and `genai-engine/voice/session.py`.
 
 ## Configuration
 

@@ -3,7 +3,7 @@ import Foundation
 @testable import AI_Wrapper
 
 /// Approvals: every way a run asks the person (HitlFixtures, copies of
-/// retrieval-server/tests/fixtures/hitl) and how the thinking panel reads an Approval step and
+/// genai-engine/tests/fixtures/hitl) and how the thinking panel reads an Approval step and
 /// a gated call (ActivityFixtures' approval_* and tool_approval_mixed).
 private final class FixtureBundle {}
 

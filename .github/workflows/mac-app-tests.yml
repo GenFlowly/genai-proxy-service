@@ -1,0 +1,115 @@
+name: Mac App Tests
+
+# The Mac app's own checks, on every push to development that touches desktop-app: lint, types, unit
+# tests, the hidden end-to-end suite against the web app's Mac build, the coding agents' sandbox probe,
+# and an unsigned Apple silicon release build with its checks. main isn't tested again: it only gets
+# development's tree, through the development → main PR (UA-662). The engine has its own workflow,
+# Mac Engine Tests; the release is Mac App Release.
+on:
+  push:
+    branches: [development]
+    paths:
+      - 'desktop-app/**'
+      - '.github/workflows/mac-app-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Lint, unit tests, e2e and an unsigned build
+    # Apple silicon (UA-602, I-9 rule 17): the engine sidecar is an arm64 Python tree, which an Intel
+    # runner can assemble but not run. The job was on macos-15-intel from 2026-12-22 (46cff132) only
+    # because GitHub's arm64 pool, then macos-latest, left it unassigned that day ("not acquired by
+    # Runner"); no architecture dependency of the tests was the reason.
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop-app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests with coverage
+        run: npm run test:coverage
+
+      # The offline and signed-in sync suites open the web app's Mac build from the app scheme, and
+      # release:check packages it into the production target (UA-443, UA-444, UA-466).
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: genai-react-app
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Build the web app for the Mac
+        working-directory: genai-react-app
+        run: |
+          npm install
+          npm run build:mac:production
+
+      # The engine sidecar's e2e suite (test/e2e/engine.spec.ts) runs the fake sidecar, which speaks
+      # the contract, under the app's supervisor, gateway and Seatbelt profile, hidden like the rest.
+      - name: End-to-end tests (CI mode)
+        env:
+          E2E_WEB_BUILD: ${{ github.workspace }}/genai-react-app/build-mac
+        run: npm run e2e
+
+      # UA-606: the coding agents' sandboxes, with the adapters' real settings, still refuse every Unix
+      # socket, so a command can't reach the engine's sockets. Model-free: `codex sandbox` with the
+      # Codex adapter's permission profile, and Claude Code's sandbox settings through
+      # sandbox-runtime, the library Claude Code's sandbox is built on.
+      - name: Sandbox socket probe
+        env:
+          SANDBOX_PROBE: '1'
+        run: |
+          npm install -g --no-fund --no-audit @openai/codex@0.177.4 @anthropic-ai/sandbox-runtime@0.0.84
+          npx jest test/security/sandboxProbe.test.ts
+
+      # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
+      # build refuses to package without the weights (~54 MB). They are fetched once per manifest
+      # change and cached; the fetch checks every file against the manifest's sha256s either way.
+      # The fetch sits after the unit and end-to-end tests, which have always run without the model
+      # (the app loads it at launch when it is there).
+      - name: Cache the bundled embedding model
+        uses: actions/cache@v4
+        with:
+          path: desktop-app/resources/models/granite-embedding-small-english-r2
+          key: granite-embedding-small-english-r2-${{ hashFiles('desktop-app/resources/models/granite-embedding-small-english-r2/manifest.json') }}
+
+      - name: Fetch the bundled embedding model
+        run: node scripts/models/fetch.mjs --model granite-embedding-small-english-r2
+
+      # Apple silicon only (arm64) since 2026-12-23, as the release is, built on this arm64 runner.
+      - name: Apple silicon release build, unsigned, with its checks
+        env:
+          GENFLOWLY_WEB_BUILD_DIR: ${{ github.workspace }}/genai-react-app/build-mac
+        run: |
+          npm run release:check -- --arch arm64
+          echo "Apple silicon only: the release build is arm64; Intel Macs keep their 0.2.x release." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-app-test-results
+          path: |
+            desktop-app/test-results
+            desktop-app/playwright-report
+          retention-days: 14

@@ -23,8 +23,8 @@ describe('the engine in the app', () => {
     expect(enginePin({ isPackaged: false, env: { GENFLOWLY_TEST_ENGINE_DIR: '/tmp/fake', GENFLOWLY_TEST_ENGINE_VERSION: '3.0.0' }, appDir: dir })).toMatchObject({ pin: { version: '3.0.0' }, testDir: '/tmp/fake' });
   });
 
-  it('runs a retrieval-server tree with its venv in an unpackaged app (GENFLOWLY_ENGINE_SOURCE), its version from the tree; a packaged app never does', () => {
-    const tree = path.join(dir, 'retrieval-server');
+  it('runs a genai-engine tree with its venv in an unpackaged app (GENFLOWLY_ENGINE_SOURCE), its version from the tree; a packaged app never does', () => {
+    const tree = path.join(dir, 'genai-engine');
     fs.mkdirSync(path.join(tree, 'hosts', 'mac'), { recursive: true });
     fs.writeFileSync(path.join(tree, 'hosts', 'mac', 'VERSION'), '0.3.1\n');
     expect(() => enginePin({ isPackaged: false, env: { GENFLOWLY_ENGINE_SOURCE: tree }, appDir: dir })).toThrow(/interpreter/);

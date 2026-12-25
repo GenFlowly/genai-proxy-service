@@ -1,0 +1,262 @@
+name: Mac App Release
+
+# Releases Unbiase Code to production: an Apple silicon (arm64) app, signed with our Developer ID,
+# notarized and stapled, as Unbiase Code-<version>.dmg (the download) and Unbiase Code-<version>.zip
+# (what the app's updater installs). Both go to production's desktop releases bucket (the S3 stack's
+# DesktopReleasesBucketName output) under <version>/, and then the release is added to releases.json
+# at the bucket's root, with arch "arm64", which the proxy reads to offer the update. Apple silicon
+# only since 2026-12-23: the engine sidecar is an arm64 Python tree. Intel Macs keep the last
+# universal release (0.2.x), which their app declines to update from; minimumVersion must stay at a
+# version Intel can run (see desktop-app/README.md, Releasing).
+#
+# Every push to main that touches desktop-app (a merged development → main PR) releases. Development
+# doesn't release (UA-662): the Unbiase Code Dev app gets no updates. The version counts itself: one
+# patch above production's newest release, or desktop-app/package.json's version when production has
+# none or is below it (so a minor or major bump there still takes effect); the build is stamped with
+# it. The notes are the run's own, else release-notes.json's entry for the version, else the
+# Release-note: lines of the commits since the previous release (never their subjects); with none,
+# the release has no notes. An entry in release-notes.json for a higher major or minor than the
+# version stops the run: package.json's version wasn't raised. A run from the Actions tab releases
+# main again, with notes or a minimum of its own, and refuses any other branch.
+#
+# The engine and model packages the app downloads are published by Mac Engine Publish and Mac Model
+# Publish, which share this workflow's concurrency group: all three rewrite releases.json.
+#
+# Secrets (organization secrets, named like the iOS release's):
+#   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
+#   MAC_DEVELOPER_ID_CERT_PASSWORD   its password
+#   APP_STORE_CONNECT_API_KEY_P8     the App Store Connect API key the iOS release uses, .p8, base64
+#   APP_STORE_CONNECT_API_KEY_ID     its key ID
+#   APP_STORE_CONNECT_API_ISSUER_ID  its issuer ID
+# and the production environment's AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, as the deploys use.
+on:
+  push:
+    branches: [main]
+    paths:
+      - desktop-app/**
+      - .github/workflows/mac-app-release.yml
+      - .github/actions/mac-signing/**
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: What's new for the person updating, in a sentence or two of plain words. The update toast shows it. Empty takes the version's entry in desktop-app/release-notes.json, else the Release-note lines of the commits since the last release.
+        type: string
+        required: false
+        default: ''
+      minimum_version:
+        description: Apps below this version must update (major.minor.patch, at most this release). Empty takes release-notes.json's, else keeps the current minimum.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One writer of production's releases.json at a time, across this workflow, Mac Engine Publish and
+# Mac Model Publish.
+concurrency:
+  group: mac-releases-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TARGET: production
+
+jobs:
+  release:
+    name: Build, sign, notarize and publish
+    # A run by hand from another branch would ship code main doesn't have.
+    if: github.ref == 'refs/heads/main'
+    # Apple silicon (UA-602): the release is arm64 and its smoke test runs the app and its engine.
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: production
+    defaults:
+      run:
+        working-directory: desktop-app
+    env:
+      NOTES: ${{ inputs.notes }}
+      MINIMUM_VERSION: ${{ inputs.minimum_version }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The notes may come from the commits since the previous release
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # First, before anything is built: production's manifest names the next version and the
+      # previous release's commit, the notes are made, and a bad minimum or notes entry stops the run.
+      - name: Work out the version and the notes
+        run: |
+          set -euo pipefail
+          FLOOR="$(node -p "require('./package.json').version")"
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
+            exit 1
+          fi
+
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          else
+            echo "No releases.json in $BUCKET yet: this will be the first release."
+          fi
+          VERSION="$(node scripts/manifest.js next --in "$RUNNER_TEMP/releases.json" --floor "$FLOOR")"
+          ZIP="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).zip")"
+          DMG="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).dmg")"
+
+          # The notes: the run's own; else release-notes.json's entry for the version; else the
+          # Release-note: lines of the commits to desktop-app since the previous release
+          # (manifest.js commit-notes, one line); else none, and the toast names only the version.
+          COMMIT_NOTES=""
+          PREVIOUS="$(node scripts/manifest.js last-commit --in "$RUNNER_TEMP/releases.json")"
+          if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
+            COMMIT_NOTES="$(git log --no-merges --format=%B%x00 "$PREVIOUS..HEAD" -- . | node scripts/manifest.js commit-notes)"
+          fi
+          # The engine the app is paired with (resources/engine/engine.json), which production's feed must list already.
+          ENGINE=""
+          if [ -f resources/engine/engine.json ]; then ENGINE="$(node -p "require('./resources/engine/engine.json').version")"; fi
+          node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
+            --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
+            --engine "$ENGINE"
+          echo "Apple silicon only: $VERSION is built for arm64 and recorded so in releases.json. Intel Macs keep their 0.2.x release." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ENGINE" ]; then echo "Paired with engine $ENGINE." >> "$GITHUB_STEP_SUMMARY"; fi
+          {
+            echo "VERSION=$VERSION"
+            echo "ZIP=$ZIP"
+            echo "DMG=$DMG"
+            echo "BUCKET=$BUCKET"
+            echo "COMMIT_NOTES=$COMMIT_NOTES"
+            echo "ENGINE=$ENGINE"
+          } >> "$GITHUB_ENV"
+
+      - name: Install
+        run: npm ci
+
+      # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
+      # build refuses to package without the weights (~54 MB). They are fetched once per manifest
+      # change and cached; the fetch checks every file against the manifest's sha256s either way.
+      - name: Cache the bundled embedding model
+        uses: actions/cache@v4
+        with:
+          path: desktop-app/resources/models/granite-embedding-small-english-r2
+          key: granite-embedding-small-english-r2-${{ hashFiles('desktop-app/resources/models/granite-embedding-small-english-r2/manifest.json') }}
+
+      - name: Fetch the bundled embedding model
+        run: node scripts/models/fetch.mjs --model granite-embedding-small-english-r2
+
+      # The app ships the web app's Mac build (UA-443, UA-444): the window loads it from the
+      # app's own scheme, so a production release refuses to build without one.
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: genai-react-app
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Build the web app for the Mac
+        working-directory: genai-react-app
+        run: |
+          npm install
+          npm run "build:mac:$TARGET"
+
+      - name: Signing certificate and notarization key
+        uses: ./.github/actions/mac-signing
+        with:
+          certificate: ${{ secrets.MAC_DEVELOPER_ID_CERT_P12 }}
+          certificate-password: ${{ secrets.MAC_DEVELOPER_ID_CERT_PASSWORD }}
+          notary-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+
+      - name: Build, sign, notarize and check (Apple silicon only)
+        env:
+          APPLE_API_KEY: ${{ runner.temp }}/notary.p8
+          APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          GENFLOWLY_WEB_BUILD_DIR: ${{ github.workspace }}/genai-react-app/build-mac
+        # The computed version goes into package.json on the runner only, so the app's
+        # CFBundleShortVersionString and user agent say what the release says.
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm run build && node scripts/release.js "$TARGET" --require-signed --arch arm64
+
+      # The notarized app opened on the runner, hidden, as a person's first launch: it downloads its
+      # paired engine from production's feed, checks it, starts the sidecar, and the runner's log says
+      # the engine is ready; then it quits. Only for a release paired with an engine.
+      - name: Smoke test the notarized app and its engine
+        if: env.ENGINE != ''
+        run: |
+          set -euo pipefail
+          NAME="$(node -p "require('./scripts/package.js').appName(process.env.TARGET)")"
+          APP="$(ls -d out/"$TARGET"/*/"$NAME".app | head -1)"
+          LOG="$HOME/Library/Logs/$NAME/runner.log"
+          rm -f "$LOG"
+          "$APP/Contents/MacOS/$NAME" --hidden > "$RUNNER_TEMP/app.out" 2>&1 &
+          PID=$!
+          for i in $(seq 1 180); do
+            if grep -q '"event":"engine","state":"ready"' "$LOG" 2>/dev/null; then READY=1; break; fi
+            if grep -q '"event":"engine","state":"failed"' "$LOG" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          kill -TERM "$PID" 2>/dev/null || true
+          for i in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+          kill -KILL "$PID" 2>/dev/null || true
+          grep '"event":"engine' "$LOG" | tail -20 || true
+          if [ "${READY:-0}" != "1" ]; then echo "::error::The notarized app's engine didn't come up."; exit 1; fi
+          echo "The notarized app started engine $ENGINE and it answered health." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the DMG and the ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: unbiase-code-${{ env.TARGET }}-${{ github.run_number }}
+          path: |
+            desktop-app/out/release/*.dmg
+            desktop-app/out/release/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      # The files first and releases.json last, so a failed upload never offers a release. The
+      # manifest is read again here, so a package published since the first step isn't lost.
+      - name: Publish
+        run: |
+          set -euo pipefail
+          aws s3 cp "out/release/$ZIP" "s3://$BUCKET/$VERSION/$ZIP" --content-type application/zip --only-show-errors
+          aws s3 cp "out/release/$DMG" "s3://$BUCKET/$VERSION/$DMG" --content-type application/x-apple-diskimage --only-show-errors
+
+          rm -f "$RUNNER_TEMP/releases.json"
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          fi
+          node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+            --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
+            --engine "$ENGINE"
+          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors
+          echo "Released $VERSION to $TARGET: s3://$BUCKET/$VERSION/ and releases.json."
+          echo "Released $VERSION (arm64, Apple silicon only) to $TARGET." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"

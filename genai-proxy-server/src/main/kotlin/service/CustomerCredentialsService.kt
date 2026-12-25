@@ -61,6 +61,12 @@ class CustomerCredentialsService(
      * for 24 h on prod (UA-593); older iOS builds still send plain maps.
      */
     private val refusePlaintextCredentials: Boolean = false,
+    /**
+     * REFUSE_PLAINTEXT_VENDOR_KEYS: an LLM, embedding or vector-DB key must arrive sealed on
+     * the device (UA-635). Off until `key_plaintext_received_total` has read zero for every
+     * kind for a week on prod; the Backend Services dashboard charts it per day.
+     */
+    private val refusePlaintextVendorKeys: Boolean = false,
     private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
     private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
     /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
@@ -106,7 +112,8 @@ class CustomerCredentialsService(
     /**
      * What a key's row holds. A key [sealed] on the device (UA-635) is stored as it came; one
      * typed into an older client ([apiKey]) is KMS-encrypted here, and counted by [kind] so the
-     * step that refuses plain keys can see when no client sends one any more. Exactly one of the two.
+     * owner can see which clients still send one. With [refusePlaintextVendorKeys] on, a plain
+     * key is counted and then refused, before anything is encrypted. Exactly one of the two.
      */
     private suspend fun storedKeyValue(
         customerId: String, storedVendor: String, apiKey: String?, sealed: SealedCredential?, kind: String,
@@ -116,6 +123,7 @@ class CustomerCredentialsService(
         val plain = apiKey?.takeIf { it.isNotBlank() }
         requireInput(plain != null, GeneralMessage.MISSING_PARAMETER, "name" to "apiKey")
         Metrics.count("key_plaintext_received_total", 1.0, "kind" to kind)
+        requireInput(!refusePlaintextVendorKeys, KeyMessage.KEY_PLAINTEXT_REFUSED)
         return kmsProvider.encrypt(checkNotNull(plain), KeyContext.customerKey(customerId, storedVendor))
     }
 
@@ -501,6 +509,7 @@ class CustomerCredentialsService(
             requireInput(!endpoint.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "endpoint")
             requireInput(!token.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "token")
             Metrics.count("key_plaintext_received_total", 1.0, "kind" to "vector_db")
+            requireInput(!refusePlaintextVendorKeys, KeyMessage.KEY_PLAINTEXT_REFUSED)
             val encryptedEndpoint = kmsProvider.encrypt(checkNotNull(endpoint), KeyContext.UNBOUND)
             val encryptedToken = kmsProvider.encrypt(checkNotNull(token), KeyContext.UNBOUND)
             customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken, setOn)

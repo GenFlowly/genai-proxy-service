@@ -12,7 +12,7 @@ on:
       - '!genai-proxy-server-cdk/lib/support-stack.ts'
       - '!genai-proxy-server-cdk/lambda/support/**'
       - '!genai-proxy-server-cdk/bin/support.ts'
-      - 'retrieval-server/**'
+      - 'genai-engine/**'
       - '.github/workflows/dev-proxy-server.yml'
       - '.github/actions/github-packages-token/**'
   workflow_dispatch:
@@ -88,7 +88,7 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: retrieval-server/requirements.lock.txt
+          cache-dependency-path: genai-engine/requirements.lock.txt
 
       # The same push that bumps the encoding-library pin also publishes it
       # (publish-encoding-library.yml) — pip here can race the PyPI upload
@@ -97,7 +97,7 @@ jobs:
       # with pip itself: the JSON API lists a new version before the /simple/
       # index pip reads, which the CDN caches for up to 10 minutes.
       - name: Wait for the pinned encoding-library on PyPI
-        working-directory: retrieval-server
+        working-directory: genai-engine
         run: |
           VERSION=$(sed -n 's/^genflowly-encoding-library==\(.*\)$/\1/p' requirements.lock.txt | head -1)
           if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
@@ -111,7 +111,7 @@ jobs:
           echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
 
       - name: Test Retrieval Server
-        working-directory: retrieval-server
+        working-directory: genai-engine
         run: |
           python -m pip install --upgrade pip
           # The pinned library from the wheel the wait step downloaded: a fresh
@@ -154,7 +154,7 @@ jobs:
         uses: superfly/flyctl-actions/setup-flyctl@master
 
       - name: Deploy Retrieval Server to Fly.io
-        working-directory: retrieval-server
+        working-directory: genai-engine
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
@@ -176,7 +176,7 @@ jobs:
           flyctl secrets set --app $APP_NAME AWS_ACCESS_KEY_ID=$FLY_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$FLY_AWS_SECRET_ACCESS_KEY AWS_REGION=${{ env.AWS_REGION }} ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID
 
           # Supabase Postgres for durable agent runs (DBOS + LangGraph checkpointer;
-          # see retrieval-server/DURABLE_AGENTS_DBOS_PLAN.md), from the
+          # see genai-engine/DURABLE_AGENTS_DBOS_PLAN.md), from the
           # environment-scoped SUPABASE_URL secret: the SESSION-pooler connection
           # string (postgresql://…:5432/postgres?sslmode=require), not the https
           # project URL and not the transaction pooler (6543). The server reads it
@@ -195,7 +195,7 @@ jobs:
           # Always rebuild from scratch so this class of staleness can't recur.
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so
           # the new machines adopt the runs the old release left in flight
-          # (retrieval-server/development.md, "Releases, recovery and replay").
+          # (genai-engine/development.md, "Releases, recovery and replay").
           flyctl deploy --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io

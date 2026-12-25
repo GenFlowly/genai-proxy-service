@@ -15,7 +15,7 @@ import kotlinx.serialization.json.putJsonObject
 
 /**
  * Persistence of a turn's activity log: the retrieval server's `activity`
- * events (contract v2, see retrieval-server/activity/schema.py), in stream
+ * events (contract v2, see genai-engine/activity/schema.py), in stream
  * order, stored as `Message.activityJson`.
  *
  * The log shares a 400 KB DynamoDB item with the message, so an oversized log

@@ -7,11 +7,11 @@ import SwiftUI
 
 @main
 struct AI_WrapperApp: App {
-    @StateObject private var auth = AuthStore()
+    @StateObject private var auth: AuthStore
     @StateObject private var ai = AIStore()
     @StateObject private var conversation = ConversationStore()
     @StateObject private var toasts = ToastCenter()
-    @StateObject private var router = AppRouter()
+    @StateObject private var router: AppRouter
     @StateObject private var history = HistoryStore()
     @StateObject private var memories = MemoriesStore()
     @AppStorage("theme") private var themeMode: ThemeMode = .system
@@ -22,6 +22,11 @@ struct AI_WrapperApp: App {
         #if DEBUG
         DebugBackend.startIfEnabled()
         #endif
+        // After the debug backend, whose sign-in the store reads. The session restores from the
+        // Keychain here, so the first frame is already the screen the app launches on.
+        let auth = AuthStore()
+        _auth = StateObject(wrappedValue: auth)
+        _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
     }
 
     var body: some Scene {
@@ -215,7 +220,7 @@ struct AI_WrapperApp: App {
                         }
                     }
                     // Headless capture: one response card built from a shared activity
-                    // fixture file (retrieval-server/tests/fixtures/activity/*.json).
+                    // fixture file (genai-engine/tests/fixtures/activity/*.json).
                     if let path = UserDefaults.standard.string(forKey: "mockActivityFile"),
                        let data = FileManager.default.contents(atPath: path),
                        let fixture = JSONValue.parse(data) {

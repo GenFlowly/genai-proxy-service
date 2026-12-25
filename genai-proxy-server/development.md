@@ -294,7 +294,7 @@ An **action** is an internal generation flow the server runs on the user's behal
 1. Add the enum value to `RequestType` **with its `displayName` and `templateVariables`** — the admin panel's mapping page and the react app's Settings section pick it up automatically from the registry; no client change needed.
 2. Add its bundled default to `request-agent-defaults.json` (mapKey, outputFormat, modelPreference, maxTokens) and its prompt files under `config/prompts/` (`{{var}}` placeholders must match the registry's `templateVariables`).
 3. At the call site, resolve with `agentResolutionService.resolve(RequestType.NEW_ACTION, customerId)` and execute via `GenerationAgentExecutor.executeWithCustomerKey(...)`, passing exactly the registered variables.
-4. Template syntax caveat: the local single-call path renders `{{var}}` (`PromptTemplateRenderer`); the LangGraph path substitutes single-brace `{var}` in node prompts (`retrieval-server/routes/retrieve.py`). Agents built in the UI should use single-brace placeholders in their input templates.
+4. Template syntax caveat: the local single-call path renders `{{var}}` (`PromptTemplateRenderer`); the LangGraph path substitutes single-brace `{var}` in node prompts (`genai-engine/routes/retrieve.py`). Agents built in the UI should use single-brace placeholders in their input templates.
 5. Emit the standard metrics for the new flow (see Observability below) and never log prompt content in production.
 
 ## Deleting user data
@@ -315,7 +315,7 @@ Rules for new code:
 - **A write must never bring a deleted row back.** An `UpdateItem` on a missing key creates the item. So a write to a row that might have been deleted (anything after the request that created it, such as a title, a pending-run cleanup, a learned-facts marker, or an encoding-pipeline "synced" flag) needs `attribute_exists(<key>)` in its condition, and must treat the conditional failure as "deleted". A message saved into a deleted conversation is removed again by `ConversationService.addMessageInConversation`.
 - **A search must check each hit against its source row.** Vectors can outlive their source until a delete reaches the customer's vector DB:
   - The search screen checks rows in `UnifiedSearchService`.
-  - Agent knowledge search checks them in `retrieval-server/graph/visibility.py`.
+  - Agent knowledge search checks them in `genai-engine/graph/visibility.py`.
   - A new vector-backed read needs the same check.
 - **Files are shared along forks.** A fork copies its messages' file references, so a file is deleted only once no conversation in its fork tree still references it.
 - **Agent scratch files expire.** Nothing records which conversation an agent's scratch folder belongs to. They're tagged `retention=scratch` and the attachments bucket expires them after a day; see `genai-proxy-server-cdk/lib/s3-stack.ts`.
@@ -540,6 +540,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `llm_cost_usd_total` | vendor, model | Kotlin proxy (`CostCalculationService`) |
 | `llm_cost_unpriced_total` | vendor, model | Kotlin proxy — turns with no catalog pricing (cost silently null); retrieval server (`encoding_library.utils.embedding_pricing`) — LLM calls on a key its pool picked that the catalog can't price |
 | `generation_total` | vendor, model, path (`kotlin`\|`engine`), status (`ok`\|`cancelled`\|`interrupted` (durable-run stream lost, reply saved with that stop reason)\|`relay_closed` (engine path: the client left before the end; the run goes on)\|failure kind: `transport_error`\|`rate_limit`\|`model_not_found`\|`provider_error`\|`exception`\|…) | Kotlin proxy (`GenerationOrchestrator`, `EngineTurnRelay`) — one per generation outcome; the ONLY alertable signal for mid-stream deaths, which never become HTTP 5xx. LLM Metrics dashboard → "Generations by path" |
+| `key_plaintext_received_total` | kind (`llm`\|`embedding`\|`vector_db`\|`token`) | Kotlin proxy (`CustomerCredentialsService`) — an LLM, embedding or vector-DB key (or a Hub token) that arrived typed in instead of sealed on the device, counted whether accepted or refused; `REFUSE_PLAINTEXT_VENDOR_KEYS=true` refuses them with 400 `KEY_PLAINTEXT_REFUSED`, once the "Vendor keys received in plaintext (per day)" panel of the Backend Services dashboard reads zero for every kind for a week (UA-635) |
 | `credential_plaintext_received_total` | result (`accepted`\|`refused`) | Kotlin proxy (`CustomerCredentialsService`) — a tool key that arrived as a plain map instead of sealed on the device; `REFUSE_PLAINTEXT_TOOL_CREDENTIALS=true` refuses them with 400 `KEY_PLAINTEXT_REFUSED`, once this reads zero on prod for 24 h (UA-593) |
 | `generation_path_fallback_total` | path | Kotlin proxy (`EngineTurnRelay`) — an engine-path turn whose run didn't start, run on the Kotlin path instead |
 | `vector_store_total` / `_duration_seconds` | status | store_embeddings lambda |
@@ -597,7 +598,7 @@ The admin and secrets paths reuse these names rather than add their own: admin r
 
 Service-specific usage guides live next to each service — how to emit metrics, the swallowed-failure pattern, per-handler checklists and the retry rules:
 
-- `retrieval-server/development.md`
+- `genai-engine/development.md`
 - `encoding-server/development.md`
 
 ### Request-id propagation (end-to-end)
@@ -671,7 +672,7 @@ before a user report surfaced it.
   in a class-level cache forever — CI enforces flake8-bugbear **B019** on the
   Python services.
 - Module-level dict caches must be bounded: use
-  `retrieval-server/graph/bounded_cache.py` (LRU + TTL eviction), never a bare
+  `genai-engine/graph/bounded_cache.py` (LRU + TTL eviction), never a bare
   `dict` that only ever grows.
 - **Stopgaps carry a leash**: any mitigation that masks a defect (RAM bump,
   retry loop, timeout raise) ships with a tracked follow-up issue AND an alert
@@ -680,7 +681,7 @@ before a user report surfaced it.
 
 ## Activity log relay and persistence
 
-The retrieval server's `{"activity": …}` stream events (contract v2, see `retrieval-server/development.md`) become `StreamChunk.Activity`, are relayed to clients as the `{"t":"ac","v":…}` NDJSON frame, and are persisted in stream order as `Message.activityJson` (read back as `GenerateTextResponse.activity`).
+The retrieval server's `{"activity": …}` stream events (contract v2, see `genai-engine/development.md`) become `StreamChunk.Activity`, are relayed to clients as the `{"t":"ac","v":…}` NDJSON frame, and are persisted in stream order as `Message.activityJson` (read back as `GenerateTextResponse.activity`).
 
 - **Size:** `utils/ActivityLog.kt` keeps the stored log under 250 KB (the item shares DynamoDB's 400 KB limit with the message), shrinking in a fixed order and stopping at the first step that fits: developer excerpts, then result excerpts, then sources beyond 10 per call, then argument strings over 500 chars, then memory texts (counts stay).
 - **Privacy:** for any viewer who is not the turn's author, `utils/MemoryRedaction.kt` strips memory texts (counts stay), developer excerpts and subagent traces, on both the conversation read (`ConversationService`) and the live reattach relay (`RunActivity`). A live frame that doesn't parse is dropped, not relayed.
@@ -695,4 +696,4 @@ The turn semantics move from the Kotlin `GenerationOrchestrator` into the Python
 2. else the account is on `ENGINE_PATH_ACCOUNTS` (comma-separated customer ids);
 3. else `ENGINE_PATH_ALL=true` sends everyone. Both env settings are unset by default: every account stays on the Kotlin path.
 
-On the engine path the proxy authenticates and applies the consent gate, then `EngineTurnRelay` forwards the web app's body as it came to the engine's turn route on the retrieval server (`/turns/generate-text-stream`, `/turns/generate-text`, `/turns/runs/{id}/stream`; `EngineTurnsClient`), with the identity in `X-Customer-Id`, `X-Client-App` and `X-Runner-Id`. The engine (`retrieval-server/engine/turn_semantics`) checks the request, resolves the conversation, writes the user message and the reply as this proxy writes them, prices the reply, and answers with the same NDJSON frames and X-* headers; the relay passes them through, keeps the run id (`X-Engine-Run-Id`, not passed on) for cancel, and counts the `done` status. A turn the engine doesn't take (any status but 200: its route is down, older, or refuses, as for a conversation shared with the caller, which the engine path can't continue yet) runs on the Kotlin path (`generation_path_fallback_total`), so the switch never costs a reply. Its runs carry `eng_<customerId>_…` ids (`EngineRuns`), so reattach and resume check the owner from the id; `generations/cancel` tries the relay first. What the engine path doesn't do yet is listed in `turn_semantics/turn.py`.
+On the engine path the proxy authenticates and applies the consent gate, then `EngineTurnRelay` forwards the web app's body as it came to the engine's turn route on the retrieval server (`/turns/generate-text-stream`, `/turns/generate-text`, `/turns/runs/{id}/stream`; `EngineTurnsClient`), with the identity in `X-Customer-Id`, `X-Client-App` and `X-Runner-Id`. The engine (`genai-engine/engine/turn_semantics`) checks the request, resolves the conversation, writes the user message and the reply as this proxy writes them, prices the reply, and answers with the same NDJSON frames and X-* headers; the relay passes them through, keeps the run id (`X-Engine-Run-Id`, not passed on) for cancel, and counts the `done` status. A turn the engine doesn't take (any status but 200: its route is down, older, or refuses, as for a conversation shared with the caller, which the engine path can't continue yet) runs on the Kotlin path (`generation_path_fallback_total`), so the switch never costs a reply. Its runs carry `eng_<customerId>_…` ids (`EngineRuns`), so reattach and resume check the owner from the id; `generations/cancel` tries the relay first. What the engine path doesn't do yet is listed in `turn_semantics/turn.py`.

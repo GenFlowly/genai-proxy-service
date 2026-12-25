@@ -66,7 +66,7 @@ sealed class StreamChunk {
      */
     data class StopReason(val reason: String) : StreamChunk()
     /**
-     * Raw JSON of one activity event (contract v2, retrieval-server
+     * Raw JSON of one activity event (contract v2, genai-engine
      * activity/schema.py): {"v","at","type",...}. The turn's events, in order,
      * are the thinking panel's data; persisted as Message.activityJson.
      * [liveOnly] marks an event clients see live but no log keeps

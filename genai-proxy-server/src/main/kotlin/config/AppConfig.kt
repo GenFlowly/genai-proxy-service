@@ -70,6 +70,8 @@ data class AppConfig(
     val enginePathAll: Boolean = false,
     /** REFUSE_PLAINTEXT_TOOL_CREDENTIALS: "true" refuses tool keys that aren't sealed on the device (UA-593). */
     val refusePlaintextToolCredentials: Boolean = false,
+    /** REFUSE_PLAINTEXT_VENDOR_KEYS: "true" refuses LLM, embedding and vector-DB keys that aren't sealed on the device (UA-635). */
+    val refusePlaintextVendorKeys: Boolean = false,
     /** SYNC_VECTORS_MAX_ROWS: the most vector rows one Mac push may carry (UA-637). */
     val syncVectorsMaxRows: Int = DEFAULT_SYNC_VECTORS_MAX_ROWS,
     /**
@@ -130,6 +132,7 @@ data class AppConfig(
             enginePathAccounts = envList("ENGINE_PATH_ACCOUNTS"),
             enginePathAll = System.getenv("ENGINE_PATH_ALL")?.trim().equals("true", ignoreCase = true),
             refusePlaintextToolCredentials = System.getenv("REFUSE_PLAINTEXT_TOOL_CREDENTIALS")?.trim().equals("true", ignoreCase = true),
+            refusePlaintextVendorKeys = System.getenv("REFUSE_PLAINTEXT_VENDOR_KEYS")?.trim().equals("true", ignoreCase = true),
             syncVectorsMaxRows = System.getenv("SYNC_VECTORS_MAX_ROWS")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_SYNC_VECTORS_MAX_ROWS,
             embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
                 entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }

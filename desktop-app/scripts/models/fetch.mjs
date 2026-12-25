@@ -1,6 +1,6 @@
 /*
  * Puts an embedding model's files in resources/models/<id>/ for the app and its tests, and makes
- * the package the release workflow publishes (UA-476).
+ * the package the Mac Model Publish workflow publishes (UA-476).
  *   node scripts/models/fetch.mjs                                   granite's int8 ONNX export and tokenizer (~54 MB)
  *   node scripts/models/fetch.mjs --fp32                            also granite's fp32 export, for the eval's comparison (~195 MB)
  *   node scripts/models/fetch.mjs --model qwen3-embedding-0.6b      Qwen3-Embedding-0.6B, int8 (~625 MB)
@@ -189,7 +189,7 @@ export async function fetchModel({ model = GRANITE, fp32 = false, variants = [],
 }
 
 /**
- * The package the release workflow publishes: the model folder's packaged files and a manifest.json
+ * The package Mac Model Publish publishes: the model folder's packaged files and a manifest.json
  * naming only them, zipped. Returns the releases.json entry for `scripts/manifest.js add-model`:
  * the manifest's fields plus the zip's size and sha256 (the `package` key is added there).
  */
