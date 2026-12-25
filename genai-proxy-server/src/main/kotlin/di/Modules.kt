@@ -249,7 +249,14 @@ fun appModule(): Module = module {
         })
     }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
-    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get()) }
+    single {
+        GraphService(
+            get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get(),
+            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
+                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
+            },
+        )
+    }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
     single { com.genflowly.repository.PartRepository(get(), get()) }
     single { com.genflowly.repository.PartFollowerRepository(get()) }

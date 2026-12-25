@@ -517,6 +517,14 @@ class InstructionService(
         composed.created.forEach { parts?.indexVersion(authorId, it, bearerToken) }
     }
 
+    /**
+     * Whether [customerId] may read [instruction]: they created it, it is a
+     * System instruction, or it is shared with them or with everyone and no
+     * block stands between them and its creator.
+     */
+    suspend fun canRead(customerId: String, instruction: com.genflowly.models.Instruction): Boolean =
+        instruction.creator == DynamoDBConstants.SYSTEM_GRAPH_OWNER || roleOf(customerId, instruction) != null
+
     /** [customerId]'s role on [instruction]; null when it isn't shared with them, or a block stands between them. */
     private suspend fun roleOf(customerId: String, instruction: com.genflowly.models.Instruction): ShareRole? {
         if (instruction.creator == customerId) return ShareRole.OWNER
