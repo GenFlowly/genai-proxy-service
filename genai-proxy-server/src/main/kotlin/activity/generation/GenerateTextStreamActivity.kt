@@ -116,12 +116,20 @@ fun Route.registerGenerateTextStreamRoutes(
                     logger.info("GenerateTextStream request payload: {}", request)
                 }
 
+                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE
+                if (onEnginePath) {
+                    generationOrchestrator.validateCallerInput(
+                        customerId, listOf(request.aiConfig), request.prompt.attachments, request.tools,
+                        request.toolResults, request.responseSchema, request.agentId,
+                    )
+                }
+
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")
                 call.response.header(ResponseHeaders.ACCEL_BUFFERING, "no")
 
                 // The engine path (UA-583); a turn the engine doesn't take runs on the Kotlin path.
-                val engineTurn = if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
+                val engineTurn = if (engineRelay != null && onEnginePath) {
                     engineRelay.start(
                         EngineIdentity(customerId, request.client, call.turnRunnerId()),
                         engineJson.encodeToString(GenerateTextStreamRequest.serializer(), request),

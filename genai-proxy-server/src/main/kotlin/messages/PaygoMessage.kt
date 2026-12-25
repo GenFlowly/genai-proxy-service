@@ -12,4 +12,5 @@ enum class PaygoMessage(override val english: String) : ServerMessage {
     PAYGO_CHANGE_EMPTY("Send accountClass, tier or both"),
     PAYGO_LOOKUP_QUERY_INVALID("Search by an email, a username or a customer id of at most {max} characters"),
     PAYGO_DISABLED("PAYGO is off: every customer uses their own keys with no limits."),
+    PAYGO_CAP_CHECK_UNAVAILABLE("Your free plan's usage can't be checked right now. Try again shortly."),
 }

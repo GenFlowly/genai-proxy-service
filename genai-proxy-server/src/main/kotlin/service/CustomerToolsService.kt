@@ -7,6 +7,8 @@ import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
 import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
+import com.genflowly.utils.HostResolver
+import com.genflowly.utils.PublicUrls
 import com.genflowly.models.api.CustomerTool
 import com.genflowly.models.api.DryRunCustomerToolRequest
 import com.genflowly.models.api.DryRunCustomerToolResponse
@@ -335,9 +337,19 @@ object CustomerToolValidator {
     private val PLACEHOLDER_REGEX = Regex("""\{\{([^}]*)}}""")
     private val PLACEHOLDER_BODY_REGEX = Regex("""^(args|credential)\.([A-Za-z_][A-Za-z0-9_]*)$""")
 
+    /** An RFC 9110 field name. */
+    private val HEADER_NAME_REGEX = Regex("""^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$""")
+    private val RESERVED_HEADERS = setOf(
+        "host", "cookie", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+        "content-length", "expect", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app",
+        "x-runner-id", "x-identity", "fly-client-ip",
+    )
+    private val RESERVED_HEADER_PREFIXES = listOf("proxy-", "x-forwarded-", "x-service-", "x-engine-", "x-genflowly-", "fly-")
+
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
-    fun validate(request: UpsertCustomerToolRequest) {
+    /** [resolver] resolves the tool's host, which must reach only public addresses (PublicUrls). */
+    fun validate(request: UpsertCustomerToolRequest, resolver: HostResolver = HostResolver.SYSTEM) {
         validateName(request.name)
         validateDescription(request.description)
         validateEnums(request.provider, request.status, request.origin)
@@ -346,12 +358,12 @@ object CustomerToolValidator {
         // body or response transform to check, and each discovered tool brings
         // its own argument schema.
         if (request.provider == "mcp") {
-            validateMcpRecord(request)
+            validateMcpRecord(request, resolver)
             return
         }
 
         val declaredArgs = validateParameters(request.parameters)
-        validateRequest(request.request, declaredArgs)
+        validateRequest(request.request, declaredArgs, resolver)
         validateResponseTransform(request.responseTransform)
     }
 
@@ -365,7 +377,7 @@ object CustomerToolValidator {
      * runtime reads what was approved. A record with no manifest would silently
      * contribute no tools, so it is rejected here where the message can say why.
      */
-    private fun validateMcpRecord(request: UpsertCustomerToolRequest) {
+    private fun validateMcpRecord(request: UpsertCustomerToolRequest, resolver: HostResolver) {
         val root = parseObject(
             request.request,
             ToolMessage.TOOL_MCP_REQUEST_NOT_JSON,
@@ -383,12 +395,15 @@ object CustomerToolValidator {
         requireInput(url.isNotBlank(), ToolMessage.TOOL_MCP_URL_MISSING)
         requireInput(url.startsWith("https://"), ToolMessage.TOOL_MCP_URL_NOT_HTTPS)
         requireInput(!url.contains("{{"), ToolMessage.TOOL_MCP_URL_HAS_PLACEHOLDER)
+        val refusal = PublicUrls.check(url, allowedPorts = null, resolver = resolver)
+        requireInput(refusal == null, ToolMessage.TOOL_MCP_URL_HOST_REFUSED, "reason" to refusal?.code)
 
         // Headers may carry {{credential.*}} but never {{args.*}}: they are sent
         // once per connection, before any tool call has arguments. A key is
         // never written out: it is stored as a credential and named (UA-512).
         (root["headers"] as? JsonObject)?.forEach { (headerName, value) ->
             val text = (value as? JsonPrimitive)?.contentOrNull.orEmpty()
+            validateHeaderShape(headerName, text)
             PLACEHOLDER_REGEX.findAll(text).forEach { match ->
                 val body = match.groupValues[1].trim()
                 requireInput(
@@ -585,7 +600,7 @@ object CustomerToolValidator {
 
     // ── request — the call template ───────────────────────────────────────────
 
-    private fun validateRequest(requestJson: String, declaredArgs: Set<String>) {
+    private fun validateRequest(requestJson: String, declaredArgs: Set<String>, resolver: HostResolver) {
         val request = parseObject(
             requestJson,
             ToolMessage.TOOL_REQUEST_NOT_JSON,
@@ -612,13 +627,26 @@ object CustomerToolValidator {
         // url — scheme and host are pinned at definition time
         val url = (request["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: invalidInput(ToolMessage.TOOL_REQUEST_URL_MISSING)
-        validateUrl(url)
+        validateUrl(url, resolver)
 
         // Collect every templated string and check the placeholders in it.
         val templated = mutableListOf<String>()
         templated += url
         templated += stringMapValues(request["headers"], "headers")
         templated += stringMapValues(request["query"], "query")
+        (request["headers"] as? JsonObject)?.forEach { (headerName, value) ->
+            val text = (value as JsonPrimitive).content
+            validateHeaderShape(headerName, text)
+            PLACEHOLDER_REGEX.findAll(text).forEach { match ->
+                requireInput(
+                    !match.groupValues[1].trim().startsWith("args."),
+                    ToolMessage.TOOL_HEADER_ARGS_PLACEHOLDER,
+                    "header" to headerName.take(100),
+                    "placeholder" to match.value.take(100),
+                )
+            }
+            requireNoPlainSecret(headerName, text)
+        }
 
         val body = request["body"]
         if (body != null && body !is JsonNull) {
@@ -634,12 +662,9 @@ object CustomerToolValidator {
         }
 
         templated.forEach { validatePlaceholders(it, declaredArgs) }
-        (request["headers"] as? JsonObject)?.forEach { (headerName, value) ->
-            requireNoPlainSecret(headerName, (value as JsonPrimitive).content)
-        }
     }
 
-    private fun validateUrl(url: String) {
+    private fun validateUrl(url: String, resolver: HostResolver) {
         // The authority is everything before the first '/' after "scheme://".
         val schemeSeparator = url.indexOf("://")
         requireInput(schemeSeparator > 0, ToolMessage.TOOL_URL_NOT_ABSOLUTE, "url" to url)
@@ -652,6 +677,27 @@ object CustomerToolValidator {
 
         requireInput(!authority.contains("{{"), ToolMessage.TOOL_URL_HOST_PLACEHOLDER, "authority" to authority)
         requireInput(host.isNotBlank(), ToolMessage.TOOL_URL_NO_HOST, "url" to url)
+        val refusal = PublicUrls.check("$authority/", allowedPorts = null, resolver = resolver)
+        requireInput(refusal == null, ToolMessage.TOOL_URL_HOST_REFUSED, "url" to url.take(200), "reason" to refusal?.code)
+    }
+
+    /**
+     * A header a tool may send: a valid name that neither the connection nor the platform owns
+     * (Host, Cookie, hop-by-hop and proxy headers, forwarding headers, the identity headers the
+     * platform's services trust), and a value with no line breaks or other control characters.
+     */
+    private fun validateHeaderShape(name: String, value: String) {
+        requireInput(
+            HEADER_NAME_REGEX.matches(name) && value.none { it.isISOControl() && it != '\t' },
+            ToolMessage.TOOL_HEADER_INVALID,
+            "header" to name.filterNot { it.isISOControl() }.take(100),
+        )
+        val lower = name.lowercase()
+        requireInput(
+            lower !in RESERVED_HEADERS && RESERVED_HEADER_PREFIXES.none { lower.startsWith(it) },
+            ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED,
+            "header" to name,
+        )
     }
 
     private fun validatePlaceholders(value: String, declaredArgs: Set<String>) {

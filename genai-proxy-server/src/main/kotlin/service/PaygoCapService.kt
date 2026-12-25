@@ -41,6 +41,18 @@ class PaygoLimitReachedException(val cap: FreeCap, val resetsAt: Instant) :
     override val params = mapOf("cap" to cap.code, "resetsAt" to resetsAt.toString())
 }
 
+/**
+ * The FREE caps couldn't be checked (the counters can't be read). A PAYGO FREE customer's
+ * request is refused rather than run past the caps on platform keys: the chat routes answer
+ * 503 PAYGO_CAP_CHECK_UNAVAILABLE with Retry-After, and an internal generation skips, as for
+ * [PaygoLimitReachedException].
+ */
+class PaygoCapCheckUnavailableException :
+    NoCustomerAIKeyException("FREE cap check unavailable"), HasServerMessage {
+    override val serverMessage = PaygoMessage.PAYGO_CAP_CHECK_UNAVAILABLE
+    override val params = emptyMap<String, String>()
+}
+
 /** A cap the counters reached, and when it resets. */
 data class CapReached(val cap: FreeCap, val resetsAt: Instant)
 
@@ -59,8 +71,10 @@ data class CapReached(val cap: FreeCap, val resetsAt: Instant)
  * and UTC day) and the caps (one GetItem of `#paygo-limits`, 30 s per
  * process) load at once on a miss. Counters are written after each
  * response, so a customer can pass a cap by the requests in flight and in
- * the last 10 s. A failed read lets the request through: an outage of
- * the counters must not stop every FREE customer.
+ * the last 10 s. A failed counter read refuses the request
+ * ([PaygoCapCheckUnavailableException]): an outage of the counters must not
+ * let FREE customers run uncapped on platform keys. A failed read of the
+ * caps serves the defaults.
  */
 class PaygoCapService(
     private val repository: PaygoCapRepository,
@@ -129,6 +143,7 @@ class PaygoCapService(
     /**
      * The cap [customerId] reached, or null when they may run: always null,
      * with no read, while PAYGO is off or unless the customer is PAYGO FREE.
+     * Throws [PaygoCapCheckUnavailableException] when the counters can't be read.
      */
     suspend fun check(customerId: String): CapReached? {
         if (!enabled) return null
@@ -151,8 +166,8 @@ class PaygoCapService(
             throw e
         } catch (e: Exception) {
             Metrics.count("paygo_cap_check_total", 1.0, "result" to "error", "source" to "read")
-            logger.warn("FREE cap check failed for customer {} ({}); the request goes ahead", customerId, e.javaClass.simpleName)
-            null
+            logger.warn("FREE cap check failed for customer {} ({}); the request is refused", customerId, e.javaClass.simpleName)
+            throw PaygoCapCheckUnavailableException()
         }
     }
 

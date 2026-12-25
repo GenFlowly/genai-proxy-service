@@ -60,9 +60,10 @@ class ContextSnapshotService(
     private val generationAgentExecutor: GenerationAgentExecutor,
     private val costCalculationService: CostCalculationService,
     private val appScope: AppScope,
-    /** Development and lower environments may log snapshot content; production logs ids and counts only. */
-    private val logContent: Boolean = false,
+    /** May log snapshot content when LOG_CONTENT=true outside production (ServingConfig.contentLoggingFromEnv); else ids and counts only. */
+    logContent: Boolean = false,
 ) {
+    private val logContent = logContent && com.genflowly.config.ServingConfig.contentLoggingFromEnv
     private val logger = LoggerFactory.getLogger(ContextSnapshotService::class.java)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = false }
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
