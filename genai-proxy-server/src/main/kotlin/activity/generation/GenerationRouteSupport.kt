@@ -24,6 +24,9 @@ import org.slf4j.Logger
  * Inline so a non-local `return@post` inside [block] still exits the route
  * handler.
  */
+/** How long a caller waits after the FREE caps couldn't be checked. */
+const val PAYGO_CHECK_RETRY_SECONDS = 30
+
 suspend inline fun ApplicationCall.handleGenerationErrors(
     logger: Logger,
     routeName: String,
@@ -44,6 +47,9 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         val wait = java.time.Duration.between(java.time.Instant.now(), e.resetsAt).seconds.coerceAtLeast(1)
         response.header(HttpHeaders.RetryAfter, wait.toString())
         respondError(HttpStatusCode.TooManyRequests, e, GeneralMessage.INVALID_REQUEST)
+    } catch (e: com.genflowly.service.PaygoCapCheckUnavailableException) {
+        response.header(HttpHeaders.RetryAfter, PAYGO_CHECK_RETRY_SECONDS.toString())
+        respondError(HttpStatusCode.ServiceUnavailable, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: com.genflowly.service.NoPlatformKeyException) {
         respondError(HttpStatusCode.ServiceUnavailable, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: IllegalArgumentException) {
