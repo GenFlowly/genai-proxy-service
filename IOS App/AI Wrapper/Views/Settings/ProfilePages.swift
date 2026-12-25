@@ -314,7 +314,7 @@ struct BlockedUsersSettingsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button { Task { await unblock(user) } } label: {
-                Text(L(unblockingId == user.customerId ? "moderation.blockedUsers.unblocking" : "moderation.blockedUsers.unblock"))
+                Text(L(unblockingId == user.id ? "moderation.blockedUsers.unblocking" : "moderation.blockedUsers.unblock"))
                     .webText(13, 500)
                     .foregroundStyle(AppTheme.textPrimary)
                     .padding(.horizontal, 17)
@@ -324,9 +324,9 @@ struct BlockedUsersSettingsView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(WebPressStyle())
-            .disabled(unblockingId == user.customerId)
-            .opacity(unblockingId == user.customerId ? 0.6 : 1)
-            .accessibilityIdentifier("unblock-\(user.customerId)")
+            .disabled(unblockingId == user.id)
+            .opacity(unblockingId == user.id ? 0.6 : 1)
+            .accessibilityIdentifier("unblock-\(user.id)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -352,13 +352,13 @@ struct BlockedUsersSettingsView: View {
     }
 
     private func unblock(_ user: BlockedUser) async {
-        unblockingId = user.customerId
+        unblockingId = user.id
         message = nil
         defer { unblockingId = nil }
         do {
             let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.unblock(token: token, customerId: user.customerId)
-            users.removeAll { $0.customerId == user.customerId }
+            try await ModerationService.unblock(token: token, user: user)
+            users.removeAll { $0.id == user.id }
             message = (L("moderation.blockedUsers.unblocked", ["name": user.label]), false)
         } catch {
             message = (L("moderation.blockedUsers.unblockFailed", ["name": user.label]), true)

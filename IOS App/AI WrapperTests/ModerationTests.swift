@@ -77,6 +77,16 @@ struct ModerationTests {
         #expect(decoded == SharedItemOwner(ownerCustomerId: "CU1", ownerUsername: nil, ownerName: "Mara", canBlock: true, canRemove: false, alreadyReported: true))
     }
 
+    /// F-50: a block made from a shared item lists by name and item, and is lifted by the item.
+    @Test func aBlockMadeFromAnItemHasNoIdAndIsLiftedByTheItem() throws {
+        let json = Data(#"[{"name":"Mara","blockedAt":"2026-12-25T10:00:00Z","entityType":"CONVERSATION","entityId":"conv/1"}]"#.utf8)
+        let block = try #require(try JSONDecoder().decode([BlockedUser].self, from: json).first)
+        #expect(block.customerId == nil && block.label == "Mara" && block.id == "CONVERSATION:conv/1")
+        let url = try #require(ModerationService.unblockByItemURL(block))
+        #expect(url.absoluteString.hasSuffix("/blocks?entityType=CONVERSATION&entityId=conv/1"))
+        #expect(ModerationService.unblockByItemURL(BlockedUser(customerId: "CU1", username: nil, name: nil, blockedAt: "")) == nil)
+    }
+
     /// A public-link reader gets no owner id (F-10 follow-up) and must still decode.
     @Test func theOwnerOfAPublicItemDecodesWithoutAnId() throws {
         let json = Data(#"{"ownerName":"Mara","canBlock":true,"canRemove":false,"alreadyReported":false}"#.utf8)

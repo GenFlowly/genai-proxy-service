@@ -12,6 +12,7 @@ import com.genflowly.models.api.CreateContentReportResponse
 import com.genflowly.models.api.ReportedEntityType
 import com.genflowly.models.api.StatusResponse
 import com.genflowly.service.BlockService
+import com.genflowly.service.BlockedItem
 import com.genflowly.service.BlockTargetNotFoundException
 import com.genflowly.service.ContentReportService
 import com.genflowly.service.CustomerProfileService
@@ -73,13 +74,32 @@ fun Route.registerModerationRoutes(
                 val request = call.receive<CreateBlockRequest>()
                 val entityType = request.entityType
                 val entityId = request.entityId
-                val blocked = when {
-                    entityType != null && !entityId.isNullOrBlank() -> contentReportService.ownerToBlock(customerId, entityType, entityId)
-                    else -> request.targetCustomerId?.takeIf { it.isNotBlank() }
-                } ?: return@handleModerationErrors call.respondMessage(
-                    HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "targetCustomerId, or entityType and entityId"
-                )
-                blockService.block(customerId, blocked)
+                if (entityType != null && !entityId.isNullOrBlank()) {
+                    val owner = contentReportService.ownerToBlock(customerId, entityType, entityId)
+                    blockService.block(customerId, owner, via = BlockedItem(entityType, entityId))
+                } else {
+                    val blocked = request.targetCustomerId?.takeIf { it.isNotBlank() } ?: return@handleModerationErrors call.respondMessage(
+                        HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "targetCustomerId, or entityType and entityId"
+                    )
+                    blockService.block(customerId, blocked)
+                }
+                call.respond(StatusResponse("success"))
+            }
+        }
+
+        // A block made from an item is lifted by the item: its owner's id was never the caller's to send.
+        delete(Routes.BLOCKS, { hidden = true }) {
+            call.handleModerationErrors("delete block by item") {
+                val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+                val entityType = call.request.queryParameters["entityType"]
+                    ?.let { runCatching { ReportedEntityType.valueOf(it) }.getOrNull() }
+                val entityId = call.request.queryParameters["entityId"]
+                if (entityType == null || entityId.isNullOrBlank()) {
+                    return@handleModerationErrors call.respondMessage(
+                        HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "entityType, entityId"
+                    )
+                }
+                blockService.unblockByItem(customerId, BlockedItem(entityType, entityId))
                 call.respond(StatusResponse("success"))
             }
         }
