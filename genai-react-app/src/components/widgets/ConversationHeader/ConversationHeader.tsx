@@ -163,7 +163,6 @@ export default function ConversationHeader(): React.ReactElement | null {
                 menuTitle={NAV_ITEMS.find(item => item.id === space)?.label}
                 menuAction={{
                     label: t('conversation.conversationHeader.newChat'),
-                    icon: ICONS.COMPOSE,
                     onClick: () => {
                         resetConversation()
                         setLeftSidebarExpanded(false)

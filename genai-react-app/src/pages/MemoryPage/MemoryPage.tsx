@@ -101,7 +101,6 @@ export default function MemoryPage(): React.ReactElement {
                     menuTitle={t('memoryPage.title')}
                     menuAction={{
                         label: t('memoryPage.list.addMemory'),
-                        icon: ICONS.PLUS,
                         onClick: () => {
                             setLeftSidebarExpanded(false)
                             addMemory()

@@ -67,7 +67,7 @@ enum ContrastPairs {
         pair("AgentBadge selected", "primary", on: "primarySubtle", ContrastPair.text),
         pair("AgentBadge outlined, OnboardingWizard and Markdown links", "primary", on: "background", ContrastPair.text),
         pair("ConnectorsSettings and ProfilePages links", "primary", on: "surface", ContrastPair.text),
-        pair("PillButton primary, MobileHeader action pill, L1Menu login, L2Menu primary action", "textOnPrimary", on: "primaryFill", ContrastPair.text),
+        pair("PillButton primary, MobileHeader action pill, L1Menu login, L2Menu floating +", "textOnPrimary", on: "primaryFill", ContrastPair.text),
         pair("PillButton danger, DeleteConfirmModal", "textInverse", on: "danger", ContrastPair.text),
         pair("OnboardingWizard errors, SettingsPageView sign out", "danger", on: "background", ContrastPair.text),
         pair("DeleteDataSettings, SupportView errors, VersionHistoryView", "danger", on: "surface", ContrastPair.text),

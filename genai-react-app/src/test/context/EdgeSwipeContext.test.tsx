@@ -56,7 +56,7 @@ function renderApp(page: React.ReactElement) {
         <MemoryRouter initialEntries={['/chat/abc']}>
             <EdgeSwipeProvider>
                 {page}
-                <SlidePanel layer="l1" open={false}>
+                <SlidePanel layer="l1" open={false} drawer>
                     <div data-testid="l1-menu" />
                 </SlidePanel>
                 <LocationProbe />
@@ -149,6 +149,42 @@ describe('EdgeSwipeProvider', () => {
 
         expect(mockSetLeftSidebarExpanded).not.toHaveBeenCalled()
         expect(screen.getByTestId('location')).toHaveTextContent('/chat/abc {"appMenu":true}')
+    })
+
+    describe('the L1 Menu drawer', () => {
+        const DRAWER_WIDTH = 292
+
+        /** jsdom lays nothing out, so the drawer tells its width itself. */
+        const sizeDrawer = () => {
+            Object.defineProperty(screen.getByTestId('slide-panel-l1'), 'offsetWidth', { value: DRAWER_WIDTH, configurable: true })
+        }
+
+        test('is dragged in over its own width, and its scrim dims in step', () => {
+            renderApp(<Page isL2Open />)
+            const row = screen.getByTestId('l2-row')
+
+            fireEvent.touchStart(row, { touches: [{ clientX: 4, clientY: 300 }] })
+            fireEvent.touchMove(row, { touches: [{ clientX: 20, clientY: 300 }] })
+            sizeDrawer()
+            fireEvent.touchMove(row, { touches: [{ clientX: 150, clientY: 300 }] })
+
+            expect(screen.getByTestId('slide-panel-l1').style.transform).toBe(`translateX(${146 - DRAWER_WIDTH}px)`)
+            expect(screen.getByTestId('slide-panel-l1-scrim').style.opacity).toBe(String(146 / DRAWER_WIDTH))
+        })
+
+        test('commits past a third of the drawer, short of a third of the screen', () => {
+            renderApp(<Page isL2Open />)
+            const row = screen.getByTestId('l2-row')
+
+            fireEvent.touchStart(row, { touches: [{ clientX: 4, clientY: 300 }] })
+            fireEvent.touchMove(row, { touches: [{ clientX: 20, clientY: 300 }] })
+            sizeDrawer()
+            act(() => { jest.advanceTimersByTime(500) })
+            fireEvent.touchMove(row, { touches: [{ clientX: 104, clientY: 300 }] })
+            fireEvent.touchEnd(row, { touches: [] })
+
+            expect(screen.getByTestId('location')).toHaveTextContent('{"appMenu":true}')
+        })
     })
 
     test('on the L2 Menu it opens the L1 Menu', () => {

@@ -227,29 +227,30 @@ private struct MenuRowStyle: ButtonStyle {
 
 // MARK: - MobileMenu (the L2 Menu)
 
-/// The page's create action, centered in the bar.
+/// The page's create action: a floating + at the bottom right, over the context.
 struct MobileMenuAction {
     let label: String
-    let icon: String
     let action: () -> Void
 }
 
-/// The page's context (history, saved notes) on the standard surface. Its hamburger leads to
-/// the L1 Menu, its close button to the page. The bar: 44 tall circle buttons, padding 8, no border.
-/// Dialogs its context raises cover the whole menu, as the web's `position: fixed` modals cover
-/// the viewport wherever they're raised.
+/// The page's context (history, saved notes) on the standard surface, full width. Its hamburger
+/// leads to the L1 Menu; a pick in the context leads to the page, there is no close button. The
+/// bar: a 44 tall circle button, padding 8, no border. The create action is a 56pt + floating
+/// over the content's bottom right, above the search pill. Dialogs its context raises cover the
+/// whole menu, as the web's `position: fixed` modals cover the viewport wherever they're raised.
 struct MobileMenu<Context: View>: View {
     @EnvironmentObject var router: AppRouter
     var action: MobileMenuAction?
-    let onClose: () -> Void
     @ViewBuilder var context: Context
+
+    /// The floating + sits above the search pill (44) and the content's bottom padding (8).
+    private var actionBottomInset: CGFloat { 8 + 44 + 16 }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 circleButton("menu", L("layout.mobileMenu.menu")) { router.isAppMenuOpen = true }
-                actionPill.frame(maxWidth: .infinity)
-                circleButton("close", L("layout.mobileMenu.close"), action: onClose)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -259,6 +260,11 @@ struct MobileMenu<Context: View>: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
                 .environment(\.modalsCoverMenu, true)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let action {
+                floatingAction(action)
+            }
         }
         .background(AppTheme.background.ignoresSafeArea())
         .overlayPreferenceValue(MenuModalKey.self) { modal in
@@ -276,30 +282,21 @@ struct MobileMenu<Context: View>: View {
         .accessibilityAddTraits(.isModal)
     }
 
-    @ViewBuilder
-    private var actionPill: some View {
-        if let action {
-            Button(action: action.action) {
-                HStack(spacing: 8) {
-                    WebIcon(name: action.icon, size: 16, color: AppTheme.textOnPrimary)
-                    Text(action.label)
-                        .webText(arial: 15, bold: true)
-                        .foregroundStyle(AppTheme.textOnPrimary)
-                        .multilineTextAlignment(.center)
-                        .webLineLimit(1)
-                }
-                .padding(.leading, 18)
-                .padding(.trailing, 22)
-                .padding(.vertical, 4)
-                .frame(minHeight: 44)
+    /// MobileMenu.module.scss `.fab`: 56pt primary circle with a 26pt +, named after the action.
+    private func floatingAction(_ action: MobileMenuAction) -> some View {
+        Button(action: action.action) {
+            WebIcon(name: "add-icon", size: 26, color: AppTheme.textOnPrimary)
+                .frame(width: 56, height: 56)
                 .background(AppTheme.primaryFill)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-            }
-            .buttonStyle(WebPressStyle())
-        } else {
-            Color.clear.frame(height: 44)
+                .clipShape(Circle())
+                .shadow(color: .black.opacity(0.28), radius: 8, y: 6)
+                .contentShape(Circle())
         }
+        .buttonStyle(WebPressStyle())
+        .accessibilityLabel(action.label)
+        .accessibilityIdentifier("mobile-menu-action")
+        .padding(.trailing, 16)
+        .padding(.bottom, actionBottomInset)
     }
 
     private func circleButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {

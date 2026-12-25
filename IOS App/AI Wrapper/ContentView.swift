@@ -128,8 +128,10 @@ struct ContentView: View {
         reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.25)
     }
 
-    /// The full-screen menus (z 100 and 101 on the web). They enter from the left and leave to
-    /// the left, and follow the finger while an edge swipe drags one in.
+    /// The menus (z 100 and 101 on the web). They enter from the left and leave to the left, and
+    /// follow the finger while an edge swipe drags one in. The L2 Menu is full width; over a
+    /// page the L1 Menu is a drawer three quarters wide, with a scrim dimming what it leaves
+    /// uncovered (SlidePanel `drawer`). Signed out it is the landing page, full width.
     private var menus: some View {
         ZStack {
             if router.isMobileMenuOpen || edgeDrag?.menu == .l2 {
@@ -144,20 +146,47 @@ struct ContentView: View {
             }
 
             if router.isAppMenuOpen || edgeDrag?.menu == .l1 {
-                L1Menu()
-                    .menuEdgeShadow()
-                    .offset(x: dragOffset(.l1))
-                    .transition(.move(edge: .leading))
-                    .zIndex(20)
+                if router.l1MenuIsDrawer {
+                    Color.black.opacity(0.5)
+                        .ignoresSafeArea()
+                        .opacity(scrimOpacity)
+                        .onTapGesture { router.isAppMenuOpen = false }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                        .zIndex(19)
+                    L1Menu(isDrawer: true)
+                        .frame(width: l1DrawerWidth)
+                        .menuEdgeShadow()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .offset(x: dragOffset(.l1))
+                        .transition(.move(edge: .leading))
+                        .zIndex(20)
+                } else {
+                    L1Menu()
+                        .menuEdgeShadow()
+                        .offset(x: dragOffset(.l1))
+                        .transition(.move(edge: .leading))
+                        .zIndex(20)
+                }
             }
         }
         .animation(menuMotion, value: router.isMobileMenuOpen)
         .animation(menuMotion, value: router.isAppMenuOpen)
     }
 
+    private var l1DrawerWidth: CGFloat { L1Menu.drawerWidth(windowWidth: windowWidth) }
+
+    /// The scrim dims in step with how far a dragged drawer is in.
+    private var scrimOpacity: Double {
+        guard let edgeDrag, edgeDrag.menu == .l1 else { return 1 }
+        return min(1, edgeDrag.translation / l1DrawerWidth)
+    }
+
+    /// How far a menu has to travel to come fully in: its own width.
     private func dragOffset(_ menu: MenuLayer) -> CGFloat {
         guard let edgeDrag, edgeDrag.menu == menu else { return 0 }
-        return min(0, edgeDrag.translation - windowWidth)
+        let width = menu == .l1 && router.l1MenuIsDrawer ? l1DrawerWidth : windowWidth
+        return min(0, edgeDrag.translation - width)
     }
 
     @ViewBuilder
@@ -166,37 +195,34 @@ struct ContentView: View {
         switch router.route {
         case .chat:
             MobileMenu(
-                action: MobileMenuAction(label: L("conversation.conversationHeader.newChat"), icon: "compose") {
+                action: MobileMenuAction(label: L("conversation.conversationHeader.newChat")) {
                     conversation.resetConversation()
                     close()
-                },
-                onClose: close
+                }
             ) {
                 ChatMenuContent(onClose: close)
             }
         case .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory:
             MobileMenu(
-                action: MobileMenuAction(label: L("memoryPage.list.addMemory"), icon: "add-icon") {
+                action: MobileMenuAction(label: L("memoryPage.list.addMemory")) {
                     router.navigate(.newMemory)
-                },
-                onClose: close
+                }
             ) {
                 MemoryMenuContent(onClose: close)
             }
         case .settings:
-            MobileMenu(onClose: close) {
+            MobileMenu {
                 SettingsSidebar(onNavigate: close)
             }
         case .agents:
-            MobileMenu(onClose: close) {
+            MobileMenu {
                 AgentsMenuContent(onClose: close)
             }
         case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .parts, .partDetail, .partHistory, .partFollowers:
             MobileMenu(
-                action: MobileMenuAction(label: L("instructionsPage.newInstruction"), icon: "compose") {
+                action: MobileMenuAction(label: L("instructionsPage.newInstruction")) {
                     router.startNewInstruction()
-                },
-                onClose: close
+                }
             ) {
                 InstructionsMenuContent(onClose: close)
             }

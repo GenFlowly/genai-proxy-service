@@ -17,9 +17,9 @@ import styles from './L1Menu.module.scss'
 const ITEMS_WITHOUT_L2_MENU = ['instructions']
 
 /**
- * The phone's menu, over the page that opened it. It lists where to go, and each
- * pick leads to that page's L2 Menu. There is no back or close: leaving means
- * picking a destination, or Back.
+ * The phone's menu, a drawer over the page or L2 Menu that opened it. It lists
+ * where to go, and each pick leads to that page's L2 Menu. There is no close
+ * button: leaving means picking a destination, Back, or a tap beside the drawer.
  */
 export const L1Menu: React.FC = () => {
     const { t } = useTranslation()
@@ -104,7 +104,7 @@ export const L1Menu: React.FC = () => {
                         <span>{t('layout.mobileMenu.login')}</span>
                     </button>
                 )}
-                <ThemeToggle variant="surface" />
+                <ThemeToggle variant="surface" className={styles.themeToggle} />
             </div>
         </div>
     )

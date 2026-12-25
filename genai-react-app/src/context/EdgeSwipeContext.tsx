@@ -52,6 +52,11 @@ interface Swipe {
     velocity: number
 }
 
+/** How far a menu travels to come fully in: its own width (a drawer is narrower than the screen). */
+function panelWidth(element: HTMLElement): number {
+    return element.offsetWidth || window.innerWidth
+}
+
 /**
  * Which surface a touch landed on: a menu, the page, or something that owns
  * its own touches (a dialog, or anything portaled out of the app root).
@@ -114,7 +119,11 @@ export function EdgeSwipeProvider({ children }: { children: ReactNode }): React.
     latest.current = { location, navigate, setLeftSidebarExpanded }
 
     const placePanel = useCallback((element: HTMLElement, dx: number) => {
-        element.style.transform = `translateX(${Math.min(0, dx - window.innerWidth)}px)`
+        const width = panelWidth(element)
+        element.style.transform = `translateX(${Math.min(0, dx - width)}px)`
+        // A drawer's scrim dims in step with how far the drawer is in
+        const scrim = element.parentElement?.querySelector<HTMLElement>('[data-slide-scrim]')
+        if (scrim) scrim.style.opacity = String(Math.min(1, dx / width))
     }, [])
 
     const attachPanel = useCallback((layer: MenuLayer, element: HTMLElement | null) => {
@@ -247,7 +256,9 @@ export function EdgeSwipeProvider({ children }: { children: ReactNode }): React.
                 tap(current.target, event.changedTouches?.[0])
                 return
             }
-            finish(!!current && (current.dx > window.innerWidth * COMMIT_FRACTION || current.velocity > COMMIT_VELOCITY))
+            const panel = current?.action.kind === 'drag' ? panels.current[current.action.layer] : undefined
+            const travel = panel ? panelWidth(panel) : window.innerWidth
+            finish(!!current && (current.dx > travel * COMMIT_FRACTION || current.velocity > COMMIT_VELOCITY))
         }
         // The browser took the touch over, e.g. for its own back swipe
         const handleCancel = () => finish(false)

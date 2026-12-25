@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useCallback, useEffect } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../../../context/AuthContext'
 import { useLayout } from '../../../context/LayoutContext'
@@ -8,8 +8,9 @@ import { SlidePanel } from '../../common/SlidePanel/SlidePanel'
 import { L1Menu } from './L1Menu'
 
 /**
- * Acts on the menu requests in location state: shows the L1 Menu over the
- * current page and opens the L2 Menu of a page just arrived at.
+ * Acts on the menu requests in location state: shows the L1 Menu as a drawer
+ * over the current page (or its L2 Menu) and opens the L2 Menu of a page just
+ * arrived at.
  *
  * Must render after <Routes>. Pages collapse the left sidebar in a mount
  * effect, and sibling effects run in order, so this one has to run last.
@@ -38,8 +39,14 @@ export const AppMenuOverlay: React.FC = () => {
         return () => clearTimeout(timer)
     }, [wantsL2Menu, isOnboarding, navigate, location])
 
+    // Leaves the L1 Menu where it was opened: on the L2 Menu or the page, whose history entry stays
+    const closeAppMenu = useCallback(() => {
+        const { appMenu: _appMenu, ...rest } = (location.state as MenuLocationState | null) ?? {}
+        navigate(location, { replace: true, state: Object.keys(rest).length ? rest : null })
+    }, [navigate, location])
+
     return (
-        <SlidePanel layer="l1" open={isNarrow && !!state?.appMenu}>
+        <SlidePanel layer="l1" open={isNarrow && !!state?.appMenu} drawer onDismiss={closeAppMenu}>
             <L1Menu />
         </SlidePanel>
     )
