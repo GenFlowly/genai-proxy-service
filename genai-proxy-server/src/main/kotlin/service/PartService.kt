@@ -77,6 +77,7 @@ class PartService(
     private val entitlements: CustomerEntitlementService? = null,
     private val appScope: AppScope? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
+    private val purge: com.genflowly.repository.PurgeRepository? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -373,6 +374,8 @@ class PartService(
             }
             placed.forEach { users?.freeze(customerId, it.instructionId, partId) }
         }
+        // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
+        purge?.scrubReportsOn(partId)
         changed(partId, latest.creator)
         parts.delete(partId)
         versions.deleteItem(VersionedType.PART, partId)

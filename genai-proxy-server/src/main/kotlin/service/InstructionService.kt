@@ -82,6 +82,7 @@ class InstructionService(
     private val healer: RenderHealer? = null,
     private val cacheVersions: CacheVersionService? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
+    private val purge: com.genflowly.repository.PurgeRepository? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -827,6 +828,8 @@ class InstructionService(
         if (latestVersion != null) {
             val instruction = instructionRepository.getInstruction(instructionId, latestVersion)
             if (instruction != null && instruction.creator == customerId) {
+                // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
+                purge?.scrubReportsOn(instructionId)
                 instructionRepository.deleteInstruction(instructionId)
                 versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
                 followers?.deleteForInstruction(instructionId)

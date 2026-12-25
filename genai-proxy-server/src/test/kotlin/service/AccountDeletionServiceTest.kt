@@ -310,6 +310,13 @@ class AccountDeletionServiceTest {
     }
 
     @Test
+    fun `reports the account filed lose what it wrote in them (F-24)`() = runTest {
+        service.run(job(stage = STAGE_DISCONNECTED))
+
+        coVerify(exactly = 1) { purge.scrubReportsBy("CU1") }
+    }
+
+    @Test
     fun `instructions that System agents use are kept`() = runTest {
         coEvery { purge.instructionIdsByCreator("CU1") } returns setOf("I-1", "I-2", "I-3")
         coEvery { purge.systemNodeConfigs() } returns listOf(

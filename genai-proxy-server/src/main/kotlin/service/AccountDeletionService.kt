@@ -62,8 +62,9 @@ class AccountDeletionRefusedException(
  *
  * Everything the account owns is deleted, shared conversations included:
  * their links stop working and recipients lose access. Reports filed about
- * what it owned lose their excerpt and title; who reported what, and why,
- * stays for the moderation record. Messages the customer wrote in other
+ * what it owned lose their excerpt and title, and reports it filed lose what
+ * it wrote in them and its username; who reported what, and why, stays for
+ * the moderation record. Messages the customer wrote in other
  * people's conversations stay with those conversations.
  * Coding jobs go with the chat they ran in, whoever ran them, and with the
  * account that ran them: its Macs' jobs in other people's chats go too, as
@@ -193,6 +194,7 @@ class AccountDeletionService(
         }
         purge.deleteSharesWith(customerId)
         purge.deleteBlocks(customerId)
+        purge.scrubReportsBy(customerId)
 
         val instructions = purge.instructionIdsByCreator(customerId)
         val kept = instructions.intersect(instructionsUsedBySystemAgents())
