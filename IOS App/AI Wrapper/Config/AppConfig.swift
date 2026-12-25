@@ -53,6 +53,32 @@ enum AppConfig {
     /// Sentry DSN; `nil` until provisioned (Sentry init is skipped when absent).
     static let sentryDSN: String? = reader.optionalString("SENTRY_DSN")
 
+    // MARK: - App lock
+
+    /// `APP_LOCK_TIMEOUT_SECONDS`: how long the app may stay in the background before it asks for
+    /// the device owner again.
+    static let appLockTimeout: TimeInterval = {
+        #if DEBUG
+        // `-appLockTimeoutSeconds <n>` for one run.
+        if let seconds = UserDefaults.standard.string(forKey: "appLockTimeoutSeconds") {
+            return AppLockGate.timeout(from: seconds)
+        }
+        #endif
+        return AppLockGate.timeout(from: reader.optionalString("APP_LOCK_TIMEOUT_SECONDS"))
+    }()
+
+    /// Always on, except a headless Debug run (UI tests, `--mock-backend`, injected tokens) that
+    /// doesn't pass `-appLockTimeoutSeconds`: nobody is there to enter the simulator's passcode.
+    static let appLockEnabled: Bool = {
+        #if DEBUG
+        let defaults = UserDefaults.standard
+        let headless = CommandLine.arguments.contains("--ui-testing") || CommandLine.arguments.contains("--mock-backend")
+            || defaults.string(forKey: "debugAccessToken") != nil
+        if headless { return defaults.string(forKey: "appLockTimeoutSeconds") != nil }
+        #endif
+        return true
+    }()
+
     // MARK: - Auth0
 
     static let auth0 = Auth0Settings(

@@ -3715,3 +3715,6 @@
 "agentEditor.summary.loopEmpty_other" = "Until {{key}} is empty · up to {{count}} passes";
 /* No internet (I-9 rule 38): the toast when the phone loses the connection (web connectivity.noInternet). */
 "connectivity.noInternet" = "No internet. Nothing works until you're back online.";
+/* App lock (UA-696, iOS only): the lock screen's button, and what Touch ID and the passcode prompt say. */
+"appLock.unlock" = "Unlock";
+"appLock.reason" = "Unlock {{appName}} to see your conversations.";

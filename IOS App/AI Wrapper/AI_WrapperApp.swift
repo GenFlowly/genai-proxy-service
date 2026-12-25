@@ -14,6 +14,7 @@ struct AI_WrapperApp: App {
     @StateObject private var router: AppRouter
     @StateObject private var history = HistoryStore()
     @StateObject private var memories = MemoriesStore()
+    @StateObject private var appLock: AppLock
     @AppStorage("theme") private var themeMode: ThemeMode = .system
     @Environment(\.scenePhase) private var scenePhase
 
@@ -27,6 +28,7 @@ struct AI_WrapperApp: App {
         let auth = AuthStore()
         _auth = StateObject(wrappedValue: auth)
         _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
+        _appLock = StateObject(wrappedValue: AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated }))
     }
 
     var body: some Scene {
@@ -42,6 +44,7 @@ struct AI_WrapperApp: App {
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
                 .onAppear {
+                    PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
                     AppObservability.start()
                     conversation.configure(auth: auth, ai: ai, toasts: toasts, history: history)
                     history.configure(auth: auth, toasts: toasts)
@@ -313,6 +316,9 @@ struct AI_WrapperApp: App {
                 .onChange(of: ai.systemPrompt) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedInstructionId) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedAgentId) { _, _ in ai.persistSelections() }
+                .onChange(of: auth.isAuth0Authenticated) { _, signedIn in
+                    if !signedIn { appLock.signedOut() }
+                }
                 .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { previous, phase in
                     if phase == .active, previous == .background {
