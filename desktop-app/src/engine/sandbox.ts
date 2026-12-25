@@ -1,4 +1,6 @@
 import { deniedReads, DEVICES, HIDDEN_ENVIRONMENTS, SANDBOX_EXEC, shutIn, spellings } from '../adapters/opencode/sandbox';
+import path from 'path';
+import { appProfilesPrefix } from '../adapters/commandRules';
 import type { SpawnSpec } from './supervisor';
 
 export interface SidecarProfileOptions {
@@ -32,15 +34,19 @@ const subpaths = (targets: string[]) => targets.map((target) => `(subpath ${quot
  */
 export function sidecarProfile(options: SidecarProfileOptions): string {
   const writable = [...spellings(options.dataDir), ...spellings(options.socketDir)];
-  const readable = [options.engineRoot, options.dataDir, ...options.modelsDirs, options.socketDir].flatMap(spellings);
+  const own = [options.engineRoot, options.dataDir, ...options.modelsDirs, options.socketDir];
+  const readable = own.flatMap(spellings);
   const sockets = spellings(options.socketDir);
+  const ancestors = profileAncestors(options.home, own);
   return `(version 1)
 (allow default)
 (deny file-write*
   (require-not (require-any
     ${writable.map((root) => `(subpath ${quote(root)})`).join('\n    ')}
     ${DEVICES})))
-${deniedReads(options.home)}(allow file-read*
+${deniedReads(options.home)}${ancestors.length ? `(allow file-read-metadata
+  ${ancestors.map((dir) => `(literal ${quote(dir)})`).join('\n  ')})
+` : ''}(allow file-read*
   ${subpaths([...new Set(readable)])})
 (deny network-outbound)
 (allow network-outbound
@@ -49,6 +55,23 @@ ${deniedReads(options.home)}(allow file-read*
 (allow network-bind
   ${sockets.map((dir) => `(local unix-socket (subpath ${quote(dir)}))`).join('\n  ')})
 ${shutIn()}${HIDDEN_ENVIRONMENTS}`;
+}
+
+/**
+ * The folders between the app's profile and the sidecar's own folders inside it, the profile
+ * folder included. deniedReads shuts the whole profile (the vault and the sign-in live there),
+ * and the allow below opens only the sidecar's folders under it; a path lookup that stats the
+ * folders on the way (SQLite canonicalises its database path component by component) then
+ * fails on the profile folder itself with "unable to open database file". Their metadata is
+ * harmless: a listing (file-read-data on the folder) stays denied.
+ */
+function profileAncestors(home: string, own: string[]): string[] {
+  const prefix = path.join(path.dirname(appProfilesPrefix(home)), 'Unbiase ');
+  const found = new Set<string>();
+  for (const folder of own.flatMap(spellings)) {
+    for (let dir = path.dirname(folder); dir.startsWith(prefix) && dir !== path.dirname(dir); dir = path.dirname(dir)) found.add(dir);
+  }
+  return [...found].sort();
 }
 
 /** The launch wrapped in sandbox-exec with the sidecar's profile; the profile goes in argv, which holds nothing secret. */

@@ -124,6 +124,14 @@ describe("the engine sidecar's Seatbelt profile (UA-608)", () => {
     expect((await node(read(path.join(home, 'Library', 'Application Support', 'Unbiase Code T', 'secrets.json')))).stdout.trim()).toBe('EPERM');
   });
 
+  it("opens its database by its full path: the folders above it inside the app's profile answer a stat, and still not a listing (UA-647)", async () => {
+    const lookup = (file: string) => `try { console.log(require('fs').realpathSync.native(${JSON.stringify(file)}) ? 'resolved' : 'empty'); } catch (e) { console.log(e.code); }`;
+    fs.writeFileSync(path.join(live.dataDir, 'engine.sqlite'), '');
+    expect((await node(lookup(path.join(live.dataDir, 'engine.sqlite')))).stdout.trim()).toBe('resolved');
+    const list = (dir: string) => `try { require('fs').readdirSync(${JSON.stringify(dir)}); console.log('listed'); } catch (e) { console.log(e.code); }`;
+    expect((await node(list(path.join(home, 'Library', 'Application Support', 'Unbiase Code T')))).stdout.trim()).toBe('EPERM');
+  });
+
   it('reads the package and the models, and writes only its data folder', async () => {
     expect((await node(read(path.join(live.engineRoot, 'code.py')))).stdout.trim()).toBe('read');
     expect((await node(read(path.join(live.modelsDirs[0], 'model.onnx')))).stdout.trim()).toBe('read');
