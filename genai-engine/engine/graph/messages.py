@@ -44,6 +44,12 @@ _HOST: dict[str, str] = {
     # A call's sideband was asked to post the model's function calls to a URL: the engine posts nowhere
     # a caller names; tool outputs go back as conversation.item.create events.
     "VOICE_WEBHOOK_UNSUPPORTED": "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.",
+    # A request failed inside the engine; the body names the code, never the exception's text.
+    "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
+    "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",
+    # Search can't run until the account has these set up.
+    "SEARCH_EMBEDDING_KEY_MISSING": "Search needs an embedding provider key. Add one in Settings.",
+    "SEARCH_VECTOR_DB_NOT_CONFIGURED": "Search needs a vector database. Set one up in Settings.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",
@@ -245,3 +251,35 @@ def of_failure(e: BaseException, provider: str) -> dict:
     from streaming import user_facing_llm_error
 
     return user_facing_llm_error(e, provider)[1]
+
+
+def vendor_reason(words, *secrets) -> str | None:
+    """A vendor's own words as a caller may see them: redact(strict=True), which
+    masks key-shaped tokens (and `secrets`), collapses whitespace and caps the
+    length; None when nothing is left."""
+    if words is None:
+        return None
+    from encoding_library.observability import redact
+
+    return redact(str(words), *secrets, strict=True)
+
+
+def vendor_failure_text(status, words, *secrets) -> str:
+    """"<status>: <vendor reason>" for a vendor reply that refused us."""
+    reason = vendor_reason(words, *secrets)
+    head = str(status) if status is not None else "error"
+    return f"{head}: {reason}" if reason else head
+
+
+def safe_detail(e: BaseException | None = None, fallback: str = "ENGINE_REQUEST_FAILED", *,
+                vendor_text=None, secrets=()) -> dict:
+    """The `detail` of a failed request (see payload): a message code and its
+    English, never the exception's text, which can quote a key, a URL with its
+    query string, or a prompt. An exception that is a CodedMessage of this
+    catalog keeps its own code and params (the engine wrote those for a person);
+    anything else is `fallback`. `vendor_text`, a vendor's own reason, goes out
+    only through vendor_reason. Log `e` before calling this; it is not returned."""
+    code, params = fallback, {}
+    if isinstance(e, CodedMessage) and getattr(e, "code", None) in ENGLISH:
+        code, params = e.code, dict(getattr(e, "params", {}) or {})
+    return payload(code, params, detail=vendor_reason(vendor_text, *secrets) if vendor_text else None)
