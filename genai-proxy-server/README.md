@@ -159,7 +159,7 @@ in this README and `genai-engine/voice/session.py`.
 | `AUTH0_SPA_DOMAIN` | Auth0 tenant domain (JWT issuer) |
 | `AUTH0_API_AUDIENCE` | Expected JWT audience |
 | `RETRIEVAL_SERVER_URL` | Base URL of the retrieval-server (default `http://retrieval-server:5001`) |
-| `ENGINE_SERVICE_KEY` | Key every call to the engine is signed with (32+ characters, the engine app's same value); unset sends them unsigned, which a production engine refuses |
+| `ENGINE_SERVICE_KEY` | Key every call to the engine is signed with (32+ characters, the engine app's same value); a production proxy does not start without it, and `GET /health` says `X-Engine-Calls-Signed: v1` when it is set |
 | `AWS_REGION` | DynamoDB / KMS / Lambda region (default `us-east-1`) |
 
 ## Building & Running

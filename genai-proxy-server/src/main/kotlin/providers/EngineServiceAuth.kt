@@ -1,5 +1,6 @@
 package com.genflowly.providers
 
+import io.ktor.client.plugins.HttpRequestRetryConfig
 import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.HttpRequestBuilder
@@ -40,6 +41,16 @@ object EngineServiceAuth {
     const val RUNNER_HEADER = "X-Runner-Id"
     const val MIN_KEY_LENGTH = 32
     const val ADMIN_SCOPE = "admin"
+
+    /** On every refusal of the engine's check (401, 403, 413, 503), naming its code. */
+    const val REFUSED_HEADER = "X-Service-Auth-Refused"
+
+    /** On GET /health of a proxy that signs its engine calls; the deploy workflows read it. */
+    const val SIGNS_HEADER = "X-Engine-Calls-Signed"
+    const val SIGNS_VERSION = "v1"
+
+    /** Whether [key] is one the proxy signs with. */
+    fun signs(key: String?): Boolean = key != null && key.isNotBlank() && key.length >= MIN_KEY_LENGTH
 
     fun canonical(
         method: String,
@@ -134,20 +145,19 @@ class EngineRequestSigner(
         fun randomNonce(): String = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
         /**
-         * The signer for [key], or null (calls go out unsigned, which a
-         * production engine refuses) when it is unset or too short. Logs why once.
+         * The signer for [key]. Without a usable one a production proxy does not
+         * start (the engine would refuse every call); any other sends its calls
+         * unsigned, for an engine run with ENGINE_SERVICE_AUTH=off.
          */
         fun fromConfig(key: String?, engineBaseUrl: String, production: Boolean): EngineRequestSigner? {
-            val problem = when {
-                key.isNullOrBlank() -> "ENGINE_SERVICE_KEY is not set"
-                key.length < EngineServiceAuth.MIN_KEY_LENGTH -> "ENGINE_SERVICE_KEY is shorter than ${EngineServiceAuth.MIN_KEY_LENGTH} characters"
-                else -> return EngineRequestSigner(key, engineBaseUrl)
-            }
-            if (production) {
-                logger.error { "$problem: calls to the engine go out unsigned and the engine refuses them" }
+            if (key != null && EngineServiceAuth.signs(key)) return EngineRequestSigner(key, engineBaseUrl)
+            val problem = if (key.isNullOrBlank()) {
+                "ENGINE_SERVICE_KEY is not set"
             } else {
-                logger.warn { "$problem: calls to the engine go out unsigned (local development only)" }
+                "ENGINE_SERVICE_KEY is shorter than ${EngineServiceAuth.MIN_KEY_LENGTH} characters"
             }
+            check(!production) { "$problem: a production proxy does not start without it" }
+            logger.warn { "$problem: calls to the engine go out unsigned (local development only)" }
             return null
         }
     }
@@ -185,4 +195,14 @@ fun HttpRequestBuilder.engineRunner(runnerId: String?) {
  */
 fun HttpRequestBuilder.engineAdminScope() {
     headers[EngineServiceAuth.SCOPE_HEADER] = EngineServiceAuth.ADMIN_SCOPE
+}
+
+/**
+ * Retries a 5xx, but not the engine's own refusal (it carries
+ * [EngineServiceAuth.REFUSED_HEADER]): a missing or wrong key does not heal on a retry.
+ */
+fun HttpRequestRetryConfig.retryServerErrorsButEngineRefusals(maxRetries: Int) {
+    retryIf(maxRetries) { _, response ->
+        response.status.value in 500..599 && response.headers[EngineServiceAuth.REFUSED_HEADER] == null
+    }
 }

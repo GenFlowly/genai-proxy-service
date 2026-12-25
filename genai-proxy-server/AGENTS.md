@@ -61,7 +61,7 @@ annotation, and when a pending row's file has been annotated.
 
 | Route | Registered in | Why it is public | What an anonymous caller gets | Marked by |
 | -- | -- | -- | -- | -- |
-| `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string | rule allowlist |
+| `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string; `/health` also `X-Engine-Calls-Signed: v1` when the proxy signs its engine calls (the deploy workflows read it) | rule allowlist |
 | `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy | rule allowlist |
 | `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec | rule allowlist |
 | `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) | pending (UA-730) |
