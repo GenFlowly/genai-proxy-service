@@ -115,6 +115,26 @@ class ConversationShareRoleTest {
     }
 
     @Test
+    fun `the public link is VIEW only, the owner's included (F-06 follow-up)`() = runTest {
+        assertFailsWith<ConversationForbiddenException> { management.shareConversation(conv, public, owner, ShareRole.EDIT) }
+        shares[public] = ShareRow(public, ShareRole.EDIT, owner)
+        assertFailsWith<ConversationForbiddenException> { management.shareConversation(conv, public, owner, ShareRole.EDIT) }
+        assertNoShareWritten()
+        management.shareConversation(conv, public, owner, ShareRole.VIEW)
+        coVerify { shareRepo.shareConversationWithCustomer(conv, public, owner, ShareRole.VIEW) }
+    }
+
+    @Test
+    fun `a public link stored as EDIT gives a signed-in stranger VIEW only (F-06 follow-up)`() = runTest {
+        shares[public] = ShareRow(public, ShareRole.EDIT, owner)
+        assertEquals(ShareRole.VIEW, conversations.getConversationRole(conv, "CU-PASSERBY"))
+        assertEquals(ShareRole.VIEW, conversations.getConversationRole(conv, public))
+        assertFailsWith<ConversationAccessDeniedException> {
+            conversations.resolveWritableConversationId("CU-PASSERBY", "web", conv, null, "hello")
+        }
+    }
+
+    @Test
     fun `a collaborator can't remove the public link or someone the owner added`() = runTest {
         shares[public] = ShareRow(public, ShareRole.VIEW, owner)
         shares[target] = ShareRow(target, ShareRole.VIEW, owner)

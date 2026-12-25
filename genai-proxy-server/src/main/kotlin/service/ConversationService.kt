@@ -190,11 +190,12 @@ class ConversationService(
             shareRepository.getConversationShare(conversationId, callerCustomerId)?.let { return Access(it, Via.DIRECT) }
         }
 
-        val publicRole = shareRepository.getConversationShare(conversationId, PUBLIC_CUSTOMER_ID) ?: return null
+        shareRepository.getConversationShare(conversationId, PUBLIC_CUSTOMER_ID) ?: return null
         if (callerCustomerId != PUBLIC_CUSTOMER_ID &&
             customerBlockRepository.isBlockedEitherWay(callerCustomerId, conversation.customerId)
         ) return null
-        return Access(publicRole, Via.PUBLIC)
+        // The public link is read-only whatever its row says (SharePolicy grants it VIEW only).
+        return Access(ShareRole.VIEW, Via.PUBLIC)
     }
 
     /**

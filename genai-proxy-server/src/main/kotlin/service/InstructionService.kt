@@ -533,7 +533,8 @@ class InstructionService(
         val publicShare = sharedUsers.find { it.customerId == PUBLIC_CUSTOMER_ID }
         if ((specificShare ?: publicShare) == null) return null
         if (customerId != PUBLIC_CUSTOMER_ID && blockService.isBlockedEitherWay(customerId, instruction.creator)) return null
-        return if (specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
+        // The public share is read-only whatever its row says (SharePolicy grants it VIEW only).
+        return if (specificShare?.role == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
     }
 
     /** The instruction's first line, without markdown markers, when nothing else names it. */
@@ -808,9 +809,7 @@ class InstructionService(
             if (!isOwner) {
                 val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instructionId)
                 val specificShare = sharedUsers.find { it.customerId == customerId }
-                val publicShare = sharedUsers.find { it.customerId == "PUBLIC" }
-                val hasEdit = specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT
-                if (!hasEdit) {
+                if (specificShare?.role != ShareRole.EDIT) {
                     throw editForbidden(customerId, instructionId)
                 }
                 return sharedUsersResolver.getUsersWithSharedEntityFor(customerId, instructionId)

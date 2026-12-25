@@ -532,7 +532,8 @@ class PartService(
         val public = shared.find { it.first == PUBLIC_CUSTOMER_ID }
         if ((specific ?: public) == null) return null
         if (customerId != PUBLIC_CUSTOMER_ID && blockedEitherWay()) return null
-        val role = if (specific?.second == ShareRole.EDIT || public?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
+        // The Library (public) share is read-only whatever its row says (SharePolicy grants it VIEW only).
+        val role = if (specific?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
         return Access(role, visibility)
     }
 
