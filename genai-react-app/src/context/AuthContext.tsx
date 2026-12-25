@@ -203,6 +203,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         if (theme) {
             try { localStorage.setItem('theme', theme) } catch { /* best-effort */ }
         }
+        // The tab's content caches (utils/contentStorage.ts) go the same way
+        try {
+            sessionStorage.clear()
+        } catch (e) {
+            console.warn('Failed to clear sessionStorage on logout', e)
+        }
         // The react-query cache holds the same per-customer data in memory
         queryClient.clear()
         setCustomerId(null)
