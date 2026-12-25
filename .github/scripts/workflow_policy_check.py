@@ -22,13 +22,7 @@ import yaml
 
 PUSHERS = {("fast-forward-dev-to-main.yml", "sync-branches")}
 SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
-KNOWN = {
-    # UA-716 (F-45): the Fly deploy steps still expand secrets inside run:.
-    "dev-proxy-server.yml:deploy step 'Deploy Retrieval Server to Fly.io' interpolates secrets/event/inputs in run:",
-    "dev-proxy-server.yml:deploy step 'Deploy Proxy Server to Fly.io' interpolates secrets/event/inputs in run:",
-    "prod-proxy-server.yml:deploy step 'Deploy Retrieval Server to Fly.io' interpolates secrets/event/inputs in run:",
-    "prod-proxy-server.yml:deploy step 'Deploy Proxy Server to Fly.io' interpolates secrets/event/inputs in run:",
-}
+KNOWN: set[str] = set()
 
 
 def check(root):

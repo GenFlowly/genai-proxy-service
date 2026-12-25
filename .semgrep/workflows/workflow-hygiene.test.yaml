@@ -43,3 +43,15 @@ jobs:
       - name: Install from the lock
         # ok: npm-install-in-ci
         run: npm ci
+
+      - name: Install pinned global tools with flags
+        # ok: npm-install-in-ci
+        run: npm install -g --no-fund --no-audit @openai/codex@0.177.4 @anthropic-ai/sandbox-runtime@0.0.84
+
+      - name: Bump one named package without its scripts
+        # ok: npm-install-in-ci
+        run: npm install "$PACKAGE@$latest" --ignore-scripts --no-audit --no-fund
+
+      - name: Install everything without scripts
+        # ruleid: npm-install-in-ci
+        run: npm install --ignore-scripts
