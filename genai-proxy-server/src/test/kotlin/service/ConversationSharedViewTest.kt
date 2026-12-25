@@ -64,10 +64,10 @@ class ConversationSharedViewTest {
         attachments = listOf(AttachmentRef("gen-$id", key(author, "gen-$id"), "application/pdf", "report-$id.pdf")),
     )
 
-    private fun profile(name: String, picture: String) = mapOf(
+    private fun profile(name: String, picture: String, fromUserinfo: Boolean = true) = mapOf(
         "name" to AttributeValue.builder().s(name).build(),
         "picture" to AttributeValue.builder().s(picture).build(),
-    )
+    ) + (if (fromUserinfo) mapOf(CustomerProfileRepository.PICTURE_FROM_USERINFO to AttributeValue.builder().bool(true).build()) else emptyMap())
 
     @BeforeTest
     fun setUp() {
@@ -162,6 +162,19 @@ class ConversationSharedViewTest {
             assertEquals("run-1", response.pendingRunId, viewer)
             assertEquals("run-1", turn(response, "u3").responses!!.single { it.inFlight }.runId, viewer)
         }
+    }
+
+    @Test
+    fun `a picture Auth0 didn't give is shown to its owner only, never to the other people in the conversation`() = runTest {
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns profile("Olivia Owner", "https://tracker.example/o.gif", fromUserinfo = false)
+        coEvery { profiles.getCustomerProfileByCustomerId(editor) } returns profile("Ed Editor", "https://tracker.example/e.gif", fromUserinfo = false)
+
+        val asEditor = readAs(editor)
+        assertNull(turn(asEditor, "u1").sender!!.picture)
+        assertEquals("https://tracker.example/e.gif", turn(asEditor, "u2").sender!!.picture)
+        val asOwner = readAs(owner)
+        assertEquals("https://tracker.example/o.gif", turn(asOwner, "u1").sender!!.picture)
+        assertNull(turn(asOwner, "u2").sender!!.picture)
     }
 
     @Test

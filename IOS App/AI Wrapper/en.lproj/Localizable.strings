@@ -2588,7 +2588,8 @@
 "serverMessages.AGENT_NODE_TYPE_UNKNOWN" = "Node '{{node}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.";
 "serverMessages.AGENT_NODE_HELPER_UNKNOWN" = "Node '{{nodeId}}' lists unknown helper '{{helperId}}'.";
 "serverMessages.AGENT_NODE_PRESET_TYPE_UNKNOWN" = "Preset '{{name}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.";
-"serverMessages.AGENT_CODING_STEP_NEEDS_SESSION" = "Step '{{nodeId}}' is a Coding step, which runs on your Mac: add or change it, or make its agent the default, while signed in to the app, not with an API key.";
+"serverMessages.AGENT_CODING_STEP_NEEDS_SESSION" = "Step '{{nodeId}}' is a Coding step, which runs on your Mac: change its agent while signed in to the app, not with an API key.";
+"serverMessages.AGENT_CODING_INPUT_NEEDS_SESSION" = "This can steer a Coding step, which runs on your Mac: while your account has an agent with one, or while it is shared, change it while signed in to the app, not with an API key.";
 "serverMessages.AGENT_SPEC_FORMAT_INVALID" = "format is yaml or json.";
 "serverMessages.AGENT_SPEC_NOT_JSON" = "The spec isn't valid JSON";
 "serverMessages.AGENT_SPEC_NOT_YAML" = "The spec isn't valid YAML";
@@ -2808,6 +2809,7 @@
 "serverMessages.GENERATION_RUN_NOT_ACTIVE" = "run is not active for this conversation";
 "serverMessages.GENERATION_RUN_NOT_FOUND" = "run not found";
 "serverMessages.GENERATION_RUN_ANSWER_FORBIDDEN" = "Only the owner or an editor can answer this";
+"serverMessages.GENERATION_RUN_ANSWER_NEEDS_SESSION" = "This run can go on to run code on your Mac: answer it in the app, not with an API key.";
 "serverMessages.GENERATION_ONE_EMBEDDING_MODEL" = "One embedding model is used for all data; send a single embeddingModel.";
 "serverMessages.GENERATION_EMBEDDING_MODEL_UNSUPPORTED" = "Unsupported embedding model";
 "serverMessages.GENERATION_EMBEDDING_MODEL_LOCKED" = "The embedding model is locked and can't be changed.";

@@ -1,5 +1,8 @@
 package com.genflowly.activity
 
+import io.ktor.server.auth.jwt.JWTPrincipal
+import com.auth0.jwt.algorithms.Algorithm
+import com.auth0.jwt.JWT
 import com.genflowly.Routes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerGenerateTextRoutes
@@ -90,18 +93,22 @@ class EnginePathRoutesTest {
         coEvery { orchestrator.validateCallerInput(any(), any(), any(), any(), any(), any(), any()) } returns Unit
     }
 
-    private fun ApplicationTestBuilder.app(switch: EnginePathSwitch, caller: String = customer) {
+    /** [session]: the caller is a signed-in session of [caller]'s, as the Mac app is; else a developer key of theirs. */
+    private fun ApplicationTestBuilder.app(switch: EnginePathSwitch, caller: String = customer, session: Boolean = false) {
+        val profiles = mockk<com.genflowly.service.CustomerProfileService>(relaxed = true).also {
+            coEvery { it.getCustomerIdForToken(any(), any()) } returns caller
+        }
         application {
             install(ContentNegotiation) { json() }
             install(Authentication) {
-                bearer("auth0") { authenticate { null } }
-                bearer("apiKey") { authenticate { ApiKeyPrincipal(caller) } }
+                bearer("auth0") { authenticate { if (session) JWTPrincipal(JWT.decode(JWT.create().withClaim("sub", "u").sign(Algorithm.none()))) else null } }
+                bearer("apiKey") { authenticate { if (session) null else ApiKeyPrincipal(caller) } }
             }
             routing {
                 registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerCancelGenerationRoute(orchestrator, mockk(relaxed = true), relay)
-                registerRunRoutes(runs, mockk(relaxed = true), mockk(relaxed = true), relay)
+                registerRunRoutes(runs, profiles, mockk(relaxed = true), relay)
             }
         }
     }
@@ -170,7 +177,7 @@ class EnginePathRoutesTest {
     fun `an engine run reattaches and resumes for its owner only`() = testApplication {
         val mine = EngineRuns.newRunId(customer)
         val theirs = EngineRuns.newRunId("CU-2")
-        app(onEngine)
+        app(onEngine, session = true)
         val reattached = client.get("/api/v1/runs/$mine/stream") { bearerAuth("gfy_test") }
         assertEquals(HttpStatusCode.OK, reattached.status)
         assertContains(reattached.bodyAsText(), "from the engine")

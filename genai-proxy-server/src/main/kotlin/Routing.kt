@@ -1,5 +1,6 @@
 package com.genflowly
 
+import com.genflowly.service.markDeveloperKeyCalls
 import com.genflowly.activity.agent.registerCreateAgentRoutes
 import com.genflowly.activity.agent.registerCustomerRequestAgentRoutes
 import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
@@ -398,6 +399,8 @@ fun Application.configureRouting(
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
 ) {
     routing {
+        markDeveloperKeyCalls()
+
         get(Routes.API_ROOT) {
             call.respondText("Hello World!")
         }

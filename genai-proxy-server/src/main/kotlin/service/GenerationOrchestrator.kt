@@ -1045,6 +1045,7 @@ class GenerationOrchestrator(
                                 if (!testRun) {
                                     val entry = com.genflowly.repository.PendingRun(
                                         responseMessageId, startedRunId, config.aiVendor.name, key.model, author = customerId,
+                                        onMac = runnerId != null,
                                     )
                                     pendingRunEntry = entry
                                     runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }

@@ -324,6 +324,31 @@ class GenerationTestRunTest {
     }
 
     @Test
+    fun `a turn's pending run records whether a Mac started it, which a developer key may then not answer`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+        val pending = mutableListOf<com.genflowly.repository.PendingRun>()
+        coEvery { conversationService.addPendingRun(cust, "conv-1", capture(pending)) } returns true
+        coEvery {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = agent, thinkingLevel = any(), runId = any(), memoryContext = any(),
+                entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
+                runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", codingPreference = any(),
+            )
+        } returns "run_mac"
+
+        orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent).flow.toList()
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+        ).flow.toList()
+
+        assertEquals(listOf(false, true), pending.map { it.onMac })
+    }
+
+    @Test
     fun `a chat turn counts once on its agent for its customer, a test run never`() = runTest {
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
 

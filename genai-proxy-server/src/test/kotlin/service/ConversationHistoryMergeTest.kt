@@ -170,7 +170,8 @@ class ConversationHistoryMergeTest {
         ))
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(owner) } returns mapOf(
             "name" to AttributeValue.builder().s("Owner Name").build(),
-            "picture" to AttributeValue.builder().s("https://pics/owner.png").build()
+            "picture" to AttributeValue.builder().s("https://pics/owner.png").build(),
+            com.genflowly.repository.CustomerProfileRepository.PICTURE_FROM_USERINFO to AttributeValue.builder().bool(true).build(),
         )
         // A share recipient must see the OWNER's identity on the messages,
         // not their own — the original bug.

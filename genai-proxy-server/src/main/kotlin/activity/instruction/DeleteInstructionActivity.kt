@@ -3,6 +3,8 @@ package com.genflowly.activity.instruction
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
@@ -64,6 +66,8 @@ fun Route.registerDeleteInstructionRoutes(
 
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
 
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized delete attempt: {}", e.message)
                 call.respondMessage(HttpStatusCode.Forbidden, InstructionMessage.INSTRUCTION_DELETE_FORBIDDEN)

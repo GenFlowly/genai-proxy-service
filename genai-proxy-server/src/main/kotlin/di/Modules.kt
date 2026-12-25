@@ -267,6 +267,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
     single { com.genflowly.repository.PartRepository(get(), get()) }
     single { com.genflowly.repository.PartFollowerRepository(get()) }
+    single { com.genflowly.service.DeveloperKeyWrites(get(), get(), get(), followers = get()) }
     single {
         com.genflowly.service.PartService(
             get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(), sharedUsers = get(), syncChanges = get(),
@@ -292,6 +293,7 @@ fun appModule(): Module = module {
                 com.genflowly.service.MemoryVersionAdapter(get(), get(), ops = get()),
                 com.genflowly.service.PartVersionAdapter(get(), cascade = { get<com.genflowly.service.PartRenderCascade>() }),
             ),
+            keyWrites = get(),
         )
     }
     single { com.genflowly.repository.HelperRepository(get(), get()) }
@@ -325,7 +327,7 @@ fun appModule(): Module = module {
     single {
         InstructionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
-            cacheVersions = get(), syncChanges = get(), purge = get(),
+            cacheVersions = get(), syncChanges = get(), purge = get(), keyWrites = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
         )
     }

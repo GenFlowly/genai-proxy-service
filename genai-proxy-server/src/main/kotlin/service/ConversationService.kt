@@ -445,7 +445,11 @@ class ConversationService(
         MessageSender(
             customerId = if (author == viewer) author else alias,
             name = profile?.get("name")?.s(),
-            picture = if (author == viewer || showPicture) profile?.get("picture")?.s() else null
+            picture = when {
+                author == viewer -> profile?.get("picture")?.s()
+                showPicture -> profile?.let(CustomerProfileRepository::shownPicture)
+                else -> null
+            }
         )
     }
 
@@ -724,12 +728,20 @@ class ConversationService(
  * owner's row), and the engine serves a run only to the account it ran as.
  * [authors] names the customer whose turn started each run, as recorded when
  * it started ([PendingRun.author]); [authorOf] falls back to the owner.
+ * [macRunIds] are the runs a Mac app started ([PendingRun.onMac]).
  */
-data class PendingRunIds(val owner: String, val runIds: Set<String>, val authors: Map<String, String> = emptyMap()) {
+data class PendingRunIds(
+    val owner: String,
+    val runIds: Set<String>,
+    val authors: Map<String, String> = emptyMap(),
+    val macRunIds: Set<String> = emptySet(),
+) {
     fun authorOf(runId: String): String = authors[runId] ?: owner
 
     companion object {
-        fun of(owner: String, runs: List<com.genflowly.repository.PendingRun>) =
-            PendingRunIds(owner, runs.map { it.runId }.toSet(), runs.associate { it.runId to it.authorOr(owner) })
+        fun of(owner: String, runs: List<com.genflowly.repository.PendingRun>) = PendingRunIds(
+            owner, runs.map { it.runId }.toSet(), runs.associate { it.runId to it.authorOr(owner) },
+            runs.filter { it.onMac }.map { it.runId }.toSet(),
+        )
     }
 }

@@ -13,9 +13,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 /**
- * A Coding step runs on the user's Mac, so a developer API key may not add one, change one, or
- * make an agent that has one the default (UA-705). A signed-in session may; a key may still
- * change the agent's other steps.
+ * A Coding step runs on the user's Mac, so a developer API key may not add one, nor change an
+ * agent that has one in any way, its other steps and its default flag included (UA-705). A
+ * signed-in session may.
  */
 class DeveloperKeyCodingStepsTest {
 
@@ -58,7 +58,7 @@ class DeveloperKeyCodingStepsTest {
     }
 
     @Test
-    fun `a key can't add a Coding step to an agent or change one, but can change the other steps`() = runTest {
+    fun `a key can't add a Coding step to an agent, nor change an agent that has one in any way`() = runTest {
         val plainOne = asKey { graphs.createGraphAgent("CU1", plainAgent()) }
         assertRefused {
             asKey {
@@ -80,12 +80,15 @@ class DeveloperKeyCodingStepsTest {
                 ))
             }
         }
-        val renamed = asKey {
-            graphs.updateAgent("CU1", codeOne.graphId, UpdateAgentRequest(
-                name = "Renamed", nodes = listOf(UpdateAgentNodePatch(answerStep.nodeId, "Final answer", answer)),
-            ))
+        assertRefused {
+            asKey {
+                graphs.updateAgent("CU1", codeOne.graphId, UpdateAgentRequest(
+                    nodes = listOf(UpdateAgentNodePatch(answerStep.nodeId, "Final answer", answer)),
+                ))
+            }
         }
-        assertEquals("Renamed", renamed.name)
+        assertRefused { asKey { graphs.updateAgent("CU1", codeOne.graphId, UpdateAgentRequest(name = "Renamed")) } }
+        assertEquals("Renamed", graphs.updateAgent("CU1", codeOne.graphId, UpdateAgentRequest(name = "Renamed")).name)
     }
 
     @Test

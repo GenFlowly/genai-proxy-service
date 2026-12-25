@@ -71,7 +71,6 @@ import mu.KotlinLogging
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
@@ -370,8 +369,14 @@ class GraphService(
         }
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
+        val nodes = if (buildSync != null || byDeveloperKey()) graphRepository.getCustomerGraphNodes(nodeIds) else emptyList()
+        if (byDeveloperKey()) {
+            nodes.firstOrNull { GraphNodeTypes.isCoding(it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s()) }?.let { node ->
+                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (node["name"]?.s() ?: node[NODE_ID_KEY]?.s().orEmpty()))
+            }
+        }
         val isCode = buildSync != null && AgentCategory.of(
-            graphRepository.getCustomerGraphNodes(nodeIds).map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
+            nodes.map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
             graph[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name,
         ) == AgentCategory.CODE.name
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
@@ -856,10 +861,10 @@ class GraphService(
             id in idMap.values || before == null || before.config != configById[id] || before.name != nameById[id]
         }.toSet()
 
-        if (currentCoroutineContext()[DeveloperKeyCaller] != null) {
-            val codingSteps = nodeIds.filter { GraphNodeTypes.isCoding(typeById[it]) }
-            val refused = codingSteps.firstOrNull { it in changed } ?: codingSteps.firstOrNull().takeIf { isDefaultChanged && isDefault }
-            refused?.let { id -> invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (nameById[id] ?: id)) }
+        if (byDeveloperKey()) {
+            val coding = nodeIds.firstOrNull { GraphNodeTypes.isCoding(typeById[it]) }?.let { nameById[it] ?: it }
+                ?: currentById.values.firstOrNull { GraphNodeTypes.isCoding(it.nodeType) }?.name
+            coding?.let { invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to it) }
         }
 
         if (validate) {

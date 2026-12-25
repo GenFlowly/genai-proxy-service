@@ -6,6 +6,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.HelperMessage
 import com.genflowly.messages.InvalidInputException
@@ -111,9 +112,12 @@ class HelperService(
     /**
      * @throws BuiltInHelperException (→ 403) for a built-in.
      * @throws com.genflowly.messages.NotFoundException (→ 404) when the account has no such helper.
+     * @throws InvalidInputException (→ 400) AGENT_CODING_INPUT_NEEDS_SESSION for a developer key while
+     *   the account has an agent with a Coding step ([DeveloperKeyWrites]).
      */
     suspend fun updateHelper(customerId: String, helperId: String, req: UpsertHelperRequest): Helper {
         val existing = ownOrThrow(customerId, helperId)
+        if (byDeveloperKey() && graphRepository.hasCodingStep(customerId)) invalidInput(AgentMessage.AGENT_CODING_INPUT_NEEDS_SESSION)
         val clean = validate(customerId, req, selfId = helperId, existing = existing)
         val helper = clean.copy(id = helperId, createdAt = existing.createdAt, updatedAt = Instant.now().toString())
         helperRepository.putHelper(customerId, helper)
