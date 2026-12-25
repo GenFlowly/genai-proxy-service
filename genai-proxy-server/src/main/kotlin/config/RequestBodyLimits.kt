@@ -15,6 +15,7 @@ import io.ktor.server.auth.principal
 import io.ktor.server.request.ApplicationReceivePipeline
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.path
+import io.ktor.server.response.ApplicationSendPipeline
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
@@ -80,9 +81,15 @@ class RequestBodyBudget(private val capacity: Long, private val perClient: Long)
 /** How fast a body must arrive: a gap of [idle] with no byte, or a whole body taking past [total], is 408. */
 data class BodyReadTimeouts(val idle: Duration = 15.seconds, val total: Duration = 120.seconds)
 
-/** The body bytes this call reserved, and for whom, released when it is answered. */
+/** The body bytes this call reserved, and for whom, released when its reply starts. */
 private class Held(val client: String) {
     var bytes = 0L
+
+    fun releaseTo(budget: RequestBodyBudget) {
+        val held = bytes
+        bytes = 0
+        if (held > 0) budget.release(client, held)
+    }
 }
 
 private val HeldKey = AttributeKey<Held>("RequestBodyHeld")
@@ -106,7 +113,8 @@ private fun ApplicationCall.bodyClient(): String =
  *   (Netty's own read timeout would also close idle streamed replies, so it stays off);
  * - each chunk is reserved from [budget] for the caller ([bodyClient]) before it is kept; past the
  *   caller's share or the whole, 503 SERVER_BUSY with Retry-After. What a call reserved is released
- *   when it is answered, and a call that reads no body (a GET) reserves nothing.
+ *   when its reply starts, so a streamed reply doesn't hold it for the whole stream, and a call that
+ *   reads no body (a GET) reserves nothing.
  * The JVM never holds more than the limit of a body. Installed after configureRequestErrors and CORS.
  */
 fun Application.configureRequestBodyLimits(
@@ -128,8 +136,12 @@ fun Application.configureRequestBodyLimits(
         try {
             proceed()
         } finally {
-            call.attributes.getOrNull(HeldKey)?.let { held -> if (held.bytes > 0) budget.release(held.client, held.bytes) }
+            call.attributes.getOrNull(HeldKey)?.releaseTo(budget)
         }
+    }
+
+    if (budget != null) {
+        sendPipeline.intercept(ApplicationSendPipeline.Before) { call.attributes.getOrNull(HeldKey)?.releaseTo(budget) }
     }
 
     receivePipeline.intercept(ApplicationReceivePipeline.Before) { body ->

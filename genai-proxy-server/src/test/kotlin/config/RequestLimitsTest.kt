@@ -18,6 +18,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondText
+import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
@@ -226,6 +227,39 @@ class RequestLimitsTest {
         assertEquals("1000", first.bodyAsText())
         assertEquals(0L, budget.inUse)
         assertEquals("1000", client.post("/fast") { setBody("d".repeat(1000)) }.bodyAsText())
+    }
+
+    @Test
+    fun `a streamed reply gives its body's share back when it starts, so long streams don't hold the budget`() = testApplication {
+        val budget = RequestBodyBudget(1500, perClient = 1500)
+        val streaming = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        install(ContentNegotiation) { json() }
+        application {
+            configureRequestErrors()
+            configureRequestBodyLimits(1024, budget = budget)
+        }
+        routing {
+            post("/stream") {
+                val text = call.receiveText()
+                call.respondTextWriter {
+                    write(text.length.toString())
+                    flush()
+                    streaming.complete(Unit)
+                    release.await()
+                }
+            }
+            post("/fast") { call.respondText(call.receiveText().length.toString()) }
+        }
+        kotlinx.coroutines.coroutineScope {
+            val stream = async { client.post("/stream") { setBody("a".repeat(1000)) }.bodyAsText() }
+            streaming.await()
+            assertEquals(0L, budget.inUse)
+            assertEquals("1000", client.post("/fast") { setBody("b".repeat(1000)) }.bodyAsText())
+            release.complete(Unit)
+            assertEquals("1000", stream.await())
+        }
+        assertEquals(0L, budget.inUse)
     }
 
     private fun ApplicationTestBuilder.budgetApp(budget: RequestBodyBudget, timeouts: BodyReadTimeouts, hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null) {
