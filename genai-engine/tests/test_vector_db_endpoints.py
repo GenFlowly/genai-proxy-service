@@ -26,7 +26,7 @@ class CheckEndpointTests(unittest.TestCase):
         with _resolves_to("93.184.216.34"):
             for endpoint in ("http://in03-x.api.gcp-us-west1.zillizcloud.com",
                              "http://retrieval-server.flycast:19530", "https://retrieval-server.flycast:19530",
-                             "https://milvus.internal:19530", "https://my-app.fly.dev", "https://nas.local:19530",
+                             "https://milvus.internal:19530", "https://nas.local:19530",
                              "https://in03-x.zillizcloud.com:8080", "grpc://in03-x.zillizcloud.com:19530",
                              "https://169.254.169.254", "https://10.0.0.5:19530", "https://[fdaa::3]:19530",
                              "", None, "https://:443", "https://x.zillizcloud.com:notaport"):
@@ -73,10 +73,47 @@ class LibraryConnectPathTests(unittest.TestCase):
     def test_the_delete_path_is_checked_too(self):
         item = {"endpoint": "enc", "token": "enc"}
         with patch.object(vector_db, "_config_item", return_value=item), \
-                patch.object(vector_db, "_own_credentials", return_value=("https://10.0.0.9:19530", "x")):
+                patch.object(vector_db, "_own_credentials", return_value=("https://10.0.0.9:19530", "x")), \
+                patch.object(platform_vector_db, "deletable_cluster", return_value=None):
             with self.assertRaises(VectorDbEndpointRefused):
                 vector_db.get_milvus_clients_for_delete("cust-1")
+            with self.assertRaises(VectorDbEndpointRefused):
+                vector_db_endpoints.clients_for_delete("cust-1")
         self.assertEqual(self.connected, [])
+
+    def test_a_purge_still_reaches_the_platform_cluster_when_the_own_endpoint_is_refused(self):
+        from types import SimpleNamespace
+
+        item = {"endpoint": "enc", "token": "enc", vector_db.PLATFORM_CLUSTER_ATTRIBUTE: "pc-1"}
+        cluster = SimpleNamespace(cluster_id="pc-1", endpoint="https://platform.example.zillizcloud.com", token="pt")
+        with patch.object(vector_db, "_config_item", return_value=item), \
+                patch.object(vector_db, "_own_credentials",
+                             return_value=("http://genai-retrieval-server-production.flycast:19530", "x")), \
+                patch.object(platform_vector_db, "deletable_cluster", return_value=cluster):
+            clients = vector_db_endpoints.clients_for_delete("cust-1")
+        self.assertEqual(len(clients), 1)
+        self.assertTrue(vector_db.is_platform_client(clients[0]))
+        self.assertEqual(self.connected, ["https://platform.example.zillizcloud.com:443"])
+
+    def test_the_notes_route_purges_through_it(self):
+        from routes import notes
+
+        self.assertIs(notes.get_milvus_clients_for_delete, vector_db_endpoints.clients_for_delete)
+
+    def test_the_check_resolves_the_name_again_right_before_connecting(self):
+        answers = iter([["34.120.1.1"], ["169.254.169.254"]])
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in next(answers)]
+
+        with patch.object(platform_vector_db, "cached_cluster", return_value=None), \
+                patch.object(vector_db, "get_zilliz_credentials",
+                             return_value=("https://rebind.example.com", "tok")), \
+                patch.object(socket, "getaddrinfo", side_effect=getaddrinfo):
+            vector_db.get_milvus_client("cust-1")
+            with self.assertRaises(VectorDbEndpointRefused):
+                vector_db.get_milvus_client("cust-1")
+        self.assertEqual(len(self.connected), 1)
 
     def test_a_public_cluster_still_connects(self):
         with patch.object(platform_vector_db, "cached_cluster", return_value=None), \

@@ -192,7 +192,7 @@ here rather than in the proxy — this is where the SSRF-hardened client
 (`graph_tools/providers/safe_client.py`) is. That module refuses non-https
 destinations, any host resolving to loopback/private/link-local/reserved space or
 to a special-purpose block Python 3.11 doesn't know (CGNAT, NAT64, benchmarking,
-IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`, `.fly.dev`,
+IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`,
 single labels; `SAFE_CLIENT_DENIED_HOST_SUFFIXES` adds more), redirects,
 unbounded time or size, and caller-set transport headers. The connection goes to
 the address the check approved (`pinned_transport`), so a DNS answer that changes
