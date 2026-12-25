@@ -39,6 +39,13 @@ describe("the path policy for a coding agent's file requests (UA-681)", () => {
     expect(judgePaths({ toolName: 'Glob', input: { pattern: 'src/**/*.ts' } }, scope)).toEqual({ kind: 'inside' });
   });
 
+  it('reads a path the way Claude Code does, trimmed, so a padded absolute path is judged where it leads', () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    expect(judgePaths({ toolName: 'Grep', input: { pattern: '.', path: ` ${elsewhere}`, output_mode: 'content' } }, scope)).toEqual({ kind: 'outside', path: elsewhere, access: 'read' });
+    expect(judgePaths({ toolName: 'Read', input: { file_path: `\t${home}/.ssh/id_rsa ` } }, scope)).toMatchObject({ kind: 'refused', why: 'credentials' });
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: ` ${elsewhere}/**/*` } }, scope)).toEqual({ kind: 'outside', path: elsewhere, access: 'read' });
+  });
+
   it("refuses a folder that holds the app's data or saved credentials, such as the home folder or Library, whatever reads it", () => {
     expect(judgePaths({ toolName: 'Grep', input: { pattern: 'BEGIN', path: home } }, scope)).toMatchObject({ kind: 'refused' });
     expect(judgePaths({ toolName: 'Glob', input: { pattern: `${home}/**/*` } }, scope)).toMatchObject({ kind: 'refused' });

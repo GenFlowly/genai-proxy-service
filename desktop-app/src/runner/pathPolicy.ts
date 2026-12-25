@@ -93,7 +93,8 @@ export function globBase(pattern: string): string {
  * in, resolved against its search folder; a tool that names none works in the folder.
  */
 function pathsOf(input: Record<string, unknown>, tool: (typeof FILE_TOOLS)[string], folder: string, home: string): string[] {
-  const text = (field: string) => (typeof input[field] === 'string' && (input[field] as string).trim() !== '' ? (input[field] as string) : null);
+  // Claude Code trims a path before it expands it, so the judge reads the same path it will use.
+  const text = (field: string) => (typeof input[field] === 'string' && (input[field] as string).trim() !== '' ? (input[field] as string).trim() : null);
   const named = tool.fields.map(text).filter((value): value is string => value !== null).map((value) => expand(value, folder, home));
   const searched = named[0] ?? folder;
   const patterns = (tool.patterns ?? []).map(text).filter((value): value is string => value !== null).map((value) => expand(globBase(value), searched, home));
