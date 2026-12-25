@@ -40,6 +40,16 @@ primary_region = "iad"
   min_machines_running = 0
   processes = ["app"]
 
+  # Per machine: past soft_limit fly-proxy prefers another machine, past
+  # hard_limit it holds the request back, so one JVM (-Xmx512m, Dockerfile)
+  # never works on more than hard_limit requests at once. Request bodies are
+  # capped at REQUEST_BODY_LIMIT_BYTES (8 MiB by default) and each client IP at
+  # RATE_LIMIT_PER_IP_PER_MINUTE (ServingConfig).
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 75
+
 # Fly's org Prometheus scrapes /metrics directly over the private network.
 # The route itself 404s for traffic arriving through fly-proxy (public).
 [metrics]

@@ -28,4 +28,15 @@ class ServingConfigTest {
         assertEquals(setOf("x-extension"), serving.corsExtraHeaders)
         assertEquals(emptySet(), config("production").corsAllowedOrigins)
     }
+
+    @Test
+    fun `request limits have safe defaults and take positive overrides`() {
+        val defaults = config("production")
+        assertEquals(ServingConfig.DEFAULT_REQUEST_BODY_LIMIT_BYTES, defaults.requestBodyLimitBytes)
+        assertEquals(ServingConfig.DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE, defaults.rateLimitPerIpPerMinute)
+        val set = config("production", "REQUEST_BODY_LIMIT_BYTES" to "1024", "RATE_LIMIT_PER_IP_PER_MINUTE" to "0", "SYNC_VECTORS_BODY_LIMIT_BYTES" to "-5")
+        assertEquals(1024L, set.requestBodyLimitBytes)
+        assertEquals(0, set.rateLimitPerIpPerMinute)
+        assertEquals(ServingConfig.DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES, set.syncVectorsBodyLimitBytes)
+    }
 }

@@ -3,7 +3,8 @@ package com.genflowly.models
 import kotlinx.serialization.Serializable
 
 /*
- * Attachment uploads are deliberately permissive: any media type, no size cap.
+ * Attachment uploads are deliberately permissive about type: any media type, up to
+ * [MAX_ATTACHMENT_SIZE_BYTES] (PDFs [MAX_PDF_SIZE_BYTES]).
  * Phones produce formats (HEIC/HEIF from iPhones, multi-MB photos) that the LLM
  * vendors reject, but the proxy never inspects or rewrites the bytes. The
  * retrieval-server sniffs the real format from the stored object and, per
@@ -25,10 +26,13 @@ const val MAX_ATTACHMENTS_PER_MESSAGE = 10
 const val MAX_PDFS_PER_MESSAGE = 5
 
 /** Size cap for an uploaded PDF, enforced at presign (declared) and again at
- *  generation (the real stored size via S3 HEAD). Images stay uncapped — the
- *  retrieval-server downscales them per vendor. 10 MiB keeps a base64-inflated
+ *  generation (the real stored size via S3 HEAD). 10 MiB keeps a base64-inflated
  *  PDF comfortably inside every vendor's document-input limit. */
 const val MAX_PDF_SIZE_BYTES = 10L * 1024 * 1024
+
+/** Size cap for any other attachment (images), enforced like [MAX_PDF_SIZE_BYTES]: the largest
+ *  phone photos fit; the engine downscales them per vendor, and never has to load more than this. */
+const val MAX_ATTACHMENT_SIZE_BYTES = 50L * 1024 * 1024
 
 /**
  * What an uploaded attachment is, resolved from its media type. Drives both the

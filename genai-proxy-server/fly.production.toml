@@ -39,6 +39,16 @@ primary_region = "iad"
   min_machines_running = 1
   processes = ["app"]
 
+  # Per machine: past soft_limit fly-proxy prefers another machine, past
+  # hard_limit it holds the request back, so one JVM (-Xmx512m, Dockerfile)
+  # never works on more than hard_limit requests at once. Request bodies are
+  # capped at REQUEST_BODY_LIMIT_BYTES (8 MiB by default) and each client IP at
+  # RATE_LIMIT_PER_IP_PER_MINUTE (ServingConfig).
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 75
+
   # fly-proxy only routes to a machine once /health answers. Without a check it
   # sent requests to the JVM before Ktor was listening on 8080 ("instance
   # refused connection") on every restart. The JVM is ready in about 6s.

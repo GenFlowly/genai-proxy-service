@@ -5,6 +5,8 @@ import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
 import com.genflowly.activity.admin.respondJwtChallenge
 import com.genflowly.config.configureCors
+import com.genflowly.config.configureRateLimits
+import com.genflowly.config.configureRequestBodyLimits
 import com.genflowly.config.configureRequestErrors
 import com.genflowly.config.configureRequestIds
 import com.genflowly.di.AppScope
@@ -330,8 +332,9 @@ fun Application.module() {
                         "in the prompt.attachments array of a generate-text or generate-text-stream " +
                         "request. The s3Key is also accepted in toolResults[].images to send " +
                         "computer-use screenshots by reference (see the API introduction). " +
-                        "Uploads have no image-type or size limit (HEIC/HEIF from phones, AVIF, " +
-                        "TIFF, multi-MB photos, ...). At generation time the real format is " +
+                        "Uploads have no image-type limit (HEIC/HEIF from phones, AVIF, TIFF, " +
+                        "multi-MB photos, ...) and may be up to 50 MB (a PDF 10 MB); a request " +
+                        "body is limited to 8 MB by default. At generation time the real format is " +
                         "detected from the bytes and each image is converted/compressed for the " +
                         "target vendor: passed through untouched when already accepted, otherwise " +
                         "re-encoded losslessly, downscaled only to fit a vendor's hard limits, and " +
@@ -376,6 +379,12 @@ fun Application.module() {
     }
 
     configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins, auth0Config.serving.corsExtraHeaders)
+    // After CORS, so a refused browser call still carries its CORS headers.
+    configureRequestBodyLimits(
+        auth0Config.serving.requestBodyLimitBytes,
+        mapOf(Routes.SYNC_VECTORS to auth0Config.serving.syncVectorsBodyLimitBytes),
+    )
+    configureRateLimits(auth0Config.serving.rateLimitPerIpPerMinute)
 
 
     // Cancel supervised background work (embedding sync, backfills, usage

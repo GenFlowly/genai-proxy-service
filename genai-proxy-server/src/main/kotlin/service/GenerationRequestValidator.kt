@@ -8,6 +8,7 @@ import com.genflowly.models.AttachmentRef
 import com.genflowly.models.AttachmentKind
 import com.genflowly.models.ACCEPTED_ATTACHMENT_KINDS
 import com.genflowly.models.MAX_ATTACHMENTS_PER_MESSAGE
+import com.genflowly.models.MAX_ATTACHMENT_SIZE_BYTES
 import com.genflowly.models.MAX_PDFS_PER_MESSAGE
 import com.genflowly.models.MAX_PDF_SIZE_BYTES
 import com.genflowly.models.PDF_MEDIA_TYPE
@@ -31,8 +32,8 @@ class GenerationRequestValidator(
      * sit under the authenticated customer's prefix), ones of an unaccepted kind
      * (see [ACCEPTED_ATTACHMENT_KINDS] — they would otherwise be silently left
      * out of the model's input), and ones that were never actually uploaded.
-     * Images carry no size check (the retrieval-server downscales them per
-     * vendor); a PDF is HEADed and refused unless it is really `application/pdf`
+     * Every attachment is HEADed: an image is refused over
+     * [MAX_ATTACHMENT_SIZE_BYTES], a PDF unless it is really `application/pdf`
      * and within [MAX_PDF_SIZE_BYTES] — this is the authoritative size gate,
      * since the presigned PUT can't bound the upload at S3. Runs only for the
      * current turn's attachments — history attachments were validated when their
@@ -76,6 +77,13 @@ class GenerationRequestValidator(
                     GenerationMessage.GENERATION_PDF_TOO_LARGE,
                     "attachmentId" to attachment.attachmentId,
                     "maxMb" to MAX_PDF_SIZE_BYTES / (1024 * 1024)
+                )
+            } else {
+                requireInput(
+                    info.sizeBytes <= MAX_ATTACHMENT_SIZE_BYTES,
+                    GenerationMessage.GENERATION_ATTACHMENT_TOO_LARGE,
+                    "attachmentId" to attachment.attachmentId,
+                    "maxMb" to MAX_ATTACHMENT_SIZE_BYTES / (1024 * 1024)
                 )
             }
         }

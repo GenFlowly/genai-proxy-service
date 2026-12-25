@@ -10,7 +10,7 @@ data class CreateAttachmentUploadRequest(
      * blank, missing or malformed ones are stored as application/octet-stream.
      */
     val mediaType: String? = null,
-    /** Size in bytes; must be at least 1, no upper limit. */
+    /** Size in bytes: at least 1, at most 50 MB (10 MB for a PDF). */
     val sizeBytes: Long
 )
 

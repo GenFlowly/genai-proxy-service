@@ -104,6 +104,15 @@ class MalformedRequestBodyException : SerializationException(), HasServerMessage
     override val params: Map<String, String> get() = emptyMap()
 }
 
+/** A request body over its route's size limit (configureRequestBodyLimits); answered 413 REQUEST_TOO_LARGE. */
+class RequestTooLargeException : RuntimeException("Request body over the limit"), HasServerMessage {
+    override val serverMessage: ServerMessage get() = GeneralMessage.REQUEST_TOO_LARGE
+    override val params: Map<String, String> get() = emptyMap()
+}
+
+/** Whether this failure is a request body over its size limit, itself or as the cause of a failed read. */
+fun Throwable.isRequestTooLarge(): Boolean = generateSequence(this) { it.cause }.take(8).any { it is RequestTooLargeException }
+
 /** Whether this failure is the caller's unreadable request (body or parameters) rather than the server's. */
 fun Throwable.isMalformedRequest(): Boolean =
     this is MalformedRequestBodyException || this is BadRequestException || this is ContentTransformationException
@@ -174,7 +183,8 @@ suspend fun ApplicationCall.respondError(
  * 500 for an unexpected failure: INTERNAL_ERROR (or the failure's own code) and the request id,
  * which is also the X-Request-Id header. Never the failure's text: it can name tables and
  * classes, carry an SDK's or a vendor's words, or quote the request. That text goes to the log
- * instead, here, once ([logInternalError]); callers don't log it themselves. A request the
+ * instead, here, once ([logInternalError]); callers don't log it themselves. A body over its
+ * size limit ([isRequestTooLarge]) is 413 REQUEST_TOO_LARGE. A request the
  * server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
  * without the parser's text, and not logged as a failure. A failure after the response went
  * out (`requireAuthenticatedCustomerId` answers 403 and then throws) answers nothing more and
@@ -183,6 +193,7 @@ suspend fun ApplicationCall.respondError(
 suspend fun ApplicationCall.respondInternalError(e: Throwable) {
     when {
         response.isCommitted -> logInternalError(e, answered = true)
+        e.isRequestTooLarge() -> respond(HttpStatusCode.PayloadTooLarge, errorResponse(GeneralMessage.REQUEST_TOO_LARGE))
         e.isMalformedRequest() -> respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
         else -> {
             logInternalError(e)

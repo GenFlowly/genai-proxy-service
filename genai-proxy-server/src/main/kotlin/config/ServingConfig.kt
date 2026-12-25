@@ -1,9 +1,9 @@
 package com.genflowly.config
 
 /**
- * How the API answers callers: the browser origins and request headers CORS lets through, and
- * the docs pages. Read once at startup into [AppConfig.serving]; [fromEnv] holds every variable
- * and its default.
+ * How the API answers callers: the browser origins and request headers CORS lets through, the
+ * docs pages, and request size and rate limits. Read once at startup into [AppConfig.serving];
+ * [fromEnv] holds every variable and its default.
  */
 data class ServingConfig(
     /**
@@ -17,8 +17,18 @@ data class ServingConfig(
     val corsExtraHeaders: Set<String> = emptySet(),
     /** API_DOCS_ENABLED: whether /docs, /swagger and /api.json are served. Off in production unless set to "true". */
     val apiDocsEnabled: Boolean = false,
+    /** REQUEST_BODY_LIMIT_BYTES: the largest request body any route reads; a larger one is 413. */
+    val requestBodyLimitBytes: Long = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+    /** SYNC_VECTORS_BODY_LIMIT_BYTES: the largest body of a Mac's vector push, whose rows carry whole embeddings. */
+    val syncVectorsBodyLimitBytes: Long = DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
+    /** RATE_LIMIT_PER_IP_PER_MINUTE: requests a minute one client IP may make; 0 turns the limit off. */
+    val rateLimitPerIpPerMinute: Int = DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
 ) {
     companion object {
+        const val DEFAULT_REQUEST_BODY_LIMIT_BYTES = 8L * 1024 * 1024
+        const val DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES = 16L * 1024 * 1024
+        const val DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE = 1200
+
         /** APP_ENV as AppConfig reads it: lowercase, "development" when unset. */
         fun environmentOf(raw: String?): String = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "development"
 
@@ -31,10 +41,15 @@ data class ServingConfig(
                 "false" -> false
                 else -> null
             }
+            fun positiveLong(name: String): Long? = env(name)?.trim()?.toLongOrNull()?.takeIf { it > 0 }
             return ServingConfig(
                 corsAllowedOrigins = list("CORS_ALLOWED_ORIGINS").map { it.trimEnd('/') }.toSet(),
                 corsExtraHeaders = list("CORS_ALLOWED_HEADERS_EXTRA"),
                 apiDocsEnabled = flag("API_DOCS_ENABLED") ?: !production,
+                requestBodyLimitBytes = positiveLong("REQUEST_BODY_LIMIT_BYTES") ?: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+                syncVectorsBodyLimitBytes = positiveLong("SYNC_VECTORS_BODY_LIMIT_BYTES") ?: DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
+                rateLimitPerIpPerMinute = env("RATE_LIMIT_PER_IP_PER_MINUTE")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+                    ?: DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
             )
         }
 
