@@ -2,7 +2,7 @@
 
 ## Layout: engine, ports, hosts
 
-The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar.
+The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from this folder: `docker build -t <name> -f genai-engine/Dockerfile genai-engine` from the repo root.
 
 - `engine/` — graph runtime, nodes, LLM factory, tools, streaming, activity, turn setup (`turn_setup.py`), durable workflows (`runs.py`). A source root: its modules keep their own top-level names (`graph`, `streaming`, `runs`, ...), so log lines, pickled step outputs and checkpoints are what they were. `engine.<name>` imports are refused.
 - `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
@@ -308,7 +308,7 @@ Supabase `postgres` database is sufficient.
 the server starts normally and durable `/runs` is simply inactive; with it, durable runs are
 enabled.
 
-- **Local dev:** put it in `retrieval-server/.env.local` (gitignored — see `.env.example`).
+- **Local dev:** put it in `genai-engine/.env.local` (gitignored — see `.env.example`).
 - **Deployed:** it's a **Fly secret on the `genai-retrieval-server-<stage>` app** (note: the CI app
   name is `genai-retrieval-server-<stage>`, not the `retrieval-server` in `fly.toml`). Set it via
   the Fly dashboard or `flyctl secrets set --app genai-retrieval-server-<stage> DATABASE_URL=…`.

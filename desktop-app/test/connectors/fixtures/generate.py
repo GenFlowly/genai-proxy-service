@@ -1,12 +1,12 @@
 """Golden fixtures for desktop-app/src/connectors, written by the cloud's own Python.
 
-Every expected value in fixtures/golden/ comes from running retrieval-server's code on the
+Every expected value in fixtures/golden/ comes from running genai-engine's code on the
 inputs listed here (and the specs in fixtures/specs/), so the Mac's TypeScript port is
 checked against the real thing rather than against a reading of it.
 
 Regenerate (from the repository root, never with --network host):
-  docker build -t gps-conn-openapi-retrieval:test retrieval-server
-  docker run --rm -v "$PWD":/repo -w /repo/retrieval-server --entrypoint python \
+  docker build -t gps-conn-openapi-retrieval:test genai-engine
+  docker run --rm -v "$PWD":/repo -w /repo/genai-engine --entrypoint python \
     gps-conn-openapi-retrieval:test -I /repo/desktop-app/test/connectors/fixtures/generate.py
 """
 import asyncio
@@ -17,7 +17,7 @@ import os
 import socket
 import sys
 
-sys.path.insert(0, "/repo/retrieval-server")
+sys.path.insert(0, "/repo/genai-engine")
 
 import httpx  # noqa: E402
 import yaml  # noqa: E402

@@ -142,7 +142,7 @@ fun voiceSessionSpecPath(): io.swagger.v3.oas.models.PathItem =
  * (`transcript.done` events from either provider) are persisted as user /
  * assistant messages chained onto the conversation as they arrive.
  *
- * Audio protocol (rates, event types) is documented in retrieval-server
+ * Audio protocol (rates, event types) is documented in genai-engine
  * voice/session.py; use /api/v1/voice/models to pick a valid model id.
  */
 fun Route.registerVoiceSessionRoutes(

@@ -174,7 +174,7 @@ To connect your AWS API Gateway URLs to your custom domain DNS in Cloudflare, fo
 
 ### 9. Observability Setup (Grafana Cloud)
 
-All backends emit metrics and structured JSON logs (conventions: `genai-proxy-server/development.md` → "Observability"; per-service guides in `retrieval-server/development.md` and `encoding-server/development.md`). Two datasources in Grafana Cloud cover everything:
+All backends emit metrics and structured JSON logs (conventions: `genai-proxy-server/development.md` → "Observability"; per-service guides in `genai-engine/development.md` and `encoding-server/development.md`). Two datasources in Grafana Cloud cover everything:
 
 - **Fly Prometheus** — proxy + retrieval-server. Fly's org Prometheus scrapes each app's private `/metrics` endpoint (the `[metrics]` block in their `fly.toml`s); nothing is exposed publicly.
 - **CloudWatch** — encoding lambdas. Handlers print EMF JSON lines; CloudWatch turns them into metrics under the custom namespace **`GenFlowly`**.

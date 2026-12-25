@@ -3,7 +3,7 @@
     "Built-in helpers every account sees, read-only. The proxy writes them as",
     "System rows of CustomerHelpers at boot (HelperService.seedBuiltIns), so",
     "the retrieval server loads them like any other helper. 'general' mirrors",
-    "retrieval-server/graph/subagent.py GENERAL_PROFILE."
+    "genai-engine/graph/subagent.py GENERAL_PROFILE."
   ],
   "helpers": [
     {

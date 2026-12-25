@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { LogFields } from '../runner/log';
 
-/** Where the engine reads the Build store copy at boot (retrieval-server/hosts/mac/build_import.py). */
+/** Where the engine reads the Build store copy at boot (genai-engine/hosts/mac/build_import.py). */
 export const BUILD_IMPORT_DIR = 'import';
 export const BUILD_IMPORT_FILE = 'build-store.sqlite';
 

@@ -34,7 +34,7 @@ export const WITH_ENGINE = process.env.E2E_ENGINE === '1';
 export function suiteEngineEnv(): Record<string, string> {
   if (!WITH_ENGINE) return {};
   const env = realEngineEnv();
-  if (!env) throw new Error('E2E_ENGINE=1 needs the Mac venv (retrieval-server/.venv-mac) or GENFLOWLY_ENGINE_PYTHON.');
+  if (!env) throw new Error('E2E_ENGINE=1 needs the Mac venv (genai-engine/.venv-mac) or GENFLOWLY_ENGINE_PYTHON.');
   return env;
 }
 

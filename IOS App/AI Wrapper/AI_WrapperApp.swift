@@ -215,7 +215,7 @@ struct AI_WrapperApp: App {
                         }
                     }
                     // Headless capture: one response card built from a shared activity
-                    // fixture file (retrieval-server/tests/fixtures/activity/*.json).
+                    // fixture file (genai-engine/tests/fixtures/activity/*.json).
                     if let path = UserDefaults.standard.string(forKey: "mockActivityFile"),
                        let data = FileManager.default.contents(atPath: path),
                        let fixture = JSONValue.parse(data) {

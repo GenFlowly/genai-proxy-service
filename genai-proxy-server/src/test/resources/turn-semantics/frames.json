@@ -1,5 +1,5 @@
 {
-  "about": "StreamChunk -> NDJSON frames, as NdjsonFramer writes them (models/retrieval/StreamChunkNdjson.kt). Each case feeds `chunks` to one framer in order and, when `done` is set, closes with framer.done(status, error). `frames` is everything written, in order; a chunk with no frame writes nothing. Kotlin: contract/TurnSemanticsFixturesTest. Python: retrieval-server/tests/test_turn_semantics_fixtures.py.",
+  "about": "StreamChunk -> NDJSON frames, as NdjsonFramer writes them (models/retrieval/StreamChunkNdjson.kt). Each case feeds `chunks` to one framer in order and, when `done` is set, closes with framer.done(status, error). `frames` is everything written, in order; a chunk with no frame writes nothing. Kotlin: contract/TurnSemanticsFixturesTest. Python: genai-engine/tests/test_turn_semantics_fixtures.py.",
   "cases": [
     {"name": "content frame", "chunks": [{"kind": "content", "text": "hi"}], "frames": ["{\"t\":\"c\",\"v\":\"hi\"}\n"]},
     {"name": "content escapes quotes and newlines", "chunks": [{"kind": "content", "text": "a\"b\nc"}], "frames": ["{\"t\":\"c\",\"v\":\"a\\\"b\\nc\"}\n"]},

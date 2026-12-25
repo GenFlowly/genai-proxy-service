@@ -4,7 +4,7 @@ import UIKit
 @testable import AI_Wrapper
 
 /// The activity reducer against the shared golden logs (ActivityFixtures are copies of
-/// retrieval-server/tests/fixtures/activity). The expected values match the component
+/// genai-engine/tests/fixtures/activity). The expected values match the component
 /// library's activity.reduce.test.tsx, so both clients derive the same panel.
 private final class FixtureBundle {}
 

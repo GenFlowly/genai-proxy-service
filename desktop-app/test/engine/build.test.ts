@@ -30,7 +30,7 @@ const build = require('../../scripts/engine/build.js') as {
 const { MINIMUM_MACOS } = require('../../scripts/package.js') as { MINIMUM_MACOS: string };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const RETRIEVAL = path.join(__dirname, '..', '..', '..', 'retrieval-server');
+const RETRIEVAL = path.join(__dirname, '..', '..', '..', 'genai-engine');
 const LOCK = fs.readFileSync(path.join(RETRIEVAL, 'requirements.lock.txt'), 'utf8');
 
 describe('the engine package build (UA-600)', () => {

@@ -72,7 +72,7 @@ on:
         options: ['', granite-embedding-small-english-r2, qwen3-embedding-0.6b]
         default: ''
       engine:
-        description: Build, notarize and publish the engine package at this version (major.minor.patch, as retrieval-server/hosts/mac/VERSION says) instead of releasing the app (engine-publish).
+        description: Build, notarize and publish the engine package at this version (major.minor.patch, as genai-engine/hosts/mac/VERSION says) instead of releasing the app (engine-publish).
         type: string
         required: false
         default: ''

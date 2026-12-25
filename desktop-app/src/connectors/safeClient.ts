@@ -7,7 +7,7 @@ import type { PyValue } from './py';
 import { dumps } from './pyJson';
 
 /**
- * The cloud's hardened client for addresses a person typed (retrieval-server
+ * The cloud's hardened client for addresses a person typed (genai-engine
  * graph_tools/providers/safe_client.py), with the URL rules of the httpx it sends through:
  * https only, every address the host resolves to public, no redirects followed, 20 seconds
  * without progress and 256 KiB of response at most, and no transport headers from the caller.

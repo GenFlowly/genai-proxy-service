@@ -26,7 +26,7 @@ export class S3Stack extends Stack {
             removalPolicy: RemovalPolicy.RETAIN,
             lifecycleRules: [
                 {
-                    // Agent scratch files (retrieval-server graph/fs_tools.py tags
+                    // Agent scratch files (genai-engine graph/fs_tools.py tags
                     // them) belong to one request, which no later request can
                     // address, and nothing records their conversation, so a
                     // conversation delete can't find them: they expire instead.

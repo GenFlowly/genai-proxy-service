@@ -30,7 +30,7 @@ class SharedListTest(unittest.TestCase):
         self.assertEqual(
             (ROOT / "engine" / "graph" / "node_types.json").read_bytes(),
             PROXY_COPY.read_bytes(),
-            "retrieval-server/engine/graph/node_types.json must be a copy of the proxy's graph-node-types.json",
+            "genai-engine/engine/graph/node_types.json must be a copy of the proxy's graph-node-types.json",
         )
 
     def test_allowed_types(self):

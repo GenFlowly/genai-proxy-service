@@ -2,18 +2,18 @@
  * Builds the engine package (UA-600, I-9 rule 16): the Python engine as the Mac app runs it, a
  * signed CPython 3.11 tree for Apple silicon with the engine's code and its packages, zipped.
  *
- *   node scripts/engine/build.js [--version <must match hosts/mac/VERSION>] [--out out/engine] [--source ../retrieval-server]
+ *   node scripts/engine/build.js [--version <must match hosts/mac/VERSION>] [--out out/engine] [--source ../genai-engine]
  *     [--identity "Developer ID Application: …" | --unsigned] [--cache <dir>] [--import hosts.mac,…]
  *     [--zip <file>] [--entry <file>]
  *
  * 1. python-build-standalone's CPython 3.11 aarch64-apple-darwin `install_only` tarball, the pinned
  *    release (PYTHON), checked against its sha256.
- * 2. The Mac host's lock, retrieval-server/hosts/mac/requirements.lock.txt (the one source of the Mac
+ * 2. The Mac host's lock, genai-engine/hosts/mac/requirements.lock.txt (the one source of the Mac
  *    tree's packages, compiled by the Python side against the cloud lock), installed with --no-deps
  *    --only-binary=:all: --platform macosx_14_0_arm64 into the tree's own site-packages. The build
  *    first checks it against the cloud lock: none of the cloud-only packages (CLOUD_ONLY), and every
  *    package both name at the same version; otherwise it stops.
- * 3. The engine's code (retrieval-server without its tests, evals and deploy files) at the package's
+ * 3. The engine's code (genai-engine without its tests, evals and deploy files) at the package's
  *    root, where `bin/python3.11 -m hosts.mac` finds it (cwd = the root).
  * 4. Pruned: caches, tests, pip, Tcl/Tk, headers, the static libpython, every bin/ entry but the
  *    interpreter, .dist-info cruft. No symlink may remain: the zip carries files only.
@@ -60,7 +60,7 @@ const MINIMUM_MACOS = '14.0';
  */
 const CLOUD_ONLY = ['boto3', 'botocore', 's3transfer', 'jmespath', 'pymilvus', 'langgraph-checkpoint-postgres', 'psycopg-pool', 'prometheus-fastapi-instrumentator'];
 
-/** The Mac host's lock, relative to retrieval-server. */
+/** The Mac host's lock, relative to genai-engine. */
 const MAC_LOCK = path.join('hosts', 'mac', 'requirements.lock.txt');
 
 /** The module the Mac host runs as, and so the imports the bytecode is made for. */
@@ -70,7 +70,7 @@ const ENGINE_PACKAGES = ['engine', 'ports', 'hosts'];
 /** The heavy packages the engine imports lazily, at a turn's first call: their bytecode is made too, so no turn compiles them. */
 const WARM_IMPORTS = ['litellm', 'langchain_openai', 'langchain_anthropic', 'langchain_google_genai', 'langchain_litellm', 'langgraph.checkpoint.sqlite.aio', 'dbos', 'onnxruntime', 'tokenizers', 'numpy', 'uvicorn', 'fastapi', 'httpx', 'mcp', 'PIL.Image', 'pypdfium2', 'xhtml2pdf'];
 
-/** What of retrieval-server stays out of the package. */
+/** What of genai-engine stays out of the package. */
 const SOURCE_EXCLUDED = [/^tests?$/, /^evals$/, /^Dockerfile$/, /^fly(\..+)?\.toml$/, /\.md$/, /^requirements.*\.txt$/, /^__pycache__$/, /^\.pytest_cache$/, /^\.venv$/, /^\./];
 
 /** Paths under the tree removed outright: never imported by the engine. */
@@ -279,14 +279,14 @@ function isLink(target) {
   }
 }
 
-/** The engine's code from retrieval-server, copied to the package's root; the names copied. */
+/** The engine's code from genai-engine, copied to the package's root; the names copied. */
 function copySource(source, root) {
   const copied = [];
   for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
     if (SOURCE_EXCLUDED.some((pattern) => pattern.test(entry.name))) continue;
     if (!entry.isDirectory() && !entry.name.endsWith('.py') && !entry.name.endsWith('.json')) continue;
     const target = path.join(root, entry.name);
-    if (fs.existsSync(target)) throw new Error(`retrieval-server's ${entry.name} would replace the Python tree's own ${entry.name}.`);
+    if (fs.existsSync(target)) throw new Error(`genai-engine's ${entry.name} would replace the Python tree's own ${entry.name}.`);
     fs.cpSync(path.join(source, entry.name), target, {
       recursive: true,
       filter: (src) => !SOURCE_EXCLUDED.some((pattern) => pattern.test(path.basename(src))) || src === path.join(source, entry.name),
@@ -536,7 +536,7 @@ async function fetchPython(cache) {
 }
 
 function parseArgs(argv) {
-  const options = { out: path.join(ROOT, 'out', 'engine'), source: path.join(REPO, 'retrieval-server'), cache: path.join(os.homedir(), 'Library', 'Caches', 'unbiase-engine-build'), import: HOST_MODULE, unsigned: false };
+  const options = { out: path.join(ROOT, 'out', 'engine'), source: path.join(REPO, 'genai-engine'), cache: path.join(os.homedir(), 'Library', 'Caches', 'unbiase-engine-build'), import: HOST_MODULE, unsigned: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--unsigned') {

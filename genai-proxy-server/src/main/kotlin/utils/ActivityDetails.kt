@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * One turn's `step.detail` events (contract v2, retrieval-server
+ * One turn's `step.detail` events (contract v2, genai-engine
  * activity/schema.py), gathered into the record kept beside its message:
  * `{"v":1,"steps":{"<step id>":{"system"?,"prompt"?,"response"?,…_chars}}}`.
  *

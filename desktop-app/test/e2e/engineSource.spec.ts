@@ -48,7 +48,7 @@ test.describe('the real sidecar from this checkout (source mode), CI mode', () =
     await server.stop();
   });
 
-  test('starts the engine from retrieval-server unsandboxed, a turn goes through the gateway with the key, and quit ends it', async () => {
+  test('starts the engine from genai-engine unsandboxed, a turn goes through the gateway with the key, and quit ends it', async () => {
     test.setTimeout(180_000);
     launched = await launchApp({
       startUrl: `${server.url}/`,

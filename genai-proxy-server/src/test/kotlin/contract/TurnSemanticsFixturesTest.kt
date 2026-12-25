@@ -44,7 +44,7 @@ import kotlin.test.assertTrue
 /**
  * The turn-semantics fixtures (src/test/resources/turn-semantics, UA-588) held
  * against the Kotlin code they were taken from. The Python engine's suite
- * (retrieval-server/tests/test_turn_semantics_fixtures.py) runs the same
+ * (genai-engine/tests/test_turn_semantics_fixtures.py) runs the same
  * files against its own implementation, so while both paths are live a change
  * to either side fails the other's suite. Change a fixture only together with
  * both implementations.

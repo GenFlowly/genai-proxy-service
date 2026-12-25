@@ -10,7 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * The graph node types the agent runtime executes, each mapped to what it
  * runs as (llm, memory, tools, human_input). Bundled data shared with the
  * retrieval server, which ships a byte-identical copy at
- * retrieval-server/graph/node_types.json.
+ * genai-engine/graph/node_types.json.
  */
 object GraphNodeTypes {
     private const val RESOURCE = "config/graph-node-types.json"

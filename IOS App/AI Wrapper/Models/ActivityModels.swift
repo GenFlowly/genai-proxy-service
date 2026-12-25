@@ -3,7 +3,7 @@ import Foundation
 /// The agent activity log (contract v2): the retrieval server's `activity` events for
 /// one turn, in stream order. Streamed live as `ac` frames and persisted with the
 /// message; everything the activity panel shows comes from it. Mirrors
-/// retrieval-server/activity/schema.py and the component library's activity.models.ts;
+/// genai-engine/activity/schema.py and the component library's activity.models.ts;
 /// the test bundle's ActivityFixtures are copies of the shared golden logs.
 enum ActivityContract {
     static let version = 2
@@ -35,7 +35,7 @@ enum ActivityEventType: String {
     case turnEnd = "turn.end"
 }
 
-/// What a coding agent did, as the Mac app's runner reported it (retrieval-server
+/// What a coding agent did, as the Mac app's runner reported it (genai-engine
 /// activity/schema.py CODING_EVENT_FIELDS): a message, a command (started, finished with its exit
 /// code, or refused), a file read or edited, another tool (an MCP call is `mcp__<server>__<tool>`),
 /// an error, its usage, or its final answer.

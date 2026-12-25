@@ -27,7 +27,7 @@ export interface ThinkingLevelInfo {
 }
 
 // Claude families that accept adaptive thinking — keep in sync with
-// _ADAPTIVE_THINKING_MODELS in retrieval-server/graph/llm_factory.py
+// _ADAPTIVE_THINKING_MODELS in genai-engine/graph/llm_factory.py
 const ADAPTIVE_CLAUDE_PREFIXES = [
     'claude-sonnet-4-6',
     'claude-sonnet-5',
