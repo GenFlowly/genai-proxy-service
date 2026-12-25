@@ -68,6 +68,18 @@ class StorageTest(_Folder):
         self.store.record_memory_usage("local", context, [("MEM#1", "core")])
         self.assertEqual(self.store.get_item("local", "CustomerMemory", {"memoryId": "MEM#1"})["hitCount"], 1)
 
+    def test_the_seeded_reference_gives_every_partition_the_default_chat_agent(self):
+        import reference
+        from items import agents
+
+        self.assertIsNone(self.store.default_graph("local"))
+        reference.seed(self.store)
+        record, nodes = self.store.default_graph("local")
+        self.assertEqual((record["graphId"], record["customerId"], record["isDefault"]),
+                         (agents.seeded_id("GRP", "system-agent", "chat"), "System", True))
+        self.assertEqual([n["nodeType"] for n in nodes], ["MEMORY", "RESPONSE_GENERATOR", "TOOL_EXECUTOR"])
+        self.assertEqual(self.store.default_graph("cust-1")[0]["graphId"], record["graphId"])
+
     def test_default_graph_and_lineage_and_visibility(self):
         self.assertIsNone(self.store.default_graph("local"))
         self.store.put_item("System", "CustomerGraphs", {"graphId": "GS", "isDefault": True, "nodes": [{"nodeId": "n"}]})

@@ -376,8 +376,8 @@ class BuildSyncService(
     }
 
     private fun validateIds(push: Push) {
-        fun check(table: String, id: String?, server: Regex? = null) {
-            if (id == null || UUID_V4.matches(id) || server?.matches(id) == true) return
+        fun check(table: String, id: String?, server: Regex? = null, shape: Regex = UUID_V4) {
+            if (id == null || shape.matches(id) || server?.matches(id) == true) return
             invalidInput(SyncMessage.SYNC_BAD_ID, "id" to id, "table" to table)
         }
         push.agents.forEach { check(AGENTS, it.string("id") ?: "") }
@@ -388,9 +388,9 @@ class BuildSyncService(
         push.instructions.forEach { check(INSTRUCTIONS, it.string("id") ?: "", SERVER_INSTRUCTION_ID) }
         push.tombstones.filterNot { it.string("table") in SETTINGS_TABLES }.forEach { check(TOMBSTONES, it.string("id") ?: "", SERVER_ITEM_ID) }
         push.messages.forEach {
-            check(MESSAGES, it.string("id") ?: "")
+            check(MESSAGES, it.string("id") ?: "", shape = UUID)
             check(MESSAGES, it.string("conversationId") ?: "")
-            it.string("previousMessageId")?.takeIf { p -> p.isNotBlank() }?.let { p -> check(MESSAGES, p) }
+            it.string("previousMessageId")?.takeIf { p -> p.isNotBlank() }?.let { p -> check(MESSAGES, p, shape = UUID) }
         }
     }
 
@@ -1509,7 +1509,13 @@ class BuildSyncService(
         const val MAX_EVENTS_PER_JOB = 500
         const val MAX_EVENT_CHARS = 300_000
 
+        /** A client-made id: the Mac names its rows with v4, and the id-mapped kinds tell a client id from a server one by it. */
         private val UUID_V4 = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
+        /**
+         * Any RFC 4122 UUID, for messages alone: the engine names a turn's messages by content (`turn_semantics/ids.py`,
+         * version 3), as the Kotlin turn path always did (MessageIds), so a message id and its parent are not v4.
+         */
+        private val UUID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
         /** A project the server made (generateProjectId), which a Mac may rename or delete. */
         private val SERVER_PROJECT_ID = Regex("PRJ[0-9A-F]{12}")
         /** A part or an instruction the server made, which the Mac names once the push that made it answered. */

@@ -5,7 +5,7 @@ import { holdsPlainSecret } from '../../src/connectors/credentialHeaders';
 import { ConnectorError } from '../../src/connectors/messages';
 import { connectorNameFrom } from '../../src/connectors/names';
 import { importOperations, labelFor, slugFor } from '../../src/connectors/openapi';
-import { sealingAad, SEALING_ALGORITHM, type Sealed } from '../../src/connectors/sealing';
+import { sealingAad, SEALING_ALGORITHM, type Sealed, vendorKeyAad } from '../../src/connectors/sealing';
 import { FrozenPart, InstructionBlock, renderBlocks } from '../../src/facade/instructionRenderer';
 
 /**
@@ -36,14 +36,21 @@ import { FrozenPart, InstructionBlock, renderBlocks } from '../../src/facade/ins
  * server; a preference by `{scope}#{id}`, its agent and connector ids translated through the push,
  * its target and servers checked. Tombstones of the three (a connector's removal takes its key
  * unless another tool row uses it, never a built-in's). The pull's settings snapshot with its hash,
- * on every page whose settingsHash isn't it. And the tool credential routes: the sealing key, and a
- * sealed key checked for shape, size and key id, stored unopened (tests open it with the private key).
+ * on every page whose settingsHash isn't it. And the key routes: the sealing key, and a sealed
+ * connector key or LLM key (`/store-api-key`, UA-635) checked for shape, size and key id, stored
+ * unopened (tests open it with the private key).
  */
 export interface FakeRow { id: string; updatedAt: string; deletedAt?: string | null; [key: string]: unknown }
 
 export interface FakeJob { record: Record<string, unknown>; events: Record<string, unknown>[]; diff: string | null }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/**
+ * Any RFC 4122 UUID, for messages alone (BuildSyncService.UUID): the engine's turns name their
+ * messages by content (`turn_semantics/ids.py`, version 3), as the proxy's own turns always did.
+ * Every other table is v4, which is also how the id-mapped kinds tell a client id from a server one.
+ */
+const UUID_ANY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CLOCK_AHEAD_MS = 5 * 60_000;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -127,6 +134,11 @@ interface Change { seq: number; table: string; id: string }
 /** The account the pushes come from; a part or instruction made by anyone else is someone else's. */
 export const FAKE_ACCOUNT = 'me';
 
+/** The proxy's save route for an LLM key, which a Mac's keys go up through sealed (UA-634, UA-635). */
+export const STORE_API_KEY_PATH = '/api/v1/store-api-key';
+/** The proxy's wording of a key status the page reads as valid (APIKeyStatus.VALID in the web app). */
+export const KEY_STATUS_VALID = 'API key is valid';
+
 /** A part or an instruction as the server keeps it, its versions oldest first. */
 export interface FakeItem {
   id: string;
@@ -160,8 +172,10 @@ export class FakeSyncServer {
   readonly toolCredentials = new Map<string, { authType: string; stored: string }>();
   /** Every row a push had refused, across pushes. */
   readonly refusals: { table: string; id: string; code: string; params?: Record<string, unknown> }[] = [];
-  /** Every POST /tool-credentials body that carried the key itself rather than sealed. */
+  /** Every POST /tool-credentials or /store-api-key body that carried the key itself rather than sealed. */
   readonly plainKeys: unknown[] = [];
+  /** The account's LLM keys by the cloud's vendor name (OPENAI, CLAUDE, ...), as `POST /store-api-key` stored them sealed (UA-635). */
+  readonly vendorKeys = new Map<string, { sealed: Sealed; storedAt: string }>();
   /** The sealing key's current id; `staleKeyIds` are handed out by the next GETs before it, as a key that just changed. */
   sealingKeyId = 'kms-key-1';
   staleKeyIds: string[] = [];
@@ -318,7 +332,7 @@ export class FakeSyncServer {
       res.end(JSON.stringify(body));
     };
     if (url.pathname === '/health') return reply(200, { ok: true });
-    if (url.pathname !== '/api/v1/sync/build' && !url.pathname.startsWith('/api/v1/tool-credentials')) return reply(404, { code: 'NOT_FOUND' });
+    if (url.pathname !== '/api/v1/sync/build' && !url.pathname.startsWith('/api/v1/tool-credentials') && url.pathname !== STORE_API_KEY_PATH) return reply(404, { code: 'NOT_FOUND' });
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const answer = this.respond({ method: req.method ?? 'GET', path: url.pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
@@ -338,6 +352,7 @@ export class FakeSyncServer {
     if (!headers.authorization?.startsWith('Bearer ')) return { status: 401, body: { code: 'UNAUTHORIZED' } };
     if (request.path === '/api/v1/tool-credentials/sealing-key' && method === 'GET') return this.sealingKeyReply();
     if (request.path === '/api/v1/tool-credentials' && method === 'POST') return this.storeCredential(text);
+    if (request.path === STORE_API_KEY_PATH && method === 'POST') return this.storeVendorKey(text);
     const version = /GenflowlyDesktop\/(\S+)/.exec(headers['user-agent'] ?? '')?.[1];
     if (this.minimumVersion && (!version || compareVersions(version, this.minimumVersion) < 0)) {
       return { status: 426, body: { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: this.minimumVersion } } };
@@ -372,14 +387,16 @@ export class FakeSyncServer {
       }
     }
     for (const table of ['agents', 'projects', 'conversations', 'pins', 'messages', 'tombstones']) {
+      const shape = table === 'messages' ? UUID_ANY : UUID_V4;
       for (const row of rows(table).filter((r) => table !== 'tombstones' || !SETTINGS_TABLES.includes(String(r.table)))) {
         const serverForm = table === 'tombstones' && typeof row.id === 'string' && (isServerItemId('PRT', row.id) || isServerItemId('INS', row.id));
-        if (typeof row.id !== 'string' || !(UUID_V4.test(row.id) || serverForm)) return { error: { code: 'SYNC_BAD_ID', params: { table, id: String(row.id) } } };
+        if (typeof row.id !== 'string' || !(shape.test(row.id) || serverForm)) return { error: { code: 'SYNC_BAD_ID', params: { table, id: String(row.id) } } };
       }
     }
+    // A job's id is the runner's (`job_<32 hex>`); the proxy checks none (validateIds), only that there is one.
     for (const job of rows('jobs')) {
       const id = (job.record as Record<string, unknown> | undefined)?.jobId;
-      if (typeof id !== 'string' || !UUID_V4.test(id)) return { error: { code: 'SYNC_BAD_ID', params: { table: 'jobs', id: String(id) } } };
+      if (typeof id !== 'string' || !id.trim()) return { error: { code: 'SYNC_BAD_ID', params: { table: 'jobs', id: String(id) } } };
     }
     const rejected: unknown[] = [];
     const clamped: unknown[] = [];
@@ -704,14 +721,29 @@ export class FakeSyncServer {
   openKey(customerId: string, toolType: string): unknown {
     const stored = this.toolCredentials.get(toolType)?.stored;
     if (!stored?.startsWith('sealed:v1:')) return null;
+    const text = this.openSealed(JSON.parse(Buffer.from(stored.slice('sealed:v1:'.length), 'base64').toString('utf8')) as Sealed, sealingAad(customerId, toolType));
     try {
-      const sealed = JSON.parse(Buffer.from(stored.slice('sealed:v1:'.length), 'base64').toString('utf8')) as Sealed;
+      return text === null ? null : JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The account's LLM key for a cloud vendor name, as the cloud engine would open it; null when none is stored or it doesn't open. */
+  openVendorKey(customerId: string, aiVendor: string): string | null {
+    const stored = this.vendorKeys.get(aiVendor);
+    return stored ? this.openSealed(stored.sealed, vendorKeyAad(customerId, aiVendor)) : null;
+  }
+
+  /** A sealed text opened with the sealing key's private half under `aad`, as the cloud engine opens one; null when it doesn't open. */
+  openSealed(sealed: Sealed, aad: Buffer): string | null {
+    try {
       const aesKey = crypto.privateDecrypt({ key: sealingKeyPair().privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.from(sealed.wrappedKey, 'base64'));
       const data = Buffer.from(sealed.ciphertext, 'base64');
       const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, Buffer.from(sealed.iv, 'base64'));
-      decipher.setAAD(sealingAad(customerId, toolType));
+      decipher.setAAD(aad);
       decipher.setAuthTag(data.subarray(data.length - 16));
-      return JSON.parse(Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8'));
+      return Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8');
     } catch {
       return null;
     }
@@ -796,14 +828,40 @@ export class FakeSyncServer {
       this.toolCredentials.set(body.toolType, { authType, stored: 'plain' });
     } else {
       const sealed = body.sealed;
-      const bytes = (field: string) => (typeof sealed?.[field] === 'string' ? Buffer.from(sealed[field] as string, 'base64').length : -1);
-      const bad = !sealed || sealed.v !== 1 ? 'v' : typeof sealed.keyId !== 'string' ? 'keyId' : bytes('wrappedKey') !== 512 ? 'wrappedKey' : bytes('iv') !== 12 ? 'iv'
-        : bytes('ciphertext') < 17 || bytes('ciphertext') > 8192 ? 'ciphertext' : null;
-      if (bad) return { status: 400, body: { code: 'KEY_SEALED_INVALID', params: { field: bad } } };
-      if (sealed!.keyId !== this.sealingKeyId) return { status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } };
+      const shape = this.sealedShape(sealed);
+      if (shape) return shape;
       this.toolCredentials.set(body.toolType, { authType, stored: `sealed:v1:${Buffer.from(JSON.stringify(sealed)).toString('base64')}` });
     }
     return { status: 200, body: { toolCredentialStatus: { toolType: body.toolType, authType, connected: true, connectedAt: javaInstant(this.now()), settings: null } } };
+  }
+
+  /** `POST /store-api-key` as the proxy answers it since UA-635: a sealed key is kept as it came, a plain one is recorded as a leak. */
+  private storeVendorKey(text: string): { status: number; body: unknown } {
+    let body: { aiVendor?: unknown; apiKey?: unknown; sealed?: Record<string, unknown> } | null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+    if (!body || typeof body.aiVendor !== 'string' || !body.aiVendor.trim()) return { status: 400, body: { code: 'INVALID_REQUEST_FORMAT' } };
+    if (body.apiKey !== undefined) {
+      this.plainKeys.push(body);
+      return { status: 200, body: { apiKeyStatus: { aiVendor: body.aiVendor, isAPIKeyValid: true, status: KEY_STATUS_VALID, updateSuccessful: true } } };
+    }
+    const shape = this.sealedShape(body.sealed);
+    if (shape) return shape;
+    this.vendorKeys.set(body.aiVendor, { sealed: body.sealed as unknown as Sealed, storedAt: javaInstant(this.now()) });
+    return { status: 200, body: { apiKeyStatus: { aiVendor: body.aiVendor, isAPIKeyValid: true, status: KEY_STATUS_VALID, updateSuccessful: true } } };
+  }
+
+  /** The proxy's check of a `sealed` field's shape and key id: the refusal, or null when it passes. */
+  private sealedShape(sealed: Record<string, unknown> | undefined): { status: number; body: unknown } | null {
+    const bytes = (field: string) => (typeof sealed?.[field] === 'string' ? Buffer.from(sealed[field] as string, 'base64').length : -1);
+    const bad = !sealed || sealed.v !== 1 ? 'v' : typeof sealed.keyId !== 'string' ? 'keyId' : bytes('wrappedKey') !== 512 ? 'wrappedKey' : bytes('iv') !== 12 ? 'iv'
+      : bytes('ciphertext') < 17 || bytes('ciphertext') > 8192 ? 'ciphertext' : null;
+    if (bad) return { status: 400, body: { code: 'KEY_SEALED_INVALID', params: { field: bad } } };
+    if (sealed!.keyId !== this.sealingKeyId) return { status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } };
+    return null;
   }
 }
 

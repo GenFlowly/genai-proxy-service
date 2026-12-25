@@ -48,6 +48,31 @@ class ChatMacTest(unittest.TestCase):
         self.script.default_keys = {("llm", "openai")}
         time.sleep(2.1)
 
+    def test_a_turn_without_a_pick_runs_the_seeded_default_chat_agent_as_one_llm_step(self):
+        """UA-667: the sidecar seeds the cloud's default Chat agent, so a turn with no agentId runs it (memory, one
+        answering step, its tools unused) exactly as asking for it by id does, and as the direct pipeline did."""
+        from items import agents
+
+        chat_agent = agents.seeded_id("GRP", "system-agent", "chat")
+        self.script.answers["Name one sea"] = "The Baltic."
+
+        def turn(agent_id):
+            before = len(self.script.calls)
+            body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "", "client": "REACT_APP",
+                    "prompt": {"prompt": "Name one sea."}, **({"agentId": agent_id} if agent_id else {})}
+            _, frames = stream_turn(self.sidecar, body)
+            self.assertEqual(frames[-1]["status"], "ok", frames)
+            self.assertEqual("".join(f["v"] for f in frames if f["t"] == "c"), "The Baltic.")
+            answers = [c for c in self.script.calls[before:] if c["prompt"].startswith("Name one sea")]
+            steps = [f["v"]["node"] for f in frames if f["t"] == "ac" and f["v"].get("node") not in (None, "__run__")]
+            return len(answers), [n for i, n in enumerate(steps) if n not in steps[:i]]
+
+        by_default = turn(None)
+        self.assertEqual(by_default, turn(chat_agent))
+        self.assertEqual(by_default[0], 1)
+        self.assertEqual(set(by_default[1]), {agents.seeded_id("NOD", "system-agent", "chat#memory"),
+                                              agents.seeded_id("NOD", "system-agent", "chat#agent")})
+
     def test_with_a_key_the_model_titles_a_new_conversation_once_the_reply_is_in(self):
         self.script.answers["What is the capital of Portugal"] = "Lisbon."
         self.script.answers["Title for this conversation"] = "Capital of Portugal"

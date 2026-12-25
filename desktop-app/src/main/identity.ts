@@ -225,7 +225,8 @@ export class IdentityService {
 
   /**
    * An unpackaged app under test signs in with a token its stub page sent, as there is no Auth0
-   * (end-to-end tests in CI mode). Nothing is kept on disk, and the token is never refreshed.
+   * (end-to-end tests in CI mode). Nothing is kept on disk, and the token is never refreshed. It
+   * counts as an interactive sign-in: the device registration hook fires, as after a real one.
    */
   testSignIn(token: string, user: HostUser = { id: 'test', name: 'Test account' }): void {
     this.generation++;
@@ -234,6 +235,8 @@ export class IdentityService {
     this.record = { ...EMPTY_IDENTITY_RECORD, user };
     this.set({ mode: 'signedIn', user });
     for (const listener of this.tokenListeners) listener();
+    // It stands in for an interactive sign-in, so the Mac registers itself as after one (UA-633).
+    this.deps.signedIn?.(user);
   }
 
   /**

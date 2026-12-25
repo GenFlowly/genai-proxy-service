@@ -350,24 +350,6 @@ $logo-blue: #4597f7;
     }
 }
 
-.privacyCardWide {
-    grid-column: span 3;
-    padding: 1.5rem;
-
-    h3 {
-        font-size: 1.25rem;
-    }
-
-    p {
-        font-size: 1rem;
-    }
-
-    @include respond-to-mobile {
-        grid-column: auto;
-        padding: 1.125rem;
-    }
-}
-
 a.privacyCard:hover h3 {
     color: $color-primary;
 }

@@ -40,6 +40,7 @@ const TestComponent = () => {
             <div data-testid="inst-count">{auth.customerInstructions.length}</div>
             <div data-testid="vdb-count">{auth.vectorDBConfigStatusList.length}</div>
             <div data-testid="vendor-count">{auth.aiVendorAPIKeyStatusList.length}</div>
+            <div data-testid="preferred-models">{JSON.stringify(auth.aiConfigPreferences?.preferredModels ?? [])}</div>
 
             <button onClick={() => auth.updateInstruction({ id: 'i1', version: 1, name: 'v1' } as any)} data-testid="upd-inst-1">Add Inst 1</button>
             <button onClick={() => auth.updateInstruction({ id: 'i1', version: 1, name: 'v1-updated' } as any)} data-testid="upd-inst-1-upd">Update Inst 1</button>
@@ -47,6 +48,8 @@ const TestComponent = () => {
 
             <button onClick={() => auth.updateVendorApiKeyStatus({ aiVendor: 'OPENAI', isAPIKeyValid: true } as any)} data-testid="upd-vendor-new">Add Vendor</button>
             <button onClick={() => auth.updateVendorApiKeyStatus({ aiVendor: 'OPENAI', isAPIKeyValid: false } as any)} data-testid="upd-vendor-upd">Update Vendor</button>
+            <button onClick={() => auth.updateVendorApiKeyStatus({ aiVendor: 'CLAUDE', isAPIKeyValid: true, status: 'API key is valid', updateSuccessful: true, selectedModel: 'claude-first' } as any)} data-testid="upd-vendor-selected">Vendor With Model</button>
+            <button onClick={() => auth.updateVendorApiKeyStatus({ aiVendor: 'CLAUDE', isAPIKeyValid: true, status: 'API key is valid', updateSuccessful: true, selectedModel: 'claude-later' } as any)} data-testid="upd-vendor-reselected">Vendor With Another Model</button>
 
             <button onClick={() => auth.updateVectorDBConfigStatus({ vendor: 'PINECONE', isConfigValid: true } as any)} data-testid="upd-vdb-new">Add VDB</button>
             <button onClick={() => auth.updateVectorDBConfigStatus({ vendor: 'PINECONE', isConfigValid: false } as any)} data-testid="upd-vdb-upd">Update VDB</button>
@@ -124,6 +127,19 @@ describe('AuthContext Functions', () => {
             screen.getByTestId('upd-vendor-upd').click();
         });
         expect(screen.getByTestId('vendor-count')).toHaveTextContent('1');
+
+        // A key status with a selected model mirrors it into preferredModels once (UA-667); a key status
+        // without one (the cloud's) leaves them alone, and a later model never replaces the one kept.
+        expect(screen.getByTestId('preferred-models')).toHaveTextContent('[]');
+        await act(async () => {
+            screen.getByTestId('upd-vendor-selected').click();
+        });
+        expect(screen.getByTestId('preferred-models')).toHaveTextContent(JSON.stringify([{ aiVendor: 'CLAUDE', model: 'claude-first' }]));
+        await act(async () => {
+            screen.getByTestId('upd-vendor-reselected').click();
+        });
+        expect(screen.getByTestId('preferred-models')).toHaveTextContent(JSON.stringify([{ aiVendor: 'CLAUDE', model: 'claude-first' }]));
+        expect(screen.getByTestId('vendor-count')).toHaveTextContent('2');
 
         // VDB
         await act(async () => {

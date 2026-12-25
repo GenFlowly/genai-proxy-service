@@ -179,7 +179,7 @@ class Harness:
         return conversation_id
 
     def message(self, conversation_id: str, role: str, text: str, *, previous: str = "", sequence: int = 0, **extra) -> str:
-        message_id = new_id()
+        message_id = extra.pop("id", None) or new_id()
         row = {"messageId": message_id, "conversationId": conversation_id, "role": role, "text": text, "sequence": sequence,
                "previousMessageId": previous, "createdAt": self.stamp(), "updatedAt": self.stamp(), **extra}
         self.storage.put_item(P, "Message", row)
@@ -594,6 +594,22 @@ class ServerAnswers(SyncTest):
         self.assertNotIn("chat-1", h.server.conversations)
         self.assertEqual(h.pending("Conversation"), [])
         self.assertEqual(h.status()["phase"], "idle")
+
+    async def test_a_turns_messages_named_by_content_v3_ids_are_accepted(self):
+        from turn_semantics.ids import response_message_id, user_message_id
+
+        h = self.h
+        mine = h.conversation("Fix the build")
+        prompt_id = user_message_id(mine, "fix it", None, [], [])
+        reply_id = response_message_id(prompt_id, "anthropic")
+        self.assertEqual((prompt_id[14], reply_id[14]), ("3", "3"))
+        h.message(mine, "user", "fix it", id=prompt_id)
+        h.message(mine, "assistant", "done", id=reply_id, previous=prompt_id, sequence=1)
+        h.sign_in()
+        await h.synced()
+        self.assertEqual([m["id"] for m in h.server.messages.values() if m["conversationId"] == mine], [prompt_id, reply_id])
+        self.assertEqual(h.server.messages[reply_id]["previousMessageId"], prompt_id)
+        self.assertEqual(h.pending("Message"), [])
 
     async def test_a_push_too_large_goes_in_smaller_batches(self):
         h = self.h

@@ -418,6 +418,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             }
             return updated
         })
+        // A key save that chose the vendor's model (its first key on the Mac, UA-667) was mirrored into
+        // preferredModels by the backend; mirrored here too, the Models card switches the vendor on at once
+        // instead of at the next /onboard. A model the person already prefers for the vendor stays.
+        const preferred = aiConfigPreferences?.preferredModels ?? []
+        if (status.selectedModel && !preferred.some(m => m.aiVendor === status.aiVendor && m.model)) {
+            mergeAiPreferences({ preferredModels: [...preferred, { aiVendor: status.aiVendor, model: status.selectedModel }] })
+        }
     }
 
     /**

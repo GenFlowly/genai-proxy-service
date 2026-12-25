@@ -1,4 +1,4 @@
-import { ElectronApplication, expect, Page, test } from '@playwright/test';
+import { ElectronApplication, expect, test } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -11,6 +11,7 @@ import { contractJob, FAKE_ZIP_BYTES, FakeServer } from '../fake-server/fakeServ
 import {
   CLAIM_MS, clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim, windowTitled,
 } from './app';
+import { bridge, BridgePage, clickTray, heard, listen, trayMenu, updateKind, updates } from './updates';
 
 /** A release after this build's version, whatever package.json says now, and one after that. */
 const NEXT = VERSION.replace(/\d+$/, (patch) => String(Number(patch) + 1));
@@ -19,20 +20,6 @@ const AFTER_NEXT = VERSION.replace(/\d+$/, (patch) => String(Number(patch) + 2))
 const FAKE_UPDATER = { GENFLOWLY_TEST_UPDATER: 'fake', GENFLOWLY_TEST_UPDATE_DELAY_MS: '300' };
 /** The fake updater with no check of its own during the test: the page asks for one. */
 const PAGE_CHECKS = { GENFLOWLY_TEST_UPDATER: 'fake', GENFLOWLY_TEST_UPDATE_DELAY_MS: '600000' };
-
-interface FakeCalls {
-  setFeedURL: { url: string; serverType: string }[];
-  checkForUpdates: number;
-  quitAndInstall: number;
-}
-
-interface UpdateProbe {
-  __unbiaseRunner?: {
-    updates(): { state: UpdateState; calls: FakeCalls | null };
-    tray(): { toolTip: string; items: { id: string | null; label: string | null; enabled: boolean }[] };
-    clickTray(id: string): void;
-  };
-}
 
 /** The feed the app serves Squirrel from this Mac: 127.0.0.1, a port of the system's choosing, a path of its own. */
 const LOCAL_FEED = expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/feed\.json$/);
@@ -55,49 +42,12 @@ function expectWholeDownload(progress: { received: number; total: number | null;
   }
 }
 
-function updates(app: ElectronApplication): Promise<{ state: UpdateState; calls: FakeCalls }> {
-  return app.evaluate(() => (globalThis as unknown as UpdateProbe).__unbiaseRunner!.updates()) as Promise<{ state: UpdateState; calls: FakeCalls }>;
-}
-
-async function updateKind(app: ElectronApplication): Promise<string> {
-  return (await updates(app)).state.kind;
-}
-
-/** The menu bar's menu as it reads now. */
-function trayMenu(app: ElectronApplication): Promise<ReturnType<NonNullable<UpdateProbe['__unbiaseRunner']>['tray']>> {
-  return app.evaluate(() => (globalThis as unknown as UpdateProbe).__unbiaseRunner!.tray());
-}
-
-function clickTray(app: ElectronApplication, id: string): Promise<void> {
-  return app.evaluate((_electron, itemId) => (globalThis as unknown as UpdateProbe).__unbiaseRunner!.clickTray(itemId), id);
-}
-
 /** An item of the app menu, by its id: its label and whether it can be chosen, or null when there's none. */
 function appMenuItem(app: ElectronApplication, id: string): Promise<{ label: string; enabled: boolean } | null> {
   return app.evaluate(({ Menu }, itemId) => {
     const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
     return item ? { label: item.label, enabled: item.enabled } : null;
   }, id);
-}
-
-type BridgePage = { __updates: UpdateState[]; __later: UpdateState[]; __stopLater(): void; unbiaseCode: Record<string, (...args: unknown[]) => unknown> };
-
-/** A call of the bridge, made by the page as our web app makes it. */
-function bridge(page: Page, call: string, ...args: unknown[]): Promise<unknown> {
-  return page.evaluate(([name, values]) => (window as unknown as BridgePage).unbiaseCode[name as string](...(values as unknown[])), [call, args] as const);
-}
-
-/** The page listens for the updater, as the web app's toast does: what it hears collects in window.__updates. */
-function listen(page: Page): Promise<void> {
-  return page.evaluate(() => {
-    const w = window as unknown as BridgePage;
-    w.__updates = [];
-    w.unbiaseCode.onUpdate((state: UpdateState) => w.__updates.push(state));
-  });
-}
-
-function heard(page: Page): Promise<UpdateState[]> {
-  return page.evaluate(() => (window as unknown as BridgePage).__updates);
 }
 
 /** Whether a process started with this text in its arguments is still running. */

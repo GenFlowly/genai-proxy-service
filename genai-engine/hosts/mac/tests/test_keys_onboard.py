@@ -63,8 +63,29 @@ class KeysAndOnboardTest(unittest.TestCase):
         models = self.get("/api/v1/models?vendors=OPENAI").json()["aiVendorModelList"][0]
         self.assertEqual(models["aiVendor"], "OPENAI")
         self.assertIn("gpt-4o", models["modelsList"])
-        statuses = self.sidecar.post("/api/v1/onboard", json={}).json()["aiVendorAPIKeyStatusList"]
-        self.assertEqual(statuses[0]["status"], "API key is valid")
+        # The first key switches its vendor on: its default model selected, first in the failover order, mirrored
+        # into the profile's preferred models, so the Chat home's Models card is ready without a toggle (UA-667).
+        from hosts.mac import keys
+
+        onboard = self.sidecar.post("/api/v1/onboard", json={}).json()
+        openai = onboard["aiVendorAPIKeyStatusList"][0]
+        self.assertEqual((openai["status"], openai["selectedModel"], openai["priority"]),
+                         ("API key is valid", keys.default_model("openai"), 1))
+        self.assertEqual(onboard["aiConfigPreferences"]["preferredModels"],
+                         [{"aiVendor": "OPENAI", "model": keys.default_model("openai")}])
+
+    def test_2b_a_second_vendor_takes_the_next_place_and_a_key_saved_again_keeps_its_settings(self):
+        from hosts.mac import keys
+
+        taken = self.sidecar.post("/api/v1/store-api-key", json={"aiVendor": "CLAUDE", "apiKey": GOOD}).json()
+        self.assertEqual((taken["apiKeyStatus"]["selectedModel"], taken["apiKeyStatus"]["priority"]),
+                         (keys.default_model("anthropic"), 2))
+        self.sidecar.post("/api/v1/store-api-key", json={"aiVendor": "OPENAI", "apiKey": GOOD + "2"})
+        onboard = self.sidecar.post("/api/v1/onboard", json={}).json()
+        by_vendor = {s["aiVendor"]: (s["selectedModel"], s["priority"]) for s in onboard["aiVendorAPIKeyStatusList"]}
+        self.assertEqual(by_vendor["OPENAI"], (keys.default_model("openai"), 1))
+        self.assertEqual(by_vendor["CLAUDE"], (keys.default_model("anthropic"), 2))
+        self.assertEqual([m["aiVendor"] for m in onboard["aiConfigPreferences"]["preferredModels"]], ["OPENAI", "CLAUDE"])
 
     def test_3_a_chat_turn_runs_on_the_key_the_sidecar_never_held(self):
         self.script.answers["Capital of France"] = "Paris."
@@ -85,7 +106,7 @@ class KeysAndOnboardTest(unittest.TestCase):
 
     def test_4_the_vendor_config_and_preferences_are_kept_and_mirrored(self):
         missing = self.sidecar.post("/api/v1/store-vendor-config",
-                                    json={"aiVendor": "CLAUDE", "model": "claude-x", "priority": 1})
+                                    json={"aiVendor": "GEMINI", "model": "gemini-x", "priority": 1})
         self.assertEqual((missing.status_code, missing.json()["code"]), (409, "KEY_VENDOR_KEY_MISSING"))
         self.assertEqual(self.sidecar.post("/api/v1/store-vendor-config",
                                            json={"aiVendor": "OPENAI", "model": " ", "priority": 1}).json()["code"],
@@ -97,9 +118,12 @@ class KeysAndOnboardTest(unittest.TestCase):
                                                                                    "indexChats": True}})
         self.sidecar.post("/api/v1/save-ai-config", json={"aiConfigPreferences": {"preferredAgentId": ""}})
         onboard = self.sidecar.post("/api/v1/onboard", json={}).json()
-        self.assertEqual(onboard["aiConfigPreferences"],
-                         {"preferredModels": [{"aiVendor": "OPENAI", "model": "gpt-4o", "thinkingLevel": "low"}],
-                          "indexChats": True})
+        from hosts.mac import keys
+
+        self.assertEqual(onboard["aiConfigPreferences"]["indexChats"], True)
+        self.assertEqual(sorted(onboard["aiConfigPreferences"]["preferredModels"], key=lambda m: m["aiVendor"]),
+                         [{"aiVendor": "CLAUDE", "model": keys.default_model("anthropic")},
+                          {"aiVendor": "OPENAI", "model": "gpt-4o", "thinkingLevel": "low"}])
         openai = onboard["aiVendorAPIKeyStatusList"][0]
         self.assertEqual((openai["selectedModel"], openai["priority"], openai["thinkingLevel"]), ("gpt-4o", 1, "low"))
         row = self.sidecar.db().execute("SELECT body FROM items WHERE tbl = 'VendorKeys' AND pk = 'llm/openai'").fetchone()

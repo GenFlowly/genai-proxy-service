@@ -8,15 +8,17 @@ value through redact() (one content field inside an otherwise operational
 line), so production never persists user content in logs.
 
 Mirrors the Kotlin proxy's AppConfig convention: APP_ENV == "production"
-(set in fly.production.toml) disables content logging; anything else — the
-dev Fly app (fly.toml) or an unset var on a local machine — enables it.
+(set in fly.production.toml) disables content logging, and so does "mac",
+the sidecar's (hosts/mac/__main__.py): its log goes to the app's engine.log
+and into the diagnostics people send us (UA-645). Anything else — the dev Fly
+app (fly.toml) or an unset var on a local machine — enables it.
 """
 
 import os
 
-LOG_USER_CONTENT: bool = (
-    (os.getenv("APP_ENV") or "development").strip().lower() != "production"
-)
+QUIET_ENVIRONMENTS = frozenset({"production", "mac"})
+
+LOG_USER_CONTENT: bool = (os.getenv("APP_ENV") or "development").strip().lower() not in QUIET_ENVIRONMENTS
 
 
 def redact(value, limit: int = 200) -> str:
