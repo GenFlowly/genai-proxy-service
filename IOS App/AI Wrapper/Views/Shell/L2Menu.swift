@@ -201,7 +201,7 @@ struct MenuSearchResults: View {
         .task(id: query) { await search() }
     }
 
-    /// A result as the chat widgets' rows look: 62pt, padded 11 by 12, a hairline under it.
+    /// A result as the chat widgets' rows look: 62pt, padded 11 by 12.
     private func menuRow(_ result: SearchResultItem) -> some View {
         Button { onSelect(result) } label: {
             VStack(alignment: .leading, spacing: 4) {
@@ -219,7 +219,6 @@ struct MenuSearchResults: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SidebarRowPressStyle(.history))
-        .menuRowHairline()
         .accessibilityIdentifier("menu-search-result-\(result.key)")
     }
 
@@ -364,15 +363,6 @@ private struct MenuRowActionStyle: ButtonStyle {
 }
 
 extension View {
-    /// The 1pt line under a menu row, drawn over its bottom edge so the row keeps its height.
-    func menuRowHairline(_ visible: Bool = true) -> some View {
-        overlay(alignment: .bottom) {
-            if visible {
-                Rectangle().fill(AppTheme.borderSubtle).frame(height: 1).allowsHitTesting(false)
-            }
-        }
-    }
-
     /// A tree under a row (a project's chats, a chat's forks): 12pt in, a 1pt guide, 8pt more.
     func menuTreeGuide() -> some View {
         self

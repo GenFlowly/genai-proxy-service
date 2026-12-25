@@ -84,7 +84,7 @@ describe('MobileHeader', () => {
         expect(screen.getByTestId('mock-context-content')).toBeInTheDocument()
     })
 
-    test('passes the page action to the menu', () => {
+    test('passes the page action to the menu as its floating +', () => {
         mockUseLayout.mockReturnValue(layoutValue(true))
         const onClick = jest.fn()
 
@@ -97,16 +97,18 @@ describe('MobileHeader', () => {
             />
         )
 
+        expect(screen.getByRole('button', { name: 'New chat' })).toBe(screen.getByTestId('menu-action'))
         fireEvent.click(screen.getByTestId('menu-action'))
         expect(onClick).toHaveBeenCalled()
     })
 
-    test('closing the menu collapses the left sidebar', () => {
+    test('the L2 Menu has no close button; Escape collapses the left sidebar', () => {
         mockUseLayout.mockReturnValue(layoutValue(true))
 
         render(<MobileHeader title="My Chat" menuContent={<div />} />)
 
-        fireEvent.click(screen.getByTestId('mobile-menu-close'))
+        expect(screen.queryByTestId('mobile-menu-close')).not.toBeInTheDocument()
+        fireEvent.keyDown(screen.getByTestId('mobile-header-menu-overlay'), { key: 'Escape' })
         expect(mockSetLeftSidebarExpanded).toHaveBeenCalledWith(false)
     })
 

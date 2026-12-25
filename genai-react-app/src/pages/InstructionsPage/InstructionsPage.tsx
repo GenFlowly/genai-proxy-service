@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next'
 import { ConversationSubBar, PillButton, ScrollArea } from '@genflowly/component-library'
 import Navbar from '../../components/navbar/Navbar'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
-import { ICONS } from '../../constants/icons'
 import { useAuth } from '../../context/AuthContext'
 import { useLayout } from '../../context/LayoutContext'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
@@ -238,7 +237,6 @@ function InstructionsFrame({ title, sidebar, menuContent, onNew, children }: {
                     menuTitle={t('instructionsPage.title')}
                     menuAction={onNew ? {
                         label: t('instructionsPage.newInstruction'),
-                        icon: ICONS.COMPOSE,
                         onClick: () => {
                             setLeftSidebarExpanded(false)
                             onNew()

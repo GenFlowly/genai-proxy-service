@@ -2611,6 +2611,34 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
+    @Test func theL1MenuIsADrawerOverAPageAndTheWholeScreenSignedOut() {
+        let router = AppRouter(signedIn: false)
+        #expect(!router.l1MenuIsDrawer)
+
+        router.openWithL2Menu(.chat)
+        router.isAppMenuOpen = true
+        #expect(router.l1MenuIsDrawer)
+
+        router.showLanding()
+        #expect(!router.l1MenuIsDrawer)
+    }
+
+    @Test func aTapBesideTheDrawerLeavesTheL2MenuUnderneathOpen() {
+        let router = AppRouter(signedIn: true)
+        router.openPageMenu()
+        router.isAppMenuOpen = true
+
+        router.isAppMenuOpen = false
+
+        #expect(router.isMobileMenuOpen)
+        #expect(router.route == .chat)
+    }
+
+    @Test func theDrawerIsThreeQuartersOfTheScreen() {
+        #expect(L1Menu.drawerWidth(windowWidth: 390) == 293)
+        #expect(L1Menu.drawerWidth(windowWidth: 430) == 323)
+    }
+
     @Test func aPageFromTheL1MenuHasItsL2MenuWaitingUnderneath() {
         let router = AppRouter()
         router.openWithL2Menu(.memory)

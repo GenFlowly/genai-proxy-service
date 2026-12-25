@@ -380,7 +380,6 @@ export default function AgentsPage() {
                     menuTitle={t('agentsPage.categories.sectionLabel')}
                     menuAction={canChangeAgents ? {
                         label: t('agentsPage.agentsPage.createAgent'),
-                        icon: ICONS.COMPOSE,
                         onClick: () => navigate('/agents/new'),
                         'data-testid': 'menu-create-agent-button',
                     } : undefined}

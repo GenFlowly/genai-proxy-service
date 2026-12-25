@@ -1,6 +1,6 @@
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router'
+import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router'
 import '@testing-library/jest-dom'
 import { AppMenuOverlay } from '../../../../components/sections/L1Menu/AppMenuOverlay'
 import { useAuth } from '../../../../context/AuthContext'
@@ -16,7 +16,13 @@ const mockSetLeftSidebarExpanded = jest.fn()
 
 const LocationProbe = () => {
     const location = useLocation()
-    return <div data-testid="location">{location.pathname} {JSON.stringify(location.state)}</div>
+    const navigationType = useNavigationType()
+    return (
+        <>
+            <div data-testid="location">{location.pathname} {JSON.stringify(location.state)}</div>
+            <div data-testid="navigation-type">{navigationType}</div>
+        </>
+    )
 }
 
 /** Collapses the sidebar on mount, as the real pages do. */
@@ -86,6 +92,33 @@ describe('AppMenuOverlay', () => {
         ;(useResponsiveBreakpoints as jest.Mock).mockReturnValue({ isNarrow: false })
         renderAt('/memory', { appMenu: true })
         expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
+    })
+
+    test('the L1 Menu is a drawer over a scrim; a tap on the scrim closes it in place', () => {
+        renderAt('/memory', { appMenu: true })
+
+        expect(screen.getByTestId('slide-panel-l1')).toContainElement(screen.getByTestId('l1-menu'))
+        fireEvent.click(screen.getByTestId('slide-panel-l1-scrim'))
+
+        expect(screen.getByTestId('location')).toHaveTextContent('/memory null')
+        expect(screen.getByTestId('navigation-type')).toHaveTextContent('REPLACE')
+        expect(screen.getByTestId('page')).toBeInTheDocument()
+    })
+
+    test('closing the drawer keeps the other menu requests of the entry', () => {
+        renderAt('/memory', { appMenu: true, openMobileMenu: true })
+
+        fireEvent.click(screen.getByTestId('slide-panel-l1-scrim'))
+
+        expect(screen.getByTestId('location')).toHaveTextContent('/memory {"openMobileMenu":true}')
+    })
+
+    test('Escape in the drawer closes it too', () => {
+        renderAt('/memory', { appMenu: true })
+
+        fireEvent.keyDown(screen.getByTestId('slide-panel-l1'), { key: 'Escape' })
+
+        expect(screen.getByTestId('location')).toHaveTextContent('/memory null')
     })
 
     test('the root shows no L1 Menu by itself: it is a page like any other', () => {

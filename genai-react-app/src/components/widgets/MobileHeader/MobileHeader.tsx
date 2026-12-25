@@ -25,7 +25,7 @@ interface MobileHeaderProps {
     trailingAction?: MobileHeaderTrailingAction
     /** Accessible name of the page-context menu view (e.g. "History", "Saved Notes"). */
     menuTitle?: string
-    /** The page's create action, centered in the page-context menu's top bar. */
+    /** The page's create action, the floating + of the page-context menu. */
     menuAction?: MobileMenuAction
     /**
      * The page's L2 Menu content (conversation history, saved notes).

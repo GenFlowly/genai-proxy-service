@@ -1,9 +1,9 @@
 @import '../../../styles/themes.scss';
 
+// Fills the drawer it slides in with (SlidePanel), three quarters of the screen wide
 .menu {
-    position: fixed;
+    position: absolute;
     inset: 0;
-    z-index: 101; // Above the L2 Menu (z=100), which can be open underneath
     display: flex;
     flex-direction: column;
     overflow-y: auto;
@@ -17,8 +17,7 @@
     align-items: center;
     gap: 0.625rem;
     min-height: 4rem;
-    padding: env(safe-area-inset-top, 0px) max(1.5rem, env(safe-area-inset-right, 0px)) 0
-        max(1.5rem, env(safe-area-inset-left, 0px));
+    padding: env(safe-area-inset-top, 0px) 1.5rem 0 max(1.5rem, env(safe-area-inset-left, 0px));
 }
 
 .logo {
@@ -47,9 +46,9 @@
     display: flex;
     align-items: center;
     gap: 0.875rem;
-    min-height: 62px;
-    padding: 0 max(1.5rem, env(safe-area-inset-right, 0px)) 0 max(1.5rem, env(safe-area-inset-left, 0px));
-    font-size: 2.375rem;
+    min-height: 56px;
+    padding: 0 1.5rem 0 max(1.5rem, env(safe-area-inset-left, 0px));
+    font-size: 2rem;
     line-height: 1;
     font-weight: 500;
     letter-spacing: -0.02em;
@@ -78,14 +77,19 @@
     background-color: $color-primary;
 }
 
+// The drawer is too narrow for the account and the theme side by side
 .footer {
     flex-shrink: 0;
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
     gap: 0.75rem;
     // In the browser the toolbar below already leaves a gap, and the safe area is 0
-    padding: 0 max(1rem, env(safe-area-inset-right, 0px)) max(0.75rem, env(safe-area-inset-bottom, 0px))
-        max(1rem, env(safe-area-inset-left, 0px));
+    padding: 0 1rem max(0.75rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
+}
+
+.themeToggle {
+    align-self: flex-start;
 }
 
 .loginButton {
