@@ -293,7 +293,14 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.repository.HelperRepository(get(), get()) }
-    single { com.genflowly.service.HelperService(get(), get(), get()) }
+    single {
+        com.genflowly.service.HelperService(
+            get(), get(), get(),
+            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
+                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
+            },
+        )
+    }
     single { com.genflowly.repository.ProviderStatsRepository(get(), get()) }
     single { com.genflowly.service.ProviderStatsService(get(), get(), get()) }
     single { com.genflowly.service.AgentSpecService(get(), get(), get(), get()) }
