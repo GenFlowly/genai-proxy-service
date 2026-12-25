@@ -265,7 +265,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  }, identityMenu(), pageMenu(config))));
+  }, identityMenu(), pageMenu(config), { devTools: !app.isPackaged })));
 }
 
 /**
@@ -1208,7 +1208,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     minHeight: 600,
     title: app.getName(),
     show: false,
-    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
+    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins, !app.isPackaged),
   }, presence.hidden);
   const window = new BrowserWindow(options);
   holdSize(window, options, presence.hidden);
@@ -1317,7 +1317,8 @@ async function start(): Promise<void> {
   });
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
-  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins, presence.deniedPermissions));
+  // Permissions go to the app's own pages only, never to a sign-in page the live site's window shows (UA-711).
+  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.appOrigins, presence.deniedPermissions));
   presence.dock(!app.isPackaged ? dockIcon(BUILD_TARGET, path.join(ASSETS, 'icon.png'), nativeImage) : null);
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.

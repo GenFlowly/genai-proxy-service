@@ -17,19 +17,20 @@ describe('resolveConfig', () => {
     expect(config.testMode).toBe(false);
   });
 
-  it('allows the target origins and the sign-in pages, nothing else', () => {
+  it('on the live site, allows the target origins and the sign-in pages, nothing else', () => {
     const config = resolveConfig({ target: 'production', isPackaged: true, env: {} });
     expect(config.allowedOrigins).toEqual([...APP_ORIGINS.production, ...SIGN_IN_ORIGINS]);
     expect(config.allowedOrigins).not.toContain('http://localhost:3500');
     expect(config.webBuildDir).toBeNull();
   });
 
-  it('a packaged app with its web build starts on the app scheme, the only origin of ours', () => {
+  it('a packaged app with its web build starts on the app scheme, the only origin it may show: no sign-in page loads in the window (UA-711)', () => {
     const config = resolveConfig({ target: 'production', isPackaged: true, env: {}, webBuildDir: '/Applications/Unbiase Code.app/Contents/Resources/web' });
     expect(config.startUrl).toBe(APP_START_URL);
     expect(config.startUrl).toBe('unbiase-app://app/');
     expect(config.appOrigins).toEqual([APP_SCHEME_ORIGIN]);
-    expect(config.allowedOrigins).toEqual([APP_SCHEME_ORIGIN, ...SIGN_IN_ORIGINS]);
+    expect(config.allowedOrigins).toEqual([APP_SCHEME_ORIGIN]);
+    for (const origin of SIGN_IN_ORIGINS) expect(config.allowedOrigins).not.toContain(origin);
     expect(config.webBuildDir).toBe('/Applications/Unbiase Code.app/Contents/Resources/web');
     expect(config.apiOrigin).toBe('https://api.genflowly.com');
   });

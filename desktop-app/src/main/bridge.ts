@@ -143,9 +143,12 @@ export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 export type BridgeCall = keyof typeof BRIDGE_CHANNELS;
 
-/** The main window's page: sandboxed like every other, plus the preload that gives our site the bridge. */
-export function mainWindowPreferences(preload: string, appOrigins: readonly string[]): WebPreferences {
-  return { ...WEB_PREFERENCES, preload, additionalArguments: [`${APP_ORIGINS_SWITCH}${appOrigins.join(',')}`] };
+/**
+ * The main window's page: sandboxed like every other, plus the preload that gives our site the
+ * bridge. DevTools only with `devTools` (an unpackaged app, UA-711).
+ */
+export function mainWindowPreferences(preload: string, appOrigins: readonly string[], devTools = false): WebPreferences {
+  return { ...WEB_PREFERENCES, devTools, preload, additionalArguments: [`${APP_ORIGINS_SWITCH}${appOrigins.join(',')}`] };
 }
 
 /** The sync as the page's bridge calls it. */
