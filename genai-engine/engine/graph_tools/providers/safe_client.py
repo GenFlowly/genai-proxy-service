@@ -11,9 +11,20 @@ module says no to each of them:
   public addresses only
       Every address the hostname resolves to is checked before the request.
       Loopback, private, link-local, unique-local, reserved and multicast
-      ranges are refused. This is what stops a tool from reaching cloud
-      instance metadata (169.254.169.254), a sidecar, or anything else on the
-      private network this process can see.
+      ranges are refused, and so is every special-purpose block in
+      _DENIED_NETWORKS (CGNAT, benchmarking, NAT64, IPv4-mapped, the
+      documentation ranges), spelled out because Python 3.11's ipaddress
+      predates the 2024 IANA table. Names under _INTERNAL_SUFFIXES (.internal,
+      .local, .flycast, ...) and single-label names are refused before they
+      are resolved. This is what stops a tool from reaching cloud instance
+      metadata (169.254.169.254), a sidecar, or anything else on the private
+      network this process can see.
+
+  the checked address is the one connected to
+      request() and pinned_transport() connect only to the addresses the
+      check approved, for the host it approved them for, while TLS still
+      verifies the certificate against the hostname. A DNS answer that changes
+      between the check and the connection (rebinding) is never used.
 
   no redirects
       A 302 is an attacker-controlled destination that would otherwise bypass
@@ -27,17 +38,12 @@ module says no to each of them:
   no caller-controlled transport headers
       Host, Content-Length and the hop-by-hop headers are ours to set.
 
-KNOWN LIMITATION, stated plainly for the security review: validation happens on
-the addresses resolved just before the request, so a hostname whose DNS record
-changes between that check and the connection (a DNS rebinding attack) is not
-fully prevented. Closing it requires pinning the connection to the validated
-address while preserving TLS verification against the hostname, which is worth
-doing when this tier accepts arbitrary user-supplied URLs. Until then the
-destination host is fixed when the tool is defined and cannot be influenced by
-a model argument, which is what bounds the exposure.
+SAFE_CLIENT_DENIED_HOST_SUFFIXES (comma-separated) adds suffixes to the
+refused names; it cannot remove any.
 """
 import ipaddress
 import logging
+import os
 import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -45,6 +51,77 @@ from urllib.parse import urlsplit
 from graph_tools.messages import CodedMessage
 
 logger = logging.getLogger(__name__)
+
+_DENIED_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.0.2.0/24",
+    "192.31.196.0/24",
+    "192.52.193.0/24",
+    "192.88.99.0/24",
+    "192.168.0.0/16",
+    "192.175.48.0/24",
+    "198.18.0.0/15",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "255.255.255.255/32",
+    "::/128",
+    "::1/128",
+    "::/96",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "64:ff9b:1::/48",
+    "100::/64",
+    "2001::/23",
+    "2001:db8::/32",
+    "2002::/16",
+    "3fff::/20",
+    "5f00::/16",
+    "fc00::/7",
+    "fe80::/10",
+    "fec0::/10",
+    "ff00::/8",
+))
+
+_INTERNAL_SUFFIXES = (
+    ".internal",
+    ".local",
+    ".localhost",
+    ".localdomain",
+    ".home.arpa",
+    ".flycast",
+    ".fly.dev",
+)
+
+
+def _denied_suffixes() -> tuple[str, ...]:
+    extra = os.getenv("SAFE_CLIENT_DENIED_HOST_SUFFIXES") or ""
+    added = tuple("." + s.strip().lower().lstrip(".") for s in extra.split(",") if s.strip())
+    return _INTERNAL_SUFFIXES + added
+
+
+def is_internal_name(host: str) -> bool:
+    """A name that only means something inside a private network: a single
+    label (search-domain lookups) or one under a reserved/internal suffix."""
+    name = (host or "").strip().lower().rstrip(".")
+    if not name:
+        return True
+    try:
+        ipaddress.ip_address(name.strip("[]"))
+        return False
+    except ValueError:
+        pass
+    if "." not in name:
+        return True
+    dotted = "." + name
+    return any(dotted.endswith(suffix) for suffix in _denied_suffixes())
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
@@ -98,13 +175,10 @@ def _is_public_address(ip: str) -> bool:
         or address.is_unspecified
     ):
         return False
-    if isinstance(address, ipaddress.IPv6Address):
-        # An IPv4-mapped v6 address (::ffff:169.254.169.254) must be judged on
-        # the address it actually reaches.
-        if address.ipv4_mapped is not None:
-            return _is_public_address(str(address.ipv4_mapped))
-        if address.sixtofour is not None:
-            return _is_public_address(str(address.sixtofour))
+    if any(address in network for network in _DENIED_NETWORKS if network.version == address.version):
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id:
+        return False
     return True
 
 
@@ -116,6 +190,8 @@ def resolve_public_addresses(host: str, port: int) -> list[str]:
     """
     if not host:
         raise UnsafeRequestError("UNSAFE_REQUEST_NO_HOST")
+    if is_internal_name(host):
+        raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host=host)
     # A bare IP literal is checked directly rather than resolved.
     try:
         ipaddress.ip_address(host.strip("[]"))
@@ -135,8 +211,18 @@ def resolve_public_addresses(host: str, port: int) -> list[str]:
     return candidates
 
 
-def validate_url(url: str) -> tuple[str, int]:
-    """Check scheme and host reachability. Returns (host, port)."""
+@dataclass(frozen=True)
+class Destination:
+    """A URL's host and port, and the public addresses it was approved at."""
+
+    host: str
+    port: int
+    addresses: tuple[str, ...]
+
+
+def validated_destination(url: str) -> Destination:
+    """Check scheme and host reachability; the addresses are the ones a
+    connection to this URL may use (see pinned_transport)."""
     parts = urlsplit(url)
     if not parts.scheme:
         raise UnsafeRequestError("UNSAFE_REQUEST_NO_SCHEME")
@@ -145,8 +231,61 @@ def validate_url(url: str) -> tuple[str, int]:
     if not parts.hostname:
         raise UnsafeRequestError("UNSAFE_REQUEST_URL_NO_HOST")
     port = parts.port or 443
-    resolve_public_addresses(parts.hostname, port)
-    return parts.hostname, port
+    addresses = resolve_public_addresses(parts.hostname, port)
+    return Destination(parts.hostname, port, tuple(addresses))
+
+
+def validate_url(url: str) -> tuple[str, int]:
+    """Check scheme and host reachability. Returns (host, port)."""
+    destination = validated_destination(url)
+    return destination.host, destination.port
+
+
+class _PinnedBackend:
+    """An httpcore network backend that opens TCP only to `destination`'s
+    approved addresses, and only for its host. Everything else about the
+    connection (TLS, SNI and certificate checks against the hostname) is the
+    wrapped backend's."""
+
+    def __init__(self, inner, destination: Destination):
+        self._inner = inner
+        self._destination = destination
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        expected = self._destination.host.lower().rstrip(".")
+        if str(host).strip("[]").lower().rstrip(".") != expected.strip("[]") or int(port) != self._destination.port:
+            raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host=host)
+        last_error: Exception | None = None
+        for address in self._destination.addresses:
+            if not _is_public_address(address):
+                raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host=host)
+            try:
+                return await self._inner.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address, socket_options=socket_options,
+                )
+            except Exception as e:  # each approved address is tried before giving up
+                last_error = e
+        if last_error is not None:
+            raise last_error
+        raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NO_ADDRESSES", host=host)
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise UnsafeRequestError("UNSAFE_REQUEST_NO_HOST")
+
+    async def sleep(self, seconds):
+        await self._inner.sleep(seconds)
+
+
+def pinned_transport(http_module, destination: Destination):
+    """An AsyncHTTPTransport of `http_module` (httpx, or httpx2 for the MCP SDK)
+    whose connections go only to `destination`'s approved addresses. Raises
+    rather than return an unpinned transport if the module's internals moved."""
+    transport = http_module.AsyncHTTPTransport(retries=0)
+    pool = getattr(transport, "_pool", None)
+    if pool is None or not hasattr(pool, "_network_backend"):
+        raise RuntimeError("cannot pin the connection: the HTTP transport has no network backend to wrap")
+    pool._network_backend = _PinnedBackend(pool._network_backend, destination)
+    return transport
 
 
 def redact(text: str, secrets) -> str:
@@ -198,7 +337,7 @@ async def request(
     if upper not in ALLOWED_METHODS:
         raise UnsafeRequestError("UNSAFE_REQUEST_METHOD_NOT_ALLOWED", method=method)
 
-    validate_url(url)
+    destination = validated_destination(url)
     safe_headers = sanitize_headers(headers or {})
 
     kwargs = {}
@@ -211,6 +350,8 @@ async def request(
         timeout=timeout,
         follow_redirects=False,  # see the module docstring
         max_redirects=0,
+        trust_env=False,
+        transport=pinned_transport(httpx, destination),
     ) as client:
         async with client.stream(
             upper, url, headers=safe_headers, params=params or None, **kwargs

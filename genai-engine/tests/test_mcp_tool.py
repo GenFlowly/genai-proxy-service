@@ -245,6 +245,49 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(result.content), mcp_tool.MAX_RESULT_CHARS + 100)
 
 
+class ConnectionTests(unittest.IsolatedAsyncioTestCase):
+    """Every MCP connection is validated when it opens and pinned to the
+    addresses that check approved (F-20)."""
+
+    def _resolves_to(self, *ips):
+        import socket
+
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in ips]
+        return patch.object(socket, "getaddrinfo", return_value=infos)
+
+    async def test_the_client_never_follows_redirects_nor_reads_proxy_env(self):
+        with self._resolves_to("93.184.216.34"):
+            client = mcp_tool.mcp_http_client("https://mcp.example.com/mcp", {"Authorization": "Bearer t"})
+        async with client:
+            self.assertFalse(client.follow_redirects)
+            self.assertFalse(client.trust_env)
+            self.assertEqual(client.headers["Authorization"], "Bearer t")
+
+    async def test_a_server_on_a_private_address_is_refused_before_connecting(self):
+        with self._resolves_to("10.1.2.3"):
+            with self.assertRaises(mcp_tool.UnsafeRequestError):
+                mcp_tool.mcp_http_client("https://mcp.example.com/mcp", None)
+
+    async def test_a_server_on_an_internal_name_is_refused(self):
+        with self.assertRaises(mcp_tool.UnsafeRequestError):
+            mcp_tool.mcp_http_client("https://genai-retrieval-server-production.flycast/mcp", None)
+
+    async def test_a_server_that_rebinds_at_call_time_is_refused(self):
+        tool = mcp_tools_from_record(_record())["notion_search"]
+        answers = iter([["93.184.216.34"], ["169.254.169.254"]])
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            import socket
+
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in next(answers)]
+
+        import socket
+
+        with patch.object(socket, "getaddrinfo", side_effect=getaddrinfo):
+            result = await tool.run({"q": "x"}, _ctx({"NOTION": {"token": "t"}}))
+        self.assertIn("could not be called", result.content)
+
+
 class SeamTests(unittest.TestCase):
     """An mcp record must flow through the same loader as an http one."""
 

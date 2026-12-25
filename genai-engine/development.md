@@ -190,10 +190,14 @@ All three are read-only by design: they return proposals the proxy then saves.
 The two connector endpoints take a URL the USER typed, which is why they live
 here rather than in the proxy — this is where the SSRF-hardened client
 (`graph_tools/providers/safe_client.py`) is. That module refuses non-https
-destinations, any host resolving to loopback/private/link-local/reserved space,
-redirects, unbounded time or size, and caller-set transport headers. Its one
-known gap, DNS rebinding between validation and connection, is documented in the
-module rather than left to be discovered.
+destinations, any host resolving to loopback/private/link-local/reserved space or
+to a special-purpose block Python 3.11 doesn't know (CGNAT, NAT64, benchmarking,
+IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`, `.fly.dev`,
+single labels; `SAFE_CLIENT_DENIED_HOST_SUFFIXES` adds more), redirects,
+unbounded time or size, and caller-set transport headers. The connection goes to
+the address the check approved (`pinned_transport`), so a DNS answer that changes
+after the check is never used; MCP connections (`mcp_tool.mcp_session`) are
+validated and pinned the same way each time they open.
 
 A tool stays `draft` until a dry run succeeds. Only `active` records are ever
 bound, and a customer-defined tool is never enabled implicitly — see
