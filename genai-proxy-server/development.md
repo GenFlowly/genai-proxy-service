@@ -184,11 +184,11 @@ A live run of the admin panel against the dev data needs four local pieces: an a
 
 ## API Documentation (OpenAPI / Swagger)
 
-The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step:
+The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step. The three docs routes below are routed only when `API_DOCS_ENABLED` is on: by default outside production, and in production only when it is set to `true`.
 
 - Spec (JSON): `http://localhost:8080/api.json`
 - Swagger UI (internal/dev): `http://localhost:8080/swagger` (redirects to `/swagger/index.html`)
-- Scalar (customer-facing docs): `http://localhost:8080/docs` — served from `src/main/resources/docs/index.html`, loads the [Scalar](https://github.com/scalar/scalar) bundle from jsdelivr and reads `/api.json`. The `/docs` route itself is marked `hidden = true` so it stays out of the spec.
+- Scalar (customer-facing docs): `http://localhost:8080/docs` — served from `src/main/resources/docs/index.html`, loads the [Scalar](https://github.com/scalar/scalar) bundle from jsdelivr at a pinned version with its SRI hash (bump both together) and reads `/api.json`. The `/docs` route itself is marked `hidden = true` so it stays out of the spec.
 
 JSON schemas are derived automatically from the `@Serializable` request/response data classes referenced in the route documentation — never hand-write a schema.
 

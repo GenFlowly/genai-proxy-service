@@ -64,7 +64,7 @@ same change.
 | -- | -- | -- | -- |
 | `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string |
 | `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy |
-| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec |
+| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation; routed only when `API_DOCS_ENABLED` (off in production unless set) | the OpenAPI spec |
 | `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) |
 | `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares (F-10 narrows them) | the shared conversation, redacted for non-authors |
 | `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only |
@@ -83,7 +83,8 @@ inventory lists them.
 - Every new route, repository method or share path gets a negative test: another customer gets
   403/404. Copy `src/test/kotlin/activity/GenerationWriteAccessRoutesTest.kt` (routes) or
   `src/test/kotlin/contract/*ContractTest.kt` (DynamoDB Local).
-- Invariant tests to extend: `activity/admin/RouteTableTest.kt` (walks the real route tree),
+- Invariant tests to extend: `activity/RouteRegistryTest.kt` (every route authenticated unless
+  in the public-route table above), `activity/admin/RouteTableTest.kt` (walks the real route tree),
   `messages/ServerMessageTest.kt`, `config/InternalErrorsTest.kt`, `config/CorsTest.kt`,
   `contract/DynamoDbSchemaContractTest.kt`.
 

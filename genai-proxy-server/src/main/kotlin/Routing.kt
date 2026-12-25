@@ -406,18 +406,19 @@ fun Application.configureRouting(
             call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
         }
 
-        // Generated OpenAPI specification + interactive Swagger UI
-        route("/api.json") {
-            openApi()
-        }
-        route("/swagger") {
-            swaggerUI("/api.json")
-        }
-
-        // Customer-facing API docs (Scalar), reading the generated spec at /api.json
-        val scalarDocsHtml = object {}.javaClass.getResource("/docs/index.html")!!.readText()
-        get("/docs", { hidden = true }) {
-            call.respondText(scalarDocsHtml, ContentType.Text.Html)
+        // The generated OpenAPI spec, Swagger UI and the Scalar docs page: public when served,
+        // and served only when API_DOCS_ENABLED (off in production unless set).
+        if (appConfig.serving.apiDocsEnabled) {
+            route("/api.json") {
+                openApi()
+            }
+            route("/swagger") {
+                swaggerUI("/api.json")
+            }
+            val scalarDocsHtml = object {}.javaClass.getResource("/docs/index.html")!!.readText()
+            get("/docs", { hidden = true }) {
+                call.respondText(scalarDocsHtml, ContentType.Text.Html)
+            }
         }
 
         // Request payloads carry user content (prompts, tool results) — logged

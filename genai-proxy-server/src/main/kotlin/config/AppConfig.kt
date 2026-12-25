@@ -131,8 +131,7 @@ data class AppConfig(
             adminPanelAuth0ClientIds = envList("AUTH0_ADMIN_PANEL_CLIENT_IDS"),
             adminEmailDomain = System.getenv("ADMIN_EMAIL_DOMAIN")?.trim()?.removePrefix("@")?.lowercase()
                 ?.takeIf { it.isNotEmpty() } ?: "genflowly.com",
-            environment = System.getenv("APP_ENV")?.trim()?.lowercase()
-                ?.takeIf { it.isNotEmpty() } ?: "development",
+            environment = ServingConfig.environmentOf(System.getenv("APP_ENV")),
             customerDocumentsBucket = System.getenv("CUSTOMER_DOCUMENTS_BUCKET")?.trim()?.takeIf { it.isNotEmpty() },
             auth0Management = auth0ManagementFromEnv(),
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
@@ -153,7 +152,7 @@ data class AppConfig(
             deviceRegistrationsPerHour = positiveInt("DEVICE_REGISTRATIONS_PER_HOUR") ?: DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
             developerApiKeyTtlDays = positiveInt("DEVELOPER_API_KEY_TTL_DAYS")?.toLong() ?: DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
 
-            serving = ServingConfig.fromEnv(),
+            serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }

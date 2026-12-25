@@ -1,8 +1,9 @@
 package com.genflowly.config
 
 /**
- * How the API answers callers: the browser origins and request headers CORS lets through. Read
- * once at startup into [AppConfig.serving]; [fromEnv] holds every variable and its default.
+ * How the API answers callers: the browser origins and request headers CORS lets through, and
+ * the docs pages. Read once at startup into [AppConfig.serving]; [fromEnv] holds every variable
+ * and its default.
  */
 data class ServingConfig(
     /**
@@ -14,15 +15,29 @@ data class ServingConfig(
     val corsAllowedOrigins: Set<String> = emptySet(),
     /** CORS_ALLOWED_HEADERS_EXTRA: request headers a preflight may name besides the clients' own (Cors.kt). */
     val corsExtraHeaders: Set<String> = emptySet(),
+    /** API_DOCS_ENABLED: whether /docs, /swagger and /api.json are served. Off in production unless set to "true". */
+    val apiDocsEnabled: Boolean = false,
 ) {
     companion object {
-        fun fromEnv(env: (String) -> String? = System::getenv): ServingConfig {
+        /** APP_ENV as AppConfig reads it: lowercase, "development" when unset. */
+        fun environmentOf(raw: String?): String = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "development"
+
+        fun fromEnv(environment: String, env: (String) -> String? = System::getenv): ServingConfig {
+            val production = environment == PRODUCTION
             fun list(name: String): Set<String> =
                 env(name)?.split(",")?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+            fun flag(name: String): Boolean? = when (env(name)?.trim()?.lowercase()) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            }
             return ServingConfig(
                 corsAllowedOrigins = list("CORS_ALLOWED_ORIGINS").map { it.trimEnd('/') }.toSet(),
                 corsExtraHeaders = list("CORS_ALLOWED_HEADERS_EXTRA"),
+                apiDocsEnabled = flag("API_DOCS_ENABLED") ?: !production,
             )
         }
+
+        private const val PRODUCTION = "production"
     }
 }
