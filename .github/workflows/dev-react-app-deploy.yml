@@ -21,12 +21,19 @@ jobs:
     name: Beta
     runs-on: ubuntu-latest
     environment: development
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -36,8 +43,24 @@ jobs:
           directory: genai-react-app
           fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
 
+      # Before any cloud credential is in the job: install scripts run here.
+      - name: Install dependencies
+        working-directory: genai-react-app
+        run: npm ci
+
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT }}
+          role-duration-seconds: 7200
+          aws-region: us-east-1
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -58,10 +81,8 @@ jobs:
           done
           echo "::error::gen-ai-proxy-service-SupportStack has no SupportRequestUrl output"; exit 1
 
-      - name: Beta
+      - name: Build
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           REACT_APP_AUTH0_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
           REACT_APP_AUTH0_CLIENT_ID: ${{ secrets.AUTH0_SPA_CLIENT_ID }}
           REACT_APP_AUTH0_AUDIENCE: ${{ secrets.AUTH0_API_AUDIENCE }}
@@ -70,10 +91,18 @@ jobs:
           # The Mac app's sign-in return page (genai-react-app/src/utils/desktopApp.ts).
           REACT_APP_DESKTOP_SIGNIN_CALLBACK: "http://127.0.0.1:47103/callback"
         working-directory: genai-react-app
-        run: |
-          npm install
-          npm run build
-          # wrangler must stay pinned to v3: in v4 the `pages` commands deploy
-          # to Workers instead of the classic Pages project.
-          npx wrangler@3 pages deploy build --project-name=genflowly-react-app --branch=development --commit-dirty=true
+        run: npm run build
 
+      # The site serves no source maps (UA-722).
+      - name: Remove source maps
+        working-directory: genai-react-app
+        run: find build -type f -name '*.map' -delete
+
+      - name: Beta
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        working-directory: genai-react-app
+        # wrangler must stay on v3: in v4 the `pages` commands deploy
+        # to Workers instead of the classic Pages project.
+        run: npx --yes wrangler@3.114.17 pages deploy build --project-name=genflowly-react-app --branch=development --commit-dirty=true

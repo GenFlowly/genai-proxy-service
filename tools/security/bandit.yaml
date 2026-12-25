@@ -1,0 +1,11 @@
+# bandit settings for tools/security/diff-findings.py (pre-commit and CI).
+# Only findings a change introduces block; severity and confidence floors are
+# passed on the command line (medium/medium).
+exclude_dirs:
+  - tests
+  - test
+  - .venv
+  - evals
+# B101 (assert): tests and invariant checks use assert on purpose.
+skips:
+  - B101

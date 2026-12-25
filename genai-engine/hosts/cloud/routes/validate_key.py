@@ -7,11 +7,12 @@ check the key.
 """
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from encoding_library.observability import redact
 from graph.credentials import platform_key_plaintext, stored_customer_key
+import service_auth
 from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
@@ -182,7 +183,8 @@ def _key_to_check(req: ValidateKeyRequest) -> str | None:
 
 
 @router.post("/validate-key")
-async def validate_key(req: ValidateKeyRequest) -> ValidateKeyResponse:
+async def validate_key(req: ValidateKeyRequest, request: Request) -> ValidateKeyResponse:
+    req.customer_id = service_auth.claimed_customer(request, req.customer_id)
     refuse_body_key(req.api_key, source="validate_key", vendor=req.provider)
     checker = _CHECKERS.get(req.provider)
     if checker is None:

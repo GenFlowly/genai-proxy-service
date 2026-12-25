@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse
+import software.amazon.awssdk.services.s3.model.ListObjectVersionsRequest
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier
@@ -129,6 +130,31 @@ class S3Provider(
                     .build()
             ).errors().map { it.key() }
         }
+    }
+
+    /**
+     * Deletes, by version id, every version and delete marker of the keys
+     * under [prefix] that [matches] accepts. The bucket is versioned, so an
+     * object [deleteObjects] removed leaves its bytes behind as a noncurrent
+     * version until the lifecycle rule expires it; an erasure takes those
+     * too. Needs s3:ListBucketVersions and s3:DeleteObjectVersion; without
+     * them S3 answers 403 (an S3Exception). Returns how many it deleted.
+     * Throws when S3 refuses any.
+     */
+    suspend fun deleteAllVersions(prefix: String, matches: (String) -> Boolean = { true }): Int = withContext(Dispatchers.IO) {
+        requireBucket()
+        val versions = s3Client.listObjectVersionsPaginator(ListObjectVersionsRequest.builder().bucket(bucket).prefix(prefix).build())
+            .flatMap { page ->
+                page.versions().filter { matches(it.key()) }.map { ObjectIdentifier.builder().key(it.key()).versionId(it.versionId()).build() } +
+                    page.deleteMarkers().filter { matches(it.key()) }.map { ObjectIdentifier.builder().key(it.key()).versionId(it.versionId()).build() }
+            }
+        val failed = versions.chunked(MAX_KEYS_PER_DELETE).sumOf { batch ->
+            s3Client.deleteObjects(
+                DeleteObjectsRequest.builder().bucket(bucket).delete(Delete.builder().objects(batch).quiet(true).build()).build()
+            ).errors().size
+        }
+        check(failed == 0) { "$failed file version(s) could not be deleted" }
+        versions.size
     }
 
     private fun requireBucket() {

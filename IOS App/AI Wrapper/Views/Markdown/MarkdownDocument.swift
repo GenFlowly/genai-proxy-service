@@ -1299,7 +1299,8 @@ enum MarkdownParser {
             if run.link == nil, let image = run.imageURL {
                 if text.isEmpty { text = Self.imageLinkText(image) }
             }
-            if let link = run.link ?? run.imageURL {
+            // Only a link that may leave the app is one; any other stays as its text.
+            if let link = (run.link ?? run.imageURL).flatMap(ContentLinks.sanitized) {
                 // The text view draws links with the string's own attributes (`linkTextAttributes`
                 // is empty), so a citation chip can differ from a link.
                 attributes[.link] = link

@@ -6,7 +6,6 @@ import json
 import unittest
 from unittest.mock import patch
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import graph.credentials as credentials
@@ -17,16 +16,14 @@ import routes.probe_models as probe_models_module
 import routes.realtime_secret as realtime_secret_module
 import routes.retrieve as retrieve_module
 import voice.session as session_module
+from tests.service_auth_support import guarded_app, signed_client
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
 REFUSED = {"detail": {"code": "BODY_KEY_NOT_ACCEPTED"}}
 
 
 def _client(*modules) -> TestClient:
-    app = FastAPI()
-    for module in modules:
-        app.include_router(module.router)
-    return TestClient(app)
+    return signed_client(guarded_app(*(module.router for module in modules)))
 
 
 class RoutesRefuseABodyKeyTest(unittest.TestCase):
@@ -70,7 +67,7 @@ class RoutesRefuseABodyKeyTest(unittest.TestCase):
         with patch.object(model_metadata_module, "resolve_api_key") as resolve:
             response = _client(model_metadata_module).post("/models/metadata", json={"vendors": [
                 {"provider": "anthropic", "customer_id": "c"}, {"provider": "openai", "api_key": KEY},
-            ]})
+            ]}, headers={"X-Customer-Id": "c"})
         self.assertEqual((response.status_code, response.json()), (400, REFUSED))
         resolve.assert_not_called()
         self.refused_by("model_metadata")

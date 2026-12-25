@@ -201,7 +201,7 @@ fun Route.registerVoiceSessionRoutes(
                 }
 
                 try {
-                    voiceSessionService.connectUpstream {
+                    voiceSessionService.connectUpstream(customerId) {
                         val upstream = this
                         upstream.send(Frame.Text(session.upstreamInit.toString()))
 

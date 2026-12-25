@@ -1,5 +1,6 @@
-// Debug configuration. To change which backend a Debug build uses, change this one line:
-// Environments/local.xcconfig, Environments/development.xcconfig or Environments/production.xcconfig
-#include "Environments/production.xcconfig"
+// Debug configuration: the development stage, or Environments/local.xcconfig for a backend on
+// this Mac. Never production: a Debug build takes tokens and prompts from launch arguments and keeps
+// its session in a simulator's unencrypted keychain.
+#include "Environments/development.xcconfig"
 
 INFOPLIST_FILE = BuildSettings/Info-Debug.plist

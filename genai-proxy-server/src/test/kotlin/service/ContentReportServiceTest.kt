@@ -75,10 +75,10 @@ class ContentReportServiceTest {
     private val request = CreateContentReportRequest(ReportedEntityType.CONVERSATION, conv, reason = ReportReason.HARASSMENT, details = "  rude  ")
 
     @Test
-    fun `a recipient's report stores usernames and a snapshot and emails support`() = runTest {
+    fun `a recipient's report stores usernames and an excerpt and emails support`() = runTest {
         stubConversation(ShareRole.VIEW)
         val saved = slot<ContentReportResponse>()
-        coEvery { reports.createIfAbsent(capture(saved)) } returns true
+        coEvery { reports.createIfAbsent(capture(saved), any()) } returns true
 
         assertTrue(service.createReport(reporter, request))
 
@@ -88,7 +88,7 @@ class ContentReportServiceTest {
             assertEquals("Launch", title)
             assertEquals("rude", details)
             assertEquals(ReportStatus.OPEN, status)
-            assertTrue(contentSnapshot.contains("hi there") && contentSnapshot.contains("hello"))
+            assertEquals("assistant: hi there", contentSnapshot)
         }
         coVerify { sns.notifySupport(match { it.contains("conversation") && it.contains("harassment") }, any()) }
         coVerify(exactly = 1) { cacheVersions.bumpSystem(CacheVersionRepository.Resource.REPORTS) }
@@ -97,7 +97,7 @@ class ContentReportServiceTest {
     @Test
     fun `a second report keeps the first and sends no email`() = runTest {
         stubConversation(ShareRole.VIEW)
-        coEvery { reports.createIfAbsent(any()) } returns false
+        coEvery { reports.createIfAbsent(any(), any()) } returns false
 
         assertFalse(service.createReport(reporter, request))
 
@@ -111,7 +111,7 @@ class ContentReportServiceTest {
         assertFailsWith<ReportNotAllowedException> { service.createReport(reporter, request) }
         stubConversation(null)
         assertFailsWith<ReportNotAllowedException> { service.createReport(reporter, request) }
-        coVerify(exactly = 0) { reports.createIfAbsent(any()) }
+        coVerify(exactly = 0) { reports.createIfAbsent(any(), any()) }
     }
 
     @Test
@@ -125,7 +125,7 @@ class ContentReportServiceTest {
     @Test
     fun `a failed email doesn't lose the report`() = runTest {
         stubConversation(ShareRole.VIEW)
-        coEvery { reports.createIfAbsent(any()) } returns true
+        coEvery { reports.createIfAbsent(any(), any()) } returns true
         coEvery { sns.notifySupport(any(), any()) } throws RuntimeException("sns down")
 
         assertTrue(service.createReport(reporter, request))
@@ -139,7 +139,7 @@ class ContentReportServiceTest {
             InstructionResponse(id = id, version = 2, name = "n", instruction = "t", role = ShareRole.VIEW)
         coEvery { instructions.getInstruction(id, 2) } returns Instruction(id = id, creator = owner, name = "Persona", instructions = "Be rude")
         val saved = slot<ContentReportResponse>()
-        coEvery { reports.createIfAbsent(capture(saved)) } returns true
+        coEvery { reports.createIfAbsent(capture(saved), any()) } returns true
 
         service.createReport(reporter, CreateContentReportRequest(ReportedEntityType.INSTRUCTION, id, reason = ReportReason.SPAM))
 
@@ -156,11 +156,11 @@ class ContentReportServiceTest {
     @Test
     fun `dismiss leaves the shares alone`() = runTest {
         coEvery { reports.get(conv, reporter) } returns openReport()
-        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any()) } returns true
+        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any(), any()) } returns true
 
         service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.DISMISS, " no issue "))
 
-        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.DISMISSED, "no issue", "admin", now.toString()) }
+        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.DISMISSED, "no issue", "admin", now.toString(), any()) }
         coVerify(exactly = 0) { purge.deleteConversationShares(any()) }
         coVerify(exactly = 1) { cacheVersions.bumpSystem(CacheVersionRepository.Resource.REPORTS) }
     }
@@ -173,8 +173,8 @@ class ContentReportServiceTest {
         service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.MAKE_PRIVATE))
 
         coVerify { purge.deleteConversationShares(conv) }
-        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.MADE_PRIVATE, null, "admin", now.toString()) }
-        coVerify { reports.resolveIfOpen(conv, "CU-OTHER", ReportResolution.MADE_PRIVATE, null, "admin", now.toString()) }
+        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.MADE_PRIVATE, null, "admin", now.toString(), any()) }
+        coVerify { reports.resolveIfOpen(conv, "CU-OTHER", ReportResolution.MADE_PRIVATE, null, "admin", now.toString(), any()) }
     }
 
     @Test
@@ -191,7 +191,7 @@ class ContentReportServiceTest {
             service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.RESOLVE))
         }
         coEvery { reports.get(conv, reporter) } returns openReport()
-        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any()) } returns false
+        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any(), any()) } returns false
         assertFailsWith<ReportAlreadyResolvedException> {
             service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.RESOLVE))
         }

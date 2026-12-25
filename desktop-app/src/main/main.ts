@@ -29,7 +29,9 @@ import { EngineSync } from '../engine/sync';
 import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
-import { baseEnv } from '../runner/mcp-bridge/localServer';
+import { serverEnv } from '../runner/mcp-bridge/localServer';
+import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
+import { LOCAL_LEVELS_FILE, LocalLevels } from '../runner/localLevels';
 import { serverCall, serverGet } from '../facade/forward';
 import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
@@ -75,8 +77,8 @@ import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
-import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
+import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
+import { readAttachmentOrigins, readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
@@ -263,7 +265,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  }, identityMenu(), pageMenu(config))));
+  }, identityMenu(), pageMenu(config), { devTools: !app.isPackaged })));
 }
 
 /**
@@ -586,6 +588,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     appVersion: app.getVersion(),
     fetch: (url, init) => net.fetch(url, init),
     revoked: (user) => void sendNotice(mainWindow?.webContents ?? null, { code: DEVICE_REVOKED_CODE, params: { account: user.name } }, config.appOrigins),
+    // A key that changed, too many Macs or too many registrations: the page says what to do, in its catalog's words.
+    refused: (user, code) => void sendNotice(mainWindow?.webContents ?? null, { code, params: { account: user.name } }, config.appOrigins),
     log: (event, fields) => log.write(event, fields),
   });
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
@@ -614,6 +618,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  // A Mac-run server's definition comes from the account; its command line starts only once the person allowed it here (UA-681).
+  const localServerGate = new LocalServerGate({
+    approvals: new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE)),
+    ask: (request, signal) => dialogs.approveLocalServer(request, signal),
+    log: (event, fields) => log.write(event, fields ?? {}),
+  });
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
@@ -662,6 +672,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     adapters,
     workspaces,
     dialogs,
+    localLevels: new LocalLevels(path.join(app.getPath('userData'), LOCAL_LEVELS_FILE)),
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {
@@ -714,6 +725,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
       reported: { has: (key) => reported.read().includes(key), add: (key) => reported.write([...reported.read(), key]) },
       env: cliEnv(await loginShellPath(), []),
+      gate: localServerGate,
+      signal: ended,
       log: (event, fields) => log.write(event, fields),
     }),
   });
@@ -761,7 +774,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
     connectors: heldConnectors,
-    serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
+    serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
+    localServerGate,
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
     online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
@@ -924,7 +938,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
-    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => lists.reportLocalTools(id, tools) }),
+    confirm: (request) => dialogs.confirm(request),
+    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
@@ -979,7 +994,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       send: (envelope) => crashReporter.forward(envelope, 'page'),
     },
     log: (event, fields) => log.write(event, fields),
-  }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  }), (event, call) => bridgeCallAllowed(event, call, mainWindow?.webContents ?? null, config.appOrigins));
   connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
   connectivity.start();
   engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));
@@ -1196,7 +1211,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     minHeight: 600,
     title: app.getName(),
     show: false,
-    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
+    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins, !app.isPackaged),
   }, presence.hidden);
   const window = new BrowserWindow(options);
   holdSize(window, options, presence.hidden);
@@ -1305,15 +1320,18 @@ async function start(): Promise<void> {
   });
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
-  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins, presence.deniedPermissions));
+  // Permissions go to the app's own pages only, never to a sign-in page the live site's window shows (UA-711).
+  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.appOrigins, presence.deniedPermissions));
   presence.dock(!app.isPackaged ? dockIcon(BUILD_TARGET, path.join(ASSETS, 'icon.png'), nativeImage) : null);
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
+  // Where a coding agent's commands may connect: the deployment's list, else the default (UA-689).
+  const commandDomains = readCommandDomains(path.join(__dirname, '..'), app.isPackaged);
   const adapters = new AdapterRegistry([
-    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
-    createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
-    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
+    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
+    createCodexAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
+    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
   ]);
   // The step's Model lists (UA-561), read once now so the first editor open has them at hand.
   void adapters.models();
@@ -1327,6 +1345,7 @@ async function start(): Promise<void> {
   wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, ...(engine && { engine: relayHandler(engine.link) }) });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
+    attachmentOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     // The same facade answers the main process's own calls as This Mac (localCall).
     api: pageApi = createFacade({
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),

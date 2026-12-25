@@ -77,7 +77,8 @@ final class AuthStore: ObservableObject {
         // (`-debugAccessToken`, `-debugIdToken`, `-debugRefreshToken`) when the
         // interactive login can't run. Foundation maps `-key value` launch args
         // into UserDefaults' (volatile) argument domain, so nothing is persisted.
-        if let accessToken = UserDefaults.standard.string(forKey: "debugAccessToken"),
+        if AppEnvironment.acceptsLaunchTokens(appEnv: AppConfig.reader.optionalString("APP_ENV")),
+           let accessToken = UserDefaults.standard.string(forKey: "debugAccessToken"),
            !accessToken.isEmpty {
             auth0.installDebugSession(
                 accessToken: accessToken,
@@ -210,7 +211,7 @@ final class AuthStore: ObservableObject {
         } catch Auth0Service.AuthError.loginRequired {
             // Already logged out by getAccessTokenSilently
         } catch {
-            AppObservability.captureMessage("onboard failed: \(error)")
+            AppObservability.capture(error, context: ["where": "onboard"])
             onboardFailed = true
             // Transient failure: keep the session on cached data and retry later.
             onboardRetryTask?.cancel()

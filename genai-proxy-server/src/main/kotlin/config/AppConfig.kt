@@ -98,6 +98,10 @@ data class AppConfig(
     val deviceRegistrationsPerHour: Int = DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
     /** DEVELOPER_API_KEY_TTL_DAYS: how long a developer API key works after it is made. */
     val developerApiKeyTtlDays: Long = DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
+    /** ENGINE_SERVICE_KEY: the key every call to the engine is signed with (UA-679); null sends them unsigned. */
+    val engineServiceKey: SecretValue? = null,
+    /** CONTENT_REPORT_RETENTION_DAYS: how long a content report is kept after it was filed or last resolved. */
+    val contentReportRetentionDays: Long = DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -124,6 +128,7 @@ data class AppConfig(
         const val DEFAULT_DEVICE_MAX_ACTIVE = 10
         const val DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR = 5
         const val DEFAULT_DEVELOPER_API_KEY_TTL_DAYS = 90L
+        const val DEFAULT_CONTENT_REPORT_RETENTION_DAYS = 90L
 
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
@@ -166,6 +171,9 @@ data class AppConfig(
             deviceMaxActive = positiveInt("DEVICE_MAX_ACTIVE") ?: DEFAULT_DEVICE_MAX_ACTIVE,
             deviceRegistrationsPerHour = positiveInt("DEVICE_REGISTRATIONS_PER_HOUR") ?: DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
             developerApiKeyTtlDays = positiveInt("DEVELOPER_API_KEY_TTL_DAYS")?.toLong() ?: DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
+            engineServiceKey = System.getenv("ENGINE_SERVICE_KEY")?.trim()?.takeIf { it.isNotEmpty() }?.let(::SecretValue),
+            contentReportRetentionDays = System.getenv("CONTENT_REPORT_RETENTION_DAYS")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+                ?: DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
@@ -186,6 +194,13 @@ data class AppConfig(
                 ?.toSet()
                 ?: emptySet()
     }
+}
+
+/** A secret from the environment; it never prints, so a logged config can't carry it. */
+class SecretValue(val value: String) {
+    override fun toString(): String = "SecretValue(***)"
+    override fun equals(other: Any?): Boolean = other is SecretValue && other.value == value
+    override fun hashCode(): Int = value.hashCode()
 }
 
 /**

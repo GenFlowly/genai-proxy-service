@@ -111,7 +111,7 @@ class AdminAuditRoutesTest {
             ),
             entry
         )
-        assertEquals(now.plusSeconds(400L * 24 * 3600).epochSecond, expiresAt)
+        assertEquals(now.plus(com.genflowly.service.AdminAuditService.RETENTION).epochSecond, expiresAt)
         assertFalse(secret in Json.encodeToString(entry), "the audit row holds the key")
     }
 

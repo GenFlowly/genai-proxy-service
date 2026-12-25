@@ -11,6 +11,8 @@
 #   SENTRY_AUTH_TOKEN / SENTRY_ORG / SENTRY_PROJECT (required once IOS_SENTRY_DSN is set: dSYM upload)
 
 require "base64"
+require "fileutils"
+require "securerandom"
 require "tmpdir"
 
 default_platform(:ios)
@@ -111,13 +113,32 @@ platform :ios do
       UI.user_error!("IOS_AUTH0_CLIENT_ID is empty: a production build would ship the placeholder client ID from Release.xcconfig and nobody could sign in.")
     end
 
-    setup_ci
-    import_certificate(
-      certificate_path: write_secret_file("distribution.p12", secret("IOS_DISTRIBUTION_CERT_P12")),
-      certificate_password: ENV["IOS_DISTRIBUTION_CERT_PASSWORD"].to_s,
-      keychain_name: KEYCHAIN,
-      keychain_password: ""
-    )
+    # setup_ci's keychain, with a password of its own instead of setup_ci's empty one. Only on CI,
+    # as setup_ci: on a Mac it would replace the person's default keychain.
+    keychain_password = SecureRandom.hex(32)
+    if FastlaneCore::Helper.ci?
+      create_keychain(
+        name: KEYCHAIN,
+        password: keychain_password,
+        default_keychain: true,
+        unlock: true,
+        timeout: 3600,
+        lock_when_sleeps: true,
+        add_to_search_list: true
+      )
+    end
+    # The decoded .p12 exists only while it is imported.
+    p12_dir = Dir.mktmpdir
+    begin
+      import_certificate(
+        certificate_path: write_secret_file(p12_dir, "distribution.p12", secret("IOS_DISTRIBUTION_CERT_P12")),
+        certificate_password: ENV["IOS_DISTRIBUTION_CERT_PASSWORD"].to_s,
+        keychain_name: KEYCHAIN,
+        keychain_password: keychain_password
+      )
+    ensure
+      FileUtils.remove_entry_secure(p12_dir)
+    end
 
     profile = { api_key: api_key, app_identifier: APP_IDENTIFIER, readonly: false }
     profile[:cert_id] = ENV["IOS_DISTRIBUTION_CERT_ID"] unless ENV["IOS_DISTRIBUTION_CERT_ID"].to_s.strip.empty?
@@ -192,9 +213,10 @@ def secret(name)
   value
 end
 
-def write_secret_file(name, base64)
-  path = File.join(Dir.mktmpdir, name)
+def write_secret_file(dir, name, base64)
+  path = File.join(dir, name)
   File.binwrite(path, Base64.decode64(base64))
+  File.chmod(0o600, path)
   path
 end
 
