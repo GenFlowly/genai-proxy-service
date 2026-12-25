@@ -48,8 +48,6 @@ export interface LambdaStackProps extends cdk.StackProps {
     // (voyage/openai) run on the customer's own key, or for a PAYGO customer
     // without one on a platform key (SystemApiKeys, below).
     customerApiKeyTableName: string;
-    /** Auth0 client ids allowed to call POST /purge-vectors (comma-separated; empty refuses all). */
-    purgeAllowedClientIds?: string;
     // Cost and Usage settings pages: per-customer usage/cost rollup (write) and
     // embedding model pricing (read) — see genai-proxy-server's
     // UsageRollupRepository/ModelCatalogService for the owning side.
@@ -76,7 +74,6 @@ export class LambdaStack extends cdk.Stack {
     public readonly parseAndChunkLambda: DockerImageFunction;
     public readonly createAndStoreLambda: DockerImageFunction;
     public readonly createCollectionsLambda: DockerImageFunction;
-    public readonly purgeVectorsLambda: DockerImageFunction;
     public readonly zillizHeartbeatLambda: DockerImageFunction;
     public readonly pollVoyageBatchesLambda: DockerImageFunction;
     public readonly accumulateVoyageNotesLambda: DockerImageFunction;
@@ -496,39 +493,6 @@ export class LambdaStack extends cdk.Stack {
         grantPlatformVectorDb(this.createCollectionsLambda, false);
         grantVectorDbUsage(this.createCollectionsLambda);
         grantVendorKeyDecrypt(this.createCollectionsLambda);
-
-        /**
-         * Purge Vectors Lambda (PDF plan 3.9)
-         * Deletes a customer's conversation vectors, or drops all their
-         * collections, when genai-proxy-server purges a conversation or a
-         * customer. Same image as create-collections with its own handler;
-         * service-only: the handler accepts just the Auth0 client-credentials
-         * tokens of the clients in PURGE_ALLOWED_CLIENT_IDS.
-         */
-        this.purgeVectorsLambda = new DockerImageFunction(this, `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-purge-vectors-lambda`, {
-            functionName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-purge-vectors-lambda`,
-            code: DockerImageCode.fromEcr(props.createCollectionsRepo, {
-                tagOrDigest: props.createCollectionsImageTag || 'create-collections-latest',
-                cmd: ['handlers.purge_vectors_lambda.handler'],
-            }),
-            memorySize: 512,
-            // API Gateway answers after 30 s anyway; the purge is idempotent and re-run by the proxy
-            timeout: cdk.Duration.seconds(60),
-            architecture: lambda.Architecture.X86_64,
-            environment: {
-                ...appEnv,
-                CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
-                PURGE_ALLOWED_CLIENT_IDS: props.purgeAllowedClientIds || '',
-                ...platformVectorDbEnv,
-                ...vectorDbUsageEnv,
-            },
-        });
-
-        customerProfileTable.grantReadData(this.purgeVectorsLambda);
-        customerVectorDBConfigTable.grantReadData(this.purgeVectorsLambda);
-        grantPlatformVectorDb(this.purgeVectorsLambda, false);
-        grantVectorDbUsage(this.purgeVectorsLambda);
-        grantVendorKeyDecrypt(this.purgeVectorsLambda);
 
         /**
          * Zilliz Heartbeat Lambda

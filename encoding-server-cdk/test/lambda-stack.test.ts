@@ -53,7 +53,6 @@ const apiTemplate = Template.fromStack(
     stage,
     ingestNotesLambda: lambdaStack.ingestNotesLambda,
     createCollectionsLambda: lambdaStack.createCollectionsLambda,
-    purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
     auth0Domain: 'example.auth0.com',
     createCollectionsThrottle: { rateLimit: 5, burstLimit: 10 },
     throttle: { rateLimit: 50, burstLimit: 100 },
@@ -137,7 +136,6 @@ const USAGE_WRITERS = [
   'create-and-store',
   'poll-voyage-batches',
   'create-collections',
-  'purge-vectors',
 ];
 
 for (const name of USAGE_WRITERS) {
@@ -150,7 +148,7 @@ for (const name of USAGE_WRITERS) {
   });
 }
 
-for (const name of ['create-collections', 'purge-vectors']) {
+for (const name of ['create-collections']) {
   test(`${name} gets UpdateItem alone on CustomerAIUsage`, () => {
     assert.deepEqual(usageTableActions(name), ['dynamodb:UpdateItem']);
   });
@@ -201,7 +199,6 @@ const VENDOR_KEY_READERS = [
   'poll-voyage-batches',
   'accumulate-voyage-notes',
   'create-collections',
-  'purge-vectors',
   'zilliz-heartbeat',
 ];
 
@@ -286,4 +283,17 @@ test('the lambdas that resolve a caller map its azp with the proxy client ids', 
     assert.equal(variables.AUTH0_ADMIN_PANEL_CLIENT_IDS, 'admin-client-id', name);
     assert.equal(variables.CUSTOMER_PROFILE_TABLE_NAME, 'CustomerProfile', name);
   }
+});
+
+// /purge-vectors reported deletions it never made (UA-725); nothing called it.
+test('no route or lambda purges vectors', () => {
+  assert.equal(route('POST /purge-vectors'), undefined);
+  const names = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .map((r) => String(r.Properties.FunctionName));
+  assert.deepEqual(names.filter((n) => n.includes('purge')), []);
+  const commands = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .flatMap((r) => r.Properties.ImageConfig?.Command ?? []);
+  assert.deepEqual(commands.filter((c: string) => c.includes('purge')), []);
 });

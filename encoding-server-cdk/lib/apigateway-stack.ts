@@ -14,7 +14,6 @@ export interface ApiGatewayStackProps extends cdk.StackProps {
     stage: STAGES;
     ingestNotesLambda: lambda.IFunction;
     createCollectionsLambda: lambda.IFunction;
-    purgeVectorsLambda: lambda.IFunction;
     auth0Domain: string;
     /** Throttle of POST /create-collections, which defines shared collections on a cluster. */
     createCollectionsThrottle: apigatewayv2.ThrottleSettings;
@@ -161,15 +160,6 @@ export class ApiGatewayStack extends cdk.Stack {
         };
         // A route setting names an existing route.
         createCollectionsRoutes.forEach((route) => cfnStage.node.addDependency(route));
-
-        // Customer and conversation vector purges (PDF plan 3.9): the same JWT
-        // authorizer, then the handler admits only the proxy's M2M client
-        this.api.addRoutes({
-            path: '/purge-vectors',
-            methods: [apigatewayv2.HttpMethod.POST],
-            integration: new HttpLambdaIntegration('PurgeVectorsIntegration', props.purgeVectorsLambda),
-            authorizer: authorizer,
-        });
 
 
         // API endpoint output

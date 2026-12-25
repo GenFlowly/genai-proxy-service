@@ -160,31 +160,6 @@ registry's dimension: a body `dimension` is ignored and any other model gets
 default 5 / 10). Collections of a model the warm-up refuses are created on
 first write, with the dimension of the real vectors.
 
-### POST /purge-vectors
-
-Deletes a customer's vectors when genai-proxy-server purges the customer or
-one of their conversations (PDF plan 3.9). Service-to-service only: the proxy
-sends an Auth0 client-credentials (machine-to-machine) token, which the API
-Gateway JWT authorizer validates like any other; the handler then requires
-`gty = client-credentials` and the token's client id (`azp`) in
-`PURGE_ALLOWED_CLIENT_IDS`. User tokens get 403, and so does every call while
-`PURGE_ALLOWED_CLIENT_IDS` is unset.
-
-```json
-{ "customerId": "CU20EA760EBA18", "conversationId": "<conversation id>" }
-```
-deletes every vector with `conversation_key == "<conversation id>"` from the
-customer's `{customerId}_conversation_*` collections, and
-
-```json
-{ "customerId": "CU20EA760EBA18", "dropCollections": true }
-```
-drops every `{customerId}_*` collection. Both are idempotent (a missing
-collection or vector is not an error). Ids are validated first: customer ids
-are `[A-Za-z0-9-]` only (so the `{customerId}_` prefix never matches another
-customer), conversation ids too (so they cannot break out of the filter), and
-`System`/`PUBLIC` are refused.
-
 ### POST /encode-notes (and /encode-memories, /encode-conversations, /encode-instructions, /encode-parts)
 
 Accept a single envelope or an array of envelopes; `dataType` (NOTE, MEMORY,
@@ -223,7 +198,6 @@ asynchronously.
 handlers/
   ingest_notes_lambda.py           # /encode-notes (and the other /encode-* routes) → SQS
   create_collections_lambda.py     # /create-collections
-  purge_vectors_lambda.py          # /purge-vectors (customer / conversation purge)
   zilliz_heartbeat_lambda.py       # daily one-row read per customer cluster (free-tier idle suspend)
   trigger_lambda.py                # SQS → starts Step Function
   parse_and_chunk_lambda.py        # chunking step
@@ -298,7 +272,7 @@ matching `Dockerfile.*`):
 | parse-and-chunk | `Dockerfile.parse_and_chunk` | parse_and_chunk, trigger lambda |
 | create-embeddings | `Dockerfile.create_embeddings` | realtime embed step |
 | store-embeddings | `Dockerfile.store_embeddings` | store step + batch accumulator + poller |
-| create-collections | `Dockerfile.create_collections` | /create-collections, /purge-vectors + Zilliz heartbeat (CMD overrides) |
+| create-collections | `Dockerfile.create_collections` | /create-collections + Zilliz heartbeat (CMD override) |
 
 Infrastructure (lambdas, SQS, Step Function, API Gateway, EventBridge
 schedules, `VoyageBatchJobs` table) is defined in `../encoding-server-cdk`:
@@ -336,4 +310,3 @@ suspended: the customer does that from the Zilliz console.
 | `DOCUMENTS_BUCKET` / `STAGING_PREFIX` | accumulator, poller | batch payload staging + per-note documents |
 | `VOYAGE_API_KEY` / `OPENAI_API_KEY` | embed lambdas | hosted embedding providers |
 | `MAX_NOTES_PER_RUN` | accumulator | notes per sweep (default 2000) |
-| `PURGE_ALLOWED_CLIENT_IDS` | purge-vectors | comma-separated Auth0 client ids allowed to purge (unset = refuse all) |
