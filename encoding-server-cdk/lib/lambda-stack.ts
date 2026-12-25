@@ -120,6 +120,14 @@ export class LambdaStack extends cdk.Stack {
             grantIndexPermissions: true,
         });
         const systemApiKeyUsageTable = dynamodb.Table.fromTableName(this, 'SystemApiKeyUsageTable', props.systemApiKeyUsageTableName);
+        // Platform keys and clusters are read through this index only
+        // (encoding_library.utils.platform_keys, SYSTEM_API_KEYS_KIND_INDEX default).
+        const grantSystemApiKeysQuery = (fn: lambda.IFunction) => {
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['dynamodb:Query'],
+                resources: [`${systemApiKeysTable.tableArn}/index/kindIndex`],
+            }));
+        };
         const customerPreferencesTable = dynamodb.Table.fromTableName(this, 'CustomerPreferencesTable', props.customerPreferencesTableName);
         // Stored vendor keys are KMS-encrypted by the proxy with one key
         // (genai-proxy-server-cdk KmsStack, export KMSKeyArn): the lambdas may
@@ -140,7 +148,7 @@ export class LambdaStack extends cdk.Stack {
         // rejects INVALID and writes lastUsedAt (UpdateItem), and per-key
         // usage is kept with ADD.
         const grantSystemApiKeys = (fn: lambda.IFunction) => {
-            systemApiKeysTable.grantReadData(fn);
+            grantSystemApiKeysQuery(fn);
             systemApiKeysTable.grant(fn, 'dynamodb:UpdateItem');
             systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
             fn.addToRolePolicy(new iam.PolicyStatement({
@@ -187,7 +195,7 @@ export class LambdaStack extends cdk.Stack {
             SYSTEM_API_KEY_USAGE_TABLE: props.systemApiKeyUsageTableName,
         };
         const grantPlatformVectorDb = (fn: lambda.IFunction, assigns: boolean) => {
-            systemApiKeysTable.grantReadData(fn);
+            grantSystemApiKeysQuery(fn);
             systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
             fn.addToRolePolicy(new iam.PolicyStatement({
                 actions: ['dynamodb:Query'],
@@ -241,7 +249,8 @@ export class LambdaStack extends cdk.Stack {
         });
 
         props.ingestionQueue.grantSendMessages(this.ingestNotesLambda);
-        customerProfileTable.grantReadData(this.ingestNotesLambda);
+        // The caller's profile: GetItem on (sub, client), Query on sub.
+        customerProfileTable.grant(this.ingestNotesLambda, 'dynamodb:GetItem', 'dynamodb:Query');
 
         /**
          * Processing Workflow
@@ -285,7 +294,7 @@ export class LambdaStack extends cdk.Stack {
         contentSourceTables.forEach((table) => table.grant(this.parseAndChunkLambda, 'dynamodb:GetItem'));
         // Semantic chunking (only) embeds, on the customer's own hosted-provider
         // key or a platform key; the FREE cap check and a key's lock run here.
-        customerApiKeyTable.grantReadData(this.parseAndChunkLambda);
+        customerApiKeyTable.grant(this.parseAndChunkLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.parseAndChunkLambda);
         grantPaygo(this.parseAndChunkLambda);
         grantVendorKeyDecrypt(this.parseAndChunkLambda);
@@ -318,18 +327,19 @@ export class LambdaStack extends cdk.Stack {
             },
         });
         contentSourceTables.forEach((table) => table.grant(this.createAndStoreLambda, 'dynamodb:GetItem'));
-        customerVectorDBConfigTable.grantReadData(this.createAndStoreLambda);
+        customerVectorDBConfigTable.grant(this.createAndStoreLambda, 'dynamodb:GetItem');
         grantPlatformVectorDb(this.createAndStoreLambda, true);
         // Embeds on the customer's own hosted-provider key (voyage/openai), or
         // a platform key for PAYGO customers.
-        customerApiKeyTable.grantReadData(this.createAndStoreLambda);
+        customerApiKeyTable.grant(this.createAndStoreLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.createAndStoreLambda);
         grantPaygo(this.createAndStoreLambda);
         // Store step marks NOTE rows synced and stamps INSTRUCTION and PART
-        // rows with their milvus_ids after insertion.
-        customerNotesTable.grantReadWriteData(this.createAndStoreLambda);
-        instructionsTable.grantReadWriteData(this.createAndStoreLambda);
-        partsTable.grantReadWriteData(this.createAndStoreLambda);
+        // rows with their milvus_ids after insertion: a conditional
+        // UpdateItem on the row it read (GetItem, above).
+        [customerNotesTable, instructionsTable, partsTable].forEach(
+            (table) => table.grant(this.createAndStoreLambda, 'dynamodb:UpdateItem')
+        );
         vectorSyncPendingTable.grant(this.createAndStoreLambda, 'dynamodb:DeleteItem');
         // Cost and Usage: writes per-customer embedding usage after each
         // embed call, reads AIModelCatalog to price it.
@@ -402,14 +412,15 @@ export class LambdaStack extends cdk.Stack {
         });
         props.customerDocumentsBucket.grantReadWrite(this.pollVoyageBatchesLambda);
         this.voyageBatchJobsTable.grantReadWriteData(this.pollVoyageBatchesLambda);
-        customerVectorDBConfigTable.grantReadData(this.pollVoyageBatchesLambda);
+        customerVectorDBConfigTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:GetItem');
         grantPlatformVectorDb(this.pollVoyageBatchesLambda, true);
-        // Poller marks notes synced (store step) and resets them on failure
-        customerNotesTable.grantReadWriteData(this.pollVoyageBatchesLambda);
+        // Poller checks a note still exists (GetItem), marks it synced (store
+        // step) and resets it on failure (UpdateItem).
+        customerNotesTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:GetItem', 'dynamodb:UpdateItem');
         vectorSyncPendingTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:DeleteItem');
         // Polls/downloads a batch on the key it ran on: the job's customer's own
         // Voyage key, or the platform key the job names.
-        customerApiKeyTable.grantReadData(this.pollVoyageBatchesLambda);
+        customerApiKeyTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.pollVoyageBatchesLambda);
         // Cost and Usage: records the completed batch job's embedding usage
         // (job row already carries customer_id/model_name) against the
@@ -443,10 +454,16 @@ export class LambdaStack extends cdk.Stack {
         embeddingModelRegistryTable.grantReadData(this.accumulateVoyageNotesLambda);
         props.customerDocumentsBucket.grantReadWrite(this.accumulateVoyageNotesLambda);
         this.voyageBatchJobsTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
-        customerNotesTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
+        // Finds pending notes through the sparse status index and claims,
+        // stamps or resets each one (UpdateItem).
+        this.accumulateVoyageNotesLambda.addToRolePolicy(new iam.PolicyStatement({
+            actions: ['dynamodb:Query'],
+            resources: [`${customerNotesTable.tableArn}/index/${NOTES_EMBEDDING_STATUS_INDEX}`],
+        }));
+        customerNotesTable.grant(this.accumulateVoyageNotesLambda, 'dynamodb:UpdateItem');
         // Resolves each pending note's Voyage key (the customer's own, or a
         // platform key for PAYGO) before grouping notes per key.
-        customerApiKeyTable.grantReadData(this.accumulateVoyageNotesLambda);
+        customerApiKeyTable.grant(this.accumulateVoyageNotesLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.accumulateVoyageNotesLambda);
         grantPaygo(this.accumulateVoyageNotesLambda);
         grantVendorKeyDecrypt(this.accumulateVoyageNotesLambda);
@@ -488,8 +505,8 @@ export class LambdaStack extends cdk.Stack {
             },
         });
 
-        customerProfileTable.grantReadData(this.createCollectionsLambda);
-        customerVectorDBConfigTable.grantReadData(this.createCollectionsLambda);
+        customerProfileTable.grant(this.createCollectionsLambda, 'dynamodb:GetItem', 'dynamodb:Query');
+        customerVectorDBConfigTable.grant(this.createCollectionsLambda, 'dynamodb:GetItem');
         grantPlatformVectorDb(this.createCollectionsLambda, false);
         grantVectorDbUsage(this.createCollectionsLambda);
         grantVendorKeyDecrypt(this.createCollectionsLambda);
@@ -518,10 +535,12 @@ export class LambdaStack extends cdk.Stack {
             },
         });
 
-        customerVectorDBConfigTable.grantReadData(this.zillizHeartbeatLambda);
+        // Lists the customers with a cluster of their own (one Scan a day,
+        // projected to customerId), then reads each one's credentials.
+        customerVectorDBConfigTable.grant(this.zillizHeartbeatLambda, 'dynamodb:Scan', 'dynamodb:GetItem');
         // Platform clusters: read from the kindIndex, capacity written back
         // to each cluster's row.
-        systemApiKeysTable.grantReadData(this.zillizHeartbeatLambda);
+        grantSystemApiKeysQuery(this.zillizHeartbeatLambda);
         systemApiKeysTable.grant(this.zillizHeartbeatLambda, 'dynamodb:UpdateItem');
         grantVendorKeyDecrypt(this.zillizHeartbeatLambda);
 
