@@ -10,6 +10,8 @@ import com.genflowly.observability.Metrics
 import com.genflowly.repository.DeveloperApiKeyRepository
 import com.genflowly.repository.UsageRollupRepository
 import io.ktor.server.application.ApplicationCall
+import com.genflowly.utils.DEVELOPER_API_ROUTES
+import com.genflowly.utils.developerApiRouteAllowed
 import io.ktor.util.AttributeKey
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -225,11 +227,16 @@ class DeveloperApiKeyService(
 }
 
 /**
- * The "apiKey" provider's answer for [token]: the key's principal, or null. An expired key
- * also marks the call ([DEVELOPER_API_KEY_EXPIRED]) so the 401 carries KEY_DEVELOPER_EXPIRED.
+ * The "apiKey" provider's answer for [token]: the key's principal, or null. A route outside
+ * [DEVELOPER_API_ROUTES] never takes a key, so the key isn't even looked up there. An expired
+ * key also marks the call ([DEVELOPER_API_KEY_EXPIRED]) so the 401 carries KEY_DEVELOPER_EXPIRED.
  */
-suspend fun ApplicationCall.developerApiKeyPrincipal(service: DeveloperApiKeyService, token: String): ApiKeyPrincipal? =
-    when (val result = service.check(token)) {
+suspend fun ApplicationCall.developerApiKeyPrincipal(service: DeveloperApiKeyService, token: String): ApiKeyPrincipal? {
+    if (!developerApiRouteAllowed()) {
+        Metrics.count("developer_api_key_auth_total", 1.0, "status" to "route_refused")
+        return null
+    }
+    return when (val result = service.check(token)) {
         is DeveloperApiKeyCheck.Accepted -> result.principal
         DeveloperApiKeyCheck.Expired -> {
             attributes.put(DEVELOPER_API_KEY_EXPIRED, Unit)
@@ -237,3 +244,4 @@ suspend fun ApplicationCall.developerApiKeyPrincipal(service: DeveloperApiKeySer
         }
         DeveloperApiKeyCheck.Rejected -> null
     }
+}

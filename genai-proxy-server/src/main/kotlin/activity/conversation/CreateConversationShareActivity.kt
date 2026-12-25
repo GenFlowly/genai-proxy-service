@@ -28,7 +28,7 @@ fun Route.registerCreateConversationShareRoutes(
     customerProfileService: CustomerProfileService,
     conversationManagementService: ConversationManagementService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         post(Routes.CREATE_CONVERSATION_SHARE, {
             tags("Conversations")
             summary = "Share a conversation with another user"

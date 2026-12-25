@@ -26,7 +26,7 @@ fun Route.registerCreateInstructionShareRoutes(
     instructionService: InstructionService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         post(Routes.CREATE_INSTRUCTION_SHARE, {
             tags("Instructions")
             summary = "Share an instruction with another user"

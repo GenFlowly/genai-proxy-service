@@ -27,7 +27,7 @@ fun Route.registerStoreApiKeyRoutes(
     customerCredentialsService: CustomerCredentialsService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         post(Routes.STORE_API_KEY, {
             tags("Customer")
             summary = "Store an AI vendor API key"
