@@ -30,15 +30,26 @@ its code in X-Service-Auth-Refused. /health and /metrics are exempt.
 
 ENGINE_SERVICE_AUTH: enforce (default); report lets an unsigned request
 through, logged, counted and reminded of with an ERROR every 10 minutes, for
-a rollout; off trusts the headers and body it is sent, without a key, and
-only outside production (local development). Any other engine without a key,
-and off in production, answers every request 503
-{"code": "SERVICE_AUTH_NOT_CONFIGURED"}.
+a rollout, until ENGINE_SERVICE_AUTH_REPORT_UNTIL and then enforces (without
+that instant it enforces from the start); off trusts the headers and body it
+is sent, without a key, and only outside production (local development). Any
+other engine without a key, and off in production, answers every request 503
+{"code": "SERVICE_AUTH_NOT_CONFIGURED"}. The gauge service_auth_report_mode
+reads 1 while report mode lets unsigned requests through.
+
+ENGINE_SERVICE_KEY_PREVIOUS, for a key rotation's rollout: a signature under
+it is accepted too, until ENGINE_SERVICE_KEY_PREVIOUS_UNTIL. The engine never
+signs; the proxy signs with ENGINE_SERVICE_KEY alone.
+
+Both instants are ISO 8601, a date (its 00:00 UTC) or a date and time (UTC
+unless it names an offset), at most 7 days after the engine starts; any other
+value is not used.
 
 The hop rides Fly's private network (flycast over the WireGuard-encrypted
 6PN), which is its transport protection; the signature is what authenticates
 it.
 """
+import datetime
 import hashlib
 import heapq
 import hmac
@@ -56,13 +67,17 @@ from fastapi import FastAPI, HTTPException
 from prometheus_fastapi_instrumentator.routing import get_route_name
 from starlette.requests import HTTPConnection
 
-from encoding_library.observability import count
+from encoding_library.observability import count, gauge
 
 logger = logging.getLogger(__name__)
 
 KEY_ENV = "ENGINE_SERVICE_KEY"
 MODE_ENV = "ENGINE_SERVICE_AUTH"
 MAX_BODY_ENV = "ENGINE_MAX_BODY_BYTES"
+REPORT_UNTIL_ENV = "ENGINE_SERVICE_AUTH_REPORT_UNTIL"
+PREVIOUS_KEY_ENV = "ENGINE_SERVICE_KEY_PREVIOUS"
+PREVIOUS_UNTIL_ENV = "ENGINE_SERVICE_KEY_PREVIOUS_UNTIL"
+REPORT_MODE_GAUGE = "service_auth_report_mode"
 ENFORCE = "enforce"
 REPORT = "report"
 OFF = "off"
@@ -71,6 +86,7 @@ MIN_KEY_LENGTH = 32
 # 3072 floats as JSON (about 13 MB), and a long conversation's history.
 DEFAULT_MAX_BODY = 32 * 1024 * 1024
 SKEW_SEC = 300
+MAX_DEADLINE_SEC = 7 * 24 * 3600
 NONCE_CAPACITY = 100_000
 EXEMPT_PATHS = frozenset({"/health", "/metrics"})
 ADMIN_SCOPE = "admin"
@@ -119,6 +135,9 @@ class Settings:
     mode: str
     production: bool
     max_body: int = DEFAULT_MAX_BODY
+    report_until: Optional[float] = None
+    previous_key: Optional[bytes] = None
+    previous_until: Optional[float] = None
 
     @property
     def configured(self) -> bool:
@@ -127,14 +146,61 @@ class Settings:
             return not self.production
         return self.key is not None
 
+    def reporting(self, now: float) -> bool:
+        """Whether report mode lets unsigned requests through at [now]."""
+        return self.mode == REPORT and self.report_until is not None and now < self.report_until
+
+    def previous_key_at(self, now: float) -> Optional[bytes]:
+        if self.previous_key is None or self.previous_until is None or now >= self.previous_until:
+            return None
+        return self.previous_key
+
     def __repr__(self) -> str:
         return (f"Settings(key={'set' if self.key else 'unset'}, mode={self.mode}, production={self.production}, "
-                f"max_body={self.max_body})")
+                f"max_body={self.max_body}, report_until={self.report_until}, "
+                f"previous_key={'set' if self.previous_key else 'unset'}, previous_until={self.previous_until})")
 
 
-def settings_from_env(environ=None) -> Settings:
+def _instant(text: str) -> Optional[float]:
+    """An ISO 8601 date (its 00:00 UTC) or date and time (UTC unless it names an offset), as unix seconds."""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            parsed = datetime.datetime.combine(datetime.date.fromisoformat(text), datetime.time())
+        elif "T" in text:
+            parsed = datetime.datetime.fromisoformat(text)
+        else:
+            return None
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
+def _deadline(env, name: str, now: float) -> Optional[float]:
+    """[name]'s instant, if it is one at most MAX_DEADLINE_SEC after [now]; None, logged, for any other value."""
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return None
+    value = _instant(raw)
+    if value is None:
+        logger.error("%s is not an ISO 8601 date or date and time; it is not used", name)
+    elif value > now + MAX_DEADLINE_SEC:
+        logger.error("%s is more than 7 days ahead; it is not used", name)
+        value = None
+    return value
+
+
+def _key(env, name: str) -> Optional[bytes]:
+    raw = (env.get(name) or "").strip()
+    if raw and len(raw) < MIN_KEY_LENGTH:
+        logger.error("%s is shorter than %d characters and is not used", name, MIN_KEY_LENGTH)
+    return raw.encode("utf-8") if len(raw) >= MIN_KEY_LENGTH else None
+
+
+def settings_from_env(environ=None, now: Optional[float] = None) -> Settings:
     env = os.environ if environ is None else environ
-    raw = (env.get(KEY_ENV) or "").strip()
+    now = time.time() if now is None else now
     mode = (env.get(MODE_ENV) or ENFORCE).strip().lower()
     if mode not in (ENFORCE, REPORT, OFF):
         logger.warning("%s=%r is not enforce, report or off; enforcing", MODE_ENV, mode)
@@ -145,10 +211,20 @@ def settings_from_env(environ=None) -> Settings:
         logger.warning("%s is not a number; %d bytes", MAX_BODY_ENV, DEFAULT_MAX_BODY)
         max_body = DEFAULT_MAX_BODY
     production = (env.get("APP_ENV") or "development").strip().lower() == "production"
-    if raw and len(raw) < MIN_KEY_LENGTH:
-        logger.error("%s is shorter than %d characters and is not used", KEY_ENV, MIN_KEY_LENGTH)
-    key = raw.encode("utf-8") if len(raw) >= MIN_KEY_LENGTH else None
-    return Settings(key=key, mode=mode, production=production, max_body=max_body if max_body > 0 else DEFAULT_MAX_BODY)
+    key = _key(env, KEY_ENV)
+    report_until = _deadline(env, REPORT_UNTIL_ENV, now) if mode == REPORT else None
+    previous_key = _key(env, PREVIOUS_KEY_ENV)
+    previous_until = None
+    if previous_key is not None:
+        previous_until = _deadline(env, PREVIOUS_UNTIL_ENV, now)
+        if previous_key == key:
+            previous_key = previous_until = None
+        elif previous_until is None:
+            logger.error("%s is not used without %s, an instant at most 7 days ahead", PREVIOUS_KEY_ENV,
+                         PREVIOUS_UNTIL_ENV)
+            previous_key = None
+    return Settings(key=key, mode=mode, production=production, max_body=max_body if max_body > 0 else DEFAULT_MAX_BODY,
+                    report_until=report_until, previous_key=previous_key, previous_until=previous_until)
 
 
 def canonical(method: str, target: str, timestamp: str, nonce: str, customer_id: str, client_app: str,
@@ -308,6 +384,7 @@ class ServiceAuthMiddleware:
         self._warned: dict[tuple[str, str], float] = {}
         self._warn_lock = threading.Lock()
         self._reminded_at: Optional[float] = None
+        self._report_ended = False
 
     async def __call__(self, scope, receive, send):
         if self.settings.mode == REPORT:
@@ -343,7 +420,7 @@ class ServiceAuthMiddleware:
         if self.settings.mode == OFF:
             return False
         if not any(name in headers for name in _SIGNATURE_HEADERS):
-            if self.settings.mode != REPORT:
+            if not self.settings.reporting(self._clock()):
                 raise _Refusal(401, UNAUTHORIZED, "unsigned")
             return False
         timestamp, nonce, given = (headers.get(name) for name in _SIGNATURE_HEADERS)
@@ -371,7 +448,10 @@ class ServiceAuthMiddleware:
         message = canonical(method, _target(scope), timestamp, nonce, customer, client_app, runner,
                             body_digest(body), service_scope)
         if not hmac.compare_digest(signature(self.settings.key, message), given):
-            raise _Refusal(401, UNAUTHORIZED, "bad_signature")
+            previous = self.settings.previous_key_at(self._clock())
+            if previous is None or not hmac.compare_digest(signature(previous, message), given):
+                raise _Refusal(401, UNAUTHORIZED, "bad_signature")
+            self._note(scope, "previous_key", logging.WARNING, "Verified a request to %s with the previous key (%s)")
         if not self.nonces.first_use(nonce, int(timestamp)):
             raise _Refusal(401, UNAUTHORIZED, "replayed")
         return ServiceIdentity(customer, client_app, runner, service_scope or "", signed=True)
@@ -404,12 +484,19 @@ class ServiceAuthMiddleware:
 
     def _remind_of_report_mode(self) -> None:
         now = self._clock()
+        if not self.settings.reporting(now):
+            with self._warn_lock:
+                ended, self._report_ended = self._report_ended, True
+            if not ended and self.settings.report_until is not None:
+                logger.warning("%s=report: report mode ended at %s; enforcing", MODE_ENV,
+                               _iso(self.settings.report_until))
+            return
         with self._warn_lock:
             if self._reminded_at is not None and now - self._reminded_at < _REPORT_REMINDER_SEC:
                 return
             self._reminded_at = now
-        logger.error("%s=report: unsigned requests are accepted with the identity they assert; "
-                     "set it back to enforce once the proxy signs", MODE_ENV)
+        logger.error("%s=report until %s: unsigned requests are accepted with the identity they assert; "
+                     "set it back to enforce once the proxy signs", MODE_ENV, _iso(self.settings.report_until))
 
     def _note(self, scope, reason: str, level: int, message: str) -> None:
         """Logs once per route and reason a minute, so a flood can't fill the log."""
@@ -423,6 +510,12 @@ class ServiceAuthMiddleware:
         logger.log(level, message, route, reason)
 
 
+def _iso(instant: Optional[float]) -> str:
+    if instant is None:
+        return "none"
+    return datetime.datetime.fromtimestamp(instant, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
 def identity(request) -> Optional[ServiceIdentity]:
     found = (request.scope.get("state") or {}).get(STATE_KEY)
     return found if isinstance(found, ServiceIdentity) else None
@@ -430,8 +523,8 @@ def identity(request) -> Optional[ServiceIdentity]:
 
 def unsigned_without_customer(request) -> bool:
     """True for a request let through unsigned (report mode, or off outside
-    production) that names no customer: a caller from before service auth,
-    served as then. Never true on an engine that enforces its key."""
+    production) that names no customer, which a route serves on the customer
+    its body names. Never true on an engine that enforces its key."""
     found = identity(request)
     return found is not None and not found.signed and not found.customer_id
 
@@ -443,7 +536,7 @@ def _refused(status: int, code: str) -> HTTPException:
 def require_customer(request, claimed: Optional[str] = None) -> str:
     """The customer the request was signed for; a customer the body or query
     names must be that one. An unsigned caller that names no customer of its own
-    (unsigned_without_customer) is taken at its word, as before service auth."""
+    (unsigned_without_customer) is taken at its word."""
     found = identity(request)
     customer = found.customer_id if found else ""
     if claimed is not None and unsigned_without_customer(request):
@@ -472,16 +565,24 @@ def require_runner(request, claimed: Optional[str] = None) -> str:
     return runner
 
 
-def require_admin(request) -> None:
+def has_admin_scope(request) -> bool:
     found = identity(request)
-    if found is None or found.scope != ADMIN_SCOPE:
+    return found is not None and found.scope == ADMIN_SCOPE
+
+
+def require_admin(request) -> None:
+    if not has_admin_scope(request):
         raise _refused(403, SCOPE_REQUIRED)
 
 
 def install(app: FastAPI, settings: Optional[Settings] = None, *, nonces: Optional[NonceStore] = None,
             clock=time.time) -> Settings:
     """Puts the check in front of every route of [app]."""
-    settings = settings or settings_from_env()
+    settings = settings or settings_from_env(now=clock())
+    if settings.mode == REPORT and settings.report_until is None:
+        logger.error("%s=report needs %s, an instant at most 7 days ahead: enforcing", MODE_ENV, REPORT_UNTIL_ENV)
+    if settings.previous_key is not None and settings.previous_until is not None:
+        logger.warning("%s verifies signatures until %s", PREVIOUS_KEY_ENV, _iso(settings.previous_until))
     if settings.mode == OFF and settings.production:
         logger.error("%s=off is refused in production: this engine refuses every request but /health and /metrics",
                      MODE_ENV)
@@ -491,4 +592,5 @@ def install(app: FastAPI, settings: Optional[Settings] = None, *, nonces: Option
         logger.error("%s is not set: this engine refuses every request but /health and /metrics "
                      "(set %s=off to run without one outside production)", KEY_ENV, MODE_ENV)
     app.add_middleware(ServiceAuthMiddleware, settings=settings, nonces=nonces, clock=clock)
+    gauge(REPORT_MODE_GAUGE, lambda: 1.0 if settings.reporting(clock()) else 0.0)
     return settings

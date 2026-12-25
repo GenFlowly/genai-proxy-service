@@ -49,9 +49,9 @@ _PROBE_TIMEOUT_S = 20
 
 class ProbeVendorCredentials(BaseModel):
     provider: str  # "voyage" | "openai"
-    # The embedding key is resolved here: the platform EMBEDDING key by id,
-    # else the customer's own key. A body that carries `api_key` is refused
-    # (UA-509).
+    # The embedding key is resolved here: the platform EMBEDDING key by id
+    # (signed admin scope only), else the customer's own key. A body that
+    # carries `api_key` is refused (UA-509).
     platform_key_id: Optional[str] = None
     customer_id: Optional[str] = None
     api_key: str = ""
@@ -180,6 +180,8 @@ async def _probe_vendor(vendor: ProbeVendorCredentials) -> VendorProbeResult:
 async def probe_embedding_models(req: ProbeModelsRequest, request: Request) -> ProbeModelsResponse:
     for vendor in req.vendors:
         refuse_body_key(vendor.api_key, source="embedding_probe", vendor=vendor.provider)
+        if vendor.platform_key_id:
+            service_auth.require_admin(request)
         vendor.customer_id = service_auth.claimed_customer(request, vendor.customer_id)
     results = await asyncio.gather(*(_probe_vendor(v) for v in req.vendors))
     return ProbeModelsResponse(vendor_results=list(results))
