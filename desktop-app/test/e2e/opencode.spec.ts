@@ -106,10 +106,11 @@ test.describe('OpenCode jobs, CI mode', () => {
         { kind: 'local', id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] },
       ] },
     }, SETTINGS));
+    // The servers were ticked on this Mac before, for this chat (UA-689).
     launched = await launchApp({ startUrl: `${server.url}/`, env: {
       ...openCodeEnv('mcp', repo),
       GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': secret }),
-    } });
+    }, profileFiles: chosenLevel(repo, 'read', ['connector:mcp-github', 'local:lms_fake']) });
     await (await localServerDialog(launched.app, 'Fake local', await sinceClaim(job, DIALOG_MS))).getByRole('button', { name: 'Allow once' }).click();
     await jobEnded(job, 'finished');
 

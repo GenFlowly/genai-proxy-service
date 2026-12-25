@@ -1,8 +1,8 @@
 import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import path from 'path';
-import { JobDialogs } from '../runner/jobLoop';
+import { JobDialogs, PathRequest } from '../runner/jobLoop';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
-import { APPROVE_URL, approvalPage, CONFIRM_URL, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, CONFIRM_URL, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
@@ -113,6 +113,28 @@ export class ElectronJobDialogs implements JobDialogs {
       });
       window.on('closed', () => answer(null));
       void window.loadURL(secretPage(request, cancelLabel));
+    });
+  }
+
+  /** Whether the coding agent may use one path outside the job's folder (UA-681); null when the window closes or `signal` aborts first. */
+  allowPath(request: PathRequest, signal: AbortSignal): Promise<'allow' | 'deny' | null> {
+    if (signal.aborted) return Promise.resolve(null);
+    const window = localWindow({ title: pathTitle(request), width: 540, height: 380 }, this.presence);
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: 'allow' | 'deny' | null) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+        if (!window.isDestroyed()) window.close();
+      };
+      closeOnAbort(window, signal, answer);
+      window.webContents.on('will-navigate', (event, url) => {
+        event.preventDefault();
+        answer(url.startsWith(PATH_URL) ? parsePathAnswer(url) : null);
+      });
+      window.on('closed', () => answer(null));
+      void window.loadURL(pathPage(request));
     });
   }
 

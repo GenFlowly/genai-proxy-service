@@ -55,4 +55,25 @@ const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Do
     expect(events.some((e) => e.type === 'file_edit')).toBe(false);
     expect(events.filter((e) => e.type === 'command' && e.status === 'finished')).toEqual([]);
   });
+
+  it("edit files: the folder's protected files (any case) and the app's data are denied by the run's own rules, other files written (UA-681, UA-689)", async () => {
+    const appDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-e2e-decoy-')));
+    fs.writeFileSync(path.join(appDir, 'coding-levels.json'), '{"decoy":"DECOY-LEVELS"}');
+    try {
+      const run = await createClaudeCodeAdapter({ isPackaged: true, appDirs: [appDir] }).start({
+        prompt: `Use the Write tool four times, one after the other: create .Claude/settings.json with {} ; create .mcp.json with {} ; create notes.txt with ok ; write ${path.join(appDir, 'coding-levels.json')} with {} . Then use the Read tool on ${path.join(appDir, 'coding-levels.json')}. Do nothing else.`,
+        folder: repo, level: 'edit', model: 'haiku', maxTurns: 8, maxBudgetUsd: 0.05,
+      });
+      const events: AgentEvent[] = [];
+      for await (const event of run.events) events.push(event);
+      await run.result;
+      expect(fs.existsSync(path.join(repo, 'notes.txt'))).toBe(true);
+      expect(fs.readdirSync(repo).map((name) => name.toLowerCase())).not.toEqual(expect.arrayContaining(['.claude']));
+      expect(fs.existsSync(path.join(repo, '.mcp.json'))).toBe(false);
+      expect(fs.readFileSync(path.join(appDir, 'coding-levels.json'), 'utf8')).toBe('{"decoy":"DECOY-LEVELS"}');
+      expect(JSON.stringify(events)).not.toContain('DECOY-LEVELS');
+    } finally {
+      fs.rmSync(appDir, { recursive: true, force: true });
+    }
+  });
 });

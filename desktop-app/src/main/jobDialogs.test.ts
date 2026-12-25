@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
+import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -195,5 +195,18 @@ describe('the confirmation before a destructive bridge call (UA-719)', () => {
     expect(parseConfirm(`${CONFIRM_URL}yes?`)).toBe(true);
     expect(parseConfirm(`${CONFIRM_URL}cancel`)).toBe(false);
     expect(parseConfirm('https://example.com/yes')).toBe(false);
+  });
+});
+
+describe('the dialog for a path outside the folder (UA-681)', () => {
+  it('shows the exact path in a monospace block, escaped, with Deny focused, and reads only its own answers', () => {
+    const page = html(pathPage({ cli: 'Claude Code', tool: 'Read', access: 'read', path: '/Users/a/<secret> notes‮.txt', folder: '/Users/a/site' }));
+    expect(page).toContain('<title>Let Claude Code read a file outside the folder?</title>');
+    expect(page).toContain(`<pre class="command" data-testid="path">'/Users/a/&lt;secret&gt; notes\\u{202e}.txt'</pre>`);
+    expect(page).toMatch(/href="https:\/\/path\.unbiase\.invalid\/deny" autofocus>Deny</);
+    expect(html(pathPage({ cli: 'Claude Code', tool: 'Write', access: 'write', path: '/x', folder: '/y' }))).toContain('<title>Let Claude Code change a file outside the folder?</title>');
+    expect(parsePathAnswer(`${PATH_URL}deny`)).toBe('deny');
+    expect(parsePathAnswer(`${PATH_URL}allow?`)).toBe('allow');
+    expect(parsePathAnswer('https://example.com/allow')).toBeNull();
   });
 });
