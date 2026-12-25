@@ -59,10 +59,10 @@ final class AppRouter: ObservableObject {
     }
 
     @Published var route: Route = .chat
-    /// The L1 Menu covers the current page; the app launches on it.
-    @Published var isAppMenuOpen = true
-    /// False until a page has been picked: the L1 Menu has no current page to mark at launch.
-    @Published var hasEnteredPage = false
+    /// The L1 Menu covers the current page. Signed out, the app launches on it as the landing page.
+    @Published var isAppMenuOpen: Bool
+    /// False until a page has been picked: signed out, the L1 Menu has no current page to mark.
+    @Published var hasEnteredPage: Bool
     /// The current page's L2 Menu.
     @Published var isMobileMenuOpen = false {
         didSet { if !isMobileMenuOpen { l2MenuAppearsInPlace = false } }
@@ -80,6 +80,12 @@ final class AppRouter: ObservableObject {
     @Published var revealAgentId: String?
     /// The Memory page's list, picked in its L2 Menu; a memory opens in this list's context.
     @Published var memoryScope: MemoryScope = .profileCore
+
+    /// Signed in, the app launches on a new chat; signed out, on the L1 Menu.
+    init(signedIn: Bool = false) {
+        isAppMenuOpen = !signedIn
+        hasEnteredPage = signedIn
+    }
 
     func navigate(_ route: Route) {
         if route == .agents { agentsCategory = .conversation }
