@@ -52,6 +52,23 @@ class PurgeJobWarningsContractTest {
     }
 
     @Test
+    fun `steps read back, and vectors are waived only for a job flagged unreachable, once`() = runTest {
+        jobs.createIfAbsent(job, Instant.now())
+        jobs.recordStep(job, "files")
+        jobs.recordStep(job, "login")
+        assertEquals(setOf("files", "login"), jobs.get(job.type, job.customerId)!!.steps)
+
+        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "cluster deleted", Instant.now()))
+        jobs.addWarningOnce(job, unreachable)
+        assertTrue(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "cluster deleted", Instant.now()))
+        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "again", Instant.now()))
+        assertTrue(jobs.get(job.type, job.customerId)!!.vectorsWaived)
+
+        jobs.complete(job, Instant.now())
+        assertFalse(jobs.waiveVectors(job.jobKey, unreachable, "ADMIN-1", "done already", Instant.now()))
+    }
+
+    @Test
     fun `a job that is gone takes no warning`() = runTest {
         assertFalse(jobs.addWarningOnce(job, unreachable))
     }

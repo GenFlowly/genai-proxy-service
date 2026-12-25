@@ -46,8 +46,8 @@ class ContentDeletionServiceTest {
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
     private val support = mockk<com.genflowly.providers.SnsNotifier>(relaxed = true)
-    private val escalation = VectorPurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
-    private val service = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), vectorEscalation = escalation) { now }
+    private val escalation = PurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
+    private val service = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), escalation = escalation) { now }
     private val audit = mockk<CodingAuditRepository>(relaxed = true)
     private val coding = mockk<CodingJobsClient>()
     private val withCoding = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), audit, coding) { now }
@@ -285,7 +285,7 @@ class ContentDeletionServiceTest {
     @Test
     fun `past the escalation period the job is flagged and support told once, by ids only, while it keeps retrying (F-25)`() = runTest {
         coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("500")
-        coEvery { jobs.addWarningOnce(conversationJob(), VectorPurgeEscalation.VECTORS_UNREACHABLE) } returnsMany listOf(true, false)
+        coEvery { jobs.addWarningOnce(conversationJob(), PurgeEscalation.VECTORS_UNREACHABLE) } returnsMany listOf(true, false)
         val stuck = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofDays(7)), attempts = 40)
 
         assertFailsWith<IllegalStateException> { service.run(stuck) }
@@ -295,6 +295,17 @@ class ContentDeletionServiceTest {
         coVerify(exactly = 1) { support.notifySupport(any(), capture(message)) }
         assertTrue("Job: CONVERSATION#CU1#C1" in message.captured && "Item: C1" in message.captured)
         coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_VECTORS, any()) }
+    }
+
+    @Test
+    fun `vectors an admin waived are skipped with a warning, and the job finishes (F-25)`() = runTest {
+        coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("cluster gone")
+        val waived = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(FINAL_SWEEP_DELAY)).copy(vectorsWaived = true)
+
+        assertEquals(PurgeOutcome.Done, service.run(waived))
+
+        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
+        coVerify { jobs.addWarning(conversationJob(), AccountDeletionService.VECTORS_WAIVED) }
     }
 
     @Test

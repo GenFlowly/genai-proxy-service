@@ -66,7 +66,8 @@ class SharedUsersResolver(
                     picture = null,
                     username = "Public",
                     isDiscoverable = true,
-                    role = role
+                    // The public link is read-only whatever an old row says (SharePolicy grants PUBLIC VIEW only).
+                    role = ShareRole.VIEW
                 )
             }
 

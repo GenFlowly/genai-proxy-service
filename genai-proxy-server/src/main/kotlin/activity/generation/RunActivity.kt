@@ -12,9 +12,6 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.service.ChatKeyResolver
-import com.genflowly.utils.MemoryRedaction
-import com.genflowly.utils.SharedMessageView
-import com.genflowly.utils.SourceRedaction
 import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationOpensInMacAppException
@@ -96,6 +93,9 @@ fun Route.registerRunRoutes(
                 return@get
             }
             val isTestRun = TestRuns.isTestRun(runId)
+            // Whose turn started the run, as recorded when it started: they
+            // watch it whole, anyone else through nonAuthorFrame.
+            var turnAuthor = customerId
             // The account the run ran as: the engine serves a run only to it, and a
             // shared conversation's runs are its owner's.
             var runOwner = customerId
@@ -125,21 +125,7 @@ fun Route.registerRunRoutes(
                     return@get
                 }
                 runOwner = pending.owner
-            }
-            // Privacy of the turn's author: the activity log's memory step and
-            // developer excerpts carry their memory texts, the sources (`ws`
-            // frames, tool calls) name their notes, conversations and emails,
-            // the model's tool calls (`tc`) and a request for input (`ai`)
-            // carry their arguments, and the files its tools make (`ga`) are
-            // keyed under their account. The in-flight turn's author is the
-            // customerId of the conversation's latest persisted message (the
-            // turn's user message lands before generation starts, and any
-            // already-persisted sibling response inherits the same author).
-            // Anyone else watching a shared conversation live gets the text,
-            // the stop reason, memory counts and source kinds, and file names
-            // without keys; an unresolvable author redacts rather than leaks.
-            val turnAuthor = if (isTestRun) customerId else conversationId?.let { cid ->
-                conversationService.getLatestMessageId(cid)?.let { conversationService.getMessage(cid, it)?.customerId }
+                turnAuthor = pending.authorOf(runId)
             }
             val redactForViewer = turnAuthor != customerId
             call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
@@ -156,17 +142,7 @@ fun Route.registerRunRoutes(
                         // vendor's words (which can quote the key) than the
                         // first connection was.
                         val chunk = ChatKeyResolver.scrub(received)
-                        val safeChunk = when {
-                            !redactForViewer -> chunk
-                            chunk is StreamChunk.Activity ->
-                                MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
-                            chunk is StreamChunk.WebSources ->
-                                SourceRedaction.redactSourcesJson(chunk.json)?.let { chunk.copy(json = it) }
-                            chunk is StreamChunk.ToolCalls || chunk is StreamChunk.AwaitingInput -> null
-                            chunk is StreamChunk.GeneratedArtifacts ->
-                                SharedMessageView.artifactsWithoutKeys(chunk.json)?.let { chunk.copy(json = it) }
-                            else -> chunk
-                        }
+                        val safeChunk = if (redactForViewer) nonAuthorFrame(chunk) else chunk
                         safeChunk?.let(framer::frame)?.let { write(it); flush() }
                     }
                     // Terminal frame so a client reconnecting via reattach can
@@ -241,4 +217,23 @@ fun Route.registerRunRoutes(
             call.respond(if (ok) HttpStatusCode.OK else HttpStatusCode.InternalServerError, mapOf("resumed" to ok))
         }
     }
+}
+
+/**
+ * What someone other than the turn's author sees of a run they watch live:
+ * an allowlist, so a frame type the engine adds later stays hidden. They get
+ * the reply's text as it streams (and its resets), how it ended, the run's
+ * position, keepalives, and a failure as the generic TURN_FAILED; the rest
+ * (the activity log, whose tool steps carry calls' arguments, result
+ * excerpts and file keys, coding steps and approval questions; tool calls;
+ * input requests; sources; generated files; usage) is the author's. The
+ * finished reply reaches them through the shared view
+ * ([com.genflowly.utils.SharedMessageView]) when they reload it.
+ */
+internal fun nonAuthorFrame(chunk: StreamChunk): StreamChunk? = when (chunk) {
+    is StreamChunk.Content, StreamChunk.ContentReset, StreamChunk.RunRestarted, is StreamChunk.StopReason,
+    is StreamChunk.RunStarted, is StreamChunk.Position, StreamChunk.KeepAlive -> chunk
+    is StreamChunk.Error -> StreamChunk.Error.of(TurnMessage.TURN_FAILED, chunk.errorType ?: "error")
+    is StreamChunk.Activity, is StreamChunk.ActivityDetail, is StreamChunk.ToolCalls, is StreamChunk.GeneratedArtifacts,
+    is StreamChunk.WebSources, is StreamChunk.Usage, is StreamChunk.AwaitingInput -> null
 }

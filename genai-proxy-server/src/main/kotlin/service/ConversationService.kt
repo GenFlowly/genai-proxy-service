@@ -109,7 +109,7 @@ class ConversationService(
             throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         }
         conversation.requireContentReadable(withholdBuildContent)
-        return PendingRunIds(conversation.customerId, conversationRepository.getPendingRuns(conversation.customerId, conversationId).map { it.runId }.toSet())
+        return PendingRunIds.of(conversation.customerId, conversationRepository.getPendingRuns(conversation.customerId, conversationId))
     }
 
     /**
@@ -138,7 +138,7 @@ class ConversationService(
             throw RunAnswerForbiddenException()
         }
         conversation.requireContentReadable(withholdBuildContent)
-        return PendingRunIds(owner, conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet())
+        return PendingRunIds.of(owner, conversationRepository.getPendingRuns(owner, conversationId))
     }
 
     /**
@@ -726,5 +726,14 @@ class ConversationService(
  * A conversation's pending run ids and its [owner], the account they run as:
  * only the owner's turns are kept as pending runs (addPendingRun writes the
  * owner's row), and the engine serves a run only to the account it ran as.
+ * [authors] names the customer whose turn started each run, as recorded when
+ * it started ([PendingRun.author]); [authorOf] falls back to the owner.
  */
-data class PendingRunIds(val owner: String, val runIds: Set<String>)
+data class PendingRunIds(val owner: String, val runIds: Set<String>, val authors: Map<String, String> = emptyMap()) {
+    fun authorOf(runId: String): String = authors[runId] ?: owner
+
+    companion object {
+        fun of(owner: String, runs: List<com.genflowly.repository.PendingRun>) =
+            PendingRunIds(owner, runs.map { it.runId }.toSet(), runs.associate { it.runId to it.authorOr(owner) })
+    }
+}

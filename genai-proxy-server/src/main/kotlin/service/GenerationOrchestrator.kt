@@ -1043,7 +1043,9 @@ class GenerationOrchestrator(
                                 // best-effort. Carries the deterministic responseMessageId +
                                 // vendor/model so a reload renders and reattaches this card.
                                 if (!testRun) {
-                                    val entry = com.genflowly.repository.PendingRun(responseMessageId, startedRunId, config.aiVendor.name, key.model)
+                                    val entry = com.genflowly.repository.PendingRun(
+                                        responseMessageId, startedRunId, config.aiVendor.name, key.model, author = customerId,
+                                    )
                                     pendingRunEntry = entry
                                     runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
                                         .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }

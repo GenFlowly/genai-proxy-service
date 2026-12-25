@@ -41,6 +41,33 @@ private val clientRequestHeaders = listOf(
 
 private const val ADMIN_PATH = "/api/v1/admin"
 
+/**
+ * When an unlisted preflight header was last logged: each name at most once a minute, and no more
+ * than [maxNames] names remembered, past which nothing more is logged until a minute has passed.
+ */
+internal class UnlistedHeaderLog(
+    private val maxNames: Int = 1000,
+    private val intervalNanos: Long = 60_000_000_000L,
+    private val nanoTime: () -> Long = System::nanoTime,
+) {
+    private val lastLogged = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Whether [header] may be logged now; true at most once an interval per name. */
+    fun due(header: String): Boolean {
+        val now = nanoTime()
+        if (lastLogged.size >= maxNames) lastLogged.entries.removeIf { now - it.value >= intervalNanos }
+        if (lastLogged.size >= maxNames && !lastLogged.containsKey(header)) return false
+        var due = false
+        lastLogged.compute(header) { _, last ->
+            if (last == null || now - last >= intervalNanos) {
+                due = true
+                now
+            } else last
+        }
+        return due
+    }
+}
+
 /** Whether [path] (raw, as on the request line) names an admin route. */
 fun isAdminPath(path: String): Boolean {
     val decoded = runCatching { path.decodeURLPart() }.getOrDefault(path).lowercase()
@@ -84,19 +111,23 @@ fun Application.configureCors(
         }
     }
 
-    // Name any unlisted header a preflight asks for. It was added outside our
-    // clients, and production keeps no other record of what added it.
+    // Names an unlisted header a preflight from one of our origins asks for, once a minute per
+    // header: it was added outside our clients, and production keeps no other record of what added
+    // it. Other origins are refused unlogged, so a stranger can't fill the log.
     // Registered before CORS so it runs before the preflight is answered.
+    val preflightLog = UnlistedHeaderLog()
     intercept(ApplicationCallPipeline.Plugins) {
         val requested = call.request.header(HttpHeaders.AccessControlRequestHeaders)
-        if (call.request.httpMethod == HttpMethod.Options && requested != null) {
+        val origin = call.request.header(HttpHeaders.Origin)
+        if (call.request.httpMethod == HttpMethod.Options && requested != null && origin != null && normalizeOrigin(origin) in origins) {
             val unlisted = requested.split(',')
                 .map { it.trim().lowercase() }
                 .filter { it.isNotEmpty() && it !in headersLowercase }
+                .filter { preflightLog.due(it) }
             if (unlisted.isNotEmpty()) {
                 logger.warn {
-                    "CORS preflight for ${call.request.path()} from ${call.request.header(HttpHeaders.Origin)?.take(200)} " +
-                        "names unlisted request headers ${unlisted.take(20)}: allowed"
+                    "CORS preflight for ${call.request.path()} from ${origin.take(200)} " +
+                        "names unlisted request headers ${unlisted.take(20).map { it.take(60) }}: allowed"
                 }
             }
         }
@@ -113,12 +144,9 @@ fun Application.configureCors(
         allowMethod(HttpMethod.Patch)
 
         clientRequestHeaders.forEach { allowHeader(it) }
-        // A browser extension or security agent can add a header of its own to
-        // every call. Refusing it 403'd the preflight and the browser dropped
-        // the call: on 11-14, 11-17 and 11-23 a web user's sidebar, models and
-        // agents stayed empty for the session. The API authenticates with a
-        // bearer token and sends no credentials header, so an extra header
-        // gets a caller nothing; the origin allow-list is the control.
+        // Any request header passes: a browser extension or security agent may add one of its
+        // own to every call, and refusing it drops the page's calls. Tokens are bearer, no
+        // credentials header is sent, and the origin allow-list is the control.
         allowHeaders { true }
         exposeHeader(ResponseHeaders.CONVERSATION_ID)
         exposeHeader(ResponseHeaders.MESSAGE_ID)

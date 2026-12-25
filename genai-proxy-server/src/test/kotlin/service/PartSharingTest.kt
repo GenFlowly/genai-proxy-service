@@ -135,6 +135,9 @@ class PartSharingTest {
         assertTrue("PUBLIC" !in parts.shares[prt].orEmpty())
         parts.share(prt, "PUBLIC", ShareRole.EDIT, by = owner)
         assertEquals(ShareRole.VIEW, service.getPart(stranger, prt)!!.role)
+        for (scope in listOf(PartScope.LIBRARY, PartScope.ALL)) {
+            assertEquals(listOf(ShareRole.VIEW), service.listParts(stranger, scope, null, 50).parts.map { it.role }, scope.name)
+        }
     }
 
     @Test

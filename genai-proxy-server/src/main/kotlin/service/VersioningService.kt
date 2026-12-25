@@ -161,7 +161,7 @@ class VersioningService(
             type = type.path,
             entityId = id,
             publishedVersion = published.version,
-            versions = shown.map { summary(it, names) },
+            versions = shown.map { summary(it, names, AuthorView(customerId, published.editable || admin)) },
             nextBefore = if (rows.size > page) shown.last().version else null,
             draft = draft?.let(::draftSummary),
         )
@@ -173,7 +173,11 @@ class VersioningService(
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to version)
         val snapshot = parse(row.snapshot ?: "null")
-        return VersionDetailResponse(summary(row, usernames(listOf(row.authorId))), snapshot, adapter.render(customerId, snapshot))
+        return VersionDetailResponse(
+            summary(row, usernames(listOf(row.authorId)), AuthorView(customerId, published.editable || admin)),
+            snapshot,
+            adapter.render(customerId, snapshot),
+        )
     }
 
     suspend fun draft(customerId: String, type: VersionedType, id: String, admin: Boolean = false): DraftResponse {
@@ -415,11 +419,25 @@ class VersioningService(
 
     private fun draftSummary(draft: DraftRow) = DraftSummary(draft.baseVersion, draft.rev, draft.updatedAt, draft.restoredFrom)
 
-    private fun summary(row: VersionRow, names: Map<String, String>) = VersionSummary(
+    /**
+     * Who reads a version's author: [viewer], and whether they can edit the
+     * item ([editor]: its owner, an editor it is shared with, or an admin on
+     * a System item).
+     */
+    private data class AuthorView(val viewer: String, val editor: Boolean)
+
+    /**
+     * A version as [view] may see it. The author's customer id goes only to
+     * the author ("System" to everyone): anyone else gets "", which still
+     * reads as someone else's. The author's username goes to the item's
+     * editors and the author, not to someone who only reads it (a public
+     * link's reader, say), as a shared item's owner lookup does.
+     */
+    private fun summary(row: VersionRow, names: Map<String, String>, view: AuthorView) = VersionSummary(
         version = row.version,
         createdAt = row.createdAt,
-        authorId = row.authorId,
-        authorName = names[row.authorId],
+        authorId = row.authorId.takeIf { it == view.viewer || it == DynamoDBConstants.SYSTEM_GRAPH_OWNER } ?: "",
+        authorName = names[row.authorId]?.takeIf { view.editor || row.authorId == view.viewer },
         reason = row.reason,
         message = row.message,
         details = row.details,

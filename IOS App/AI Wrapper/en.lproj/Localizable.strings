@@ -2433,6 +2433,8 @@
 "serverMessages.ADMIN_VECTOR_DB_ENDPOINT_EXISTS" = "Cluster {{keyId}} already has this endpoint";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_IN_USE" = "{{customers}} customer(s) are assigned to this cluster, so it can't be retired";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY" = "This cluster still holds {{rows}} row(s), so it can't be retired";
+"serverMessages.ADMIN_PURGE_JOB_NOT_WAIVABLE" = "No open deletion job here is waiting on an unreachable vector DB, so there are no vectors to waive";
+"serverMessages.ADMIN_PURGE_JOB_REASON_INVALID" = "Give a reason of 1 to {{max}} characters";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_UNCHECKED" = "This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly.";
 "serverMessages.AGENT_SYSTEM_READ_ONLY" = "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.";
 "serverMessages.AGENT_NAME_BLANK" = "name must not be blank";
@@ -2801,6 +2803,7 @@
 "serverMessages.REQUEST_TOO_LARGE" = "The request is too large.";
 "serverMessages.RATE_LIMITED" = "Too many requests. Try again shortly.";
 "serverMessages.SERVER_BUSY" = "The server is busy. Try again shortly.";
+"serverMessages.REQUEST_TIMEOUT" = "The request arrived too slowly. Try again.";
 "serverMessages.GENERATION_NO_AI_VENDOR" = "At least one AI vendor must be provided";
 "serverMessages.GENERATION_USAGE_NOT_FOUND" = "Message not found or usage not available";
 "serverMessages.GENERATION_RUN_NOT_ACTIVE" = "run is not active for this conversation";

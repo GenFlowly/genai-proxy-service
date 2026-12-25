@@ -161,6 +161,7 @@ class PaygoChatTurnTest {
         val pending = slot<PendingRun>()
         coVerify { conversationService.addPendingRun(FREE, "conv-1", capture(pending)) }
         assertEquals("gpt-5-mini", pending.captured.model)
+        assertEquals(FREE, pending.captured.author)
         verify(exactly = 0) {
             retrieval.retrieveAndGenerateStream(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -232,7 +233,7 @@ class PaygoChatTurnTest {
         assertEquals("K2", reply.platformKeyId)
         assertNull(reply.errorJson)
         assertFalse(reply.activityJson.orEmpty().contains("TURN_KEY_REJECTED"))
-        coVerify { conversationService.removePendingRun(FREE, "conv-1", PendingRun(reply.messageId, "run_1", "OPENAI", "gpt-5")) }
+        coVerify { conversationService.removePendingRun(FREE, "conv-1", PendingRun(reply.messageId, "run_1", "OPENAI", "gpt-5", author = FREE)) }
     }
 
     @Test

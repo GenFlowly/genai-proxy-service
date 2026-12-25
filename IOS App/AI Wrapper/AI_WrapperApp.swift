@@ -329,7 +329,11 @@ struct AI_WrapperApp: App {
                 }
                 .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { previous, phase in
-                    if phase == .active { CacheStore.shared.reopenIfNeeded() }
+                    if phase == .active {
+                        // A notification missed while suspended: in front, the device is unlocked.
+                        CacheStore.shared.protectedDataAvailability(UIApplication.shared.isProtectedDataAvailable)
+                        CacheStore.shared.reopenIfNeeded()
+                    }
                     if phase == .active, previous == .background {
                         Task { await auth.checkSessionOnReturn() }
                         // Replies that finished while away show as unread.

@@ -97,6 +97,27 @@ struct AttachmentFilesTests {
         #expect(AttachmentFiles.fileName("a:b.pdf", mediaType: nil, fallback: "document") == "a_b.pdf")
     }
 
+    nonisolated private static let runsOnSimulator: Bool = {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }()
+
+    /// The class the folder and file really have; the simulator keeps none, a device does.
+    @Test(.disabled(if: AttachmentFilesTests.runsOnSimulator, "the simulator keeps no protection class"))
+    func onADeviceADownloadHasCompleteProtection() async throws {
+        let root = temporaryRoot()
+        defer { AttachmentFiles.removeAll(root: root) }
+        FixedResponse.status = 200
+        let file = try await AttachmentFiles.download(signed, named: "report.pdf", session: session(), root: root)
+        for url in [file.deletingLastPathComponent(), file] {
+            let reported = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType
+            #expect(reported == .complete, "\(url.lastPathComponent)")
+        }
+    }
+
     @Test func theAppStartsWithNoAttachmentLeft() {
         #expect(!FileManager.default.fileExists(atPath: AttachmentFiles.root.path))
     }

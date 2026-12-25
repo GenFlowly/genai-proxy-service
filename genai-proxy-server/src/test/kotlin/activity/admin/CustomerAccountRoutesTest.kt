@@ -19,6 +19,7 @@ import com.genflowly.service.CustomerAccountAdminService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
+import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -249,5 +250,33 @@ class CustomerAccountRoutesTest {
 
     private companion object {
         const val ADA = "CUADA000000001"
+    }
+
+    @Test
+    fun `an admin waives the vectors of a deletion job stuck on a gone cluster, audited, with the reason kept on the job (F-25)`() = testApplication {
+        val purgeJobs = mockk<com.genflowly.repository.PurgeJobRepository>()
+        val now = Instant.parse("2026-12-25T12:00:00Z")
+        coEvery { purgeJobs.waiveVectors(any(), any(), any(), any(), any()) } returns false
+        coEvery {
+            purgeJobs.waiveVectors("ACCOUNT#$ADA", com.genflowly.service.PurgeEscalation.VECTORS_UNREACHABLE, ADMIN_ID, "cluster deleted by its owner", now)
+        } returns true
+        setUp(service = CustomerAccountAdminService(world.profileRepo, world.profiles, purgeJobs = purgeJobs) { now })
+
+        suspend fun waive(path: String, body: String, token: String = ADMIN_TOKEN, query: String = "") = client.post("/api/v1/admin/customers/$path/waive-vectors$query") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+
+        assertEquals(HttpStatusCode.OK, waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"  cluster deleted by its owner "}""").status)
+        val entry = written.single()
+        assertEquals(listOf("POST", ADA, "ok"), listOf(entry.method, entry.targetId, entry.outcome))
+
+        assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/NOTE", """{"reason":"gone"}""", query = "?itemId=N1").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/TEST_RUN", """{"reason":"gone"}""").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.BadRequest to "ADMIN_PURGE_JOB_REASON_INVALID", waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"  "}""").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.Forbidden, waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"gone"}""", USER_TOKEN).status)
+        coVerify(exactly = 1) { purgeJobs.waiveVectors("ACCOUNT#$ADA", any(), any(), any(), any()) }
+        coVerify(exactly = 1) { purgeJobs.waiveVectors("NOTE#$ADA#N1", any(), any(), any(), any()) }
     }
 }

@@ -638,11 +638,14 @@ class InstructionService(
     ): List<Pair<com.genflowly.models.Instruction, InstructionResponse>> {
         val ownedInstructions = instructionRepository.getInstructionsByCreator(customerId)
 
-        val sharedInstructionIds = shareRepository.getSharedEntityIdsForCustomer(customerId, "INS-")
+        // A signed-out reader has no shares of their own: PUBLIC's rows are the public set below.
+        val sharedInstructionIds = if (customerId == PUBLIC_CUSTOMER_ID) emptyList()
+            else shareRepository.getSharedEntityIdsForCustomer(customerId, "INS-")
         val publicInstructionIds = shareRepository.getSharedEntityIdsForCustomer("PUBLIC", "INS-")
 
         val roleMap = mutableMapOf<String, ShareRole>()
-        publicInstructionIds.forEach { (id, role) -> roleMap[id] = role }
+        // A public share is read-only whatever an old row says (SharePolicy grants PUBLIC VIEW only).
+        publicInstructionIds.forEach { (id, _) -> roleMap[id] = ShareRole.VIEW }
         sharedInstructionIds.forEach { (id, role) ->
             if (role == ShareRole.EDIT || !roleMap.containsKey(id)) {
                 roleMap[id] = role

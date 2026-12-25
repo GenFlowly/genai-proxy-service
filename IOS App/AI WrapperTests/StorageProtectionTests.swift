@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import UIKit
 @testable import AI_Wrapper
 
 /// UA-696: the on-device cache (drafts, memories, history, profile) is unreadable while the device
@@ -185,6 +186,118 @@ struct StorageProtectionTests {
     @Test func theAppsOldURLCacheHoldsNothing() throws {
         let folder = try #require(LegacyURLCache.defaultDirectory)
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("fsCachedData").path))
+    }
+
+    /// SQLite's -wal and -shm come back under the same names (a checkpoint, a reopen): every save
+    /// sets the class on every store file, not only on names it hasn't seen.
+    @Test func everySaveSetsTheClassOnEveryStoreFileAgain() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = RecordingFileManager()
+        let store = CacheStore(directory: folder, fileManager: files)
+        store.writeString("one", key: "k1")
+        files.protections = [:]
+        store.writeString("two", key: "k2")
+        let current = Set(ProtectedStorage.storeFiles(in: folder).map(\.lastPathComponent))
+        #expect(current.contains("\(ProtectedStorage.storeName)-wal"))
+        for file in current { #expect(files.protections[file] == .complete, "\(file)") }
+    }
+
+    private func post(_ name: Notification.Name, on center: NotificationCenter) {
+        center.post(name: name, object: nil)
+    }
+
+    /// From about 10 s after the device locks, SQLite is refused the `complete` files and touching
+    /// the mapped -shm can crash: nothing reaches the store until the files open again.
+    @Test func whileTheFilesAreShutChangesWaitInMemory() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let center = NotificationCenter()
+        let store = CacheStore(directory: folder, notifications: center)
+        store.writeString("before", key: "c1_kept")
+        store.writeString("old", key: "c1_draft")
+
+        post(UIApplication.protectedDataWillBecomeUnavailableNotification, on: center)
+        #expect(!store.isDataAvailable)
+        let marker = "written-while-locked-\(UUID().uuidString)"
+        store.writeString(marker, key: "c1_history")
+        store.removeAll(withPrefix: "c1_d")
+        store.writeString("new", key: "c1_draft_2")
+        #expect(store.pending.count == 3)
+        // Only what changed meanwhile is known; the store isn't read.
+        #expect(store.readString("c1_history") == marker)
+        #expect(store.readString("c1_draft") == nil)
+        #expect(store.readString("c1_draft_2") == "new")
+        #expect(store.readString("c1_kept") == nil)
+        #expect(files(in: folder, containing: marker).isEmpty)
+
+        post(UIApplication.protectedDataDidBecomeAvailableNotification, on: center)
+        #expect(store.isDataAvailable)
+        #expect(store.pending.isEmpty)
+        #expect(store.readString("c1_history") == marker)
+        #expect(store.readString("c1_draft") == nil)
+        #expect(store.readString("c1_draft_2") == "new")
+        #expect(store.readString("c1_kept") == "before")
+        #expect(!files(in: folder, containing: marker).isEmpty)
+    }
+
+    @Test func aLogoutWhileTheFilesAreShutDeletesThemAndStartsAgainOnUnlock() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let center = NotificationCenter()
+        let store = CacheStore(directory: folder, notifications: center)
+        let marker = "account-\(UUID().uuidString)"
+        store.writeString(marker, key: "c1_profile")
+        post(UIApplication.protectedDataWillBecomeUnavailableNotification, on: center)
+        store.writeString("pending", key: "c1_history")
+        store.reset()
+        #expect(store.isStandIn)
+        #expect(store.pending.isEmpty)
+        #expect(ProtectedStorage.storeFiles(in: folder).isEmpty)
+
+        post(UIApplication.protectedDataDidBecomeAvailableNotification, on: center)
+        #expect(!store.isStandIn)
+        #expect(store.readString("c1_profile") == nil)
+        #expect(store.readString("c1_history") == nil)
+        #expect(files(in: folder, containing: marker).isEmpty)
+        store.writeString("after", key: "k")
+        #expect(store.readString("k") == "after")
+    }
+
+    @Test func clearingEverythingWhileShutReadsAsEmpty() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let center = NotificationCenter()
+        let store = CacheStore(directory: folder, notifications: center)
+        store.writeString("x", key: "c1_a")
+        post(UIApplication.protectedDataWillBecomeUnavailableNotification, on: center)
+        store.deleteAll()
+        #expect(store.readString("c1_a") == nil)
+        post(UIApplication.protectedDataDidBecomeAvailableNotification, on: center)
+        #expect(store.readString("c1_a") == nil)
+    }
+
+    nonisolated private static let runsOnSimulator: Bool = {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }()
+
+    /// The class the files really have. The simulator keeps none, so this runs on a device (a
+    /// TestFlight or device test run).
+    @Test(.disabled(if: StorageProtectionTests.runsOnSimulator, "the simulator keeps no protection class"))
+    func onADeviceEveryStoreFileHasCompleteProtection() throws {
+        CacheStore.shared.writeString("device-check", key: "StorageProtectionTests_device")
+        defer { CacheStore.shared.remove("StorageProtectionTests_device") }
+        let folder = ProtectedStorage.defaultDirectory
+        let files = [folder] + ProtectedStorage.storeFiles(in: folder)
+        #expect(files.count >= 3)
+        for file in files {
+            let reported = try FileManager.default.attributesOfItem(atPath: file.path)[.protectionKey] as? FileProtectionType
+            #expect(reported == .complete, "\(file.lastPathComponent)")
+        }
     }
 
     @Test func urlLoadsAreCachedInMemoryOnly() {

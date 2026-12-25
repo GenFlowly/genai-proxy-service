@@ -410,7 +410,7 @@ class BuildSyncService(
             val request = try {
                 agentSpecs.importRequest(context.customerId, text, format, null)
             } catch (e: AgentSpecInvalidException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { it.message }); continue
+                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) }); continue
             } catch (e: IllegalArgumentException) {
                 context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e)); continue
             }
@@ -1551,3 +1551,9 @@ class BuildSyncService(
  */
 internal fun rejectionDetail(e: Throwable): String =
     if (e is com.genflowly.messages.HasServerMessage) e.serverMessage.text(e.params) else "it is not an agent this server can read"
+
+private val SERVER_MESSAGES_BY_CODE by lazy { com.genflowly.messages.ALL_SERVER_MESSAGES.associateBy { it.name } }
+
+/** A spec issue in the sync reply: its code's own text with its params, a fixed one when it has no code. */
+internal fun issueText(issue: com.genflowly.models.api.ValidationIssue): String =
+    issue.code?.let { SERVER_MESSAGES_BY_CODE[it] }?.text(issue.params.orEmpty()) ?: "it is not an agent this server can read"

@@ -89,7 +89,8 @@ class SharingResolutionTest {
         assertEquals("Public", public.name)
         assertEquals("Public", public.username)
         assertEquals(true, public.isDiscoverable)
-        assertEquals(ShareRole.EDIT, public.role)
+        // An old PUBLIC row stored as EDIT lists as VIEW: the public link is read-only (F-06 follow-up).
+        assertEquals(ShareRole.VIEW, public.role)
         assertEquals("", public.sub)
 
         val alice = users[1]

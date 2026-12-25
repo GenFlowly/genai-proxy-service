@@ -72,6 +72,14 @@ class ShareTargetDiscoverabilityTest {
         shares[editor] = ShareRow(editor, ShareRole.EDIT, owner)
     }
 
+    @Test
+    fun `an old public link stored as EDIT lists as View to its owner (F-06 follow-up)`() = runTest {
+        shares["PUBLIC"] = ShareRow("PUBLIC", ShareRole.EDIT, owner)
+
+        assertEquals(ShareRole.VIEW, management.getSharedUsersForConversation(conv, owner).single { it.customerId == "PUBLIC" }.role)
+        assertEquals(ShareRole.VIEW, management.getSharedUsersForConversation(conv, editor).single { it.customerId == "PUBLIC" }.role)
+    }
+
     private fun assertNoShareWritten() = coVerify(exactly = 0) { shareRepo.shareConversationWithCustomer(any(), any(), any(), any()) }
 
     @Test

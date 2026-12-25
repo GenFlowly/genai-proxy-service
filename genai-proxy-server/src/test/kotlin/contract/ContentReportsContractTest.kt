@@ -102,4 +102,37 @@ class ContentReportsContractTest {
         assertEquals("my words" to "stays", other.details to other.reporterUsername)
         assertEquals(0, purge.scrubReportsBy("CU-NONE"))
     }
+
+    @Test
+    fun `deleting the reported item also removes the admin's note, which can quote it`() = runTest {
+        reports.createIfAbsent(report("conv-1", "CU-R1"), expires)
+        reports.resolveIfOpen("conv-1", "CU-R1", ReportResolution.DISMISSED, "it said: PHI excerpt", "ADMIN", filed.toString(), expires)
+
+        purge.scrubReportsOn("conv-1")
+
+        val scrubbed = reports.get("conv-1", "CU-R1")!!
+        assertNull(scrubbed.resolutionNote)
+        assertEquals(ReportResolution.DISMISSED, scrubbed.resolution)
+    }
+
+    @Test
+    fun `a deleted account's reports about it lose its text, the admin's note and its username, and no one else's do`() = runTest {
+        reports.createIfAbsent(report("conv-1", "CU-R1").copy(ownerUsername = "owner-name"), expires)
+        reports.createIfAbsent(report("kept-ins", "CU-R2").copy(ownerUsername = "owner-name"), expires)
+        reports.resolveIfOpen("kept-ins", "CU-R2", ReportResolution.RESOLVED, "quoted PHI excerpt", "ADMIN", filed.toString(), expires)
+        reports.createIfAbsent(report("conv-9", "CU-R1").copy(ownerCustomerId = "CU-OTHER", ownerUsername = "other"), expires)
+
+        assertEquals(2, purge.scrubReportsAbout("CU-OWNER"))
+
+        for ((entity, reporter) in listOf("conv-1" to "CU-R1", "kept-ins" to "CU-R2")) {
+            val scrubbed = reports.get(entity, reporter)!!
+            assertEquals("", scrubbed.contentSnapshot)
+            assertNull(scrubbed.ownerUsername)
+            assertNull(scrubbed.resolutionNote)
+            assertNull(scrubbed.title)
+            assertEquals("CU-OWNER", scrubbed.ownerCustomerId)
+        }
+        val other = reports.get("conv-9", "CU-R1")!!
+        assertEquals("other" to "user: PHI excerpt", other.ownerUsername to other.contentSnapshot)
+    }
 }
