@@ -25,10 +25,17 @@ export interface SupportStackProps extends cdk.StackProps {
 const PRODUCTION_ORIGINS = ['https://genflowly.com'];
 const DEVELOPMENT_ORIGINS = ['https://development.genflowly.com', 'http://localhost:3000'];
 
+/** The stage's request budget, shared by every caller: an HTTP API stage can't throttle per caller. */
+export const SUPPORT_STAGE_THROTTLE = { rateLimit: 1, burstLimit: 5 };
+
+/** POST /support's own, tighter budget: support requests are a few a day, so a flood stops sooner. */
+export const SUPPORT_ROUTE_THROTTLE = { rateLimit: 0.2, burstLimit: 3 };
+
 /**
  * POST /support: a signed-in user's support request, emailed to the support
  * inbox through SNS. API Gateway checks the Auth0 access token before the
- * Lambda runs; the stage throttle bounds what a single account can send.
+ * Lambda runs. The stage and the route throttles bound what all callers
+ * together can send; there is no per-caller limit (the Lambda keeps no store).
  */
 export class SupportStack extends cdk.Stack {
     constructor(scope: Construct, id: string, props: SupportStackProps) {
@@ -105,19 +112,28 @@ export class SupportStack extends cdk.Stack {
             },
         });
 
-        new apigatewayv2.HttpStage(this, 'DefaultStage', {
+        const stage = new apigatewayv2.HttpStage(this, 'DefaultStage', {
             httpApi: api,
             stageName: '$default',
             autoDeploy: true,
-            throttle: { rateLimit: 1, burstLimit: 5 },
+            throttle: SUPPORT_STAGE_THROTTLE,
         });
 
-        api.addRoutes({
+        const routes = api.addRoutes({
             path: '/support',
             methods: [apigatewayv2.HttpMethod.POST],
             integration: new HttpLambdaIntegration('SupportRequestIntegration', fn),
             authorizer,
         });
+        // A stage's route settings name a route that must exist first.
+        routes.forEach((route) => stage.node.addDependency(route));
+        // RouteSettings is untyped JSON, passed to CloudFormation as written.
+        (stage.node.defaultChild as apigatewayv2.CfnStage).routeSettings = {
+            'POST /support': {
+                ThrottlingRateLimit: SUPPORT_ROUTE_THROTTLE.rateLimit,
+                ThrottlingBurstLimit: SUPPORT_ROUTE_THROTTLE.burstLimit,
+            },
+        };
 
         // Read by the web app's deploy workflows.
         new cdk.CfnOutput(this, 'SupportRequestUrl', {
