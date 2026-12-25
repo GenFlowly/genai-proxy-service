@@ -757,6 +757,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   forgetLocalSecret: [SETTINGS_ROUTE],
   testLocalServer: [SETTINGS_ROUTE],
   forgetLocalServerApproval: [SETTINGS_ROUTE],
+  localServerApprovals: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
   forgetFolder: [SETTINGS_ROUTE],
   chooseFolder: [AGENT_EDITOR_ROUTE],
