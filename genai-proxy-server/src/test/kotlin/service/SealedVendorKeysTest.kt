@@ -196,8 +196,8 @@ class SealedVendorKeysTest {
         service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = secret)
         assertEquals("enc-$secret", staged.captured)
 
-        service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://e", token = "t")
-        coVerify { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", "enc-https://e", "enc-t") }
+        service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://in03-abc.cloud.zilliz.com", token = "t")
+        coVerify { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", "enc-https://in03-abc.cloud.zilliz.com", "enc-t") }
     }
 
     @Test
@@ -208,7 +208,7 @@ class SealedVendorKeysTest {
         val neither = assertFailsWith<InvalidInputException> { service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = " ") }
         assertEquals(GeneralMessage.MISSING_PARAMETER, neither.serverMessage)
         val sealedAndTyped = assertFailsWith<InvalidInputException> {
-            service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://e", token = null, sealed = seal("{}", "gfy-vectordb:v1\nCU1\nZilliz"))
+            service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://in03-abc.cloud.zilliz.com", token = null, sealed = seal("{}", "gfy-vectordb:v1\nCU1\nZilliz"))
         }
         assertEquals(KeyMessage.KEY_SEALED_INVALID, sealedAndTyped.serverMessage)
         coVerify(exactly = 0) { repository.saveStagedApiKey(any(), any(), any()) }

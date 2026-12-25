@@ -24,12 +24,21 @@ class SharePolicyTest {
     }
 
     @Test
-    fun `the owner grants VIEW or EDIT to a person or the public link`() {
-        for (who in listOf(target, public)) for (role in SharePolicy.GRANTABLE) {
-            assertEquals(SharePolicy.Grant.WRITE, SharePolicy.grant(owner, isOwner = true, who, role, existing = null))
+    fun `the owner grants VIEW or EDIT to a person and VIEW to the public link`() {
+        for (role in SharePolicy.GRANTABLE) {
+            assertEquals(SharePolicy.Grant.WRITE, SharePolicy.grant(owner, isOwner = true, target, role, existing = null))
         }
+        assertEquals(SharePolicy.Grant.WRITE, SharePolicy.grant(owner, isOwner = true, public, ShareRole.VIEW, existing = null))
         val added = ShareRow(target, ShareRole.VIEW, editor)
         assertEquals(SharePolicy.Grant.WRITE, SharePolicy.grant(owner, isOwner = true, target, ShareRole.EDIT, added))
+    }
+
+    @Test
+    fun `the public link is never EDIT, not even the owner's, and one stored as EDIT can only become VIEW`() {
+        assertEquals(SharePolicy.Grant.REFUSED, SharePolicy.grant(owner, isOwner = true, public, ShareRole.EDIT, existing = null))
+        val stored = ShareRow(public, ShareRole.EDIT, owner)
+        assertEquals(SharePolicy.Grant.REFUSED, SharePolicy.grant(owner, isOwner = true, public, ShareRole.EDIT, stored))
+        assertEquals(SharePolicy.Grant.WRITE, SharePolicy.grant(owner, isOwner = true, public, ShareRole.VIEW, stored))
     }
 
     @Test
@@ -53,8 +62,8 @@ class SharePolicyTest {
 
     @Test
     fun `a share asked for exactly as it stands changes nothing, the public link included`() {
-        val link = ShareRow(public, ShareRole.EDIT, owner)
-        assertEquals(SharePolicy.Grant.UNCHANGED, SharePolicy.grant(editor, isOwner = false, public, ShareRole.EDIT, link))
+        val link = ShareRow(public, ShareRole.VIEW, owner)
+        assertEquals(SharePolicy.Grant.UNCHANGED, SharePolicy.grant(editor, isOwner = false, public, ShareRole.VIEW, link))
         val byOwner = ShareRow(target, ShareRole.EDIT, owner)
         assertEquals(SharePolicy.Grant.UNCHANGED, SharePolicy.grant(editor, isOwner = false, target, ShareRole.EDIT, byOwner))
     }

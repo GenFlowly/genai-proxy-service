@@ -1,0 +1,8 @@
+# The build context is this folder: keep local secrets and build output out of it.
+.env
+.env.*
+!.env.example
+build/
+.gradle/
+.kotlin/
+*.log

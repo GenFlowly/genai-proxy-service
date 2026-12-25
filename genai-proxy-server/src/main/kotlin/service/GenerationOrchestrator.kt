@@ -291,6 +291,30 @@ class GenerationOrchestrator(
     }
 
     /**
+     * The checks every turn passes before any work, for a turn the engine path takes (UA-718),
+     * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
+     * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
+     * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
+     * is the caller's or a System one; and a PAYGO FREE caller is within the caps. Throws what
+     * those flows throw, so the routes answer it the same way.
+     */
+    suspend fun validateCallerInput(
+        customerId: String,
+        aiConfig: List<AIConfig>,
+        attachments: List<AttachmentRef>,
+        tools: List<ToolDefinition>,
+        toolResults: List<ToolResult>,
+        responseSchema: kotlinx.serialization.json.JsonObject?,
+        agentId: String?,
+    ) {
+        requestValidator.validateAttachments(attachments, customerId)
+        requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
+        requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
+        validateAgentAccess(agentId, customerId)
+        paygoCaps?.requireWithinCaps(customerId)
+    }
+
+    /**
      * Validates an explicitly requested agent (graph): it must exist, not be
      * deleted, and be owned by the customer or published by System. Same
      * access rule as GraphService.getAgent. Returns its live row, or null

@@ -953,6 +953,7 @@ class RetrievalServerClient(
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/validate-key") {
                 engineCustomer(customerId)
+                if (platformKeyId != null) engineAdminScope()
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }
@@ -987,6 +988,7 @@ class RetrievalServerClient(
         uniqueEndpoint: Boolean = false,
     ): ClusterCheck = try {
         val response: HttpResponse = httpClient.post("$retrievalServerUrl/vector-db/clusters/check") {
+            engineAdminScope()
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(ClusterCheckPayload(keyId, staged, countRows, uniqueEndpoint)))
             timeout { requestTimeoutMillis = 120_000L }
@@ -1142,6 +1144,7 @@ class RetrievalServerClient(
         )
 
         val response: HttpResponse = httpClient.post("$retrievalServerUrl/models/metadata") {
+            engineAdminScope()
             contentType(ContentType.Application.Json)
             setBody(payload)
             timeout { requestTimeoutMillis = 120_000L }

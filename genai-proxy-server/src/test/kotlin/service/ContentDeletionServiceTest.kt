@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 /**
  * Deleting one conversation or note. Pinned here: the request makes it
@@ -44,7 +45,9 @@ class ContentDeletionServiceTest {
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true)
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
-    private val service = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope()) { now }
+    private val support = mockk<com.genflowly.providers.SnsNotifier>(relaxed = true)
+    private val escalation = VectorPurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
+    private val service = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), vectorEscalation = escalation) { now }
     private val audit = mockk<CodingAuditRepository>(relaxed = true)
     private val coding = mockk<CodingJobsClient>()
     private val withCoding = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), audit, coding) { now }
@@ -264,14 +267,34 @@ class ContentDeletionServiceTest {
     }
 
     @Test
-    fun `an unreachable vector DB fails the attempt until the last one, then is skipped with a warning`() = runTest {
+    fun `an unreachable vector DB fails every attempt, however many, and the job never finishes without the vectors (F-25)`() = runTest {
         coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("500")
 
-        assertFailsWith<IllegalStateException> { service.run(conversation(stage = STAGE_CONTENT, attempts = 1)) }
+        for (attempts in listOf(1, 6, 60)) {
+            assertFailsWith<IllegalStateException> { service.run(conversation(stage = STAGE_CONTENT, attempts = attempts)) }
+        }
+        val late = conversation(stage = STAGE_VECTORS, requestedAt = now.minus(FINAL_SWEEP_DELAY), attempts = 60)
+        assertFailsWith<IllegalStateException> { service.run(late) }
 
-        service.run(conversation(stage = STAGE_CONTENT, attempts = AccountDeletionService.VECTOR_ATTEMPTS))
-        coVerify { jobs.addWarning(conversationJob(), match { it.startsWith("vectors_not_deleted") }) }
-        coVerify { jobs.recordStage(conversationJob(), STAGE_VECTORS, any()) }
+        coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_VECTORS, any()) }
+        coVerify(exactly = 0) { jobs.complete(any(), any()) }
+        coVerify(exactly = 0) { jobs.addWarning(conversationJob(), match { it.startsWith("vectors") }) }
+        coVerify(exactly = 0) { support.notifySupport(any(), any()) }
+    }
+
+    @Test
+    fun `past the escalation period the job is flagged and support told once, by ids only, while it keeps retrying (F-25)`() = runTest {
+        coEvery { retrieval.deleteConversationVectors("CU1", "C1") } throws IllegalStateException("500")
+        coEvery { jobs.addWarningOnce(conversationJob(), VectorPurgeEscalation.VECTORS_UNREACHABLE) } returnsMany listOf(true, false)
+        val stuck = conversation(stage = STAGE_CONTENT, requestedAt = now.minus(Duration.ofDays(7)), attempts = 40)
+
+        assertFailsWith<IllegalStateException> { service.run(stuck) }
+        assertFailsWith<IllegalStateException> { service.run(stuck) }
+
+        val message = io.mockk.slot<String>()
+        coVerify(exactly = 1) { support.notifySupport(any(), capture(message)) }
+        assertTrue("Job: CONVERSATION#CU1#C1" in message.captured && "Item: C1" in message.captured)
+        coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_VECTORS, any()) }
     }
 
     @Test

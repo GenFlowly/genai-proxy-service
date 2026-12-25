@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, parseCommandDomains, PERSONAL_PATHS, personalPaths, PROTECTED_WORKSPACE_FILES, workspaceInPersonalFolder } from './commandRules';
+import { APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, parseCommandDomains, PERSONAL_PATHS, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, globAnyCase, globEscape, isProtectedWorkspacePath, protectedWorkspacePaths, workspaceInPersonalFolder } from './commandRules';
 
 describe('the command rules', () => {
   it("names the person's own folders, which no command may read", () => {
@@ -100,7 +100,16 @@ describe("a deployment's command domains (UA-689)", () => {
     expect(parseCommandDomains([...COMMAND_DOMAINS])).toEqual([...COMMAND_DOMAINS]);
   });
 
-  it('protects the files that run code outside a run, the ones Codex and OpenCode protect among them', () => {
-    expect(PROTECTED_WORKSPACE_FILES).toEqual(expect.arrayContaining(['.git', '.git/**', '.claude/**', '.mcp.json', '.vscode/**', '.envrc', '.github/workflows/**']));
+  it('protects the folders and files that run code outside a run, the same list for every coding agent', () => {
+    expect(PROTECTED_WORKSPACE_DIRS).toEqual(['.git', '.claude', '.vscode', '.github/workflows', '.husky', '.githooks', '.codex', '.cursor']);
+    expect(PROTECTED_WORKSPACE_FILES).toEqual(expect.arrayContaining(['.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pre-commit-config.yaml']));
+    expect(protectedWorkspacePaths('/Users/a/site')).toEqual(expect.arrayContaining(['/Users/a/site/.git', '/Users/a/site/.github/workflows', '/Users/a/site/.npmrc']));
+    for (const yes of ['.git', '.git/config', '.GIT/hooks/x', 'sub/.claude/settings.json', '.github/workflows/ci.yml', '.Husky/pre-commit', 'pkg/.npmrc', '.yarnrc.yml', './.envrc']) expect(isProtectedWorkspacePath(yes)).toBe(true);
+    for (const no of ['README.md', '.github/CODEOWNERS', '.gitignore', 'src/git.ts', 'notes/.envrc.md']) expect(isProtectedWorkspacePath(no)).toBe(false);
+  });
+
+  it('turns a literal path into a gitignore-style pattern: its glob characters escaped, or every letter in both cases', () => {
+    expect(globEscape('/a/[b] (c)*?{d}!#e')).toBe('/a/\\[b\\] \\(c\\)\\*\\?\\{d\\}\\!\\#e');
+    expect(globAnyCase('.Git/[x]')).toBe('.[gG][iI][tT]/\\[[xX]\\]');
   });
 });

@@ -157,6 +157,32 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     suspend fun addWarning(job: PurgeJob, warning: String) =
         update(job, "ADD $WARNINGS :w", mapOf(":w" to AttributeValue.builder().ss(warning).build()))
 
+    /**
+     * Adds [warning] unless the job already has it. Returns true when this
+     * call added it, so whatever follows a first warning (telling support)
+     * happens once, whichever instance runs the job.
+     */
+    suspend fun addWarningOnce(job: PurgeJob, warning: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(TABLE)
+                    .key(mapOf(JOB_KEY to s(job.jobKey)))
+                    .updateExpression("ADD $WARNINGS :w")
+                    .conditionExpression("attribute_exists($JOB_KEY) AND (attribute_not_exists($WARNINGS) OR NOT contains($WARNINGS, :one))")
+                    .expressionAttributeValues(mapOf(":w" to AttributeValue.builder().ss(warning).build(), ":one" to s(warning)))
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
+    /** Removes [warning], so a first warning whose follow-up failed is first again on the next attempt. */
+    suspend fun removeWarning(job: PurgeJob, warning: String) =
+        update(job, "DELETE $WARNINGS :w", mapOf(":w" to AttributeValue.builder().ss(warning).build()))
+
     suspend fun recordError(job: PurgeJob, error: String) =
         update(job, "SET $LAST_ERROR = :e", mapOf(":e" to s(error.take(MAX_ERROR_CHARS))))
 

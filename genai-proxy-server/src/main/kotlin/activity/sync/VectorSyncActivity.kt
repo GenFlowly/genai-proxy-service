@@ -4,6 +4,7 @@ import com.genflowly.Routes
 import com.genflowly.activity.desktop.desktopRunnerRoutes
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.providers.EngineReply
@@ -106,12 +107,28 @@ private suspend fun ApplicationCall.modelIsTheAccounts(body: JsonObject, account
     return false
 }
 
-/** The engine's own answer for what it decided (its codes are the apps'); anything else means it couldn't be reached. */
+/**
+ * The engine's answer: a success as it came, a refusal (400, 409, 413) rebuilt from its code alone,
+ * as one of [RELAYED_CODES] with only the params that code's text names, so no text of the engine's
+ * reaches the Mac; an unknown code is INVALID_REQUEST. Anything else means it couldn't be reached.
+ */
 private suspend fun ApplicationCall.relayEngine(reply: EngineReply) {
-    if (reply.ok || reply.status in RELAYED_REFUSALS) {
-        return respondText(reply.body, ContentType.Application.Json, HttpStatusCode.fromValue(reply.status))
-    }
-    respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
+    if (reply.ok) return respondText(reply.body, ContentType.Application.Json, HttpStatusCode.fromValue(reply.status))
+    if (reply.status !in RELAYED_REFUSALS) return respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
+    val refusal = runCatching { lenientJson.parseToJsonElement(reply.body) as? JsonObject }.getOrNull()
+    val message = RELAYED_CODES[(refusal?.get("code") as? JsonPrimitive)?.contentOrNull] ?: GeneralMessage.INVALID_REQUEST
+    val named = PLACEHOLDER.findAll(message.english).map { it.groupValues[1] }.toSet()
+    val params = (refusal?.get("params") as? JsonObject).orEmpty()
+        .filterKeys { it in named }
+        .mapNotNull { (key, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { key to it.filterNot(Char::isISOControl).take(MAX_PARAM_LENGTH) } }
+    respondMessage(HttpStatusCode.fromValue(reply.status), message, *params.toTypedArray())
 }
 
 private val RELAYED_REFUSALS = setOf(400, 409, 413)
+private val RELAYED_CODES: Map<String, ServerMessage> = listOf(
+    GeneralMessage.INVALID_REQUEST, GeneralMessage.INVALID_REQUEST_BODY,
+    SyncMessage.VECTORS_TOO_MANY_ROWS, SyncMessage.VECTORS_COLLECTION_STALE,
+    SyncMessage.VECTOR_DB_NOT_CONFIGURED, SyncMessage.EMBEDDING_KEY_MISSING,
+).associateBy { it.name }
+private val PLACEHOLDER = Regex("""\{([A-Za-z][A-Za-z0-9]*)\}""")
+private const val MAX_PARAM_LENGTH = 64

@@ -60,6 +60,15 @@ export function publicKeyOf(privateKeyPem: string): string | null {
   }
 }
 
+/** How many vendor keys the vault holds for the account: what removeAccountKeys would delete. */
+export function countAccountKeys(vault: Pick<Secrets, 'names'>, partition: string): number {
+  const prefix = `${partition}/`;
+  return VENDOR_KEY_NAMESPACES.reduce((count, namespace) => count + vault.names(namespace).filter((name) => {
+    const vendor = name.startsWith(prefix) ? name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '') : '';
+    return vendor !== '' && !vendor.includes('/');
+  }).length, 0);
+}
+
 /**
  * Deletes every vendor key the vault holds for the account (`<partition>/<vendor>` and the staged
  * one in each namespace); nothing else of the vault, and nothing of the Build data. How many went.

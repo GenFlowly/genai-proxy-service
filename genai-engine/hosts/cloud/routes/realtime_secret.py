@@ -13,6 +13,7 @@ import logging
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from graph import messages
 from graph.credentials import resolve_api_key
 import service_auth
 from routes.body_keys import refuse_body_key
@@ -100,7 +101,7 @@ async def create_realtime_client_secret(
                     value=value, expires_at=expires_at, model=req.model
                 )
 
-            last_error = f"{response.status_code}: {response.text[:300]}"
+            last_error = messages.vendor_failure_text(response.status_code, response.text, api_key)
             logger.info(
                 "client_secrets mint failed (transcription=%s): %s",
                 with_transcription, last_error,

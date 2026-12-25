@@ -192,6 +192,8 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
     companion object {
         /** The reported item's text and names, removed when its owner deletes it; the report's ids and reason stay. */
         val CONTENT_ATTRIBUTES = listOf(CONTENT_SNAPSHOT, TITLE, DETAILS)
+        /** What the reporter wrote and their username, removed when their account is deleted. */
+        val REPORTER_ATTRIBUTES = listOf(DETAILS, REPORTER_USERNAME)
         /** TTL attribute (epoch seconds) of a report. */
         const val EXPIRES_AT = "expiresAt"
 

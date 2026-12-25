@@ -92,22 +92,32 @@ class ContentReportService(
         return created
     }
 
+    /**
+     * The owner of an item [callerCustomerId] can see and doesn't own. Their id and
+     * username go only to someone the item is shared with directly; a public-link
+     * reader gets their display name and blocks them by the item ([ownerToBlock]).
+     */
     suspend fun ownerOfSharedItem(callerCustomerId: String, entityType: ReportedEntityType, entityId: String): SharedItemOwnerResponse {
         val ownerId = ownerIfReportable(entityType, entityId, callerCustomerId)
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(ownerId)
+        val sharedDirectly = when (entityType) {
+            ReportedEntityType.CONVERSATION -> shareRepository.getConversationShare(entityId, callerCustomerId) != null
+            ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
+                shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
+        }
         return SharedItemOwnerResponse(
-            ownerCustomerId = ownerId,
-            ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s(),
+            ownerCustomerId = ownerId.takeIf { sharedDirectly },
+            ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s()?.takeIf { sharedDirectly },
             ownerName = profile?.get("name")?.s(),
             canBlock = profile != null,
-            canRemove = when (entityType) {
-                ReportedEntityType.CONVERSATION -> shareRepository.getConversationShare(entityId, callerCustomerId) != null
-                ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
-                    shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
-            },
+            canRemove = sharedDirectly,
             alreadyReported = reportRepository.exists(entityId, callerCustomerId)
         )
     }
+
+    /** Whom blocking from an item blocks: its owner, when [callerCustomerId] can see it and doesn't own it (else ReportNotAllowedException). */
+    suspend fun ownerToBlock(callerCustomerId: String, entityType: ReportedEntityType, entityId: String): String =
+        ownerIfReportable(entityType, entityId, callerCustomerId)
 
     suspend fun listReports(status: ReportStatus, limit: Int, cursor: String?): ListContentReportsResponse {
         val page = reportRepository.list(status, limit.coerceIn(1, MAX_PAGE_SIZE), cursor)

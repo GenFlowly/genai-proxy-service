@@ -45,6 +45,7 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
+import com.genflowly.providers.retryServerErrorsButEngineRefusals
 import com.genflowly.providers.S3Provider
 import com.genflowly.service.GraphService
 
@@ -67,7 +68,7 @@ fun appModule(): Module = module {
                 requestTimeout = 0
             }
             install(HttpRequestRetry) {
-                retryOnServerErrors(maxRetries = 3)
+                retryServerErrorsButEngineRefusals(maxRetries = 3)
                 exponentialDelay()
             }
             // After HttpRequestRetry, so every attempt is signed with its own nonce.
@@ -269,6 +270,7 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.PartService(
             get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(), sharedUsers = get(), syncChanges = get(),
+            purge = get(),
             users = object : com.genflowly.service.PartUsers {
                 override suspend fun of(customerId: String, instructionId: String) =
                     get<InstructionService>().latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
@@ -323,7 +325,7 @@ fun appModule(): Module = module {
     single {
         InstructionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
-            cacheVersions = get(), syncChanges = get(),
+            cacheVersions = get(), syncChanges = get(), purge = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
         )
     }
@@ -371,11 +373,18 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(), vectorDbAssignments = get(),
+            authCache = get(), vectorDbAssignments = get(), vectorEscalation = get(),
         )
     }
     single {
-        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get())
+        com.genflowly.service.ContentDeletionService(
+            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), vectorEscalation = get(),
+        )
+    }
+    single {
+        com.genflowly.service.VectorPurgeEscalation(
+            get(), get(), java.time.Duration.ofDays(get<AppConfig>().vectorPurgeEscalationDays),
+        )
     }
     single {
         com.genflowly.service.PurgeJobWorker(

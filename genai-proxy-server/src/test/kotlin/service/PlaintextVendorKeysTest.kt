@@ -71,14 +71,14 @@ class PlaintextVendorKeysTest {
 
         assertTrue(service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = secret).updateSuccessful)
         assertTrue(service.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, apiKey = secret).updateSuccessful)
-        assertTrue(service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://e", token = "t"))
+        assertTrue(service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://in03-abc.cloud.zilliz.com", token = "t"))
 
         assertEquals(1.0, counted("llm"))
         assertEquals(1.0, counted("embedding"))
         assertEquals(1.0, counted("vector_db"))
         coVerify { repository.promoteStagedApiKey("CU1", "OPENAI", any()) }
         coVerify { repository.promoteStagedApiKey("CU1", "VOYAGE", any()) }
-        coVerify { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", "enc-https://e", "enc-t", any()) }
+        coVerify { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", "enc-https://in03-abc.cloud.zilliz.com", "enc-t", any()) }
     }
 
     @Test
@@ -87,7 +87,7 @@ class PlaintextVendorKeysTest {
 
         val llm = assertFailsWith<InvalidInputException> { service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = secret) }
         val embedding = assertFailsWith<InvalidInputException> { service.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, apiKey = secret) }
-        val vectorDb = assertFailsWith<InvalidInputException> { service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://e", token = "t") }
+        val vectorDb = assertFailsWith<InvalidInputException> { service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://in03-abc.cloud.zilliz.com", token = "t") }
 
         for (refused in listOf(llm, embedding, vectorDb)) assertEquals(KeyMessage.KEY_PLAINTEXT_REFUSED, refused.serverMessage)
         assertEquals(1.0, counted("llm"))
@@ -104,7 +104,7 @@ class PlaintextVendorKeysTest {
 
         val llm = post(service, "/api/v1/store-api-key", """{"aiVendor":"OPENAI","apiKey":"$secret"}""")
         val embedding = post(service, "/api/v1/store-embedding-key", """{"vendor":"VOYAGE","apiKey":"$secret"}""")
-        val vectorDb = post(service, "/api/v1/store-vector-db-config", """{"vendor":"Zilliz","endpoint":"https://e","token":"t"}""")
+        val vectorDb = post(service, "/api/v1/store-vector-db-config", """{"vendor":"Zilliz","endpoint":"https://in03-abc.cloud.zilliz.com","token":"t"}""")
 
         for ((status, body) in listOf(llm, embedding, vectorDb)) {
             assertEquals(HttpStatusCode.BadRequest, status, body)

@@ -1200,8 +1200,11 @@ class AgentSpecService(
             "max_tool_result_chars" to "maxToolResultChars",
             "max_web_searches_hard" to "maxWebSearchesHard",
         )
-        /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
-        private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
+        /**
+         * What a Tools step without a `tools` list runs: the built-ins enabled by default. generate_pdf
+         * is explicit-only in the engine (UA-686), so a spec must name it.
+         */
+        private val UNLISTED_TOOLS_STEP_RUNS = listOf("web_search", "search_knowledge_base")
 
         /** The steps a For each or Loop step runs, or a Parallel step's branches, in order. */
         fun flowMembers(nodeType: String, config: JsonObject): List<String> = when (nodeType) {

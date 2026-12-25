@@ -3,7 +3,11 @@ package com.genflowly.utils
 import com.genflowly.models.AttachmentRef
 import com.genflowly.models.Message
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 
 /**
  * What a reader who did not write a message gets of it, beside the memory
@@ -64,6 +68,17 @@ object SharedMessageView {
         usageOnOtherKeys = null,
         usageByModel = emptyList(),
     )
+
+    /**
+     * A run's generated_artifacts frame ([{"artifact_id","key","media_type","filename","size_bytes"}])
+     * with each storage key blanked, as [withoutKeys] does for stored attachments; null when it isn't
+     * a JSON array, so the frame is dropped rather than relayed uninspected.
+     */
+    fun artifactsWithoutKeys(raw: String): String? = runCatching {
+        JsonArray(json.parseToJsonElement(raw).jsonArray.map { file ->
+            if (file is JsonObject) JsonObject(file + ("key" to JsonPrimitive(""))) else file
+        }).toString()
+    }.getOrNull()
 
     /** A stored activity log as a non-author reads it, vendor text scrubbed and memories counted only; null when it isn't JSON. */
     fun activityJson(raw: String): String? = redacted(raw) { MemoryRedaction.redactActivity(StoredTextScrub.activity(it)) }

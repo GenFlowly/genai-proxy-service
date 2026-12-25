@@ -11,6 +11,7 @@ data class PartResponse(
     val name: String,
     val text: String,
     val role: ShareRole,
+    /** The creator's customer id for the creator themselves; "" for everyone else, who get [creatorName]. */
     val creatorId: String,
     val creatorName: String? = null,
     val visibility: PartVisibility,

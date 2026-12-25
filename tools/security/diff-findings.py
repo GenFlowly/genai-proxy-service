@@ -12,7 +12,8 @@ tree and the index are never read through the filesystem or written, so edits ot
 sessions make while this runs change nothing.
 
 Rules and exemptions: the scan runs the old revision's rules together with the new
-revision's, and only the old revision's .semgrepignore skips paths. A change to a rule
+revision's, and only the old revision's .semgrepignore skips paths (the new revision's
+only when the old one has none, i.e. once, when the guardrails arrive). A change to a rule
 or to .semgrepignore can add findings to its own commit or pull request, never hide one.
 
 A finding is new when its rule, file and the first line of its match (whitespace-
@@ -472,7 +473,7 @@ def main():
     specs = [f"{new_rev}:{new}" for new, _ in entries]
     specs += [f"{rev}:{path}" for rev in old_revs for pair in entries for path in pair]
     if exempt_rev is not None:
-        specs.append(f"{exempt_rev}:.semgrepignore")
+        specs += [f"{exempt_rev}:.semgrepignore", f"{new_rev}:.semgrepignore"]
     blobs = read_blobs(specs)
 
     trees = {"new": {new: blobs[f"{new_rev}:{new}"] for new, _ in entries if scannable(blobs[f"{new_rev}:{new}"])}}
@@ -505,6 +506,10 @@ def main():
                 export(os.path.join(workdir, name), tree)
                 export(os.path.join(workdir, name), context_files(options.tool, revs[name]))
             ignore = blobs.get(f"{exempt_rev}:.semgrepignore") if exempt_rev is not None else None
+            if ignore is None and exempt_rev is not None:
+                # A base from before the ignore file existed (the change that brings the guardrails
+                # in, rule fixtures included): the new revision's file applies, that one time.
+                ignore = blobs.get(f"{new_rev}:.semgrepignore")
             if ignore is not None and options.tool == "semgrep":
                 for root in [workdir] + [os.path.join(workdir, name) for name in trees]:
                     export(root, {".semgrepignore": ignore})

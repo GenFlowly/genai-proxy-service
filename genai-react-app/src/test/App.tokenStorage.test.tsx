@@ -109,7 +109,7 @@ describe('the Auth0 session on the website', () => {
 
     test('the check above sees the tokens when the SDK is told to keep them on the device', async () => {
         // A control: the SDK storing tokens on the device must trip the check above.
-        // nosemgrep: auth0-token-in-localstorage
+        // nosemgrep: auth0-token-in-localstorage -- control case: proves the check sees tokens the SDK is told to store (UA-685)
         await signIn({ ...providerProps(), cacheLocation: 'localstorage' })
 
         expect(deviceStorage()).toContain(REFRESH_TOKEN)

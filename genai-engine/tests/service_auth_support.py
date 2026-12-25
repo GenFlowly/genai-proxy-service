@@ -26,7 +26,8 @@ TEST_KEY = secrets.token_hex(32)
 
 
 def settings(key: Optional[str] = TEST_KEY, mode: str = service_auth.ENFORCE, production: bool = False):
-    return service_auth.Settings(key=key.encode() if key else None, mode=mode, production=production)
+    return service_auth.Settings(key=key.encode() if key else None, mode=mode, production=production,
+                                 max_body=service_auth.DEFAULT_MAX_BODY)
 
 
 def guarded_app(*routers, key: Optional[str] = TEST_KEY, mode: str = service_auth.ENFORCE, production: bool = False,

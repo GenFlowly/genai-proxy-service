@@ -85,7 +85,11 @@ test.describe('the agent data folder, CI mode', () => {
 
     const notes = (await bridge(page, 'folderNotes', website.id)) as { memory: { name: string; path: string }[] };
     expect(notes.memory.map((n) => n.name)).toEqual(['MEMORY', 'dev-ports']);
-    expect(await bridge(page, 'deleteNote', notes.memory[1].path)).toBe(true);
+    const deleting = bridge(page, 'deleteNote', notes.memory[1].path);
+    const confirmDelete = await windowTitled(launched.app, `Delete ${path.basename(notes.memory[1].path)}?`);
+    if (process.env.E2E_SHOT_DIR) await confirmDelete.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'ua719-2-delete-note-confirm.png') });
+    await confirmDelete.getByRole('button', { name: 'Delete' }).click();
+    expect(await deleting).toBe(true);
 
     // Nothing the import read was a sign-in, and nothing of it reached the folder.
     const everything = fs.readdirSync(summary.root, { recursive: true }).map(String)
@@ -97,7 +101,9 @@ test.describe('the agent data folder, CI mode', () => {
     await expect.poll(async () => ((await bridge(page, 'importStatus')) as Status).running, { timeout: 30_000 }).toBe(false);
     expect(((await bridge(page, 'importStatus')) as Status).lastSummaries[0].counts.conversations).toBe(0);
 
-    expect(await bridge(page, 'removeImported', 'claude-code')).toEqual({ files: 7, conversations: 3 });
+    const removing2 = bridge(page, 'removeImported', 'claude-code');
+    await (await windowTitled(launched.app, 'Remove what was imported from Claude Code?')).getByRole('button', { name: 'Remove' }).click();
+    expect(await removing2).toEqual({ files: 7, conversations: 3 });
     expect(((await bridge(page, 'agentDataSummary')) as { totals: Record<string, number> }).totals.conversations).toBe(0);
     await expect(bridge(page, 'importAgentData', ['vim'])).rejects.toThrow('Not a list of coding tools.');
   });

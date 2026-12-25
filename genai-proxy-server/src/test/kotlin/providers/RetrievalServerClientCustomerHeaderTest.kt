@@ -78,7 +78,29 @@ class RetrievalServerClientCustomerHeaderTest {
             val named = namedCustomers(body)
             assertTrue(named.isNotEmpty(), request.url.encodedPath)
             named.forEach { assertEquals(it, request.headers["X-Customer-Id"], request.url.encodedPath) }
+            assertEquals(null, request.headers["X-Service-Scope"], request.url.encodedPath)
         }
+    }
+
+    @Test
+    fun `only the calls that open platform-wide secrets ask for the admin scope`() = runTest {
+        runCatching { client.checkVectorDbCluster("SAK-1") }
+        runCatching { client.fetchModelMetadata(listOf(com.genflowly.service.CatalogKey(com.genflowly.models.AIVendor.OPENAI, "SAK-2"))) }
+        runCatching { client.validateStoredKey("openai", platformKeyId = "SAK-3") }
+        runCatching { client.validateStoredKey("openai", customerId = "CU-1", storedVendor = "OPENAI") }
+        runCatching { client.getProviderCatalog() }
+        assertEquals(listOf<String?>("admin", "admin", "admin", null, null), seen.map { (request, _) -> request.headers["X-Service-Scope"] })
+    }
+
+    @Test
+    fun `the platform-secret calls are made only by the system key and catalog services`() {
+        val callers = java.io.File("src/main/kotlin").walk()
+            .filter { it.isFile && it.extension == "kt" && it.name != "RetrievalServerClient.kt" }.filter { file ->
+            val text = file.readText()
+            ".checkVectorDbCluster(" in text || ".fetchModelMetadata(" in text ||
+                Regex("""validateStoredKey\([^)]*platformKeyId""").containsMatchIn(text)
+        }.map { it.name }.toSet()
+        assertEquals(setOf("SystemApiKeyService.kt", "ModelCatalogService.kt"), callers)
     }
 
     @Test

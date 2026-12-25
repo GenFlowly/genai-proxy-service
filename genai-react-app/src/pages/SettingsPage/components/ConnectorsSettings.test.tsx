@@ -1148,6 +1148,95 @@ describe('ConnectorsSettings', () => {
             confirmSpy.mockRestore()
         })
 
+        describe('"Always allow" on this Mac', () => {
+            const approval = {
+                serverId: 'lms_github',
+                name: 'GitHub',
+                command: 'github-mcp-server',
+                args: ['stdio', '--toolsets', 'repos issues'],
+                approvedAt: '2026-12-24T10:00:00Z',
+            }
+
+            test('a server allowed always shows the exact command line it was allowed with', async () => {
+                installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    localServerApprovals: jest.fn().mockResolvedValue([approval]),
+                    forgetLocalServerApproval: jest.fn().mockResolvedValue(true),
+                    device: device(),
+                })
+                await renderLocal()
+
+                const row = await screen.findByTestId('connector-approval-lms_github')
+                expect(row).toHaveTextContent("Always allowed on this Mac: github-mcp-server stdio --toolsets 'repos issues'")
+                expect(within(row).getByTestId('forget-approval-lms_github')).toHaveTextContent('Remove')
+                // A server allowed only once, or never, says nothing
+                expect(screen.queryByTestId('connector-approval-lms_playwright')).not.toBeInTheDocument()
+            })
+
+            test('Remove takes back the approval on this Mac and the line goes', async () => {
+                const bridge = installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    localServerApprovals: jest.fn().mockResolvedValueOnce([approval]).mockResolvedValue([]),
+                    forgetLocalServerApproval: jest.fn().mockResolvedValue(true),
+                    device: device(),
+                })
+                await renderLocal()
+
+                await userEvent.click(await screen.findByTestId('forget-approval-lms_github'))
+
+                expect(bridge.forgetLocalServerApproval).toHaveBeenCalledWith('lms_github')
+                await waitFor(() => expect(screen.queryByTestId('connector-approval-lms_github')).not.toBeInTheDocument())
+                expect(mockDisconnect).not.toHaveBeenCalled()
+            })
+
+            test('an approval kept before the Mac app saved its command line still shows, and a hidden character is spelled out', async () => {
+                installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    localServerApprovals: jest.fn().mockResolvedValue([
+                        { ...approval, command: null, args: [] },
+                        { ...approval, serverId: 'lms_playwright', command: 'npx', args: ['@playwright/mcp\u200b'] },
+                    ]),
+                    forgetLocalServerApproval: jest.fn().mockResolvedValue(true),
+                    device: device(),
+                })
+                await renderLocal()
+
+                const github = await screen.findByTestId('connector-approval-lms_github')
+                expect(github).toHaveTextContent('Always allowed on this Mac')
+                expect(github).not.toHaveTextContent('Always allowed on this Mac:')
+                expect(screen.getByTestId('connector-approval-lms_playwright')).toHaveTextContent("Always allowed on this Mac: npx '@playwright/mcp\\u{200b}'")
+            })
+
+            test('a failed removal says so and reads the approvals again', async () => {
+                const bridge = installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    localServerApprovals: jest.fn().mockResolvedValue([approval]),
+                    forgetLocalServerApproval: jest.fn().mockRejectedValue(new Error("Error invoking remote method 'unbiase:forget-local-server-approval': Error: Not allowed here.")),
+                    device: device(),
+                })
+                await renderLocal()
+
+                await userEvent.click(await screen.findByTestId('forget-approval-lms_github'))
+
+                await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+                await waitFor(() => expect(bridge.localServerApprovals).toHaveBeenCalledTimes(2))
+                expect(screen.getByTestId('connector-approval-lms_github')).toBeInTheDocument()
+            })
+
+            test('outside the Mac app, or in a Mac app without approvals, nothing is shown', async () => {
+                installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)), device: device() })
+                await renderLocal()
+                await screen.findByTestId('test-local-lms_github')
+                expect(screen.queryByTestId('connector-approval-lms_github')).not.toBeInTheDocument()
+
+                removeMacBridge()
+                mockList.mockResolvedValue({ connectors: [GITHUB_CONNECTOR] })
+                render(<ConnectorsSettings />)
+                expect(await screen.findAllByTestId('connector-row-lms_github')).not.toHaveLength(0)
+                expect(screen.queryByTestId('connector-approval-lms_github')).not.toBeInTheDocument()
+            })
+        })
+
         test('the Test button shows the tools it found on the card, then reloads the list', async () => {
             const bridge = installMacBridge({
                 localSecrets: jest.fn().mockResolvedValue(secrets(true)),

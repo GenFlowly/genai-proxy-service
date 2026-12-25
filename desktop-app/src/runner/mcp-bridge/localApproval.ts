@@ -19,9 +19,27 @@ export function definitionHash(server: Pick<LocalServer, 'command' | 'args' | 's
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
+interface ApprovalEntry {
+  hash: string;
+  approvedAt: string;
+  /** What was allowed, as the dialog showed it, for Settings' list. */
+  name?: string;
+  command?: string;
+  args?: string[];
+}
+
 interface ApprovalsFile {
   version: 1;
-  servers: Record<string, { hash: string; approvedAt: string }>;
+  servers: Record<string, ApprovalEntry>;
+}
+
+/** A definition allowed always on this Mac, as Settings lists it. */
+export interface ListedApproval {
+  serverId: string;
+  name: string | null;
+  command: string | null;
+  args: string[];
+  approvedAt: string;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -49,15 +67,38 @@ export class LocalServerApprovals {
     return entry.hash === hash ? 'approved' : 'changed';
   }
 
-  approve(serverId: string, hash: string): void {
-    this.file.write({ version: 1, servers: { ...this.read(), [serverId]: { hash, approvedAt: this.now().toISOString() } } });
+  approve(serverId: string, hash: string, shown?: Pick<LocalServer, 'name' | 'command' | 'args'>): void {
+    const entry: ApprovalEntry = { hash, approvedAt: this.now().toISOString(), ...(shown && { name: shown.name, command: shown.command, args: [...shown.args] }) };
+    this.file.write({ version: 1, servers: { ...this.read(), [serverId]: entry } });
   }
 
-  forget(serverId: string): void {
+  /** Whether a definition of this server is allowed always (Settings shows the removal only then). */
+  has(serverId: string): boolean {
+    return serverId in this.read();
+  }
+
+  forget(serverId: string): boolean {
     const servers = this.read();
-    if (!(serverId in servers)) return;
+    if (!(serverId in servers)) return false;
     delete servers[serverId];
     this.file.write({ version: 1, servers });
+    return true;
+  }
+
+  /** Forgets every server the account no longer has: what is allowed is only ever a server that exists. */
+  prune(existing: ReadonlySet<string>): string[] {
+    const servers = this.read();
+    const gone = Object.keys(servers).filter((id) => !existing.has(id));
+    if (!gone.length) return [];
+    for (const id of gone) delete servers[id];
+    this.file.write({ version: 1, servers });
+    return gone;
+  }
+
+  list(): ListedApproval[] {
+    return Object.entries(this.read()).map(([serverId, entry]) => ({
+      serverId, name: entry.name ?? null, command: entry.command ?? null, args: Array.isArray(entry.args) ? entry.args : [], approvedAt: entry.approvedAt,
+    }));
   }
 }
 
@@ -96,6 +137,8 @@ export interface LocalServerGateOptions {
   ask(request: LocalServerApprovalRequest, signal: AbortSignal): Promise<LocalServerAnswer | null>;
   log(event: string, fields?: LogFields): void;
   askMs?: number;
+  /** Whether someone is at this Mac to answer (not idle, not locked); when nobody is, a definition not allowed always is refused at once. */
+  attended?: () => boolean;
 }
 
 /**
@@ -116,16 +159,22 @@ export class LocalServerGate {
     const approved = { server: frozen, hash } as ApprovedServer;
     const state = this.options.approvals.state(frozen.id, hash);
     if (state === 'approved') return approved;
+    // A definition that changed in the account is no longer allowed, whatever the answer now.
+    if (state === 'changed') this.options.approvals.forget(frozen.id);
     const key = `${frozen.id}\n${hash}`;
     if (purpose === 'agent' && this.allowedForSession.has(key)) return approved;
     if (signal?.aborted) return null;
+    if (this.options.attended && !this.options.attended()) {
+      this.options.log('local server refused', { server: frozen.id, answer: 'nobody here', purpose, changed: state === 'changed' });
+      return null;
+    }
     const pendingKey = `${purpose}\n${key}`;
     const open = this.pending.get(pendingKey);
     if (open) return open;
     const asking = this.ask(frozen, state === 'changed', purpose, signal)
       .then((answer) => {
         if (answer === 'always') {
-          this.options.approvals.approve(frozen.id, hash);
+          this.options.approvals.approve(frozen.id, hash, frozen);
           this.options.log('local server allowed', { server: frozen.id, always: true, purpose });
           return approved;
         }

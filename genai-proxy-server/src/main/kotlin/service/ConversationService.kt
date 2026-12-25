@@ -190,11 +190,12 @@ class ConversationService(
             shareRepository.getConversationShare(conversationId, callerCustomerId)?.let { return Access(it, Via.DIRECT) }
         }
 
-        val publicRole = shareRepository.getConversationShare(conversationId, PUBLIC_CUSTOMER_ID) ?: return null
+        shareRepository.getConversationShare(conversationId, PUBLIC_CUSTOMER_ID) ?: return null
         if (callerCustomerId != PUBLIC_CUSTOMER_ID &&
             customerBlockRepository.isBlockedEitherWay(callerCustomerId, conversation.customerId)
         ) return null
-        return Access(publicRole, Via.PUBLIC)
+        // The public link is read-only whatever its row says (SharePolicy grants it VIEW only).
+        return Access(ShareRole.VIEW, Via.PUBLIC)
     }
 
     /**
@@ -245,8 +246,8 @@ class ConversationService(
      * the model, the attachments' names without their storage keys, the
      * redacted activity log and sources, and the sender as a per-conversation
      * alias with their display name (and picture, unless they read through
-     * the public link). Instruction ids, tokens, costs and run ids stay with
-     * the author.
+     * the public link). Instruction ids, tokens and costs stay with the
+     * author; run ids go to every signed-in reader (see the reattach route).
      */
     suspend fun getConversationHistory(
         conversationId: String,
@@ -278,7 +279,6 @@ class ConversationService(
         val senderCache = mutableMapOf<String, MessageSender>()
         val aliases = SharedMessageView.aliases(messages.map { it.customerId })
         val showPictures = access.via != Via.PUBLIC
-        var lastTurnAuthor: String? = null
         // User-message ids of the turn currently being accumulated. A turn can
         // span several persisted user-message copies when parallel per-vendor
         // streams raced each other — those copies chain off this turn's ids and
@@ -359,7 +359,6 @@ class ConversationService(
                     }
                     currentTurnUserIds = mutableSetOf(msg.messageId)
                     currentTurnPrompt = msg.text
-                    lastTurnAuthor = msg.customerId
                     val sender = resolveSender(msg.customerId, customerId, aliases.getValue(msg.customerId), showPictures, senderCache)
                     pairs.add(PromptAndResponse(prompt, responses, msg.createdAt, sender, msg.messageId))
                 }
@@ -391,8 +390,10 @@ class ConversationService(
 
         // Surface in-flight durable runs so a reloading client can reattach. A
         // multi-vendor turn fans out to one run per vendor, so there can be several.
-        // The runs answer the last turn, so only its author gets their ids.
-        val runIdsVisible = lastTurnAuthor == customerId
+        // Anyone signed in who may read the conversation may watch them live: the
+        // reattach stream gives whoever isn't the turn's author the redacted frames
+        // (RunActivity). An anonymous reader can't reattach, so gets no ids.
+        val runIdsVisible = customerId != PUBLIC_CUSTOMER_ID
         val pendingRuns = conversationRepository.getPendingRuns(owner.customerId, conversationId)
         if (pendingRuns.isNotEmpty() && pairs.isNotEmpty()) {
             // Those assistant messages aren't persisted yet. Add one in-flight

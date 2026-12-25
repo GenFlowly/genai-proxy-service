@@ -185,6 +185,10 @@ class ZillizVectors:
         if self._client_for is not None:
             return self._client_for(account_id)
         from encoding_library.utils.vector_db import get_milvus_client
+
+        from graph import vector_db_endpoints
+
+        vector_db_endpoints.install()
         return get_milvus_client(account_id)
 
     def collections(self, account_id: str) -> list[dict]:

@@ -32,12 +32,16 @@ class SearchErrorTests(unittest.TestCase):
         error = self._search_raising(VectorDBNotConfigured("CU-1"))
         self.assertEqual(error.status_code, 409)
         self.assertEqual(error.detail["error_type"], "vector_db_not_configured")
-        self.assertIn("CU-1", error.detail["message"])
+        self.assertEqual(error.detail["code"], "SEARCH_VECTOR_DB_NOT_CONFIGURED")
+        self.assertEqual(error.detail["message"], "Search needs a vector database. Set one up in Settings.")
+        self.assertNotIn("CU-1", json.dumps(error.detail))
 
     def test_missing_embedding_key_is_a_409_naming_the_setting(self):
         error = self._search_raising(EmbeddingKeyMissing("voyage"))
         self.assertEqual(error.status_code, 409)
         self.assertEqual(error.detail["error_type"], "embedding_key_missing")
+        self.assertEqual(error.detail["code"], "SEARCH_EMBEDDING_KEY_MISSING")
+        self.assertIn("embedding provider", error.detail["message"])
 
     def _search_answering(self, error: Exception):
         with patch("routes.search.get_milvus_client", side_effect=error):
