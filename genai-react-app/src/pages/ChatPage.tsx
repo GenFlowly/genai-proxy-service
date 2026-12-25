@@ -15,6 +15,7 @@ import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 import { spacePath, useSpace } from '../hooks/useSpace'
 import { forgetConversationPath, rememberConversationPath } from '../hooks/lastConversationPath'
 import { useBuildHandoff } from '../hooks/useBuildHandoff'
+import { useNoIndex } from '../hooks/useNoIndex'
 
 function ChatPageContent() {
     const { t } = useTranslation()
@@ -63,6 +64,7 @@ export default function ChatPage() {
     const isBasePage = location.pathname === base || location.pathname === `${base}/`
     // The Mac app's Continue in Build: a handoff token in the address fills the composer
     useBuildHandoff()
+    useNoIndex()
 
     // 📱 The app never scrolls the window (each page scrolls internally),
     // but iOS Safari force-scrolls the window when the keyboard opens, and

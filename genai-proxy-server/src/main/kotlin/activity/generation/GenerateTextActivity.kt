@@ -116,6 +116,10 @@ fun Route.registerGenerateTextRoutes(
 
                 // The engine path (UA-583); a request the engine doesn't take runs on the Kotlin path.
                 if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
+                    generationOrchestrator.validateCallerInput(
+                        customerId, request.aiConfig, request.prompt.attachments, request.tools,
+                        request.toolResults, request.responseSchema, request.agentId,
+                    )
                     val answered = engineRelay.complete(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
                     )

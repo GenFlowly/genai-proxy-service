@@ -1,0 +1,57 @@
+name: Scorecard supply-chain security
+
+# OpenSSF Scorecard (UA-733), after the official private-repository example
+# (ossf/scorecard-action examples/scorecard-private.yml). The analysis runs
+# weekly and on pushes to main; the SARIF file stays on the run as an
+# artifact. Code scanning needs GitHub Code Security on a private repository,
+# so the upload runs only once the repository variable CODE_SCANNING_ENABLED
+# is 'true'. Results of a private repository are never published.
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: '15 14 * * 0'
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Scorecard only supports the default branch.
+    if: github.event.repository.default_branch == github.ref_name
+    permissions:
+      security-events: write  # upload the SARIF file to code scanning
+      contents: read  # read the code of a private repository
+      actions: read  # read the workflow runs of a private repository
+      issues: read  # private repository: the Maintained check reads issues
+      pull-requests: read  # private repository: Code-Review and SAST read pull requests
+      checks: read  # private repository: the SAST check reads check runs
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: false
+
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - if: always() && vars.CODE_SCANNING_ENABLED == 'true'
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif

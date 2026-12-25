@@ -42,8 +42,8 @@ class InstructionShareRoutesTest {
     private fun ApplicationTestBuilder.setUp() {
         install(ContentNegotiation) { json() }
         install(Authentication) {
-            bearer("auth0") { authenticate { null } }
-            bearer("apiKey") { authenticate { ApiKeyPrincipal("CU-VIEWER") } }
+            bearer("auth0") { authenticate { ApiKeyPrincipal("CU-VIEWER") } }
+            bearer("apiKey") { authenticate { null } }
         }
         routing { registerCreateInstructionShareRoutes(instructions, profiles) }
     }

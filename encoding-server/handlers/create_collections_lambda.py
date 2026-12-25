@@ -4,7 +4,7 @@ from typing import Dict, Any
 
 from encoding_library.processors.processor_factory import ProcessorFactory
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.utils.vector_db import VectorDBNotConfigured, ensure_collection, get_milvus_client
+from encoding_library.utils.vector_db import VectorDBNotConfigured, ensure_collection, get_milvus_client, is_platform_client
 from encoding_library.utils.model_registry import (
     resolve_model,
     get_embedding_dimension,
@@ -15,6 +15,8 @@ from encoding_library.observability import request_id_from_lambda_event, set_req
 from handlers.http_metrics import track_http_status
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
+from services.embedding_models import require_accepted_model, require_registry_model
+from services.server_messages import Refused
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
@@ -72,8 +74,15 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             body.get('modelName', body.get('model_name')),
         )
 
-        # Resolve vector dimension: explicit request override -> registry -> probe
-        dim = get_embedding_dimension(model_type, model_name, body.get('dimension'))
+        # A platform cluster's shared collections are every tenant's: only a
+        # registry model defines one, at the registry's dimension. A
+        # customer's own cluster: explicit request override -> registry -> probe,
+        # for a model an encode would accept (the probe never loads another).
+        require_accepted_model(model_type, model_name)
+        if is_platform_client(milvus_client):
+            dim = require_registry_model(model_type, model_name)
+        else:
+            dim = get_embedding_dimension(model_type, model_name, body.get('dimension'))
 
         # Model metadata stored on the collection so consumers (e.g. retrieval)
         # can discover the embedding model instead of parsing collection names
@@ -84,8 +93,8 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         created_collections = []
         already_existed = []
 
-        # 2. Define target types to create
-        data_types = ['Email', 'NOTE', 'MEMORY', 'CONVERSATION', 'INSTRUCTION']
+        # 2. Define target types to create (no route stores email)
+        data_types = ['NOTE', 'MEMORY', 'CONVERSATION', 'INSTRUCTION']
 
         for data_type in data_types:
             # Create a dummy state just to resolve the correct processor and schema
@@ -112,8 +121,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 200,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
                 'message': 'Collection creation completed',
@@ -125,13 +133,21 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             })
         }
         
+    except Refused as e:
+        logger.warning(f"Collections refused: {e.code}")
+        return {
+            'statusCode': 400,
+            'headers': {
+                'Content-Type': 'application/json'
+            },
+            'body': json.dumps({'error': str(e), 'code': e.code}),
+        }
     except VectorDBNotConfigured as e:
         logger.warning(f"Cannot create collections: {e}")
         return {
             'statusCode': 409,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({'error': str(e)}),
         }
@@ -140,10 +156,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 500,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
-                'error': f'Internal server error: {str(e)}'
+                'error': 'Internal server error'
             })
         }

@@ -1,0 +1,43 @@
+rules:
+  # F-37: reflecting any Origin with credentials removes origin pinning.
+  - id: cors-anyhost
+    languages: [kotlin]
+    severity: ERROR
+    message: >-
+      CORS anyHost() lets every website call the API from a user's browser,
+      and allowCredentials lets it ride on a user's cookies. Allow-list the
+      web, admin and Mac app origins from config (AppConfig) and keep
+      credentials off: the API authenticates with bearer tokens. Any request
+      header may stay allowed (an extension's header once emptied the web app).
+    metadata:
+      finding: F-37
+      category: security
+      cwe: "CWE-942: Permissive Cross-domain Policy with Untrusted Domains"
+    paths:
+      include:
+        - "genai-proxy-server/src/main/**/*.kt"
+    pattern-either:
+      - pattern: anyHost()
+      - pattern: allowCredentials = true
+
+  # F-28: tokens in URLs land in edge logs, proxies and browser history.
+  - id: access-token-query-param
+    languages: [kotlin]
+    severity: ERROR
+    message: >-
+      A bearer token is read from the query string. URLs are logged by Fly,
+      Cloudflare and browsers. Read tokens from the Authorization header; for
+      a WebSocket that cannot set headers, scope the exception to that one
+      route (or use a one-time ticket) and keep it out of every log.
+    metadata:
+      finding: F-28
+      category: security
+      cwe: "CWE-598: Use of GET Request Method With Sensitive Query Strings"
+    paths:
+      include:
+        - "genai-proxy-server/src/main/**/*.kt"
+    pattern-either:
+      - pattern: $X.queryParameters["access_token"]
+      - pattern: $X.queryParameters.get("access_token")
+      - pattern: $X.queryParameters.getAll("access_token")
+      - pattern: $X.parameters["access_token"]

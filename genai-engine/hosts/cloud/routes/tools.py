@@ -24,9 +24,10 @@ blob, exactly as they are during a real run.
 import asyncio
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
@@ -95,7 +96,8 @@ def _masked_credentials(credentials: dict) -> dict:
 
 
 @router.post("/tools/dry-run")
-async def dry_run(req: DryRunRequest) -> DryRunResponse:
+async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id:
         raise HTTPException(status_code=400, detail="customer_id is required")
 

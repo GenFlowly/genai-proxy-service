@@ -19,6 +19,7 @@
   "dependencies": {
     "@genflowly/cdk-commons": "^0.1.24",
     "aws-cdk-lib": "^2.277.0",
+    "cdk-nag": "3.1.0",
     "constructs": "^10.0.0"
   },
   "devDependencies": {

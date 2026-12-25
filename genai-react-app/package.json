@@ -28,7 +28,7 @@
   "scripts": {
     "start": "react-scripts start",
     "start:mac": "PORT=3500 BROWSER=none react-scripts start",
-    "build": "react-scripts build",
+    "build": "react-scripts build && node scripts/write-headers.js",
     "build:mac:development": "node scripts/build-mac.js development",
     "build:mac:production": "node scripts/build-mac.js production",
     "check:mac-build": "node scripts/check-mac-build.js",

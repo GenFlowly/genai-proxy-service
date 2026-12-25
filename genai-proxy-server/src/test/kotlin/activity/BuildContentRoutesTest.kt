@@ -96,8 +96,8 @@ class BuildContentRoutesTest {
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { profiles.getCustomerIdForToken(SUB, AZP) } returns owner
         coEvery { profiles.getCustomerIdForToken(STRANGER_SUB, AZP) } returns "CU9"
-        every { runsClient.streamRun(any(), any()) } returns emptyFlow()
-        coEvery { runsClient.resumeRun(any(), any()) } returns true
+        every { runsClient.streamRun(any(), any(), any()) } returns emptyFlow()
+        coEvery { runsClient.resumeRun(any(), any(), any()) } returns true
     }
 
     private fun jwt(sub: String) =
@@ -179,7 +179,7 @@ class BuildContentRoutesTest {
 
         assertEquals(everyRoute(HttpStatusCode.OK), answers(CHAT, Caller.BROWSER))
         coVerify(exactly = 1) { details.get(owner, CHAT, REPLY) }
-        coVerify(exactly = 1) { runsClient.resumeRun(runOf(CHAT), any()) }
+        coVerify(exactly = 1) { runsClient.resumeRun(any(), runOf(CHAT), any()) }
     }
 
     @Test
@@ -188,7 +188,7 @@ class BuildContentRoutesTest {
 
         assertEquals(everyRoute(HttpStatusCode.OK), answers(BUILD, Caller.MAC_APP))
         coVerify(exactly = 1) { details.get(owner, BUILD, REPLY) }
-        coVerify(exactly = 1) { runsClient.resumeRun(runOf(BUILD), any()) }
+        coVerify(exactly = 1) { runsClient.resumeRun(any(), runOf(BUILD), any()) }
     }
 
     @Test
@@ -197,8 +197,8 @@ class BuildContentRoutesTest {
 
         assertEquals(everyRoute(HttpStatusCode.Forbidden, "CONVERSATION_OPENS_IN_MAC_APP"), answers(BUILD, Caller.BROWSER))
         coVerify(exactly = 0) { details.get(any(), any(), any()) }
-        verify(exactly = 0) { runsClient.streamRun(any(), any()) }
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
+        verify(exactly = 0) { runsClient.streamRun(any(), any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
     }
 
     @Test

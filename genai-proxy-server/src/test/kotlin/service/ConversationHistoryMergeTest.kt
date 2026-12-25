@@ -163,7 +163,7 @@ class ConversationHistoryMergeTest {
     }
 
     @Test
-    fun `each pair carries its author's profile as sender`() = runTest {
+    fun `each pair carries its author's profile as sender, under an alias for anyone but the author`() = runTest {
         stubConversation(listOf(
             userMsg("u1", "hello", seq = 1),
             assistantMsg("a1", "hi", seq = 2, AIVendor.OPENAI, "m", prev = "u1")
@@ -179,7 +179,7 @@ class ConversationHistoryMergeTest {
         val result = service.getConversationHistory(conv, "cust-viewer")
 
         val sender = result.promptAndResponseList[0].sender
-        assertEquals(owner, sender?.customerId)
+        assertEquals("participant-1", sender?.customerId)
         assertEquals("Owner Name", sender?.name)
         assertEquals("https://pics/owner.png", sender?.picture)
     }

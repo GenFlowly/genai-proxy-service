@@ -16,7 +16,9 @@ data class DeveloperApiKeyCreatedResponse(
     val name: String,
     val apiKey: String,
     val prefix: String,
-    val createdAt: String
+    val createdAt: String,
+    /** When the key stops working, ISO-8601 UTC. */
+    val expiresAt: String? = null
 )
 
 /**
@@ -31,6 +33,8 @@ data class DeveloperApiKeySummary(
     val prefix: String,
     val createdAt: String? = null,
     val lastUsedAt: String? = null,
+    /** When the key stops working, ISO-8601 UTC; null for a key from before expiry that hasn't been used since. */
+    val expiresAt: String? = null,
     val requests30d: Long? = null,
     val costUsd30d: Double? = null,
     val requestsAllTime: Long? = null,

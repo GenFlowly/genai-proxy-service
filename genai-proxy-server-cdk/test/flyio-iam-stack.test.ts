@@ -1,78 +1,248 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
-import { STAGES } from '@genflowly/cdk-commons';
-import { DynamoDBStack } from '../lib/dynamodb-stack';
-import { KmsStack } from '../lib/kms-stack';
-import { S3Stack } from '../lib/s3-stack';
-import { FlyioIamStack } from '../lib/flyio-iam-stack';
+import { GITHUB_ACTIONS_IAM_USER } from '@genflowly/cdk-commons';
+import { ADMIN_AUDIT_LOG_TABLE, FLY_ACCESS_KEY_GENERATIONS, flyioSecretNames } from '../lib/flyio-iam-stack';
+import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
-// The stacks as bin/cdk.ts builds them.
-const app = new cdk.App();
-const stage = STAGES.PROD;
-const dynamo = new DynamoDBStack(app, 'Dynamo', {});
-const kmsStack = new KmsStack(app, 'Kms', { stage });
-const s3 = new S3Stack(app, 'S3', { stage });
-const iamStack = new FlyioIamStack(app, 'FlyioIam', {
-  stage,
-  dynamoDbTableList: dynamo.dynamoDbTableList,
-  kmsKey: kmsStack.kmsKey,
-  sealingKey: kmsStack.sealingKey,
-  attachmentsBucket: s3.attachmentsBucket,
-  desktopReleasesBucket: s3.desktopReleasesBucket,
-});
-const template = Template.fromStack(iamStack).toJSON();
-const kmsTemplate = Template.fromStack(kmsStack).toJSON();
+for (const stage of STAGES_UNDER_TEST) {
+  const { dynamo, kms: kmsStack, iam: iamStack, bootstrap } = buildStacks(stage);
+  const template = toJson(iamStack);
+  const kmsTemplate = toJson(kmsStack);
+  const bootstrapTemplate = toJson(bootstrap);
+  const dynamoTemplate = toJson(dynamo);
 
-const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
-
-// Each key is imported from the KMS stack; its export names the key's logical id.
-const keyOfExport = new Map<string, string>(
-  Object.values<any>(kmsTemplate.Outputs ?? {})
-    .filter((o) => o.Export && o.Value?.['Fn::GetAtt'])
-    .map((o) => [o.Export.Name, o.Value['Fn::GetAtt'][0]])
-);
-const logicalId = (key: cdk.aws_kms.Key) => kmsStack.getLogicalId(key.node.defaultChild as cdk.CfnElement);
-const KEYS: Record<string, string> = {
-  [logicalId(kmsStack.kmsKey)]: 'vendor-key',
-  [logicalId(kmsStack.sealingKey)]: 'sealing-key',
-};
-const keyName = (resource: any): string => {
-  const exported = resource?.['Fn::ImportValue'];
-  return (exported && KEYS[keyOfExport.get(exported) ?? '']) ?? JSON.stringify(resource);
-};
-
-// KMS actions the user's policies allow, by the key they name.
-function kmsActions(userPrefix: string): Record<string, string[]> {
-  const userId = Object.keys(template.Resources).find(
-    (id) => template.Resources[id].Type === 'AWS::IAM::User' && id.startsWith(userPrefix)
+  // Each key is imported from the KMS stack; its export names the key's logical id.
+  const keyOfExport = new Map<string, string>(
+    Object.values<any>(kmsTemplate.Outputs ?? {})
+      .filter((o) => o.Export && o.Value?.['Fn::GetAtt'])
+      .map((o) => [o.Export.Name, o.Value['Fn::GetAtt'][0]])
   );
-  assert.ok(userId, `no IAM user ${userPrefix}`);
-  const byKey: Record<string, string[]> = {};
-  Object.values<any>(template.Resources)
-    .filter((r) => r.Type === 'AWS::IAM::Policy' && (r.Properties.Users ?? []).some((u: any) => u.Ref === userId))
-    .flatMap((p) => p.Properties.PolicyDocument.Statement)
-    .filter((s: any) => s.Effect === 'Allow' && list(s.Action).some((a: string) => a.startsWith('kms:')))
-    .forEach((s: any) => {
-      for (const resource of list(s.Resource)) {
-        (byKey[keyName(resource)] ??= []).push(...list<string>(s.Action));
-      }
+  const logicalId = (key: cdk.aws_kms.Key) => kmsStack.getLogicalId(key.node.defaultChild as cdk.CfnElement);
+  const KEYS: Record<string, string> = {
+    [logicalId(kmsStack.kmsKey)]: 'vendor-key',
+    [logicalId(kmsStack.sealingKey)]: 'sealing-key',
+  };
+  const keyName = (resource: any): string => {
+    const exported = resource?.['Fn::ImportValue'];
+    return (exported && KEYS[keyOfExport.get(exported) ?? '']) ?? JSON.stringify(resource);
+  };
+
+  const userId = (prefix: string) => logicalIdOf(template, 'AWS::IAM::User', prefix);
+  const statementsOf = (prefix: string) => {
+    const id = userId(prefix);
+    return statements(template).filter((s) => s.users.some((u) => u?.Ref === id));
+  };
+
+  // KMS actions the user's policies allow, by the key they name.
+  function kmsActions(userPrefix: string): Record<string, string[]> {
+    const byKey: Record<string, string[]> = {};
+    statementsOf(userPrefix)
+      .map((s) => s.statement)
+      .filter((s: any) => s.Effect === 'Allow' && list<string>(s.Action).some((a) => a.startsWith('kms:')))
+      .forEach((s: any) => {
+        for (const resource of list(s.Resource)) {
+          (byKey[keyName(resource)] ??= []).push(...list<string>(s.Action));
+        }
+      });
+    Object.values(byKey).forEach((actions) => actions.sort());
+    return byKey;
+  }
+
+  test(`${stage}: the proxy only encrypts with the vendor-key key and reads the sealing key's public half (UA-508, UA-510, UA-580)`, () => {
+    assert.deepEqual(kmsActions('FlyioServiceUser'), {
+      'vendor-key': ['kms:Encrypt'],
+      'sealing-key': ['kms:GetPublicKey'],
     });
-  Object.values(byKey).forEach((actions) => actions.sort());
-  return byKey;
+  });
+
+  test(`${stage}: the retrieval server only decrypts, with the vendor-key key and the sealing key (UA-510, UA-580)`, () => {
+    assert.deepEqual(kmsActions('RetrievalServerUser'), {
+      'vendor-key': ['kms:Decrypt'],
+      'sealing-key': ['kms:Decrypt'],
+    });
+  });
+
+  // Why an output may not name a secret: CloudFormation keeps outputs for the stack's life,
+  // `cdk deploy` prints them, and anyone with cloudformation:DescribeStacks reads them (UA-678).
+  function secretBearingOutputs(stackTemplate: any): string[] {
+    const secretIds = new Set(
+      Object.entries<any>(stackTemplate.Resources)
+        .filter(([, r]) => r.Type === 'AWS::SecretsManager::Secret')
+        .map(([id]) => id)
+    );
+    return Object.entries<any>(stackTemplate.Outputs ?? {})
+      .filter(([, output]) =>
+        [...walk(output.Value)].some(
+          (v) =>
+            (typeof v === 'string' && /\{\{resolve:(secretsmanager|ssm-secure):/.test(v)) ||
+            (v?.['Fn::GetAtt'] &&
+              (v['Fn::GetAtt'][1] === 'SecretAccessKey' || secretIds.has(v['Fn::GetAtt'][0])))
+        )
+      )
+      .map(([name]) => name);
+  }
+
+  test(`${stage}: no output of the IAM or bootstrap stack carries a secret (UA-678)`, () => {
+    assert.deepEqual(secretBearingOutputs(template), []);
+    assert.deepEqual(secretBearingOutputs(bootstrapTemplate), []);
+    assert.ok(Object.keys(template.Outputs).every((name) => !/SecretAccessKey/.test(name)));
+    assert.ok(Object.keys(bootstrapTemplate.Outputs).every((name) => !/SECRET/.test(name)));
+  });
+
+  const secretOf = (name: string) => {
+    const found = resourcesOfType(template, 'AWS::SecretsManager::Secret').filter(([, r]) => r.Properties.Name === name);
+    assert.equal(found.length, 1, `one secret named ${name}`);
+    return found[0];
+  };
+  // The access key whose SecretAccessKey the secret's value holds, and that key's user.
+  const keyInSecret = (secret: any) => {
+    const atts = [...walk(secret.Properties.SecretString)].filter((v) => v?.['Fn::GetAtt']?.[1] === 'SecretAccessKey');
+    assert.equal(atts.length, 1);
+    const keyId = atts[0]['Fn::GetAtt'][0];
+    assert.equal(template.Resources[keyId].Type, 'AWS::IAM::AccessKey');
+    return template.Resources[keyId].Properties.UserName.Ref;
+  };
+
+  test(`${stage}: each Fly app's key is kept in its own stage-named Secrets Manager secret (UA-678)`, () => {
+    const names = flyioSecretNames(stage);
+    assert.equal(keyInSecret(secretOf(names.proxyAwsAccessKey)[1]), userId('FlyioServiceUser'));
+    assert.equal(keyInSecret(secretOf(names.retrievalAwsAccessKey)[1]), userId('RetrievalServerUser'));
+    assert.ok(names.proxyAwsAccessKey.includes(`-${stage}-`));
+  });
+
+  test(`${stage}: only the GitHub deploy user may read the Fly secrets, by their exact ARNs (UA-678, UA-679)`, () => {
+    const names = flyioSecretNames(stage);
+    const secretRefs = [names.proxyAwsAccessKey, names.retrievalAwsAccessKey, names.engineServiceKey].map((n) => ({
+      Ref: secretOf(n)[0],
+    }));
+    const grants = statements(template).filter((s) =>
+      list<string>(s.statement.Action).some((a) => a.startsWith('secretsmanager:'))
+    );
+    assert.equal(grants.length, 1);
+    assert.deepEqual(grants[0].users, [GITHUB_ACTIONS_IAM_USER]);
+    assert.equal(grants[0].statement.Effect, 'Allow');
+    assert.deepEqual(list(grants[0].statement.Action), ['secretsmanager:GetSecretValue']);
+    assert.deepEqual(
+      list<any>(grants[0].statement.Resource).map((r) => JSON.stringify(r)).sort(),
+      secretRefs.map((r) => JSON.stringify(r)).sort()
+    );
+  });
+
+  test(`${stage}: the engine service key is a generated 64-character secret with no punctuation, never in the template (UA-679)`, () => {
+    const [, secret] = secretOf(flyioSecretNames(stage).engineServiceKey);
+    assert.equal(secret.Properties.SecretString, undefined);
+    assert.deepEqual(secret.Properties.GenerateSecretString, {
+      ExcludePunctuation: true,
+      IncludeSpace: false,
+      PasswordLength: 64,
+    });
+    assert.ok(template.Outputs.EngineServiceKeySecretArn.Value.Ref);
+  });
+
+  test(`${stage}: neither Fly user may invoke a Lambda, and no Allow names every resource (UA-708)`, () => {
+    const all = statements(template).map((s) => s.statement);
+    assert.deepEqual(all.flatMap((s) => list<string>(s.Action)).filter((a) => a.startsWith('lambda:')), []);
+    assert.deepEqual(all.filter((s) => s.Effect === 'Allow' && list(s.Resource).includes('*')), []);
+  });
+
+  // Where each user may list or delete attachment versions: an erasure takes a deleted file's
+  // noncurrent versions too, under the customers/ prefix only (UA-704).
+  const versionGrants = (prefix: string) =>
+    statementsOf(prefix)
+      .map((s) => flat(s.statement))
+      .filter((s) => s.Effect === 'Allow')
+      .flatMap((s) =>
+        list<string>(s.Action)
+          .filter((a) => a === 's3:ListBucketVersions' || a === 's3:DeleteObjectVersion')
+          .flatMap((a) => list(s.Resource).map((r) => `${a} ${JSON.stringify(r)}`))
+      );
+
+  test(`${stage}: only the proxy deletes attachment versions, only under customers/, and lists them on the bucket (UA-704)`, () => {
+    const proxy = versionGrants('FlyioServiceUser').filter((g) => !g.includes('customer-documents'));
+    const deletes = proxy.filter((g) => g.startsWith('s3:DeleteObjectVersion'));
+    const lists = proxy.filter((g) => g.startsWith('s3:ListBucketVersions'));
+    assert.equal(deletes.length, 1, deletes.join('\n'));
+    assert.ok(deletes[0].endsWith('/customers/*"'), deletes[0]);
+    assert.equal(lists.length, 1, lists.join('\n'));
+    assert.ok(!lists[0].includes('/*'), lists[0]);
+    assert.deepEqual(versionGrants('RetrievalServerUser'), []);
+  });
+
+  // Write actions each user is explicitly denied on the admin audit log.
+  const auditLogDenies = (prefix: string) =>
+    statementsOf(prefix)
+      .map((s) => flat(s.statement))
+      .filter((s) => s.Effect === 'Deny')
+      .filter((s) => list(s.Resource).includes(`arn:<Partition>:dynamodb:<Region>:<AccountId>:table/${ADMIN_AUDIT_LOG_TABLE}`))
+      .flatMap((s) => list<string>(s.Action))
+      .sort();
+
+  test(`${stage}: the admin audit log is append-only for the proxy and read-only for the retrieval server (UA-708)`, () => {
+    assert.ok(
+      resourcesOfType(dynamoTemplate, 'AWS::DynamoDB::Table').some(([, t]) => t.Properties.TableName === ADMIN_AUDIT_LOG_TABLE)
+    );
+    const rewrites = ['dynamodb:BatchWriteItem', 'dynamodb:DeleteItem', 'dynamodb:PartiQLDelete', 'dynamodb:PartiQLUpdate', 'dynamodb:UpdateItem'];
+    assert.deepEqual(auditLogDenies('FlyioServiceUser'), rewrites);
+    assert.deepEqual(auditLogDenies('RetrievalServerUser'), [...rewrites, 'dynamodb:PartiQLInsert', 'dynamodb:PutItem'].sort());
+  });
+
+  test(`${stage}: the deleted SystemVendorApiKeys table gets no grant, and no table moves between the table policies (UA-724)`, () => {
+    const policies = Object.keys(template.Resources).filter((id) => /^FlyioDynamoDbAccess\d*[0-9A-F]{8}$/.test(id));
+    const policyIndex = (id: string) => Number(/^FlyioDynamoDbAccess(\d*)[0-9A-F]{8}$/.exec(id)![1] || '1') - 1;
+    const resourcesOf = (id: string) => list<any>(template.Resources[id].Properties.PolicyDocument.Statement).flatMap((s) => list(s.Resource));
+    assert.ok(policies.length >= 2);
+    assert.ok(!JSON.stringify(template).includes('SystemVendorApiKeys'));
+
+    // A created table is imported by the export that names its ARN.
+    const exportOf = new Map<string, string>(
+      Object.values<any>(dynamoTemplate.Outputs ?? {})
+        .filter((o) => o.Export && o.Value?.['Fn::GetAtt']?.[1] === 'Arn')
+        .map((o) => [o.Value['Fn::GetAtt'][0], o.Export.Name])
+    );
+    let checked = 0;
+    dynamo.dynamoDbTableList.forEach((table, position) => {
+      if (table.tableName === 'SystemVendorApiKeys') return;
+      const exportName = exportOf.get(dynamo.getLogicalId(table.node.defaultChild as cdk.CfnElement));
+      assert.ok(exportName, `table at ${position} is exported`);
+      const holders = policies.filter((id) => resourcesOf(id).some((r) => JSON.stringify(r).includes(`"${exportName}"`)));
+      assert.deepEqual(holders.map(policyIndex), [Math.floor(position / 40)], `table at ${position}`);
+      checked++;
+    });
+    assert.equal(checked, dynamo.dynamoDbTableList.length - 1);
+  });
+
+  const keysOf = (t: any) =>
+    resourcesOfType(t, 'AWS::IAM::AccessKey').map(([id, k]) => ({ id, user: JSON.stringify(k.Properties.UserName), serial: k.Properties.Serial }));
+  const secretKeyRef = (t: any, secretName: string) => {
+    const [, secret] = resourcesOfType(t, 'AWS::SecretsManager::Secret').find(([, s]) => s.Properties.Name === secretName)!;
+    return JSON.stringify(secret.Properties.SecretString).match(/"Ref":"([A-Za-z0-9]+)"/)?.[1];
+  };
+  const names = flyioSecretNames(stage);
+
+  test(`${stage}: the keys printed in CI logs before UA-678 are superseded while they still work, so the apps never hold a deleted key (UA-678)`, () => {
+    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [0, 1]);
+    const keys = keysOf(template);
+    assert.equal(keys.length, 4);
+    assert.ok(keys.every((k) => k.serial === undefined), 'no key is replaced in place');
+    const ids = keys.map((k) => k.id).sort();
+    assert.ok(ids.some((id) => /^FlyioUserAccessKey[0-9A-F]{8}$/.test(id)), 'the original proxy key keeps its logical id');
+    assert.ok(ids.some((id) => /^RetrievalServerAccessKey[0-9A-F]{8}$/.test(id)), 'the original retrieval key keeps its logical id');
+    assert.match(secretKeyRef(template, names.proxyAwsAccessKey) ?? '', /^FlyioUserAccessKeyG1/);
+    assert.match(secretKeyRef(template, names.retrievalAwsAccessKey) ?? '', /^RetrievalServerAccessKeyG1/);
+  });
+
+  test(`${stage}: dropping generation 0 deletes only the old keys and leaves the secrets on the keys the apps already use (UA-678)`, () => {
+    const retired = toJson(buildStacks(stage, { accessKeyGenerations: [1] }).iam);
+    const keys = keysOf(retired);
+    assert.equal(keys.length, 2);
+    assert.ok(keys.every((k) => /G1/.test(k.id)));
+    assert.equal(secretKeyRef(retired, names.proxyAwsAccessKey), secretKeyRef(template, names.proxyAwsAccessKey));
+    assert.equal(secretKeyRef(retired, names.retrievalAwsAccessKey), secretKeyRef(template, names.retrievalAwsAccessKey));
+  });
+
+  test(`${stage}: a third key generation is refused, since IAM allows two keys per user (UA-678)`, () => {
+    assert.throws(() => buildStacks(stage, { accessKeyGenerations: [0, 1, 2] }), /one or two access key generations/);
+    assert.throws(() => buildStacks(stage, { accessKeyGenerations: [] }), /one or two access key generations/);
+  });
 }
-
-test('the proxy only encrypts with the vendor-key key and reads the sealing key\'s public half (UA-508, UA-510, UA-580)', () => {
-  assert.deepEqual(kmsActions('FlyioServiceUser'), {
-    'vendor-key': ['kms:Encrypt'],
-    'sealing-key': ['kms:GetPublicKey'],
-  });
-});
-
-test('the retrieval server only decrypts, with the vendor-key key and the sealing key (UA-510, UA-580)', () => {
-  assert.deepEqual(kmsActions('RetrievalServerUser'), {
-    'vendor-key': ['kms:Decrypt'],
-    'sealing-key': ['kms:Decrypt'],
-  });
-});

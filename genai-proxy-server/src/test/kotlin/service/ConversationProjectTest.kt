@@ -43,6 +43,10 @@ class ConversationProjectTest {
     private fun stubRole(customerId: String, role: ShareRole?) {
         coEvery { conversationService.getConversationRole(conv, customerId) } returns role
         coEvery { conversationRepo.getConversationAttributes(conv, customerId) } returns ConversationAttributes()
+        if (role == ShareRole.OWNER) {
+            coEvery { conversationRepo.getConversationById(conv) } returns
+                com.genflowly.models.Conversation(conversationId = conv, customerId = customerId, client = "REACT_APP")
+        }
     }
 
     private fun project(id: String = proj, name: String = "Research") = Project(

@@ -1,5 +1,8 @@
+# Both stages build from one base image, pinned by its multi-arch index digest
+# so a rebuild can never pick up a different image under the same tag. Bump it
+# deliberately: docker buildx imagetools inspect python:3.11-slim
 ## Stage 1: compile Python packages that need C extensions
-FROM python:3.11-slim AS builder
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS builder
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
@@ -10,8 +13,14 @@ COPY requirements.lock.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.lock.txt
 
 ## Stage 2: lean runtime image
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 WORKDIR /app
+
+# The server runs unprivileged: the code under /app and the packages are
+# root's and read-only to it; it writes only to /tmp and its own home (caches).
+RUN groupadd --system --gid 10001 engine \
+    && useradd --system --uid 10001 --gid engine --create-home --home-dir /home/engine \
+       --shell /usr/sbin/nologin engine
 
 COPY --from=builder /install /usr/local
 # The source tree keeps the engine, the cloud host and the ports apart
@@ -23,6 +32,7 @@ COPY hosts/cloud/durable_runtime.py .
 COPY hosts/cloud/mcp_bridge.py .
 COPY hosts/cloud/run_cleanup.py .
 COPY hosts/cloud/run_events.py .
+COPY hosts/cloud/service_auth.py .
 COPY hosts/cloud/turn_store.py .
 COPY hosts/cloud/routes/ ./routes/
 COPY engine/content_logging.py .
@@ -45,6 +55,8 @@ COPY ports/ ./ports/
 ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
 EXPOSE 5001
+
+USER engine
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')" || exit 1

@@ -82,7 +82,7 @@ class AgentNodeTypeRoutesTest {
         }
         routing {
             registerCreateGraphAgentRoutes(graphService, profiles)
-            registerUpdateAgentRoutes(graphService, profiles, appConfig)
+            registerUpdateAgentRoutes(graphService, profiles, com.genflowly.activity.admin.AdminGuard(profiles, appConfig))
         }
     }
 

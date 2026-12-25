@@ -1,11 +1,12 @@
 #if DEBUG
 import Foundation
+import UIKit
 
 /// `--mock-backend`: the app signed in as a fixture account (Ada Lovelace), with every request
 /// answered here from canned responses. Nothing leaves the device: a read without a fixture
 /// gets a 404 and every write an empty success, so no account anywhere is touched.
 final class DebugBackend: URLProtocol {
-    static let isEnabled = CommandLine.arguments.contains("--mock-backend")
+    nonisolated static let isEnabled = CommandLine.arguments.contains("--mock-backend")
 
     /// At launch: answers URLSession.shared too (images, the privacy policy), and when signed in
     /// starts as a returning user, whose account id the device already knows, so every screen
@@ -74,12 +75,26 @@ final class DebugBackend: URLProtocol {
         let path = String(url.path[range.upperBound...])
         let method = request.httpMethod ?? "GET"
         if method == "POST", path == "onboard" { return ok(account) }
+        if path == "attachments/url" {
+            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "attachmentId" }?.value ?? ""
+            return ok(GetAttachmentUrlResponse(attachmentId: id, url: AppConfig.backendBaseURL.absoluteString + "/api/v1/mock-attachments/report.pdf"))
+        }
+        if path.hasPrefix("mock-attachments/") { return (200, mockAttachment) }
         if let answered = PartFixtures.answer(method: method, path: path, query: url.query(), body: body(of: request)) { return answered }
         guard method == "GET" else { return (200, Data("{}".utf8)) }
         if let body = read(path) { return (200, body) }
         NSLog("DebugBackend: no fixture for GET %@", path)
         return notFound
     }
+
+    /// The file behind every fixture attachment: a one-page PDF.
+    private static let mockAttachment: Data = {
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        return renderer.pdfData { context in
+            context.beginPage()
+            ("Mock attachment: report.pdf" as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+        }
+    }()
 
     /// A request's body: URLSession hands a protocol the stream, not `httpBody`.
     private static func body(of request: URLRequest) -> Data? {

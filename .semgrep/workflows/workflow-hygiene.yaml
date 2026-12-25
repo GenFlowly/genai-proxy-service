@@ -1,0 +1,63 @@
+rules:
+  # F-45: a secret expanded into a run: script is pasted into the shell
+  # source, where quoting bugs, `set -x` and error output can print it and
+  # it reaches every child process's argv. The same secret reached through an
+  # env var (`${{ env.TOKEN }}` with TOKEN from secrets.*) is caught by
+  # .github/scripts/workflow_policy_check.py, which sees the whole file.
+  - id: workflow-secret-in-run
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A ${{ secrets.* }} expression is expanded inside a run: script. Pass the
+      secret through the step's env: block and reference it as "$NAME" in the
+      script (AGENTS.md section 0, rule 1).
+    metadata:
+      finding: F-45
+      category: security
+      cwe: "CWE-214: Invocation of Process Using Visible Sensitive Information"
+    paths:
+      include:
+        - ".github/workflows/*.yml"
+        - ".github/workflows/*.yaml"
+        - ".github/actions/**/action.yml"
+        - ".github/actions/**/action.yaml"
+    patterns:
+      - pattern-inside: "steps: [...]"
+      - pattern: "run: $SCRIPT"
+      - metavariable-pattern:
+          metavariable: $SCRIPT
+          language: generic
+          patterns:
+            - pattern-regex: '\$\{\{[^}]*\bsecrets\b'
+
+  # F-46: `npm install` resolves fresh versions and rewrites the lock; CI
+  # must install exactly what the lock file says.
+  - id: npm-install-in-ci
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      npm install in CI ignores the lock file's exact tree and can pull a
+      freshly published (possibly malicious) version. Use npm ci in the
+      package's directory; a global tool is installed with every package at an
+      exact x.y.z version (npm install -g aws-cdk@2.1152.0) or run from the lock
+      with npx; a deliberate bump is exactly npm install "$PACKAGE@$VERSION"
+      --ignore-scripts, with PACKAGE set to an @genflowly/ name in the workflow
+      (the workflow policy check verifies that).
+    metadata:
+      finding: F-46
+      category: security
+      cwe: "CWE-1357: Reliance on Insufficiently Trustworthy Component"
+    paths:
+      include:
+        - ".github/workflows/*.yml"
+        - ".github/workflows/*.yaml"
+        - ".github/actions/**/action.yml"
+        - ".github/actions/**/action.yaml"
+    patterns:
+      - pattern-inside: "steps: [...]"
+      - pattern: "run: $SCRIPT"
+      - metavariable-pattern:
+          metavariable: $SCRIPT
+          language: generic
+          patterns:
+            - pattern-regex: '(?m)\bnpm\s+(?:install|i|add)\b(?!(?=[^\n;&|)]*[ \t](?:-g|--global)\b)(?=[^\n;&|)]*@\d)(?:[ \t]+(?:--?[\w-]+|(?:@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*@\d+\.\d+\.\d+(?:[-+][\w.]+)?))+[ \t]*(?:$|[;&|)]))(?!(?=[^\n;&|)]*[ \t]--ignore-scripts\b)(?:[ \t]+--?[\w-]+)*[ \t]+"\$\{?[A-Za-z_]\w*\}?@\$\{?[A-Za-z_]\w*\}?"(?:[ \t]+--?[\w-]+)*[ \t]*(?:$|[;&|)]))'

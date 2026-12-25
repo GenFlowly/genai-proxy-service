@@ -108,6 +108,12 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
         cascade = PartRenderCascade(followers, instructions, versioning)
     }
 
+    /** Onboards [customerIds] as people anyone can find by username, so a share may name them. */
+    suspend fun discoverable(vararg customerIds: String) = customerIds.forEach { id ->
+        profiles.onboardCustomer("sub-$id", "REACT_APP", id, null, id, null)
+        profiles.updateDiscoverability("sub-$id", "REACT_APP", true)
+    }
+
     /** Waits for the work commits leave running (indexing, personas), so it doesn't overlap a timing. */
     suspend fun backgroundWorkDone() = scope.coroutineContext[Job]!!.children.toList().joinAll()
 

@@ -45,6 +45,7 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
+import com.genflowly.providers.retryServerErrorsButEngineRefusals
 import com.genflowly.providers.S3Provider
 import com.genflowly.service.GraphService
 
@@ -55,6 +56,10 @@ fun appModule(): Module = module {
     single { AppScope() }
 
     single {
+        val config = get<AppConfig>()
+        val engineSigner = com.genflowly.providers.EngineRequestSigner.fromConfig(
+            config.engineServiceKey?.value, config.retrievalServerUrl, config.isProduction,
+        )
         val client = HttpClient(CIO) {
             engine {
                 // Disabled at the engine level so long-lived WebSocket voice
@@ -63,9 +68,11 @@ fun appModule(): Module = module {
                 requestTimeout = 0
             }
             install(HttpRequestRetry) {
-                retryOnServerErrors(maxRetries = 3)
+                retryServerErrorsButEngineRefusals(maxRetries = 3)
                 exponentialDelay()
             }
+            // After HttpRequestRetry, so every attempt is signed with its own nonce.
+            install(com.genflowly.providers.EngineSigning) { signer = engineSigner }
             install(HttpTimeout) {
                 requestTimeoutMillis = 60_000L
                 connectTimeoutMillis = 30_000L
@@ -249,13 +256,21 @@ fun appModule(): Module = module {
         })
     }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
-    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get()) }
+    single {
+        GraphService(
+            get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get(),
+            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
+                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
+            },
+        )
+    }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
     single { com.genflowly.repository.PartRepository(get(), get()) }
     single { com.genflowly.repository.PartFollowerRepository(get()) }
     single {
         com.genflowly.service.PartService(
             get(), get(), get(), get(), get(), get(), followers = get(), cacheVersions = get(), sharedUsers = get(), syncChanges = get(),
+            purge = get(),
             users = object : com.genflowly.service.PartUsers {
                 override suspend fun of(customerId: String, instructionId: String) =
                     get<InstructionService>().latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
@@ -280,7 +295,14 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.repository.HelperRepository(get(), get()) }
-    single { com.genflowly.service.HelperService(get(), get(), get()) }
+    single {
+        com.genflowly.service.HelperService(
+            get(), get(), get(),
+            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
+                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
+            },
+        )
+    }
     single { com.genflowly.repository.ProviderStatsRepository(get(), get()) }
     single { com.genflowly.service.ProviderStatsService(get(), get(), get()) }
     single { com.genflowly.service.AgentSpecService(get(), get(), get(), get()) }
@@ -303,13 +325,19 @@ fun appModule(): Module = module {
     single {
         InstructionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
-            cacheVersions = get(), syncChanges = get(),
+            cacheVersions = get(), syncChanges = get(), purge = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
         )
     }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get()) }
+    single {
+        com.genflowly.service.ContentReportService(
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get(),
+            retention = java.time.Duration.ofDays(get<AppConfig>().contentReportRetentionDays),
+            reportsPageUrl = get<AppConfig>().adminPanelOrigins.firstOrNull()?.let { "$it/reports" },
+        )
+    }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
@@ -345,11 +373,18 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(), vectorDbAssignments = get(),
+            authCache = get(), vectorDbAssignments = get(), vectorEscalation = get(),
         )
     }
     single {
-        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get())
+        com.genflowly.service.ContentDeletionService(
+            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), vectorEscalation = get(),
+        )
+    }
+    single {
+        com.genflowly.service.VectorPurgeEscalation(
+            get(), get(), java.time.Duration.ofDays(get<AppConfig>().vectorPurgeEscalationDays),
+        )
     }
     single {
         com.genflowly.service.PurgeJobWorker(

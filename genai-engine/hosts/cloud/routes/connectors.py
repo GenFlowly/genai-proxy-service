@@ -19,9 +19,10 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
@@ -125,11 +126,12 @@ def _parse_spec_text(text: str) -> dict:
 
 
 @router.post("/connectors/openapi/preview")
-async def preview_openapi(req: OpenApiPreviewRequest) -> OpenApiPreviewResponse:
+async def preview_openapi(req: OpenApiPreviewRequest, request: Request) -> OpenApiPreviewResponse:
     """Fetch an OpenAPI document and return the tools it would produce.
 
     Writes nothing. Everything it returns is a proposal the user approves.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id:
         raise HTTPException(status_code=400, detail="customer_id is required")
     if not req.spec_url:
@@ -188,13 +190,14 @@ async def preview_openapi(req: OpenApiPreviewRequest) -> OpenApiPreviewResponse:
 
 
 @router.post("/connectors/mcp/discover")
-async def discover_mcp(req: McpDiscoverRequest) -> McpDiscoverResponse:
+async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscoverResponse:
     """Connect to an MCP server and return the tools it offers.
 
     This is the list the user then APPROVES. Nothing is pinned here — the proxy
     saves the approved manifest — because the point of the two-step flow is that
     a human sees what the agent will be told about before it is bound.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id:
         raise HTTPException(status_code=400, detail="customer_id is required")
     if not req.server_url:
@@ -231,6 +234,9 @@ async def discover_mcp(req: McpDiscoverRequest) -> McpDiscoverResponse:
 
     try:
         server_name, tools = await _list_mcp_tools(req.server_url, headers)
+    except safe_client.UnsafeRequestError as e:
+        logger.warning("MCP discover refused at connect for customer=%s: %s", req.customer_id, e)
+        return McpDiscoverResponse(ok=False, **_coded(e))
     except Exception as e:
         logger.warning(
             "MCP discover failed for %s: %s",
@@ -256,17 +262,9 @@ async def _list_mcp_tools(server_url: str, headers: dict):
     The server's own `instructions` are deliberately ignored: that is a third
     party offering text for our prompt, and it is not going there.
     """
-    from mcp import Client
-    from mcp.client.streamable_http import (
-        create_mcp_http_client,
-        streamable_http_client,
-    )
+    from graph_tools.providers.mcp_tool import mcp_session
 
-    transport = streamable_http_client(
-        server_url,
-        http_client=create_mcp_http_client(headers=headers or None),
-    )
-    async with Client(transport, read_timeout_seconds=MCP_TIMEOUT_SECONDS) as client:
+    async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS) as client:
         listed = await client.list_tools()
         server_name = ""
         initialize_result = getattr(client, "initialize_result", None)

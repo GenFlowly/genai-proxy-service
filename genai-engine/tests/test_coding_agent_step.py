@@ -148,6 +148,13 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.params, {"job": "job_9"})
         self.assertEqual(str(caught.exception), "The coding agent was stopped on the Mac.")
 
+    async def test_an_unanswered_run_dialog_shows_its_own_message(self):
+        with self.assertRaises(coding_agent.CodingAgentError) as caught:
+            await self._run(_state(), reply={"coding_job": "job_7", "status": "failed",
+                                             "code": "CODING_AGENT_APPROVAL_NEEDED", "params": {}})
+        self.assertEqual(caught.exception.code, "CODING_AGENT_APPROVAL_NEEDED")
+        self.assertIn("Nobody answered on the Mac", str(caught.exception))
+
     async def test_failures_fail_the_step_with_their_message(self):
         cases = [
             ({"status": "failed", "code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}},
@@ -157,6 +164,7 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
             ({"status": "failed", "code": "CODING_AGENT_UNSUPPORTED_VERSION", "params": {"agent": "Claude Code", "version": "3.0.0"}},
              "CODING_AGENT_UNSUPPORTED_VERSION", {"agent": "Claude Code", "version": "3.0.0"}),
             ({"status": "failed", "code": "CODING_AGENT_STOPPED"}, "CODING_AGENT_STOPPED", {}),
+            ({"status": "failed", "code": "CODING_AGENT_APPROVAL_NEEDED"}, "CODING_AGENT_APPROVAL_NEEDED", {}),
             ({"status": "failed", "code": "SOMETHING_ELSE"}, "CODING_AGENT_FAILED", {}),
             ({"status": "timeout"}, "CODING_AGENT_TIME_LIMIT", {"minutes": "20"}),
             (None, "CODING_AGENT_FAILED", {}),

@@ -12,6 +12,7 @@ import com.genflowly.messages.ALL_SERVER_MESSAGES
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
 import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.messages.params
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
@@ -31,6 +32,7 @@ import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.UpsertHelperRequest
 import com.genflowly.models.api.ValidationIssue
 import com.genflowly.repository.InstructionRepository
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -528,6 +530,11 @@ class AgentSpecService(
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
+        if (currentCoroutineContext()[DeveloperKeyCaller] != null) {
+            plan.steps.firstOrNull { GraphNodeTypes.isCoding(it.type) }?.let { step ->
+                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to step.name)
+            }
+        }
 
         val instructionsCreated = mutableListOf<String>()
         val instructionsReused = mutableListOf<String>()
@@ -1193,8 +1200,11 @@ class AgentSpecService(
             "max_tool_result_chars" to "maxToolResultChars",
             "max_web_searches_hard" to "maxWebSearchesHard",
         )
-        /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
-        private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
+        /**
+         * What a Tools step without a `tools` list runs: the built-ins enabled by default. generate_pdf
+         * is explicit-only in the engine (UA-686), so a spec must name it.
+         */
+        private val UNLISTED_TOOLS_STEP_RUNS = listOf("web_search", "search_knowledge_base")
 
         /** The steps a For each or Loop step runs, or a Parallel step's branches, in order. */
         fun flowMembers(nodeType: String, config: JsonObject): List<String> = when (nodeType) {

@@ -27,21 +27,27 @@ env:
   # Every support request is emailed here. A new address gets a confirmation
   # email from AWS and receives nothing until someone clicks its link.
   SUPPORT_EMAILS: customer-support@genflowly.com
-  # POST /support accepts only these Auth0 access tokens: the ones the web and iOS apps get.
-  AUTH0_SPA_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
-  AUTH0_API_AUDIENCE: ${{ secrets.AUTH0_API_AUDIENCE }}
 
 jobs:
   deploy:
     name: Production
+    # A run by hand from another branch would deploy code main doesn't have.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -56,7 +62,7 @@ jobs:
         run: npm ci
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
@@ -64,16 +70,31 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}/lambda/support
         run: python -m unittest discover -s tests -t . -v
 
+      - name: Install CDK
+        run: npm install -g aws-cdk@2.1152.0
+
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Install CDK
-        run: npm install -g aws-cdk
-
       - name: Deploy Support stack
         working-directory: ${{ env.CDK_APP_PATH }}
+        env:
+          # POST /support accepts only these Auth0 access tokens: the ones the web and iOS apps get.
+          AUTH0_SPA_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
+          AUTH0_API_AUDIENCE: ${{ secrets.AUTH0_API_AUDIENCE }}
         run: cdk deploy gen-ai-proxy-service-SupportStack --app "npx ts-node --prefer-ts-exts bin/support.ts" --require-approval never

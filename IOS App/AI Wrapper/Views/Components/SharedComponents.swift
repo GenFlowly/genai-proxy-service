@@ -155,7 +155,7 @@ struct CopyToClipboardButton: View {
 
     var body: some View {
         Button {
-            UIPasteboard.general.string = content
+            Clipboard.copy(content)
             copied = true
             Task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)

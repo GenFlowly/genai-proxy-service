@@ -49,19 +49,38 @@ env:
 jobs:
   check:
     name: Is this engine version new?
+    # Production's feed only from main: a run by hand from another branch would publish code main
+    # doesn't have.
+    if: github.ref == 'refs/heads/main' || inputs.target == 'development'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.target || 'production' }}
+    permissions:
+      contents: read
+      # The AWS OIDC role.
+      id-token: write
     outputs:
       publish: ${{ steps.check.outputs.publish }}
       version: ${{ steps.check.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: github.event_name == 'push' && vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Configure AWS credentials
-        if: github.event_name == 'push'
-        uses: aws-actions/configure-aws-credentials@v4
+        if: github.event_name == 'push' && vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -104,10 +123,14 @@ jobs:
   engine:
     name: Build, notarize and publish the engine package
     needs: check
-    if: needs.check.outputs.publish == 'true'
+    if: needs.check.outputs.publish == 'true' && (github.ref == 'refs/heads/main' || inputs.target == 'development')
     runs-on: macos-15
     timeout-minutes: 60
     environment: ${{ inputs.target || 'production' }}
+    permissions:
+      contents: read
+      # The AWS OIDC role.
+      id-token: write
     defaults:
       run:
         working-directory: desktop-app
@@ -115,10 +138,12 @@ jobs:
       ENGINE: ${{ needs.check.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -164,8 +189,19 @@ jobs:
       - name: Smoke test the engine
         run: node scripts/engine/smoke.js --engine "$RUNNER_TEMP/engine-build/engine" --entry "$RUNNER_TEMP/engine-build/engine.json"
 
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

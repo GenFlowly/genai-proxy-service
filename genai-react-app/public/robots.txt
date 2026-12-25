@@ -1,3 +1,5 @@
 # https://www.robotstxt.org/robotstxt.html
 User-agent: *
-Disallow:
+# Conversations, which an owner may share publicly; their pages also send noindex.
+Disallow: /chat/
+Disallow: /build/

@@ -25,7 +25,9 @@ import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
+import com.genflowly.service.asCaller
 import com.genflowly.utils.bearerToken
+import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.RouteConfig
 import io.github.smiley4.ktoropenapi.delete
@@ -132,7 +134,7 @@ fun Route.registerVersioningRoutes(
             responses<CommitResponse>()
         }) {
             call.versioning(customerProfileService) { customerId, type, id ->
-                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()))
+                call.respond(call.asCaller { versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()) })
             }
         }
 
@@ -176,6 +178,8 @@ private suspend fun ApplicationCall.versioning(
 ) {
     val type = parameters["type"]?.let(VersionedType::fromPath)
         ?: return respondMessage(HttpStatusCode.BadRequest, VersionMessage.VERSION_TYPE_UNKNOWN, "type" to parameters["type"])
+    // Memories are read and changed with a signed-in session only, their versions too.
+    if (type == VersionedType.MEMORY && isDeveloperApiKey()) return respondMessage(HttpStatusCode.Forbidden, GeneralMessage.FORBIDDEN)
     val id = parameters["entityId"]?.takeIf { it.isNotBlank() }
         ?: return respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "entityId")
     try {

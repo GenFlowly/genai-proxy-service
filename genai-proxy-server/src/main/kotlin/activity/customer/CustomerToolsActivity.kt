@@ -30,7 +30,7 @@ fun Route.registerCustomerToolsRoutes(
     customerToolsService: CustomerToolsService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
 
         get(Routes.TOOLS, {
             tags("Customer Tools")

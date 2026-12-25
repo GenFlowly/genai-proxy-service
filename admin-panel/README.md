@@ -30,8 +30,8 @@ gives single sign-on with separated accounts:
   preferring the `REACT_APP` profile.
 - **Onboarding.** On first login the panel calls `POST /onboard-customer` with
   `client: 'ADMIN_PANEL'` (see `src/services/onboardService.ts`). The server
-  binds `sub` to the JWT, lets the token's `azp` override the body's `client`,
-  and creates the admin-panel account.
+  binds `sub` to the JWT and takes the app from the token's `azp` alone (the
+  body's `client` and `email` are ignored), and creates the admin-panel account.
 - **Domain restriction.** Enforced at two layers. At **login**, an Auth0
   post-login Action (`auth0/post-login-action.js`) denies admin-panel logins
   unless the email is on the allowed domain **and verified** — verification is
@@ -42,7 +42,9 @@ gives single sign-on with separated accounts:
   request by the admin guard.
 - **Admin allowlist.** Domain membership alone does not grant admin rights.
   The server additionally requires the profile email (or customerId) to be on
-  an env-var allowlist — either list grants access:
+  an env-var allowlist — either list grants access. The profile email is the
+  one Auth0's `/userinfo` returns for the signed-in token, kept only when Auth0
+  marks it verified; the email the panel sends at onboarding is ignored:
 
   ```
   ADMIN_EMAILS=alice@genflowly.com,bob@genflowly.com

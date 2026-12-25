@@ -1,0 +1,73 @@
+name: CodeQL
+
+# CodeQL advanced setup (UA-733). Results go to code scanning, which a private
+# repository only has with GitHub Code Security: until the repository variable
+# CODE_SCANNING_ENABLED is 'true' every job is skipped, so nothing shows red.
+# Swift is not analysed: the app builds with Xcode 27 on the larger xcode-27
+# runner, which hosted macOS images don't carry.
+on:
+  pull_request:
+  push:
+    branches: [development, main]
+  schedule:
+    - cron: '27 4 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    if: vars.CODE_SCANNING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write  # upload the results to code scanning
+      actions: read  # read workflow runs, which the actions analysis needs on a private repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+          # The semgrep fixtures hold each violation on purpose.
+          config: |
+            paths-ignore:
+              - .semgrep
+              - '**/node_modules'
+              - '**/cdk.out'
+
+      # The proxy depends on Maven Central only, so the build needs no token.
+      - if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: corretto
+          java-version: '17'
+      - if: matrix.language == 'java-kotlin'
+        name: Compile the proxy
+        working-directory: genai-proxy-server
+        run: ./gradlew compileKotlin --no-daemon --no-build-cache -Pkotlin.compiler.execution.strategy=in-process
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

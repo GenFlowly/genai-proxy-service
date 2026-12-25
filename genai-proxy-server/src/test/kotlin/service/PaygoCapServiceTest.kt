@@ -162,9 +162,12 @@ class PaygoCapServiceTest {
     }
 
     @Test
-    fun `an unreadable counter lets the request through and unreadable caps fall back to the defaults`() = runTest {
+    fun `an unreadable counter refuses the request and unreadable caps fall back to the defaults`() = runTest {
         coEvery { repository.getCounters(any(), any()) } throws IllegalStateException("throttled")
-        assertNull(service.check(FREE_ID))
+        val refused = assertFailsWith<PaygoCapCheckUnavailableException> { service.requireWithinCaps(FREE_ID) }
+        assertIs<NoCustomerAIKeyException>(refused)
+        assertEquals(PaygoMessage.PAYGO_CAP_CHECK_UNAVAILABLE, refused.serverMessage)
+        assertFailsWith<PaygoCapCheckUnavailableException> { service.check(FREE_ID) }
         assertNull(service.usageFor(FREE_ID, free))
 
         coEvery { repository.getLimits() } throws IllegalStateException("throttled")

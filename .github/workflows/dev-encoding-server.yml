@@ -21,7 +21,6 @@ concurrency:
 env:
   AWS_REGION: us-east-1
   ENCODING_CDK_PATH: encoding-server-cdk
-  AUTH0_SPA_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
   STAGE: development
   # Newer buildx (ubuntu-latest 26.04) attaches provenance attestations by
   # default, producing an OCI index that Lambda rejects with "image manifest,
@@ -33,12 +32,19 @@ jobs:
     name: Beta
     runs-on: ubuntu-latest
     environment: development
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -61,7 +67,7 @@ jobs:
       # Unit tests before any image or stack is deployed (plan 1.1); the
       # vector store is faked, so they need no AWS access or network.
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -99,20 +105,51 @@ jobs:
           flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
+      - name: Free up disk space before building
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Install CDK
+        run: npm install -g aws-cdk@2.1152.0
+
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
       # The ECR stack grants this principal pull and push on its repositories
-      # (encoding-server-cdk/lib/ecr-stack.ts).
+      # (encoding-server-cdk/lib/ecr-stack.ts), which takes an IAM user or role
+      # ARN: under OIDC the caller is an assumed-role session, so the role's own
+      # ARN is used.
       - name: Resolve the deploying AWS principal
-        run: echo "DEPLOY_PRINCIPAL_ARN=$(aws sts get-caller-identity --query Arn --output text)" >> $GITHUB_ENV
-
-      - name: Install CDK
-        run: npm install -g aws-cdk
+        env:
+          DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT }}
+        run: |
+          if [ -n "$DEPLOY_ROLE_ARN" ]; then
+            echo "DEPLOY_PRINCIPAL_ARN=$DEPLOY_ROLE_ARN" >> "$GITHUB_ENV"
+          else
+            echo "DEPLOY_PRINCIPAL_ARN=$(aws sts get-caller-identity --query Arn --output text)" >> "$GITHUB_ENV"
+          fi
 
       - name: Deploy ECR stack first to create repositories
         working-directory: ${{ env.ENCODING_CDK_PATH }}
@@ -173,18 +210,7 @@ jobs:
 
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Free up disk space before building
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: false
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
       - name: Build ingestion Lambda Docker image
         working-directory: encoding-server
@@ -197,6 +223,21 @@ jobs:
           docker tag ingestion-lambda:$IMAGE_TAG $ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-latest
           echo "INGESTION_IMAGE_URI=$ECR_REGISTRY/$INGESTION_ECR_REPO:ingestion-$IMAGE_TAG" >> $GITHUB_ENV
           echo "INGESTION_IMAGE_TAG=ingestion-$IMAGE_TAG" >> $GITHUB_ENV
+
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan ingestion Lambda image
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.INGESTION_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: table
+          output: ${{ runner.temp }}/trivy-ingestion.txt
+          exit-code: '0'
+          timeout: 8m
 
       - name: Push ingestion Lambda Docker image to ECR
         env:
@@ -221,6 +262,21 @@ jobs:
           docker tag parse-and-chunk-lambda:$IMAGE_TAG $ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-latest
           echo "PARSE_AND_CHUNK_IMAGE_URI=$ECR_REGISTRY/$PARSE_AND_CHUNK_ECR_REPO:parse-and-chunk-$IMAGE_TAG" >> $GITHUB_ENV
           echo "PARSE_AND_CHUNK_IMAGE_TAG=parse-and-chunk-$IMAGE_TAG" >> $GITHUB_ENV
+
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan Parse And Chunk Lambda image
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.PARSE_AND_CHUNK_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: table
+          output: ${{ runner.temp }}/trivy-parse-and-chunk.txt
+          exit-code: '0'
+          timeout: 8m
 
       - name: Push Parse And Chunk Lambda Docker image to ECR
         env:
@@ -251,6 +307,21 @@ jobs:
           echo "STORE_EMBEDDINGS_IMAGE_URI=$ECR_REGISTRY/$STORE_EMBEDDINGS_ECR_REPO:store-embeddings-$IMAGE_TAG" >> $GITHUB_ENV
           echo "STORE_EMBEDDINGS_IMAGE_TAG=store-embeddings-$IMAGE_TAG" >> $GITHUB_ENV
 
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan Store Embeddings Lambda image
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.STORE_EMBEDDINGS_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: table
+          output: ${{ runner.temp }}/trivy-store-embeddings.txt
+          exit-code: '0'
+          timeout: 8m
+
       - name: Push Store Embeddings Lambda Docker image to ECR
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -274,6 +345,21 @@ jobs:
           docker tag create-and-store-lambda:$IMAGE_TAG $ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-latest
           echo "CREATE_AND_STORE_IMAGE_URI=$ECR_REGISTRY/$CREATE_AND_STORE_ECR_REPO:create-and-store-$IMAGE_TAG" >> $GITHUB_ENV
           echo "CREATE_AND_STORE_IMAGE_TAG=create-and-store-$IMAGE_TAG" >> $GITHUB_ENV
+
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan Create And Store Lambda image
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.CREATE_AND_STORE_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: table
+          output: ${{ runner.temp }}/trivy-create-and-store.txt
+          exit-code: '0'
+          timeout: 8m
 
       - name: Push Create And Store Lambda Docker image to ECR
         env:
@@ -299,6 +385,21 @@ jobs:
           echo "CREATE_COLLECTIONS_IMAGE_URI=$ECR_REGISTRY/$CREATE_COLLECTIONS_ECR_REPO:create-collections-$IMAGE_TAG" >> $GITHUB_ENV
           echo "CREATE_COLLECTIONS_IMAGE_TAG=create-collections-$IMAGE_TAG" >> $GITHUB_ENV
 
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan Create Collections Lambda image
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.CREATE_COLLECTIONS_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: table
+          output: ${{ runner.temp }}/trivy-create-collections.txt
+          exit-code: '0'
+          timeout: 8m
+
       - name: Push Create Collections Lambda Docker image to ECR
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -319,14 +420,32 @@ jobs:
           STORE_EMBEDDINGS_IMAGE_TAG: ${{ env.STORE_EMBEDDINGS_IMAGE_TAG }}
           CREATE_AND_STORE_IMAGE_TAG: ${{ env.CREATE_AND_STORE_IMAGE_TAG }}
           CREATE_COLLECTIONS_IMAGE_TAG: ${{ env.CREATE_COLLECTIONS_IMAGE_TAG }}
-          AUTH0_SPA_DOMAIN: ${{ env.AUTH0_SPA_DOMAIN }}
+          AUTH0_SPA_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
           ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
-          # Passed by the CDK app (bin/cdk.ts) into the purge-vectors Lambda's
-          # environment. POST /purge-vectors deletes a customer's or a conversation's
-          # vectors when the proxy purges a deleted account or conversation (PDF plan
-          # 3.9). The Lambda accepts only Auth0 client-credentials tokens whose client
-          # id is in this comma-separated list (the proxy's machine-to-machine app);
-          # user tokens get 403, and while the secret is unset every call gets 403.
-          PURGE_ALLOWED_CLIENT_IDS: ${{ secrets.PURGE_ALLOWED_CLIENT_IDS }}
+          # The Auth0 client ids of the web app and the admin panel, as the proxy has
+          # them: the ingest-notes and create-collections Lambdas resolve a caller's
+          # account by (sub, the app its azp names) (UA-709).
+          AUTH0_REACT_APP_CLIENT_IDS: ${{ secrets.AUTH0_REACT_APP_CLIENT_IDS }}
+          AUTH0_ADMIN_PANEL_CLIENT_IDS: ${{ secrets.AUTH0_ADMIN_PANEL_CLIENT_IDS }}
           CUSTOMER_PROFILE_TABLE_NAME: "CustomerProfile"
         run: cdk deploy encoding-service-S3Stack encoding-service-SqsStack encoding-service-LambdaStack encoding-service-StepFunctionsV2Stack encoding-service-ApiGatewayStack --require-approval never
+
+      # The image scans' CRITICAL and HIGH findings, on the run's summary and as
+      # an artifact (code scanning is not enabled on this repository).
+      - name: Image scan report
+        if: always()
+        continue-on-error: true
+        run: |
+          shopt -s nullglob
+          for f in "$RUNNER_TEMP"/trivy-*.txt; do
+            { echo "### $(basename "$f" .txt)"; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Keep the image scan reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-encoding-images-${{ env.STAGE }}-${{ github.run_number }}
+          path: ${{ runner.temp }}/trivy-*.txt
+          if-no-files-found: ignore
+          retention-days: 30

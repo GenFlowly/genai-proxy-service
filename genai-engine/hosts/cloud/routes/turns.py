@@ -4,7 +4,7 @@ request body here with the identity as headers; the answer is the same
 NDJSON stream and X-* headers the Kotlin path gives. Reachable only over
 Fly's private network, like /runs.
 
-  POST /turns/generate-text-stream   X-Customer-Id, X-Client-App?, X-Runner-Id?
+  POST /turns/generate-text-stream   X-Customer-Id, X-Client-App?, X-Runner-Id? (signed, service_auth)
   POST /turns/generate-text
   GET  /turns/runs/{run_id}/stream?fromSeq=
 """
@@ -15,6 +15,9 @@ from typing import Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+
+import service_auth
+from routes import attachment_keys
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +47,10 @@ def engine_run_id(customer_id: str) -> str:
 def _identity(request: Request):
     from turn_semantics.turn import Identity
 
-    customer = (request.headers.get("x-customer-id") or "").strip()
-    if not _CUSTOMER_ID.match(customer):
+    signed = service_auth.identity(request)
+    if signed is None or not _CUSTOMER_ID.match(signed.customer_id):
         return None
-    return Identity(customer, client_app=request.headers.get("x-client-app") or None,
-                    runner_id=request.headers.get("x-runner-id") or None)
+    return Identity(signed.customer_id, client_app=signed.client_app or None, runner_id=signed.runner_id or None)
 
 
 def _refused(status: int, code: str) -> JSONResponse:
@@ -85,6 +87,8 @@ async def generate_text_stream(request: Request):
     body = await _body(request)
     if ident is None or body is None:
         return _refused(400, "INVALID_REQUEST")
+    if (unowned := attachment_keys.refused_code(ident.account_id, *attachment_keys.turn_body_keys(body))) is not None:
+        return _refused(403, unowned)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
     try:
@@ -104,6 +108,8 @@ async def generate_text(request: Request):
     body = await _body(request)
     if ident is None or body is None:
         return _refused(400, "INVALID_REQUEST")
+    if (unowned := attachment_keys.refused_code(ident.account_id, *attachment_keys.turn_body_keys(body))) is not None:
+        return _refused(403, unowned)
     configs = body.get("aiConfig") if isinstance(body.get("aiConfig"), list) else []
     if not configs:
         return _refused(400, "GENERATION_NO_AI_VENDOR")

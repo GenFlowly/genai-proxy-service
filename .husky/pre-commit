@@ -4,6 +4,10 @@ if ! command -v gitleaks >/dev/null 2>&1; then
 fi
 gitleaks git --pre-commit --staged --redact --no-banner --verbose
 
+# The repo's security checks (tools/security/pre-commit.sh) on what this commit
+# records, read from git; only new findings block.
+bash tools/security/pre-commit.sh || exit 1
+
 if git diff --cached --name-only | grep -q "^genai-react-app/"; then
   echo "Changes detected in genai-react-app. Running build and tests..."
   cd genai-react-app && CI=true npm run build && npm run test:diff

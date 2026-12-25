@@ -203,6 +203,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         if (theme) {
             try { localStorage.setItem('theme', theme) } catch { /* best-effort */ }
         }
+        // The tab's content caches (utils/contentStorage.ts) go the same way
+        try {
+            sessionStorage.clear()
+        } catch (e) {
+            console.warn('Failed to clear sessionStorage on logout', e)
+        }
         // The react-query cache holds the same per-customer data in memory
         queryClient.clear()
         setCustomerId(null)
@@ -483,7 +489,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         // window as "logged out" caused a redirect-to-login loop on deep links.
         isSessionAuthenticated: isAuthenticated,
         entitlements,
-        // Only Auth0 SDK init gates rendering (fast, localStorage-backed).
+        // Only Auth0 SDK init gates rendering: with the in-memory token cache, one
+        // silent sign-in on Auth0's domain.
         // The /onboard sync runs in the background — consumers that care use
         // isOnboarding — so a slow backend never blocks first paint.
         isLoading: auth0Loading,

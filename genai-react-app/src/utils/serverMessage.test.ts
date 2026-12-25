@@ -8,7 +8,8 @@ const repo = path.resolve(__dirname, '../../..')
 
 /**
  * Every code the server can send: the proxy's message enums, the retrieval server's catalogs,
- * and the Mac app's facade codes (desktop-app/src/facade/types.ts), which answer in its place.
+ * and what the Mac app sends in its place: its facade codes (desktop-app/src/facade/types.ts)
+ * and the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES).
  */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
@@ -22,7 +23,10 @@ function serverCodes(): string[] {
         .flatMap((text) => Array.from(text.matchAll(/^ {4}"([A-Z][A-Z0-9_]+)":/gm), (m) => m[1]))
     const facade = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/types.ts'), 'utf8')
     const facadeCodes = Array.from(facade.matchAll(/^ {2}([A-Z][A-Z0-9_]+): '\1',$/gm), (m) => m[1])
-    return [...kotlin, ...retrieval, ...facadeCodes]
+    const turns = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/orchestrator/messages.ts'), 'utf8')
+    const turnBlock = turns.slice(turns.indexOf('export const TURN_MESSAGES'), turns.indexOf('\n};', turns.indexOf('export const TURN_MESSAGES')))
+    const turnCodes = Array.from(turnBlock.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm), (m) => m[1])
+    return [...kotlin, ...retrieval, ...facadeCodes, ...turnCodes]
 }
 
 describe('serverMessageText', () => {
@@ -158,6 +162,13 @@ describe('serverMessages in translation.json', () => {
     it('has text for every code the server sends', () => {
         const missing = serverCodes().filter((code) => !translated.includes(code))
         expect(missing).toEqual([])
+    })
+
+    it("has text for the codes a coding-only turn ends with on the Mac", () => {
+        expect(serverCodes()).toEqual(expect.arrayContaining(['CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_TIME_LIMIT', 'TURN_FAILED']))
+        expect(serverMessageText({ code: 'CODING_AGENT_APPROVAL_NEEDED' })).toBe(
+            'Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.'
+        )
     })
 
     it('has no text for a code the server no longer sends', () => {

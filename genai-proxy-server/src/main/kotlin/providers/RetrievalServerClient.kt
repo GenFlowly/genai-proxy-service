@@ -421,11 +421,13 @@ class RetrievalServerClient(
     val voiceWsUrl: String = retrievalServerUrl.replaceFirst("http", "ws") + "/voice"
 
     /**
-     * Opens a WebSocket to the /voice endpoint with unbounded timeouts (voice
-     * sessions are long-lived) and runs [handler] on the session.
+     * Opens a WebSocket to the /voice endpoint for [customerId], with unbounded
+     * timeouts (voice sessions are long-lived), and runs [handler] on the session.
+     * The engine refuses a session.init for any other customer.
      */
-    suspend fun voiceSession(handler: suspend DefaultClientWebSocketSession.() -> Unit) {
+    suspend fun voiceSession(customerId: String, handler: suspend DefaultClientWebSocketSession.() -> Unit) {
         httpClient.webSocket(voiceWsUrl, request = {
+            engineCustomer(customerId)
             timeout {
                 requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
                 socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
@@ -518,6 +520,7 @@ class RetrievalServerClient(
         val payload = buildPayload(customerId, client, query, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, platformKeyId = platformKeyId, contextWindow = contextWindow)
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/retrieve") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
                 timeout {
@@ -622,6 +625,7 @@ class RetrievalServerClient(
         logger.info { "Executing agent graph $graphId for customer $customerId (provider $llmProvider, model $llmModel, durable=$durable)" }
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/execute-agent-graph") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(json.encodeToString(ExecuteAgentGraphPayload(
                     graph_id = graphId,
@@ -703,6 +707,7 @@ class RetrievalServerClient(
         val payload = buildPayload(customerId, client, query, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId, platformKeyId = platformKeyId, contextWindow = contextWindow)
         try {
             httpClient.preparePost("$retrievalServerUrl/retrieve") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
                 timeout {
@@ -899,6 +904,7 @@ class RetrievalServerClient(
 
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/probe-embedding-models") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }
@@ -946,6 +952,8 @@ class RetrievalServerClient(
         )
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/validate-key") {
+                engineCustomer(customerId)
+                if (platformKeyId != null) engineAdminScope()
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }
@@ -980,6 +988,7 @@ class RetrievalServerClient(
         uniqueEndpoint: Boolean = false,
     ): ClusterCheck = try {
         val response: HttpResponse = httpClient.post("$retrievalServerUrl/vector-db/clusters/check") {
+            engineAdminScope()
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(ClusterCheckPayload(keyId, staged, countRows, uniqueEndpoint)))
             timeout { requestTimeoutMillis = 120_000L }
@@ -1015,6 +1024,7 @@ class RetrievalServerClient(
         webhookSecret: String?
     ): kotlinx.serialization.json.JsonObject = voiceCallPost(
         "/voice/calls/attach",
+        customerId,
         json.encodeToString(
             AttachCallPayload(
                 call_id = callId,
@@ -1033,20 +1043,22 @@ class RetrievalServerClient(
         events: List<kotlinx.serialization.json.JsonObject>
     ): kotlinx.serialization.json.JsonObject = voiceCallPost(
         "/voice/calls/events",
+        customerId,
         json.encodeToString(SendCallEventsPayload(call_id = callId, customer_id = customerId, events = events))
     )
 
     /** Live status + accumulated usage for an attached call. */
     suspend fun voiceCallStatus(callId: String, customerId: String): kotlinx.serialization.json.JsonObject =
-        voiceCallPost("/voice/calls/status", json.encodeToString(CallRefPayload(callId, customerId)))
+        voiceCallPost("/voice/calls/status", customerId, json.encodeToString(CallRefPayload(callId, customerId)))
 
     /** Closes the control channel; returns the final usage summary. */
     suspend fun detachVoiceCall(callId: String, customerId: String): kotlinx.serialization.json.JsonObject =
-        voiceCallPost("/voice/calls/detach", json.encodeToString(CallRefPayload(callId, customerId)))
+        voiceCallPost("/voice/calls/detach", customerId, json.encodeToString(CallRefPayload(callId, customerId)))
 
-    private suspend fun voiceCallPost(path: String, payload: String): kotlinx.serialization.json.JsonObject {
+    private suspend fun voiceCallPost(path: String, customerId: String, payload: String): kotlinx.serialization.json.JsonObject {
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl$path") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }
@@ -1089,6 +1101,7 @@ class RetrievalServerClient(
         )
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/voice/client-secret") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }
@@ -1131,6 +1144,7 @@ class RetrievalServerClient(
         )
 
         val response: HttpResponse = httpClient.post("$retrievalServerUrl/models/metadata") {
+            engineAdminScope()
             contentType(ContentType.Application.Json)
             setBody(payload)
             timeout { requestTimeoutMillis = 120_000L }
@@ -1171,6 +1185,7 @@ class RetrievalServerClient(
      */
     suspend fun deleteNoteVectors(customerId: String, noteKey: String): Boolean {
         val response = httpClient.post("$retrievalServerUrl/delete-note-vectors") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(DeleteNoteVectorsPayload(customer_id = customerId, note_key = noteKey)))
         }
@@ -1207,6 +1222,7 @@ class RetrievalServerClient(
         allowedKeys: Map<String, List<String>>? = null
     ): List<SearchVectorHit> {
         val response = httpClient.post("$retrievalServerUrl/search") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(
                 json.encodeToString(
@@ -1255,6 +1271,7 @@ class RetrievalServerClient(
      */
     suspend fun deleteInstructionVectors(customerId: String, instructionId: String): Boolean {
         val response = httpClient.post("$retrievalServerUrl/delete-instruction-vectors") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(DeleteInstructionVectorsPayload(customer_id = customerId, instruction_key = instructionId)))
         }
@@ -1274,6 +1291,7 @@ class RetrievalServerClient(
      */
     suspend fun deletePartVectors(customerId: String, partId: String): Boolean {
         val response = httpClient.post("$retrievalServerUrl/delete-part-vectors") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(DeletePartVectorsPayload(customer_id = customerId, part_key = partId)))
         }
@@ -1304,6 +1322,7 @@ class RetrievalServerClient(
         modelName: String?
     ) {
         val response = httpClient.post("$retrievalServerUrl/encode-memory") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(
                 json.encodeToString(
@@ -1349,6 +1368,7 @@ class RetrievalServerClient(
         modelName: String?
     ) {
         val response = httpClient.post("$retrievalServerUrl/encode-conversation") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(
                 json.encodeToString(
@@ -1382,6 +1402,7 @@ class RetrievalServerClient(
      */
     suspend fun deleteMemoryVectors(customerId: String, memoryKey: String): Boolean {
         val response = httpClient.post("$retrievalServerUrl/delete-memory-vectors") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(DeleteMemoryVectorsPayload(customer_id = customerId, memory_key = memoryKey)))
         }
@@ -1401,6 +1422,7 @@ class RetrievalServerClient(
      */
     suspend fun deleteConversationVectors(customerId: String, conversationId: String) {
         val response = httpClient.post("$retrievalServerUrl/delete-conversation-vectors") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(
                 json.encodeToString(
@@ -1420,6 +1442,7 @@ class RetrievalServerClient(
      */
     suspend fun deleteCustomerVectors(customerId: String, dataType: String? = null): Int {
         val response = httpClient.post("$retrievalServerUrl/delete-customer-vectors") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(DeleteCustomerVectorsPayload(customer_id = customerId, data_type = dataType)))
             // One delete per collection in the customer's cluster

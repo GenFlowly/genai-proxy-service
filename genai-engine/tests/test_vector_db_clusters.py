@@ -8,20 +8,17 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 import routes.vector_db_clusters as clusters
+from tests.service_auth_support import guarded_app, signed_client
 
 ENDPOINT = "https://in03-abc.serverless.gcp-us-west1.cloud.zilliz.com"
 TOKEN = "zilliz-" + "token-TEST0123456789"  # joined at run time: no token-shaped literal in the source
 STAGED = "zilliz-" + "token-NEW9876543210"
 
 
-def _app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(clusters.router)
-    return app
+def _app():
+    return guarded_app(clusters.router)
 
 
 def _cluster(key_id="SAK1", **extra) -> dict:
@@ -45,7 +42,8 @@ class ClusterCheckTest(unittest.TestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.client = TestClient(_app())
+        self.client = signed_client(_app())
+        self.client.headers["X-Service-Scope"] = "admin"
 
     def _client(self):
         def handle(request: httpx.Request) -> httpx.Response:

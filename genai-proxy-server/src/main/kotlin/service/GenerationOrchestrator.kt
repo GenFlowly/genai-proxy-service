@@ -175,7 +175,7 @@ class GenerationOrchestrator(
         // retrieval-server (or its retries) for the generation to be stopped here.
         durableRunId?.let { runId ->
             appScope.launch {
-                runCatching { runsClient.cancelRun(runId) }
+                runCatching { runsClient.cancelRun(customerId, runId) }
                     .onFailure { logger.warn("Failed to cancel durable run {}: {}", runId, it.message) }
             }
         }
@@ -288,6 +288,30 @@ class GenerationOrchestrator(
     ): InstructionResponse? {
         if (instructionId.isBlank()) return null
         return instructionService.getInstructionVersion(customerId, instructionId, instructionVersion.toIntOrNull() ?: 1)
+    }
+
+    /**
+     * The checks every turn passes before any work, for a turn the engine path takes (UA-718),
+     * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
+     * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
+     * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
+     * is the caller's or a System one; and a PAYGO FREE caller is within the caps. Throws what
+     * those flows throw, so the routes answer it the same way.
+     */
+    suspend fun validateCallerInput(
+        customerId: String,
+        aiConfig: List<AIConfig>,
+        attachments: List<AttachmentRef>,
+        tools: List<ToolDefinition>,
+        toolResults: List<ToolResult>,
+        responseSchema: kotlinx.serialization.json.JsonObject?,
+        agentId: String?,
+    ) {
+        requestValidator.validateAttachments(attachments, customerId)
+        requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
+        requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
+        validateAgentAccess(agentId, customerId)
+        paygoCaps?.requireWithinCaps(customerId)
     }
 
     /**
@@ -1024,7 +1048,7 @@ class GenerationOrchestrator(
                                     runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
                                         .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
                                 }
-                                runsClient.streamRun(startedRunId)
+                                runsClient.streamRun(customerId, startedRunId)
                             } else {
                                 logger.warn("Durable run start failed for conversation {} — falling back to stateless stream", activeConversationId)
                                 statelessStream()

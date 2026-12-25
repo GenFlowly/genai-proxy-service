@@ -1,0 +1,9 @@
+# The security tools CI installs (pip install --require-hashes -r requirements.lock).
+# Keep these pins equal to tools/security/run-tool.sh. actionlint is not here:
+# its PyPI package fetches the binary unverified at install time, so CI installs
+# it with `go install` (checksummed by sum.golang.org). Recompile the lock with:
+#   uv pip compile --universal --generate-hashes --python-version 3.12 \
+#     tools/security/requirements.in -o tools/security/requirements.lock
+semgrep==1.190.0
+zizmor==1.33.1
+bandit==1.9.4

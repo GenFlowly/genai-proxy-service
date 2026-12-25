@@ -8,6 +8,7 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.errorResponse
@@ -17,8 +18,10 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.service.AdminAuditService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DEVELOPER_API_KEY_EXPIRED
 import com.genflowly.utils.LogSanitize
 import com.genflowly.utils.redactedForLog
+import com.genflowly.utils.routeTemplateOf
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -49,6 +52,7 @@ import io.ktor.server.routing.PathSegmentParameterRouteSelector
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.RoutingNode
 import io.ktor.server.routing.RoutingPipelineCall
 import io.ktor.server.routing.RoutingResolveContext
@@ -210,11 +214,16 @@ val AdminGuardPlugin = createRouteScopedPlugin("AdminGuard", ::AdminGuardConfig)
 /**
  * The auth0 provider's answer to a missing or invalid token: Ktor's 401 with
  * its WWW-Authenticate challenge, and on an admin route the NOT_SIGNED_IN
- * code in the body, as every admin error carries one.
+ * code in the body, as every admin error carries one. A developer API key
+ * past its expiry ([DEVELOPER_API_KEY_EXPIRED], on a route that takes keys)
+ * gets KEY_DEVELOPER_EXPIRED in the body.
  */
 suspend fun ApplicationCall.respondJwtChallenge(scheme: String, realm: String) {
     val challenge = HttpAuthHeader.Parameterized(scheme, mapOf(HttpAuthHeader.Parameters.Realm to realm))
-    if (isAdminPath(request.path())) {
+    if (DEVELOPER_API_KEY_EXPIRED in attributes) {
+        response.header(HttpHeaders.WWWAuthenticate, challenge.render())
+        respondMessage(HttpStatusCode.Unauthorized, KeyMessage.KEY_DEVELOPER_EXPIRED)
+    } else if (isAdminPath(request.path())) {
         response.header(HttpHeaders.WWWAuthenticate, challenge.render())
         respondMessage(HttpStatusCode.Unauthorized, GeneralMessage.NOT_SIGNED_IN)
     } else {
@@ -244,6 +253,19 @@ fun ApplicationCall.auditRead(detail: String, targetId: String? = null) {
     attributes.put(AUDIT_READ, detail)
 }
 
+/**
+ * Records an admin action that [AdminGuard.decide] let through on a route outside
+ * [adminRoutes], after its response, as the row a guarded mutation gets. [bodySha256] is
+ * [AdminAuditService.redactedBodyHash] of its body. False, recording nothing, without [AdminGuard.audit].
+ */
+fun AdminGuard.recordAdminAction(call: ApplicationCall, adminCustomerId: String, bodySha256: String?): Boolean {
+    val audit = audit ?: return false
+    bodySha256?.let { call.attributes.put(AUDIT_BODY_SHA256, it) }
+    runCatching { audit.record(auditEntry(call, adminCustomerId, audit.now())) }
+        .onFailure { logger.error("Admin audit entry not built for {}", call.request.path(), it) }
+    return true
+}
+
 private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): AdminAuditEntry {
     val status = call.response.status()?.value ?: HttpStatusCode.OK.value
     return AdminAuditEntry(
@@ -263,20 +285,7 @@ private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): Admi
 }
 
 /** The path the request matched, with its parameters as `{name}`, e.g. /api/v1/admin/system-api-keys/{aiVendor}. */
-private fun routeTemplate(call: ApplicationCall): String {
-    val node = (call as? RoutingPipelineCall)?.route ?: return call.request.path()
-    val segments = generateSequence<RoutingNode>(node) { it.parent }
-        .mapNotNull { route ->
-            when (val selector = route.selector) {
-                is PathSegmentConstantRouteSelector -> selector.value
-                is PathSegmentParameterRouteSelector -> "{${selector.name}}"
-                else -> null
-            }
-        }
-        .toList()
-        .asReversed()
-    return "/" + segments.joinToString("/")
-}
+private fun routeTemplate(call: ApplicationCall): String = routeTemplateOf(call)
 
 /** The transparent route [adminRoutes] installs the guard on. */
 internal class AdminRouteSelector : RouteSelector() {

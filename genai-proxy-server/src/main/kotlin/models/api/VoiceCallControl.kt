@@ -15,7 +15,10 @@ data class AttachVoiceCallRequest(
     val callId: String,
     /** Optional initial session.update payload — e.g. tool declarations */
     val sessionUpdate: JsonObject? = null,
-    /** POSTed the model's function calls: {call_id, tool_call_id, name, arguments} → {"output": "..."} */
+    /**
+     * POSTed the model's function calls: {call_id, tool_call_id, name, arguments} → {"output": "..."}.
+     * Refused unless the deployment enables webhooks and it is https on a public host (VoiceWebhookPolicy).
+     */
     val webhookUrl: String? = null,
     /** Echoed back as X-Genflowly-Webhook-Secret on webhook calls */
     val webhookSecret: String? = null,

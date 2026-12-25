@@ -26,11 +26,12 @@ import logging
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from encoding_library.utils.model_registry import is_contextualized_model
 from graph.credentials import resolve_api_key
+import service_auth
 from routes.body_keys import refuse_body_key
 from routes.models import _list_provider_models
 
@@ -176,8 +177,9 @@ async def _probe_vendor(vendor: ProbeVendorCredentials) -> VendorProbeResult:
 
 
 @router.post("/probe-embedding-models")
-async def probe_embedding_models(req: ProbeModelsRequest) -> ProbeModelsResponse:
+async def probe_embedding_models(req: ProbeModelsRequest, request: Request) -> ProbeModelsResponse:
     for vendor in req.vendors:
         refuse_body_key(vendor.api_key, source="embedding_probe", vendor=vendor.provider)
+        vendor.customer_id = service_auth.claimed_customer(request, vendor.customer_id)
     results = await asyncio.gather(*(_probe_vendor(v) for v in req.vendors))
     return ProbeModelsResponse(vendor_results=list(results))

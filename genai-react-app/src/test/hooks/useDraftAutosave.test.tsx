@@ -81,6 +81,19 @@ describe('useDraftAutosave', () => {
         expect(result.current.error).toBe('Your draft was saved somewhere else.');
     });
 
+    test("flush rejects with the save's own error, so crash reports see its code rather than its text", async () => {
+        const refusal = Object.assign(new Error('The draft of "Patient notes" changed meanwhile.'), { name: 'VersioningError', status: 409, code: 'DRAFT_CONFLICT' });
+        (versioningService.saveDraft as jest.Mock).mockRejectedValueOnce(refusal);
+        const { result } = render();
+        act(() => result.current.reset({ baseVersion: 3, rev: null }));
+
+        act(() => result.current.schedule({ text: 'x' }));
+        await act(async () => {
+            await expect(result.current.flush()).rejects.toBe(refusal);
+        });
+        expect(result.current.error).toBe('The draft of "Patient notes" changed meanwhile.');
+    });
+
     test('an edit still waiting counts as unsaved, and leaving saves it', async () => {
         const { result, unmount } = render();
         act(() => result.current.reset({ baseVersion: 3, rev: null }));

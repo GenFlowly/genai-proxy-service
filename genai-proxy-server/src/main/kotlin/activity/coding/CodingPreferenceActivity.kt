@@ -37,7 +37,7 @@ fun Route.registerCodingPreferenceRoutes(
     codingPreferences: CodingPreferenceService,
     customerProfileService: CustomerProfileService,
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.CODING_PREFERENCES, {
             tags("Coding")
             summary = "List the account's coding preferences"

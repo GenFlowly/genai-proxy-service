@@ -8,6 +8,7 @@ import com.genflowly.models.AttachmentRef
 import com.genflowly.models.AttachmentKind
 import com.genflowly.models.ACCEPTED_ATTACHMENT_KINDS
 import com.genflowly.models.MAX_ATTACHMENTS_PER_MESSAGE
+import com.genflowly.models.MAX_ATTACHMENT_SIZE_BYTES
 import com.genflowly.models.MAX_PDFS_PER_MESSAGE
 import com.genflowly.models.MAX_PDF_SIZE_BYTES
 import com.genflowly.models.PDF_MEDIA_TYPE
@@ -31,8 +32,8 @@ class GenerationRequestValidator(
      * sit under the authenticated customer's prefix), ones of an unaccepted kind
      * (see [ACCEPTED_ATTACHMENT_KINDS] — they would otherwise be silently left
      * out of the model's input), and ones that were never actually uploaded.
-     * Images carry no size check (the retrieval-server downscales them per
-     * vendor); a PDF is HEADed and refused unless it is really `application/pdf`
+     * Every attachment is HEADed: an image is refused over
+     * [MAX_ATTACHMENT_SIZE_BYTES], a PDF unless it is really `application/pdf`
      * and within [MAX_PDF_SIZE_BYTES] — this is the authoritative size gate,
      * since the presigned PUT can't bound the upload at S3. Runs only for the
      * current turn's attachments — history attachments were validated when their
@@ -48,10 +49,9 @@ class GenerationRequestValidator(
         )
         val pdfCount = attachments.count { attachmentKind(it.mediaType) == AttachmentKind.PDF }
         requireInput(pdfCount <= MAX_PDFS_PER_MESSAGE, GenerationMessage.GENERATION_TOO_MANY_PDFS, "max" to MAX_PDFS_PER_MESSAGE)
-        val ownedPrefix = "customers/$customerId/"
         for (attachment in attachments) {
             requireInput(
-                attachment.s3Key.startsWith(ownedPrefix),
+                owns(customerId, attachment.s3Key),
                 GenerationMessage.GENERATION_ATTACHMENT_NOT_OWNED,
                 "attachmentId" to attachment.attachmentId
             )
@@ -77,6 +77,13 @@ class GenerationRequestValidator(
                     "attachmentId" to attachment.attachmentId,
                     "maxMb" to MAX_PDF_SIZE_BYTES / (1024 * 1024)
                 )
+            } else {
+                requireInput(
+                    info.sizeBytes <= MAX_ATTACHMENT_SIZE_BYTES,
+                    GenerationMessage.GENERATION_ATTACHMENT_TOO_LARGE,
+                    "attachmentId" to attachment.attachmentId,
+                    "maxMb" to MAX_ATTACHMENT_SIZE_BYTES / (1024 * 1024)
+                )
             }
         }
     }
@@ -99,14 +106,17 @@ class GenerationRequestValidator(
                 "types" to nativeTypes
             )
         }
-        val ownedPrefix = "customers/$customerId/"
         for (result in toolResults) {
             for (img in result.images) {
                 requireInput(img.data != null || img.s3Key != null, GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_EMPTY)
                 img.s3Key?.let {
-                    requireInput(it.startsWith(ownedPrefix), GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED)
+                    requireInput(owns(customerId, it), GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED)
                 }
             }
         }
     }
+
+    /** Whether [key] is one of [customerId]'s own objects: under their prefix, with no segment that could leave it. */
+    private fun owns(customerId: String, key: String): Boolean =
+        key.startsWith("customers/$customerId/") && key.split('/').none { it.isEmpty() || it == "." || it == ".." }
 }

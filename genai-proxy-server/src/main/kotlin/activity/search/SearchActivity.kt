@@ -11,7 +11,9 @@ import com.genflowly.models.api.SearchErrorResponse
 import com.genflowly.models.api.SearchResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.UnifiedSearchService
+import com.genflowly.utils.DEVELOPER_SEARCH_TYPES
 import com.genflowly.utils.ensureAiDataConsent
+import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.SPACE_PARAM
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import com.genflowly.utils.spaceParam
@@ -37,7 +39,8 @@ fun Route.registerSearchRoutes(
                     "'types' optionally restricts the searched data types as a comma-separated " +
                     "list (e.g. types=conversation,notes); 'space' (chat by default, or build) " +
                     "keeps only that space's conversations. Returns matched items ranked by " +
-                    "similarity, each with its best-matching snippet."
+                    "similarity, each with its best-matching snippet. With a developer API key only " +
+                    "conversations are searched: notes, memories and emails need a signed-in session."
             response {
                 code(HttpStatusCode.OK) {
                     description = "Matching items across all searched data types, best match first"
@@ -85,7 +88,14 @@ fun Route.registerSearchRoutes(
                     return@get
                 }
 
-                val results = unifiedSearchService.search(customerId, query, limit, types, space)
+                val keyCaller = call.isDeveloperApiKey()
+                val searched = if (keyCaller) (types ?: DEVELOPER_SEARCH_TYPES.toList()).filter { it in DEVELOPER_SEARCH_TYPES } else types
+                if (searched != null && searched.isEmpty()) {
+                    call.respond(HttpStatusCode.OK, SearchResponse(results = emptyList()))
+                    return@get
+                }
+                val results = unifiedSearchService.search(customerId, query, limit, searched, space)
+                    .filter { !keyCaller || it.type in DEVELOPER_SEARCH_TYPES }
 
                 call.respond(HttpStatusCode.OK, SearchResponse(results = results))
             } catch (e: Exception) {

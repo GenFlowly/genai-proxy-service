@@ -123,6 +123,26 @@ class CustomerAccountRoutesTest {
     }
 
     @Test
+    fun `a lookup is audited with the kind of query and the ids it found, never the query`() = testApplication {
+        setUp()
+        lookup("Ada@Example.com")
+        lookup("nobody")
+        lookup(null)
+
+        assertEquals(3, written.size)
+        val (byEmail, missed, refused) = written
+        assertEquals(listOf("GET", "/api/v1/admin/customers/lookup", "ok", ADA), listOf(byEmail.method, byEmail.route, byEmail.outcome, byEmail.targetId))
+        assertEquals("customer lookup by email: 1 found $ADA", byEmail.detail)
+        assertEquals("customer lookup by id or username: 0 found" to null, missed.detail to missed.targetId)
+        assertEquals(400, refused.status)
+        written.forEach { entry ->
+            listOf(entry.detail, entry.targetId, entry.route).forEach { field ->
+                kotlin.test.assertFalse(field?.contains("Example.com", ignoreCase = true) == true || field?.contains("nobody") == true, field)
+            }
+        }
+    }
+
+    @Test
     fun `no match is an empty list`() = testApplication {
         setUp()
         val response = lookup("nobody")
@@ -213,8 +233,9 @@ class CustomerAccountRoutesTest {
         assertEquals(HttpStatusCode.Conflict to "PAYGO_DISABLED", unreadable.status to unreadable.code())
         coVerify(exactly = 1) { off.profileRepo.getProfileRows(ADA) }
         coVerify(exactly = 0) { off.profileRepo.setAccountClass(any(), any(), any(), any(), any()) }
-        assertEquals(listOf(409, 409), written.map { it.status })
-        assertEquals(listOf(ADA, ADA), written.map { it.targetId })
+        val changes = written.filter { it.method == "PATCH" }
+        assertEquals(listOf(409, 409), changes.map { it.status })
+        assertEquals(listOf(ADA, ADA), changes.map { it.targetId })
     }
 
     @Test

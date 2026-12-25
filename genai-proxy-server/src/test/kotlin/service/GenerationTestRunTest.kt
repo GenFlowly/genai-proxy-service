@@ -90,9 +90,9 @@ class GenerationTestRunTest {
                 turnId = any(), testRun = capture(testRunFlags)
             )
         } answers { runIds.last() ?: "run_plain" }
-        every { runsClient.streamRun(any(), any()) } answers {
+        every { runsClient.streamRun(any(), any(), any()) } answers {
             flowOf(
-                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.RunStarted(secondArg(), 0, null),
                 StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
                 StreamChunk.Content("Hello"),
                 StreamChunk.Content(" there"),
@@ -228,9 +228,9 @@ class GenerationTestRunTest {
             coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-4.3") } returns
                 com.genflowly.models.ModelCatalogEntry("grok-4.3", null, null, inputCostPerMTok = 10.0, outputCostPerMTok = 20.0)
         }
-        every { runsClient.streamRun(any(), any()) } answers {
+        every { runsClient.streamRun(any(), any(), any()) } answers {
             flowOf(
-                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.RunStarted(secondArg(), 0, null),
                 StreamChunk.Content("Hello"),
                 StreamChunk.Usage(
                     inputTokens = 3_000_000, outputTokens = 1_000_000, totalTokens = 4_000_000, tokensReadFromCache = 0,

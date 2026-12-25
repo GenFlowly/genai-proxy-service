@@ -39,12 +39,19 @@ jobs:
     name: Beta
     runs-on: ubuntu-latest
     environment: development
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -71,7 +78,7 @@ jobs:
         run: npm run ddb-schema:check
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: corretto
           java-version: '17'
@@ -84,7 +91,7 @@ jobs:
         run: ./gradlew test --no-daemon
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -123,15 +130,26 @@ jobs:
           flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
+      - name: Install CDK
+        run: npm install -g aws-cdk@2.1152.0
+
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Install CDK
-        run: npm install -g aws-cdk
 
       - name: Deploy KMS stack
         working-directory: ${{ env.CDK_APP_PATH }}
@@ -141,39 +159,148 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
 
+      # DynamoDBStack can report success while a table it never re-applied stays on the
+      # AWS-owned key or without PITR (the drift behind UA-692). Report every table of the
+      # stack that is not KMS-encrypted, PITR-enabled and deletion-protected; report only, so
+      # a missing read permission or a slow PITR enable never blocks a release.
+      - name: Check the tables' encryption, PITR and deletion protection
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          tables=$(aws cloudformation list-stack-resources --stack-name gen-ai-proxy-service-DynamoDBStack \
+            --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId" --output text) || {
+            echo "::warning::Cannot list the DynamoDBStack tables; table hardening not checked"; exit 0; }
+          bad=0
+          for table in $tables; do
+            state=$(aws dynamodb describe-table --table-name "$table" \
+              --query 'Table.[SSEDescription.SSEType, DeletionProtectionEnabled]' --output text 2>/dev/null) || {
+              echo "::warning::Cannot describe $table"; continue; }
+            pitr=$(aws dynamodb describe-continuous-backups --table-name "$table" \
+              --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus' --output text 2>/dev/null) || pitr=unknown
+            read -r sse protection <<< "$state"
+            if [ "$sse" != "KMS" ] || [ "$protection" != "True" ] || [ "$pitr" != "ENABLED" ]; then
+              echo "::error::$table: SSE=$sse deletionProtection=$protection PITR=$pitr (expected KMS, True, ENABLED)"
+              bad=$((bad + 1))
+            fi
+          done
+          echo "Tables not hardened: $bad" >> "$GITHUB_STEP_SUMMARY"
+          [ "$bad" -eq 0 ]
+
       # Must deploy before FlyioIamStack, which imports the bucket ARN
       - name: Deploy S3 stack
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
+      # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
       - name: Deploy FlyioIamStack
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
       - name: Set up Fly.io CLI
-        uses: superfly/flyctl-actions/setup-flyctl@master
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+
+      # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
+      # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
+      # sign yet would refuse every call until the new proxy is live (and for good if its deploy
+      # failed). The live proxy says on GET /health whether it signs; until it does, this deploy runs
+      # the engine in report mode and "Restore the engine's auth mode" sets the configured mode back.
+      # A configured report (variable ENGINE_SERVICE_AUTH) needs ENGINE_SERVICE_AUTH_REPORT_UNTIL, a
+      # date at most 7 days ahead. .github/scripts/engine_auth_mode.sh holds the logic
+      # (tools/security/tests/test_engine_auth_mode.py).
+      - name: Choose the engine's auth mode for this deploy
+        id: engine_auth
+        env:
+          CONFIGURED: ${{ vars.ENGINE_SERVICE_AUTH || 'enforce' }}
+          REPORT_UNTIL: ${{ vars.ENGINE_SERVICE_AUTH_REPORT_UNTIL }}
+          PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
+        run: bash .github/scripts/engine_auth_mode.sh choose
+
+      # Each app runs as its own IAM user (UA-580): only the retrieval app may open keys sealed
+      # on a device. Both apps get ENGINE_SERVICE_KEY, which the proxy signs its engine requests
+      # with and the engine checks them by, and ENGINE_SERVICE_AUTH: enforce, or report while a
+      # rollout still lets unsigned requests through (the engine gets the mode the step above
+      # chose, the proxy the configured one) (UA-679). Every value is read from Secrets Manager and
+      # masked before any other use; a missing or empty one stops the job before any `flyctl
+      # secrets` call.
+      # Set right after the IAM stack, ahead of the builds, so replaced keys reach both apps
+      # within a restart.
+      - name: Set the Fly apps' AWS keys and service key
+        id: fly_secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ENGINE_SERVICE_AUTH: ${{ steps.engine_auth.outputs.configured }}
+          ENGINE_MODE: ${{ steps.engine_auth.outputs.mode }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          require() { if [ -z "$2" ] || [ "$2" = "None" ]; then fail "$1 is missing or empty"; fi; }
+          # Masking guards against an accidental print. A job that can stop workflow commands can
+          # read these secrets with its own AWS credentials anyway: the environment's branch rules
+          # are what keep such a job from running.
+          masked() { require "$1" "$2"; printf '::add-mask::%s\n' "$2"; } # nosemgrep: unsafe-add-mask-workflow-command -- a job that can stop workflow commands can read these secrets with its own credentials; the mask only guards against accidental prints (UA-678)
+          output() {
+            aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack \
+              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+          }
+          # The stack deploy above creates this read grant, and IAM can take seconds to apply it.
+          secret() {
+            local arn
+            arn=$(output "$1") || fail "cannot read the $1 output"
+            require "$1" "$arn"
+            for _ in 1 2 3 4 5 6; do
+              aws secretsmanager get-secret-value --secret-id "$arn" --query SecretString --output text && return 0
+              sleep 10
+            done
+            fail "cannot read the secret $1 names"
+          }
+          field() { printf '%s' "$2" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null || true; }
+
+          PROXY_KEY=$(secret ProxyAwsAccessKeySecretArn) || fail "no proxy AWS key"
+          masked "the proxy AWS key" "$PROXY_KEY"
+          PROXY_SECRET_ACCESS_KEY=$(field secretAccessKey "$PROXY_KEY")
+          masked "the proxy secretAccessKey" "$PROXY_SECRET_ACCESS_KEY"
+          PROXY_ACCESS_KEY_ID=$(field accessKeyId "$PROXY_KEY")
+          require "the proxy accessKeyId" "$PROXY_ACCESS_KEY_ID"
+
+          RETRIEVAL_KEY=$(secret RetrievalAwsAccessKeySecretArn) || fail "no retrieval AWS key"
+          masked "the retrieval AWS key" "$RETRIEVAL_KEY"
+          RETRIEVAL_SECRET_ACCESS_KEY=$(field secretAccessKey "$RETRIEVAL_KEY")
+          masked "the retrieval secretAccessKey" "$RETRIEVAL_SECRET_ACCESS_KEY"
+          RETRIEVAL_ACCESS_KEY_ID=$(field accessKeyId "$RETRIEVAL_KEY")
+          require "the retrieval accessKeyId" "$RETRIEVAL_ACCESS_KEY_ID"
+
+          ENGINE_SERVICE_KEY=$(secret EngineServiceKeySecretArn) || fail "no engine service key"
+          masked "the engine service key" "$ENGINE_SERVICE_KEY"
+          for mode in "$ENGINE_SERVICE_AUTH" "$ENGINE_MODE"; do
+            case "$mode" in
+              enforce | report) ;;
+              *) fail "ENGINE_SERVICE_AUTH must be enforce or report" ;;
+            esac
+          done
+
+          # From stdin, so no value is on a command line.
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
+            "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_MODE" \
+            | flyctl secrets import --app "genai-retrieval-server-$STAGE"
+          echo "engine_mode=$ENGINE_MODE" >> "$GITHUB_OUTPUT"
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
+            "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_SERVICE_AUTH" \
+            | flyctl secrets import --app "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
         working-directory: genai-engine
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         run: |
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
-          # Fetch AWS credentials from CDK outputs (now required since retrieval-server queries DynamoDB)
-          # The retrieval app runs as its own IAM user (UA-580): it alone may open
-          # keys sealed on a device, and the proxy's user can't.
-          FLY_AWS_ACCESS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='RetrievalAwsAccessKeyId'].OutputValue" --output text)
-          FLY_AWS_SECRET_ACCESS_KEY=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='RetrievalAwsSecretAccessKey'].OutputValue" --output text)
-          if [ -z "$FLY_AWS_ACCESS_KEY_ID" ] || [ "$FLY_AWS_ACCESS_KEY_ID" = "None" ] || [ -z "$FLY_AWS_SECRET_ACCESS_KEY" ] || [ "$FLY_AWS_SECRET_ACCESS_KEY" = "None" ]; then
-            echo "::error::FlyioIamStack has no Retrieval* access key outputs"; exit 1
-          fi
           ATTACHMENTS_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='AttachmentsBucketName'].OutputValue" --output text)
           # The key that opens connector keys sealed on a device (Decrypt only).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
 
           # Set secrets and deploy
-          flyctl secrets set --app $APP_NAME AWS_ACCESS_KEY_ID=$FLY_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$FLY_AWS_SECRET_ACCESS_KEY AWS_REGION=${{ env.AWS_REGION }} ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID
+          flyctl secrets set --app $APP_NAME AWS_REGION=${{ env.AWS_REGION }} ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID
 
           # Supabase Postgres for durable agent runs (DBOS + LangGraph checkpointer;
           # see genai-engine/DURABLE_AGENTS_DBOS_PLAN.md), from the
@@ -182,8 +309,8 @@ jobs:
           # project URL and not the transaction pooler (6543). The server reads it
           # as DATABASE_URL. Inert if unset: the server starts and durable /runs
           # stays inactive.
-          if [ -n "${{ secrets.SUPABASE_URL }}" ]; then
-            flyctl secrets set --app $APP_NAME --stage DATABASE_URL="${{ secrets.SUPABASE_URL }}"
+          if [ -n "$SUPABASE_URL" ]; then
+            flyctl secrets set --app "$APP_NAME" --stage DATABASE_URL="$SUPABASE_URL"
           fi
 
           # --no-cache: an unpinned dependency (genflowly-encoding-library>=X)
@@ -202,13 +329,14 @@ jobs:
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          AUTH0_MGMT_DOMAIN: ${{ secrets.AUTH0_MGMT_DOMAIN }}
+          AUTH0_MGMT_CLIENT_ID: ${{ secrets.AUTH0_MGMT_CLIENT_ID }}
+          AUTH0_MGMT_CLIENT_SECRET: ${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}
         run: |
           APP_NAME="genai-proxy-server-${{ env.STAGE }}"
           RETRIEVAL_APP="genai-retrieval-server-${{ env.STAGE }}"
           
-          # Fetch AWS credentials and KMS key from CDK outputs using distinct variable names
-          FLY_AWS_ACCESS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='FlyioAwsAccessKeyId'].OutputValue" --output text)
-          FLY_AWS_SECRET_ACCESS_KEY=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='FlyioAwsSecretAccessKey'].OutputValue" --output text)
+          # KMS keys from the CDK outputs; the AWS keys were set by an earlier step.
           KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='KmsKeyArnOutput'].OutputValue" --output text)
           # The public half seals connector keys on the device; the proxy only reads it (GetPublicKey).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
@@ -227,14 +355,28 @@ jobs:
           # Content reports are emailed through the support topic, named per stage by SupportStack.
           SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$(aws sts get-caller-identity --query Account --output text):gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
 
-          flyctl secrets set --app $APP_NAME AWS_ACCESS_KEY_ID=$FLY_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$FLY_AWS_SECRET_ACCESS_KEY AWS_REGION=${{ env.AWS_REGION }} KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN=${{ env.AUTH0_SPA_DOMAIN }} AUTH0_API_AUDIENCE=${{ env.AUTH0_API_AUDIENCE }} RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="${{ env.ADMIN_EMAILS }}" AUTH0_REACT_APP_CLIENT_IDS="${{ env.AUTH0_REACT_APP_CLIENT_IDS }}" AUTH0_ADMIN_PANEL_CLIENT_IDS="${{ env.AUTH0_ADMIN_PANEL_CLIENT_IDS }}"
+          flyctl secrets set --app $APP_NAME AWS_REGION=${{ env.AWS_REGION }} KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN="$AUTH0_SPA_DOMAIN" AUTH0_API_AUDIENCE="$AUTH0_API_AUDIENCE" RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="$ADMIN_EMAILS" AUTH0_REACT_APP_CLIENT_IDS="$AUTH0_REACT_APP_CLIENT_IDS" AUTH0_ADMIN_PANEL_CLIENT_IDS="$AUTH0_ADMIN_PANEL_CLIENT_IDS"
 
           # Auth0 Management API credentials (a machine-to-machine app granted
           # delete:users), so account deletion also removes the Auth0 login.
           # AUTH0_MGMT_DOMAIN is the tenant's canonical domain. Inert if unset:
           # the login survives deletion and the job records a warning.
-          if [ -n "${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}" ]; then
-            flyctl secrets set --app $APP_NAME --stage AUTH0_MGMT_DOMAIN="${{ secrets.AUTH0_MGMT_DOMAIN }}" AUTH0_MGMT_CLIENT_ID="${{ secrets.AUTH0_MGMT_CLIENT_ID }}" AUTH0_MGMT_CLIENT_SECRET="${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}"
+          if [ -n "$AUTH0_MGMT_CLIENT_SECRET" ]; then
+            flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
           flyctl deploy --app $APP_NAME --yes
+
+      # The engine ran this deploy in report mode because the live proxy didn't sign: once the new
+      # proxy is live and signs, the configured mode goes back on the engine (unstaged, so it
+      # applies now) and the job waits for the engine's health checks. Runs even when a step above
+      # failed; a proxy that still doesn't sign leaves report mode on and fails the job.
+      - name: Restore the engine's auth mode
+        if: ${{ always() && steps.fly_secrets.outputs.engine_mode == 'report' && steps.engine_auth.outputs.configured == 'enforce' }}
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          CONFIGURED: ${{ steps.engine_auth.outputs.configured }}
+          MODE: ${{ steps.fly_secrets.outputs.engine_mode }}
+          ENGINE_APP: genai-retrieval-server-${{ env.STAGE }}
+          PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
+        run: bash .github/scripts/engine_auth_mode.sh restore
