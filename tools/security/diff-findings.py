@@ -354,7 +354,7 @@ def main():
         print(f"\n{label}: {len(introduced)} new finding(s) in this change:")
         for rule, path, line, _, message in introduced:
             rule_id = rule.rsplit(".", 1)[-1]
-            text = " ".join(message.split())[:400]
+            text = " ".join(message.split())[:700]
             print(f"  {path}:{line}  [{rule_id}]  {text}")
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 print(f"::error file={path},line={line},title={rule_id}::{text}")
