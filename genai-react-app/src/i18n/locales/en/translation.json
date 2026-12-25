@@ -3400,6 +3400,7 @@
         "AGENT_NODE_TYPE_UNKNOWN": "Node '{{node}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.",
         "AGENT_NODE_HELPER_UNKNOWN": "Node '{{nodeId}}' lists unknown helper '{{helperId}}'.",
         "AGENT_NODE_PRESET_TYPE_UNKNOWN": "Preset '{{name}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.",
+        "AGENT_CODING_STEP_NEEDS_SESSION": "Step '{{nodeId}}' is a Coding step, which runs on your Mac: add or change it, or make its agent the default, while signed in to the app, not with an API key.",
         "AGENT_SPEC_FORMAT_INVALID": "format is yaml or json.",
         "AGENT_SPEC_NOT_JSON": "The spec isn't valid JSON",
         "AGENT_SPEC_NOT_YAML": "The spec isn't valid YAML",

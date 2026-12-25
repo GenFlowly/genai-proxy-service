@@ -150,6 +150,24 @@ class DeviceProofRoutesTest {
     }
 
     @Test
+    fun `another account's Mac gets no challenge and gives no keys, even with a proof its owner signed`() = testApplication {
+        setUp(DeviceAccess(proofRequired = true))
+        coEvery { profiles.getCustomerIdForToken("v", any()) } returns "CU-B"
+        coEvery { devices.get("CU-B", mac) } returns null
+        val challenge = "c-of-CU-A"
+        val signature = sign(deviceKey, deviceProofMessage(customerId, mac, challenge))
+
+        val issued = client.post("/api/v1/devices/$mac/challenge") { bearerAuth("v.desktop-azp") }
+        val pulled = pull(token = "v.desktop-azp", challenge = challenge, signature = signature, runner = null)
+
+        assertEquals(HttpStatusCode.NotFound to "DEVICE_NOT_FOUND", issued.status to issued.code())
+        assertEquals(HttpStatusCode.NotFound to "DEVICE_NOT_FOUND", pulled.status to pulled.code())
+        coVerify(exactly = 0) { devices.issueChallenge(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { devices.consumeChallenge(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { delivery.deliver(any(), any(), any()) }
+    }
+
+    @Test
     fun `a revoked Mac gets no challenge`() = testApplication {
         setUp(DeviceAccess())
         coEvery { devices.get(customerId, mac) } returns record(revokedAt = "2026-12-24T12:00:00Z")
