@@ -19,8 +19,9 @@ router = APIRouter()
 
 
 class AttachCallRequest(BaseModel):
-    # The OpenAI key is resolved here by customer_id / platform_key_id; a
-    # body that carries `api_key` is refused (UA-509).
+    # The OpenAI key is resolved here by customer_id, or by platform_key_id
+    # with the signed admin scope; a body that carries `api_key` is refused
+    # (UA-509).
     api_key: str = ""
     platform_key_id: str | None = None
     call_id: str
@@ -47,6 +48,8 @@ class CallRef(BaseModel):
 
 @router.post("/voice/calls/attach")
 async def attach_call(req: AttachCallRequest, request: Request) -> dict:
+    if req.platform_key_id:
+        service_auth.require_admin(request)
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.api_key, source="voice_call", vendor="openai")
     api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)

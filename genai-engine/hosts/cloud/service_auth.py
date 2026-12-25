@@ -472,9 +472,13 @@ def require_runner(request, claimed: Optional[str] = None) -> str:
     return runner
 
 
-def require_admin(request) -> None:
+def has_admin_scope(request) -> bool:
     found = identity(request)
-    if found is None or found.scope != ADMIN_SCOPE:
+    return found is not None and found.scope == ADMIN_SCOPE
+
+
+def require_admin(request) -> None:
+    if not has_admin_scope(request):
         raise _refused(403, SCOPE_REQUIRED)
 
 
