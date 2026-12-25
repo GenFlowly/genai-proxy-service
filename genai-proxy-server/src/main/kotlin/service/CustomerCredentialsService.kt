@@ -71,6 +71,8 @@ class CustomerCredentialsService(
     private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
     /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
     private val devices: CustomerDeviceRepository? = null,
+    /** Resolves a typed vector-DB endpoint's host, which must reach only public addresses (PublicUrls). */
+    private val hostResolver: com.genflowly.utils.HostResolver = com.genflowly.utils.HostResolver.SYSTEM,
 ) {
 
     /**
@@ -492,7 +494,9 @@ class CustomerCredentialsService(
     /**
      * The connection as typed ([endpoint] and [token], each KMS-encrypted here) or [sealed] on the
      * device (UA-635) as one blob over the `{"endpoint","token"}` document, kept under the row's
-     * endpoint attribute as it came, so the readers' "has a connection" checks hold.
+     * endpoint attribute as it came, so the readers' "has a connection" checks hold. A typed
+     * endpoint must be https on a public host name, port 443 or 19530 (PublicUrls); a sealed one
+     * the proxy can't read is checked by the engine when it connects.
      */
     suspend fun storeCustomerVectorDBConfig(
         customerId: String,
@@ -510,6 +514,8 @@ class CustomerCredentialsService(
             requireInput(!token.isNullOrBlank(), GeneralMessage.MISSING_PARAMETER, "name" to "token")
             Metrics.count("key_plaintext_received_total", 1.0, "kind" to "vector_db")
             requireInput(!refusePlaintextVendorKeys, KeyMessage.KEY_PLAINTEXT_REFUSED)
+            val refusal = com.genflowly.utils.PublicUrls.check(checkNotNull(endpoint).trim(), VECTOR_DB_PORTS, hostResolver)
+            requireInput(refusal == null, KeyMessage.KEY_VECTOR_DB_ENDPOINT_REFUSED, "reason" to refusal?.code)
             val encryptedEndpoint = kmsProvider.encrypt(checkNotNull(endpoint), KeyContext.UNBOUND)
             val encryptedToken = kmsProvider.encrypt(checkNotNull(token), KeyContext.UNBOUND)
             customerCredentialsRepository.saveCustomerVectorDBConfig(customerId, vendor, encryptedEndpoint, encryptedToken, setOn)
@@ -663,3 +669,6 @@ class CustomerCredentialsService(
         return removed
     }
 }
+
+/** The ports a typed vector-DB endpoint may name: https and Milvus/Zilliz's gRPC port. */
+private val VECTOR_DB_PORTS = setOf(443, 19530)

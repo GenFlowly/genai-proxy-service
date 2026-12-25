@@ -9,8 +9,13 @@ export interface VaultHalfDeps {
   keys: Pick<ConnectorKeys, 'set' | 'delete' | 'has'>;
   localSecrets: Pick<SecretStore, 'has'>;
   device: Device;
+  /** Forgets a removed local server's "Always allow" on this Mac (UA-681); a failed removal only means it is asked about again. */
+  forgetApproval?: (serverId: string) => void;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }
+
+/** A removal of one connector or Mac-run server, by its id. */
+const REMOVAL = /^\/v1\/(?:connectors|local-mcp-servers)\/([^/]+)$/;
 
 /** A relayed call as the sidecar gets it: the body to send and the headers, or the page's refusal. */
 export type Prepared = { body: Buffer | null; headers: Headers } | Response;
@@ -67,6 +72,8 @@ export function vaultHalf(deps: VaultHalfDeps) {
       const headers = new Headers(request.headers);
       headers.delete('x-device');
       if (CONNECTOR_PATHS.includes(request.path)) headers.set('x-device', JSON.stringify(deps.device));
+      const removed = request.method === 'DELETE' ? REMOVAL.exec(request.path) : null;
+      if (removed) deps.forgetApproval?.(decodeURIComponent(removed[1]));
       if (request.method === 'DELETE' && request.path.startsWith('/v1/tool-credentials/')) {
         const toolType = decodeURIComponent(request.path.slice('/v1/tool-credentials/'.length));
         if (toolType && !toolType.includes('/') && !builtIn(toolType)) {

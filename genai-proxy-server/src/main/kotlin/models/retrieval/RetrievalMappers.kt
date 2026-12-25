@@ -92,29 +92,33 @@ private fun artifactIdOf(file: JsonElement): String? =
     ((file as? JsonObject)?.get("artifact_id") as? JsonPrimitive)?.contentOrNull
 
 /**
- * [viewer]: the customer whose turn this history is sent for. A reply another
- * customer wrote (a share editor's turn, the original of a fork) replays its
- * knowledge and attachment sources by kind only, as [SourceRedaction] serves
- * them to people.
+ * [viewer]: the customer whose turn this history is sent for. A message
+ * another customer wrote (a share editor's or the owner's turn, the original
+ * of a fork, whatever its copy still holds) replays as the shared view shows
+ * it: its text, its knowledge and attachment sources by kind only (as
+ * [SourceRedaction] serves them to people), the names of the files its tools
+ * made and the tools it ran without their queries; never its images,
+ * documents, tool calls or tool results, which are its author's.
  */
-fun Message.toConversationMessage(viewer: String? = null): ConversationMessage =
-    ConversationMessage(
+fun Message.toConversationMessage(viewer: String? = null): ConversationMessage {
+    val foreign = viewer != null && viewer != customerId
+    return ConversationMessage(
         role = role,
         content = text,
-        images = attachments.toImageRefs(),
+        images = if (foreign) emptyList() else attachments.toImageRefs(),
         // Only a user turn's uploaded PDFs are replayed as input files; an
         // assistant turn's attachments are generated artifacts (e.g. a PDF the
         // generate_pdf tool produced) and must not be fed back as model input.
-        files = if (role == "user") attachments.toFileRefs() else emptyList(),
-        toolCalls = toolCallsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
-        toolResults = toolResultsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
-        sources = if (role == "assistant") {
-            historySources(webSourcesJson, redactPrivate = viewer != null && viewer != customerId)
-        } else emptyList(),
+        files = if (role == "user" && !foreign) attachments.toFileRefs() else emptyList(),
+        toolCalls = if (foreign) null else toolCallsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
+        toolResults = if (foreign) null else toolResultsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
+        sources = if (role == "assistant") historySources(webSourcesJson, redactPrivate = foreign) else emptyList(),
         // An assistant turn's attachments are the files its tools produced.
         fileNames = if (role == "assistant") attachments.mapNotNull { it.filename?.takeIf(String::isNotBlank) } else emptyList(),
-        toolsRun = if (role == "assistant") historyToolCalls(activityJson) else emptyList(),
+        toolsRun = if (role != "assistant") emptyList()
+        else historyToolCalls(activityJson).let { calls -> if (foreign) calls.map { it.copy(query = null) } else calls },
     )
+}
 
 /**
  * A stored source list ([Message.webSourcesJson]) cut to what the replay names: number, title,

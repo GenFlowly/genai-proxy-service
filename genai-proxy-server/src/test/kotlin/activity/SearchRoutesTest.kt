@@ -9,6 +9,10 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.api.SearchErrorResponse
 import com.genflowly.models.api.SearchResponse
+import com.genflowly.models.api.SearchResultItem
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
+import io.ktor.server.auth.jwt.JWTPrincipal
 import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchRefusedException
 import com.genflowly.providers.SearchSetupReason
@@ -168,5 +172,44 @@ class SearchRoutesTest {
         assertEquals(HttpStatusCode.OK, search.status)
         assertEquals(emptyList(), Json.decodeFromString<SearchResponse>(search.bodyAsText()).results)
         assertEquals(HttpStatusCode.OK, get(paths[1]).status)
+    }
+
+    private fun hit(type: String) = SearchResultItem(type = type, key = "$type-1", title = "private $type text", snippet = "s", matchedChunks = 1)
+
+    @Test
+    fun `a developer key searches conversations only, never notes, memories or emails`() = testApplication {
+        setUpRoutes()
+        val asked = mutableListOf<List<String>?>()
+        coEvery { unifiedSearchService.search(any(), any(), any(), captureNullable(asked), any()) } returns
+            listOf(hit("conversation"), hit("memory"), hit("notes"), hit("email"))
+
+        val all = Json.decodeFromString<SearchResponse>(get("${Routes.SEARCH}?q=tests").bodyAsText()).results
+        val narrowed = Json.decodeFromString<SearchResponse>(get("${Routes.SEARCH}?q=tests&types=conversation,memory").bodyAsText()).results
+        val none = get("${Routes.SEARCH}?q=tests&types=memory,notes,email")
+
+        assertEquals(listOf("conversation"), all.map { it.type })
+        assertEquals(listOf("conversation"), narrowed.map { it.type })
+        assertEquals(HttpStatusCode.OK, none.status)
+        assertEquals(emptyList(), Json.decodeFromString<SearchResponse>(none.bodyAsText()).results)
+        assertEquals<List<List<String>?>>(listOf(listOf("conversation"), listOf("conversation")), asked)
+    }
+
+    @Test
+    fun `a signed-in caller still searches every type`() = testApplication {
+        install(ContentNegotiation) { json() }
+        install(Authentication) {
+            bearer("auth0") { authenticate { JWTPrincipal(JWT.decode(JWT.create().withSubject("u").withClaim("sub", "u").sign(Algorithm.none()))) } }
+            bearer("apiKey") { authenticate { null } }
+        }
+        val profiles = mockk<com.genflowly.service.CustomerProfileService>(relaxed = true).also {
+            coEvery { it.getCustomerIdForToken(any(), any()) } returns customerId
+            coEvery { it.hasAiDataConsent(any(), any()) } returns true
+        }
+        routing { registerSearchRoutes(profiles, unifiedSearchService) }
+        coEvery { unifiedSearchService.search(any(), any(), any(), null, any()) } returns listOf(hit("conversation"), hit("memory"))
+
+        val results = Json.decodeFromString<SearchResponse>(client.get("${Routes.SEARCH}?q=tests") { bearerAuth("jwt") }.bodyAsText()).results
+
+        assertEquals(listOf("conversation", "memory"), results.map { it.type })
     }
 }

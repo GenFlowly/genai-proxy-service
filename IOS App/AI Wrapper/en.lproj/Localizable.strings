@@ -2586,6 +2586,7 @@
 "serverMessages.AGENT_NODE_TYPE_UNKNOWN" = "Node '{{node}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.";
 "serverMessages.AGENT_NODE_HELPER_UNKNOWN" = "Node '{{nodeId}}' lists unknown helper '{{helperId}}'.";
 "serverMessages.AGENT_NODE_PRESET_TYPE_UNKNOWN" = "Preset '{{name}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.";
+"serverMessages.AGENT_CODING_STEP_NEEDS_SESSION" = "Step '{{nodeId}}' is a Coding step, which runs on your Mac: add or change it, or make its agent the default, while signed in to the app, not with an API key.";
 "serverMessages.AGENT_SPEC_FORMAT_INVALID" = "format is yaml or json.";
 "serverMessages.AGENT_SPEC_NOT_JSON" = "The spec isn't valid JSON";
 "serverMessages.AGENT_SPEC_NOT_YAML" = "The spec isn't valid YAML";
@@ -2657,6 +2658,7 @@
 "serverMessages.ATTACHMENT_NOT_FOUND" = "Attachment not found";
 "serverMessages.ATTACHMENT_SIZE_TOO_SMALL" = "Attachment size must be at least 1 byte";
 "serverMessages.ATTACHMENT_UPLOAD_PDF_TOO_LARGE" = "PDF attachments must be at most {{maxMb}} MB";
+"serverMessages.ATTACHMENT_UPLOAD_TOO_LARGE" = "Attachments must be at most {{maxMb}} MB";
 "serverMessages.CONNECTOR_SPEC_URL_MISSING" = "Paste the API's OpenAPI document url to see what it offers.";
 "serverMessages.CONNECTOR_IMPORT_SPEC_URL_MISSING" = "The import is missing the spec url the operations came from.";
 "serverMessages.CONNECTOR_IMPORT_NOTHING_SELECTED" = "No operations were selected, so there is nothing to import.";
@@ -2693,6 +2695,7 @@
 "serverMessages.CODING_AGENT_CLI_MISSING" = "{{agent}} isn't installed on this Mac.";
 "serverMessages.CODING_AGENT_CLI_SIGNED_OUT" = "{{agent}} isn't signed in on this Mac.";
 "serverMessages.CODING_AGENT_NOT_APPROVED" = "The coding agent's run wasn't approved on the Mac.";
+"serverMessages.CODING_AGENT_APPROVAL_NEEDED" = "Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.";
 "serverMessages.CODING_AGENT_WORKSPACE_MISSING" = "This Mac has no folder for the workspace '{{workspace}}'.";
 "serverMessages.CODING_AGENT_FAILED" = "The coding agent stopped with an error.";
 "serverMessages.CODING_AGENT_STOPPED" = "The coding agent was stopped on the Mac.";
@@ -2766,6 +2769,9 @@
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
 "serverMessages.SYNC_EMBEDDING_MODEL_MISMATCH" = "These vectors were made with {{model}}, but the account embeds with {{expected}}. The Mac re-embeds and pushes again.";
 "serverMessages.SYNC_VECTORS_TOO_MANY" = "A vectors push can carry at most {{maxRows}} rows.";
+"serverMessages.VECTORS_TOO_MANY_ROWS" = "A vectors push or delete can carry at most {{max}} rows.";
+"serverMessages.VECTOR_DB_NOT_CONFIGURED" = "Connect a vector database in Settings first.";
+"serverMessages.EMBEDDING_KEY_MISSING" = "Add an embedding key in Settings first.";
 "serverMessages.VECTORS_COLLECTION_STALE" = "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
@@ -2791,6 +2797,9 @@
 "serverMessages.ADMIN_ACCESS_REQUIRED" = "Admin access required";
 "serverMessages.ADMIN_ACCOUNT_REQUIRED" = "Admin panel requires a @{{domain}} account";
 "serverMessages.AI_DATA_CONSENT_REQUIRED" = "Reload the app and agree to how your data is shared to continue.";
+"serverMessages.REQUEST_TOO_LARGE" = "The request is too large.";
+"serverMessages.RATE_LIMITED" = "Too many requests. Try again shortly.";
+"serverMessages.SERVER_BUSY" = "The server is busy. Try again shortly.";
 "serverMessages.GENERATION_NO_AI_VENDOR" = "At least one AI vendor must be provided";
 "serverMessages.GENERATION_USAGE_NOT_FOUND" = "Message not found or usage not available";
 "serverMessages.GENERATION_RUN_NOT_ACTIVE" = "run is not active for this conversation";
@@ -2815,6 +2824,7 @@
 "serverMessages.GENERATION_ATTACHMENT_NOT_UPLOADED" = "Attachment {{attachmentId}} has not been uploaded";
 "serverMessages.GENERATION_ATTACHMENT_NOT_PDF" = "Attachment {{attachmentId}} is not stored as a PDF (content type '{{contentType}}')";
 "serverMessages.GENERATION_PDF_TOO_LARGE" = "PDF {{attachmentId}} exceeds the {{maxMb}} MB limit";
+"serverMessages.GENERATION_ATTACHMENT_TOO_LARGE" = "Attachment {{attachmentId}} exceeds the {{maxMb}} MB limit";
 "serverMessages.GENERATION_NATIVE_TOOLS_CLAUDE_ONLY" = "Native tool types {{types}} are supported on Claude only — use function tools for other vendors";
 "serverMessages.GENERATION_TOOL_RESULT_IMAGE_EMPTY" = "Tool result image must provide either data or s3Key";
 "serverMessages.GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED" = "Tool result image s3Key does not belong to the authenticated customer";
@@ -2867,6 +2877,7 @@
 "serverMessages.KEY_SEALING_UNAVAILABLE" = "Keys can't be saved right now. Try again shortly.";
 "serverMessages.KEY_STORE_UNAVAILABLE" = "Keys can't be read right now. Try again shortly.";
 "serverMessages.KEY_PLAINTEXT_REFUSED" = "This version of the app can't save keys any more. Update the app, then save the key again.";
+"serverMessages.KEY_VECTOR_DB_ENDPOINT_REFUSED" = "The vector database endpoint must be an https address on a public host name, on port 443 or 19530.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
 "serverMessages.KEY_DEVELOPER_EXPIRED" = "This API key has expired. Create a new one in Settings → Developer.";
@@ -2913,6 +2924,7 @@
 "serverMessages.NO_PLATFORM_KEY" = "No AI provider is available for this request right now. Try again later.";
 "serverMessages.PAYGO_LIMIT_INVALID" = "{{name}} must be a number from 0 to {{max}}";
 "serverMessages.PAYGO_DISABLED" = "PAYGO is off: every customer uses their own keys with no limits.";
+"serverMessages.PAYGO_CAP_CHECK_UNAVAILABLE" = "Your free plan's usage can't be checked right now. Try again shortly.";
 "serverMessages.PART_NOT_FOUND" = "The part \"{{name}}\" doesn't exist any more, or you can't see it.";
 "serverMessages.PART_VERSION_NOT_FOUND" = "The part \"{{name}}\" has no version {{version}}.";
 "serverMessages.PART_IN_USE" = "Instructions still use this part, so it can't be deleted: {{names}}.";
@@ -3000,6 +3012,11 @@
 "serverMessages.TOOL_URL_NOT_HTTPS" = "Tool request url '{{url}}' must use https. Plain http is not allowed for customer tools.";
 "serverMessages.TOOL_URL_HOST_PLACEHOLDER" = "Tool request url has a placeholder in its scheme or host ('{{authority}}'). The host is fixed when the tool is defined — only the path, query values, header values and body values may be templated.";
 "serverMessages.TOOL_URL_NO_HOST" = "Tool request url '{{url}}' has no host.";
+"serverMessages.TOOL_URL_HOST_REFUSED" = "Tool request url '{{url}}' must name a public host. IP addresses, local names and hosts inside a private network aren't allowed.";
+"serverMessages.TOOL_MCP_URL_HOST_REFUSED" = "The MCP server url must name a public host. IP addresses, local names and hosts inside a private network aren't allowed.";
+"serverMessages.TOOL_HEADER_ARGS_PLACEHOLDER" = "Header '{{header}}' uses '{{placeholder}}'. Header values may hold only {{credentialPattern}}, never a tool argument.";
+"serverMessages.TOOL_HEADER_NAME_NOT_ALLOWED" = "Header '{{header}}' can't be set by a tool.";
+"serverMessages.TOOL_HEADER_INVALID" = "Header '{{header}}' has a name or value that can't be sent, such as a line break.";
 "serverMessages.TOOL_PLACEHOLDER_INVALID" = "Placeholder '{{placeholder}}' is not valid. Placeholders are spelled {{argsExample}} or {{credentialExample}}.";
 "serverMessages.TOOL_PLACEHOLDER_UNDECLARED" = "Placeholder '{{placeholder}}' refers to a parameter that is not declared. Declared parameters: {{declared}}.";
 "serverMessages.TOOL_PLACEHOLDER_NONE_DECLARED" = "Placeholder '{{placeholder}}' refers to a parameter that is not declared. Declared parameters: (none).";
@@ -3034,6 +3051,9 @@
 "serverMessages.VOICE_AGENT_NOT_FOUND" = "Agent '{{agentId}}' not found.";
 "serverMessages.VOICE_NO_API_KEY" = "No API key stored for {{vendor}}";
 "serverMessages.VOICE_CONVERSATION_UNUSABLE" = "Cannot use conversation";
+"serverMessages.VOICE_WEBHOOK_DISABLED" = "Voice call webhooks aren't available.";
+"serverMessages.VOICE_WEBHOOK_URL_REFUSED" = "The webhook URL must be an https address on a public host name.";
+"serverMessages.VOICE_WEBHOOK_SECRET_INVALID" = "The webhook secret must be 1 to {{max}} printable characters without spaces.";
 "serverMessages.SPEC_REF_TOO_DEEP" = "$ref nesting is too deep";
 "serverMessages.SPEC_REF_NOT_LOCAL" = "Only local $ref is supported, got '{{ref}}'";
 "serverMessages.SPEC_REF_UNRESOLVED" = "$ref '{{ref}}' does not resolve";

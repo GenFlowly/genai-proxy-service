@@ -13,6 +13,7 @@ import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.service.ChatKeyResolver
 import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.SourceRedaction
 import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
@@ -125,15 +126,18 @@ fun Route.registerRunRoutes(
                 }
                 runOwner = pending.owner
             }
-            // Memory privacy: the activity log's memory step and developer
-            // excerpts carry the turn author's memory texts, and the sources
-            // (`ws` frames, tool calls) name their notes, conversations and
-            // emails. The in-flight turn's author is the
+            // Privacy of the turn's author: the activity log's memory step and
+            // developer excerpts carry their memory texts, the sources (`ws`
+            // frames, tool calls) name their notes, conversations and emails,
+            // the model's tool calls (`tc`) and a request for input (`ai`)
+            // carry their arguments, and the files its tools make (`ga`) are
+            // keyed under their account. The in-flight turn's author is the
             // customerId of the conversation's latest persisted message (the
             // turn's user message lands before generation starts, and any
             // already-persisted sibling response inherits the same author).
-            // Anyone else watching a shared conversation live gets counts only;
-            // an unresolvable author redacts rather than leaks.
+            // Anyone else watching a shared conversation live gets the text,
+            // the stop reason, memory counts and source kinds, and file names
+            // without keys; an unresolvable author redacts rather than leaks.
             val turnAuthor = if (isTestRun) customerId else conversationId?.let { cid ->
                 conversationService.getLatestMessageId(cid)?.let { conversationService.getMessage(cid, it)?.customerId }
             }
@@ -158,6 +162,9 @@ fun Route.registerRunRoutes(
                                 MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
                             chunk is StreamChunk.WebSources ->
                                 SourceRedaction.redactSourcesJson(chunk.json)?.let { chunk.copy(json = it) }
+                            chunk is StreamChunk.ToolCalls || chunk is StreamChunk.AwaitingInput -> null
+                            chunk is StreamChunk.GeneratedArtifacts ->
+                                SharedMessageView.artifactsWithoutKeys(chunk.json)?.let { chunk.copy(json = it) }
                             else -> chunk
                         }
                         safeChunk?.let(framer::frame)?.let { write(it); flush() }

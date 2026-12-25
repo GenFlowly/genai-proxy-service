@@ -317,8 +317,11 @@ Supabase `postgres` database is sufficient.
 
 **Service identity (UA-679).** Every route but `/health` and `/metrics` needs the proxy's HMAC; `hosts/cloud/service_auth.py` states the contract and `tests/fixtures/service_auth_vectors.json` pins it for both sides.
 
-- `ENGINE_SERVICE_KEY`: the shared key (32+ characters), the same Fly secret on the proxy and the engine app of a stage; unset, a production engine answers 503 and a development one trusts the headers it is sent.
-- `ENGINE_SERVICE_AUTH`: `enforce` (default), or `report` to let unsigned requests through, logged and counted in `service_auth_unsigned_total`, while a rollout deploys the engine before the proxy.
+- `ENGINE_SERVICE_KEY`: the shared key (32+ characters), the same Fly secret on the proxy and the engine app of a stage; without one the engine answers 503 to everything but `/health` and `/metrics`.
+- `ENGINE_SERVICE_AUTH`: `enforce` (default); `report` lets unsigned requests through, logged, counted in `service_auth_unsigned_total` and reminded of with an ERROR every 10 minutes, while a rollout deploys the engine before the proxy (the deploy workflows set and clear it themselves); `off` runs without a key and trusts the headers it is sent, for a local stack only (refused in production).
+- `ENGINE_MAX_BODY_BYTES`: the largest request body the engine reads (default 32 MiB, above a Mac's 200-row vector push); a larger one gets 413 before or as it streams in.
+- Residual: the nonce store is per process, so a request replayed to the other production machine within 300 s is not caught.
+- Transport: the proxy reaches the engine over flycast on Fly's WireGuard-encrypted private network (6PN); that is the hop's encryption today, and the signature its authentication.
 
 **Required config — `DATABASE_URL` (the Supabase session-pooler connection string).** Without it
 the server starts normally and durable `/runs` is simply inactive; with it, durable runs are

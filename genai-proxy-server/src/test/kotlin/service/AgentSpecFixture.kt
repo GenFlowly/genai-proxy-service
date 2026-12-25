@@ -166,7 +166,7 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.listMapEntries(any()) } returns emptyList()
     }
 
-    val helperService = HelperService(helperRepo, graphRepo, instructionRepo)
+    val helperService = HelperService(helperRepo, graphRepo, instructionRepo, instructionAccess)
     /** Commits apply to [graphs] and [nodes], and count as writes. */
     val versionStore = FakeVersionStore(graphs, nodes, onCommit = { writes++ })
 

@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.models.AttachmentObjectInfo
 import com.genflowly.models.AttachmentRef
 import com.genflowly.models.MAX_ATTACHMENTS_PER_MESSAGE
+import com.genflowly.models.MAX_ATTACHMENT_SIZE_BYTES
 import com.genflowly.models.MAX_PDFS_PER_MESSAGE
 import com.genflowly.models.MAX_PDF_SIZE_BYTES
 import com.genflowly.models.PDF_MEDIA_TYPE
@@ -17,9 +18,9 @@ import kotlin.test.assertTrue
 
 /**
  * Current-turn attachment checks: count (and a stricter PDF sub-count),
- * ownership, accepted kind, existence, and — for PDFs only — the real stored
- * content type and size (HEAD). Images carry no size/type check: the
- * retrieval-server converts/compresses them per vendor.
+ * ownership, accepted kind, existence and the real stored size (HEAD); for
+ * PDFs also the stored content type. Images carry no type check: the engine
+ * converts/compresses them per vendor.
  */
 class GenerationRequestValidatorAttachmentsTest {
 
@@ -52,7 +53,7 @@ class GenerationRequestValidatorAttachmentsTest {
 
     @Test
     fun `accepts large uploads of any type`() = runTest {
-        stubUploaded(sizeBytes = 200L * 1024 * 1024, contentType = "application/octet-stream")
+        stubUploaded(sizeBytes = MAX_ATTACHMENT_SIZE_BYTES, contentType = "application/octet-stream")
         validator.validateAttachments(
             listOf(ref("a", mediaType = "image/heic"), ref("b", mediaType = "application/octet-stream")),
             customerId
@@ -119,5 +120,19 @@ class GenerationRequestValidatorAttachmentsTest {
     fun `rejects an attachment that was never uploaded`() = runTest {
         coEvery { s3Provider.head(any()) } returns null
         rejects(listOf(ref("missing")), "has not been uploaded")
+    }
+
+    @Test
+    fun `rejects an image stored over the size limit`() = runTest {
+        stubUploaded(sizeBytes = MAX_ATTACHMENT_SIZE_BYTES + 1)
+        rejects(listOf(ref("big")), "exceeds the 50 MB limit")
+    }
+
+    @Test
+    fun `rejects a key that climbs out of the caller's prefix`() = runTest {
+        stubUploaded(sizeBytes = 1)
+        val climbing = AttachmentRef(attachmentId = "a", s3Key = "customers/$customerId/../victim/attachments/a", mediaType = "image/png")
+        rejects(listOf(climbing), "does not belong")
+        coVerify(exactly = 0) { s3Provider.head(any()) }
     }
 }

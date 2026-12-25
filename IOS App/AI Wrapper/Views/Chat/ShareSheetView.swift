@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Mirrors the web ShareModal: PRIVATE / PUBLIC (role VIEW·EDIT) / SPECIFIC (search
-/// users, per-user VIEW·EDIT). After saving a non-private share, the conversation's
+/// Mirrors the web ShareModal: PRIVATE / PUBLIC (view-only: the server refuses EDIT for the
+/// link) / SPECIFIC (search users, per-user VIEW·EDIT). After saving a non-private share, the conversation's
 /// `<WEB_APP_URL>/chat/<id>` link goes on the clipboard, like the web.
 struct ShareModal: View {
     enum Target {
@@ -19,7 +19,6 @@ struct ShareModal: View {
     let onClose: () -> Void
 
     @State private var mode: VisibilityMode = .privateMode
-    @State private var publicRole = "VIEW"
     @State private var searchTerm = ""
     @State private var searchResults: [SearchUserResponse] = []
     @State private var selectedUsers: [SearchUserResponse] = []
@@ -95,7 +94,8 @@ struct ShareModal: View {
     private var publicSection: some View {
         HStack(spacing: 10) {
             Text(L("common.shareModal.roleForEveryone")).webText(16).foregroundStyle(AppTheme.textPrimary)
-            rolePicker(selection: publicRole) { publicRole = $0 }
+            Text(L("common.shareModal.view")).webText(16).foregroundStyle(AppTheme.textPrimary)
+                .accessibilityIdentifier("share-public-role")
         }
         .padding(.vertical, 15)
         .padding(.bottom, 1)
@@ -242,9 +242,8 @@ struct ShareModal: View {
             users = (try? await PartService.sharedUsers(token: token, partId: id)) ?? []
         }
         initialUsers = users
-        if let publicUser = users.first(where: { $0.customerId == "PUBLIC" }) {
+        if users.contains(where: { $0.customerId == "PUBLIC" }) {
             mode = .publicMode
-            publicRole = publicUser.role ?? "VIEW"
             selectedUsers = users.filter { $0.customerId != "PUBLIC" }
         } else if !users.isEmpty {
             mode = .specific
@@ -295,7 +294,7 @@ struct ShareModal: View {
         var finalUsers: [SearchUserResponse] = []
         switch mode {
         case .privateMode: finalUsers = []
-        case .publicMode: finalUsers = [SearchUserResponse(customerId: "PUBLIC", name: nil, username: "Public", picture: nil, role: publicRole)]
+        case .publicMode: finalUsers = [SearchUserResponse(customerId: "PUBLIC", name: nil, username: "Public", picture: nil, role: "VIEW")]
         case .specific: finalUsers = selectedUsers
         }
         let removed = initialUsers.filter { initial in !finalUsers.contains { $0.customerId == initial.customerId } }

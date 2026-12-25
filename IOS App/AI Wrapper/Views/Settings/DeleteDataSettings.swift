@@ -354,10 +354,36 @@ struct DeleteAccountDialog: View {
     @EnvironmentObject var dialogs: SettingsDialogCenter
     @State private var busy = false
     @State private var error: String?
+    /// What the server says the deletion can't do, shown before signing out.
+    @State private var notices: [String] = []
 
     private static let word = DeleteAccountRequest.confirmationWord
 
     var body: some View {
+        if notices.isEmpty { confirm } else { noticesView }
+    }
+
+    private var noticesView: some View {
+        WebModal(title: L("settingsPage.profileSettings.deleteData.accountTitle"), maxWidth: 448, onClose: signOut) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(notices, id: \.self) { SettingsDialogText(text: $0) }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    PillButton(label: L("settingsPage.nav.logout"), style: .primary, action: signOut)
+                        .accessibilityIdentifier("delete-account-notices-sign-out")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("delete-account-notices")
+        }
+    }
+
+    private func signOut() {
+        dialogs.active = nil
+        auth.logout()
+    }
+
+    private var confirm: some View {
         TypedConfirmDialog(
             title: L("settingsPage.profileSettings.deleteData.accountConfirmTitle"),
             confirmWord: Self.word,
@@ -388,9 +414,12 @@ struct DeleteAccountDialog: View {
         }
         busy = true
         do {
-            try await AccountService.deleteAccount(token: token)
-            dialogs.active = nil
-            auth.logout()
+            let shown = try await AccountService.deleteAccount(token: token)
+                .map { serverMessageText($0) }
+                .filter { !$0.isEmpty }
+            if shown.isEmpty { return signOut() }
+            notices = shown
+            busy = false
         } catch {
             AppObservability.capture(error, context: ["where": "deleteAccount"])
             self.error = L("settingsPage.profileSettings.deleteData.accountError")

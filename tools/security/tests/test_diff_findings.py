@@ -186,6 +186,48 @@ class Repo:
 
 
 @unittest.skipUnless(semgrep_available(), "semgrep is not available (install uv)")
+class GuardrailsArrivalTest(unittest.TestCase):
+    """The change that brings the rules in scans against a base with no .semgrepignore."""
+
+    def setUp(self):
+        self.repo = Repo()
+        self.repo.stage("app/run.py", "x = 1\n")
+        self.base = self.repo.commit("before the guardrails")
+        self.repo.stage(".semgrep/rules.yaml", RULE)
+        self.repo.stage(".semgrep/fixture.py", "eval(input())\n")
+        self.repo.stage(".semgrepignore", ".semgrep/\ntests/\n")
+        self.repo.stage("tests/test_run.py", "eval(input())\n")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def scan(self):
+        return self.repo.check("semgrep", "--base", self.base, "--required", "--config", ".semgrep")
+
+    def test_its_own_fixtures_and_tests_are_skipped(self):
+        self.repo.commit("guardrails")
+        status, output = self.scan()
+        self.assertEqual(status, 0, output)
+
+    def test_shipped_code_it_adds_is_still_scanned(self):
+        self.repo.stage("app/new.py", "eval(input())\n")
+        self.repo.commit("guardrails and code")
+        status, output = self.scan()
+        self.assertEqual(status, 1, output)
+        self.assertIn("app/new.py:1", output)
+
+    def test_once_the_base_has_the_file_a_change_cannot_exempt_itself(self):
+        self.repo.commit("guardrails")
+        base = self.repo.git("rev-parse", "HEAD")
+        self.repo.stage(".semgrepignore", ".semgrep/\ntests/\napp/\n")
+        self.repo.stage("app/new.py", "eval(input())\n")
+        self.repo.commit("exempt app/")
+        status, output = self.repo.check("semgrep", "--base", base, "--required", "--config", ".semgrep")
+        self.assertEqual(status, 1, output)
+        self.assertIn("app/new.py:1", output)
+
+
+@unittest.skipUnless(semgrep_available(), "semgrep is not available (install uv)")
 class StagedScanTest(unittest.TestCase):
     def setUp(self):
         self.repo = Repo()

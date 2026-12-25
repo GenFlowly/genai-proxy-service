@@ -24,6 +24,7 @@ enum class GenerationMessage(override val english: String) : ServerMessage {
     GENERATION_ATTACHMENT_NOT_UPLOADED("Attachment {attachmentId} has not been uploaded"),
     GENERATION_ATTACHMENT_NOT_PDF("Attachment {attachmentId} is not stored as a PDF (content type '{contentType}')"),
     GENERATION_PDF_TOO_LARGE("PDF {attachmentId} exceeds the {maxMb} MB limit"),
+    GENERATION_ATTACHMENT_TOO_LARGE("Attachment {attachmentId} exceeds the {maxMb} MB limit"),
     GENERATION_NATIVE_TOOLS_CLAUDE_ONLY(
         "Native tool types {types} are supported on Claude only — use function tools for other vendors"
     ),

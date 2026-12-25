@@ -341,6 +341,8 @@ async def model_metadata(req: ModelMetadataRequest, request: Request) -> ModelMe
     for vendor in req.vendors:
         refuse_body_key(vendor.api_key, source="model_metadata", vendor=vendor.provider)
         vendor.customer_id = service_auth.claimed_customer(request, vendor.customer_id)
+        if vendor.platform_key_id:
+            service_auth.require_admin(request)
     async with httpx.AsyncClient(timeout=_VENDOR_TIMEOUT_S) as client:
         price_map = await _get_price_map(client)
         results = await asyncio.gather(

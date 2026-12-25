@@ -1,9 +1,14 @@
 package com.genflowly
 
 
+import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
 import com.genflowly.activity.admin.respondJwtChallenge
+import com.genflowly.config.RequestBodyBudget
 import com.genflowly.config.configureCors
+import com.genflowly.config.configureRateLimits
+import com.genflowly.config.configureRequestBodyLimits
+import com.genflowly.config.configureWebSockets
 import com.genflowly.config.configureRequestErrors
 import com.genflowly.config.configureRequestIds
 import com.genflowly.di.AppScope
@@ -25,11 +30,11 @@ import io.github.smiley4.ktoropenapi.config.AuthScheme
 import io.github.smiley4.ktoropenapi.config.AuthType
 import com.genflowly.service.ConversationService
 import io.ktor.http.HttpHeaders
-import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.server.auth.parseAuthorizationHeader
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.AuthenticationConfig
 import io.ktor.server.auth.jwt.JWTCredential
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
@@ -67,6 +72,25 @@ fun validateCredentials(credential: JWTCredential, auth0Audience: String): JWTPr
     return null
 }
 
+/**
+ * The "auth0" provider: an Auth0 JWT from the Authorization header only, never from the URL,
+ * where edge logs, proxies and browser history would keep it.
+ */
+internal fun AuthenticationConfig.auth0Jwt(jwkProvider: JwkProvider, issuer: String, audience: String) {
+    jwt("auth0") {
+        authHeader { call ->
+            try {
+                call.request.parseAuthorizationHeader()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        verifier(jwkProvider, issuer)
+        validate { credential -> validateCredentials(credential, audience) }
+        challenge { scheme, realm -> call.respondJwtChallenge(scheme, realm) }
+    }
+}
+
 fun Application.module() {
     install(ContentNegotiation) {
         json()
@@ -100,11 +124,6 @@ fun Application.module() {
                 call.respondText(meterRegistry.scrape())
             }
         }
-    }
-
-    install(io.ktor.server.websocket.WebSockets) {
-        pingPeriodMillis = 30_000
-        timeoutMillis = 60_000
     }
 
     install(OpenApi) {
@@ -314,8 +333,9 @@ fun Application.module() {
                         "in the prompt.attachments array of a generate-text or generate-text-stream " +
                         "request. The s3Key is also accepted in toolResults[].images to send " +
                         "computer-use screenshots by reference (see the API introduction). " +
-                        "Uploads have no image-type or size limit (HEIC/HEIF from phones, AVIF, " +
-                        "TIFF, multi-MB photos, ...). At generation time the real format is " +
+                        "Uploads have no image-type limit (HEIC/HEIF from phones, AVIF, TIFF, " +
+                        "multi-MB photos, ...) and may be up to 50 MB (a PDF 10 MB); a request " +
+                        "body is limited to 8 MB by default. At generation time the real format is " +
                         "detected from the bytes and each image is converted/compressed for the " +
                         "target vendor: passed through untouched when already accepted, otherwise " +
                         "re-encoded losslessly, downscaled only to fit a vendor's hard limits, and " +
@@ -335,6 +355,10 @@ fun Application.module() {
     }
 
     val auth0Config = get<com.genflowly.config.AppConfig>()
+    configureWebSockets(auth0Config.serving.webSocketMaxFrameBytes)
+    if (auth0Config.isProduction && System.getenv("LOG_CONTENT")?.trim().equals("true", ignoreCase = true)) {
+        logger.warn("LOG_CONTENT=true is refused in production: no user content is logged")
+    }
     val auth0Domain = auth0Config.auth0Domain ?: error("AUTH0_SPA_DOMAIN not set")
     val auth0Audience = auth0Config.auth0Audience ?: error("AUTH0_API_AUDIENCE not set")
 
@@ -348,23 +372,8 @@ fun Application.module() {
     val developerApiKeyService = get<DeveloperApiKeyService>()
 
     install(Authentication) {
-        jwt("auth0") {
-            logger.info("jwkProvider {}", jwkProvider)
-            // Browsers cannot set headers on WebSocket connections (voice
-            // sessions), so fall back to an access_token query parameter.
-            authHeader { call ->
-                try {
-                    call.request.parseAuthorizationHeader()
-                } catch (_: Exception) {
-                    null
-                } ?: call.request.queryParameters["access_token"]?.let {
-                    HttpAuthHeader.Single("Bearer", it)
-                }
-            }
-            verifier(jwkProvider, issuer)
-            validate { credential -> validateCredentials(credential, auth0Audience) }
-            challenge { scheme, realm -> call.respondJwtChallenge(scheme, realm) }
-        }
+        logger.info("jwkProvider {}", jwkProvider)
+        auth0Jwt(jwkProvider, issuer, auth0Audience)
         // Developer API keys (gfy_...) sent as a bearer token; routes opt in via
         // authenticate("auth0", "apiKey") so both JWTs and API keys are accepted
         bearer("apiKey") {
@@ -374,7 +383,16 @@ fun Application.module() {
         }
     }
 
-    configureCors(auth0Config.adminPanelOrigins)
+    configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins)
+    // After CORS, so a refused browser call still carries its CORS headers.
+    configureRequestBodyLimits(
+        auth0Config.serving.requestBodyLimitBytes,
+        mapOf(Routes.SYNC_VECTORS to auth0Config.serving.syncVectorsBodyLimitBytes),
+        RequestBodyBudget(
+            maxOf(auth0Config.serving.requestBodyBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
+        ),
+    )
+    configureRateLimits(auth0Config.serving.rateLimitPerIpPerMinute)
 
 
     // Cancel supervised background work (embedding sync, backfills, usage

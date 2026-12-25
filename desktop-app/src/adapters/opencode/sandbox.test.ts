@@ -5,7 +5,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { CREDENTIAL_PATHS, credentialPaths as savedCredentials, PERSONAL_PATHS } from '../commandRules';
-import { appProfiles, clientProfile, credentialPaths, gitPaths, inside, linksOutside, openCodeProfile, ProfileOptions, RUN_WRITABLE, SANDBOX_EXEC, SYSTEM_SERVICES } from './sandbox';
+import { appProfiles, clientProfile, credentialPaths, gitPaths, inside, linksOutside, openCodeProfile, ProfileOptions, RUN_WRITABLE, SANDBOX_EXEC, SYSTEM_SERVICES, protectedWorkspaceRegexes } from './sandbox';
 
 const HOME = '/Users/someone';
 const CACHE = '/Users/someone/Library/Caches/Unbiase Code/commands';
@@ -58,7 +58,12 @@ describe("OpenCode's sandbox: the profile", () => {
   });
 
   it("lets OpenCode write nothing in the folder's .git, by its path and its real path (UA-226)", () => {
-    expect(profile).toContain('(deny file-write*\n  (subpath "/Users/someone/repo/.git"))');
+    expect(profile).toContain('(deny file-write*\n  (subpath "/Users/someone/repo/.git")\n  (regex #"^/Users/someone/repo(/.*)?/\\.[gG][iI][tT](/|$)")');
+    // The other protected folders and files, in any case and at any depth (UA-689, UA-711).
+    expect(protectedWorkspaceRegexes('/Users/someone/repo')).toEqual(expect.arrayContaining([
+      '^/Users/someone/repo(/.*)?/\\.[cC][lL][aA][uU][dD][eE](/|$)', '^/Users/someone/repo(/.*)?/\\.[gG][iI][tT][hH][uU][bB]/[wW][oO][rR][kK][fF][lL][oO][wW][sS](/|$)',
+      '^/Users/someone/repo(/.*)?/\\.[nN][pP][mM][rR][cC]$',
+    ]));
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-git-')));
     try {
       fs.mkdirSync(path.join(root, 'repo'));
@@ -244,6 +249,27 @@ describe('links out of the folder', () => {
     // It still reads it, and writes the rest of the folder.
     expect(fsCall("readFileSync('.git/config', 'utf8')").status).toBe(0);
     expect(fsCall("writeFileSync('next-to-git.txt', 'ok')").status).toBe(0);
+  });
+
+  it("writes none of the folder's other protected folders and files, at any depth and in any case, and nothing in the app's data folders (UA-681, UA-689)", () => {
+    const fsCall = (call: string) => inSandbox(`require('fs').${call}`);
+    for (const call of [
+      "mkdirSync('.claude')", "mkdirSync('.Claude')", "writeFileSync('.mcp.json', '{}')", "writeFileSync('.NPMRC', '')", "mkdirSync('sub/.husky', { recursive: true })",
+      "mkdirSync('.github/workflows', { recursive: true })", "writeFileSync('.envrc', 'export X=1')", "writeFileSync('.yarnrc.yml', '')", "writeFileSync('.pre-commit-config.yaml', '')",
+      "mkdirSync('.vscode')", "mkdirSync('.codex')", "mkdirSync('.cursor')", "mkdirSync('.githooks')",
+    ]) {
+      const result = fsCall(call);
+      expect({ call, status: result.status, error: /EPERM|operation not permitted/i.test(result.stderr) }).toEqual({ call, status: 1, error: true });
+    }
+    expect(fsCall("mkdirSync('.github', { recursive: true }); require('fs').writeFileSync('.github/CODEOWNERS', '* @x')").status).toBe(0);
+    const appData = path.join(root, 'app-data');
+    fs.mkdirSync(appData, { recursive: true });
+    fs.writeFileSync(path.join(appData, 'coding-levels.json'), '{}');
+    const guarded = path.join(runDir, 'guarded.sb');
+    fs.writeFileSync(guarded, openCodeProfile({ folder: appData.replace(/app-data$/, 'repo'), runDir, home, ...base, appDirs: [appData] }));
+    const read = spawnSync(SANDBOX_EXEC, ['-f', guarded, process.execPath, '-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(appData, 'coding-levels.json'))}, 'utf8'))`], { cwd: folder, encoding: 'utf8' });
+    expect(read.status).not.toBe(0);
+    expect(read.stdout).toBe('');
   });
 
   it('connects only to our proxy: not to another service on this Mac, nor a local socket outside the run (UA-215)', async () => {

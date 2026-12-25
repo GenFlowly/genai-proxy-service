@@ -10,8 +10,8 @@ import com.genflowly.repository.ShareRow
  *
  * OWNER is never granted: it comes from the item's own owner column (a
  * conversation's customerId, an instruction's or a part's creator). The owner
- * shares with a person or with [PUBLIC] (the link) as VIEW or EDIT, and
- * revokes any share. A collaborator (someone the item is shared with directly
+ * shares with a person as VIEW or EDIT and with [PUBLIC] (the link: anyone,
+ * signed in or not) as VIEW only, and revokes any share. A collaborator (someone the item is shared with directly
  * to edit) adds people as VIEW only and changes or revokes only the shares
  * they added; the public link is the owner's alone. A request for a share
  * exactly as it stands changes nothing and is allowed to anyone who may
@@ -34,6 +34,7 @@ object SharePolicy {
      * [existing] share. [role] is grantable.
      */
     fun grant(sharer: String, isOwner: Boolean, target: String, role: ShareRole, existing: ShareRow?): Grant = when {
+        target == PUBLIC && role != ShareRole.VIEW -> Grant.REFUSED
         existing != null && existing.role == role -> Grant.UNCHANGED
         isOwner -> Grant.WRITE
         target == PUBLIC || role != ShareRole.VIEW -> Grant.REFUSED

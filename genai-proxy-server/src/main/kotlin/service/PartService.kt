@@ -77,6 +77,7 @@ class PartService(
     private val entitlements: CustomerEntitlementService? = null,
     private val appScope: AppScope? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
+    private val purge: com.genflowly.repository.PurgeRepository? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -373,6 +374,8 @@ class PartService(
             }
             placed.forEach { users?.freeze(customerId, it.instructionId, partId) }
         }
+        // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
+        purge?.scrubReportsOn(partId)
         changed(partId, latest.creator)
         parts.delete(partId)
         versions.deleteItem(VersionedType.PART, partId)
@@ -532,7 +535,8 @@ class PartService(
         val public = shared.find { it.first == PUBLIC_CUSTOMER_ID }
         if ((specific ?: public) == null) return null
         if (customerId != PUBLIC_CUSTOMER_ID && blockedEitherWay()) return null
-        val role = if (specific?.second == ShareRole.EDIT || public?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
+        // The Library (public) share is read-only whatever its row says (SharePolicy grants it VIEW only).
+        val role = if (specific?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
         return Access(role, visibility)
     }
 
@@ -597,7 +601,7 @@ class PartService(
             name = part.name,
             text = part.text,
             role = access.role,
-            creatorId = part.creator,
+            creatorId = if (access.role == ShareRole.OWNER) part.creator else "",
             creatorName = usernameOf(part.creator, names),
             visibility = access.visibility,
             createdAt = part.createdAt,

@@ -280,4 +280,24 @@ class CustomerDeviceRepositoryTest {
         assertFalse(devices.issueChallenge("CU1", macA, "c-5", expires))
         assertFalse(devices.issueChallenge("CU1", macB, "c-6", expires))
     }
+
+    @Test
+    fun `another account can neither set nor use a Mac's challenge, even under the same device id`() = runTest {
+        devices.register("CU1", registration(macA))
+        val expires = clock.plusSeconds(120)
+
+        assertFalse(devices.issueChallenge("CU2", macA, "c-CU2", expires))
+        assertNull(devices.get("CU2", macA))
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-CU2", clock))
+
+        assertTrue(devices.issueChallenge("CU1", macA, "c-CU1", expires))
+        assertFalse(devices.consumeChallenge("CU2", macA, "c-CU1", clock))
+        devices.register("CU2", registration(macA))
+        assertFalse(devices.consumeChallenge("CU2", macA, "c-CU1", clock))
+        assertTrue(devices.issueChallenge("CU2", macA, "c-CU2", expires))
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-CU2", clock))
+
+        assertTrue(devices.consumeChallenge("CU1", macA, "c-CU1", clock))
+        assertTrue(devices.consumeChallenge("CU2", macA, "c-CU2", clock))
+    }
 }

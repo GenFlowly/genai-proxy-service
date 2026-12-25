@@ -130,6 +130,43 @@ class PaygoChatRoutesTest {
     }
 
     @Test
+    fun `a FREE turn whose caps can't be checked is 503 with Retry-After and never runs (UA-720)`() {
+        val counters = mockk<com.genflowly.repository.PaygoCapRepository>()
+        coEvery { counters.getCounters(any(), any()) } throws IllegalStateException("throttled")
+        coEvery { counters.getLimits() } returns null
+        val accounts = CustomerAccountCache(profiles, paygoEnabled = true)
+        val orchestrator = GenerationOrchestrator(
+            credentials, mockk(relaxed = true), conversationService, mockk(relaxed = true), mockk(relaxed = true),
+            mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(),
+            mockk(relaxed = true), mockk(relaxed = true), entitlementServiceWith(),
+            paygoCaps = com.genflowly.service.PaygoCapService(counters, accounts),
+            chatKeys = ChatKeyResolver(credentials, accounts, pool),
+        )
+        testApplication {
+            install(ContentNegotiation) { json() }
+            install(Authentication) {
+                bearer("apiKey") { authenticate { ApiKeyPrincipal(FREE) } }
+                bearer("auth0") { authenticate { null } }
+            }
+            routing {
+                registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), mockk(relaxed = true))
+                registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), mockk(relaxed = true))
+            }
+            listOf(Routes.GENERATE_TEXT_STREAM to streamBody, Routes.GENERATE_TEXT to batchBody).forEach { (route, body) ->
+                val response = client.post(route) {
+                    bearerAuth("gfy_test")
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+                assertEquals(HttpStatusCode.ServiceUnavailable, response.status, route)
+                assertEquals("30", response.headers[io.ktor.http.HttpHeaders.RetryAfter])
+                assertEquals("PAYGO_CAP_CHECK_UNAVAILABLE", Json.parseToJsonElement(response.bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content)
+            }
+        }
+        coVerify(exactly = 0) { conversationService.addMessageInConversation(any()) }
+    }
+
+    @Test
     fun `the admin panel's own account goes to the pool whatever its class`() {
         assertEquals(List(2) { HttpStatusCode.ServiceUnavailable to "NO_PLATFORM_KEY" }, answers(BYOK, adminPanel = true))
     }
