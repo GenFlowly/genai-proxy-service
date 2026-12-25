@@ -1,11 +1,13 @@
-# Security checks on every commit (AGENTS.md section 3). .husky/pre-commit runs
-# them through tools/security/pre-commit.sh; by hand:
+# The repo's security checks, for running by hand:
 #   pre-commit run --files <paths>        (or: uvx pre-commit run --files <paths>)
-# Every check reads the staged version of each changed file from git and blocks
-# only on findings the change introduces (tools/security/diff-findings.py), so
-# existing findings never block an unrelated edit. Tools resolve through
-# tools/security/run-tool.sh at pinned versions (uvx; no global install).
-# CI runs the same checks against the pull request's base (security-checks.yml).
+# The commit hook does not go through pre-commit: .husky/pre-commit runs
+# tools/security/pre-commit.sh, which calls the same checks directly (pre-commit
+# fails a commit whenever another session edits the shared working tree while it
+# runs). Every check reads the staged files, rules and .semgrepignore from git and
+# blocks only on findings the change introduces (tools/security/diff-findings.py).
+# Tools resolve through tools/security/run-tool.sh at pinned versions (uvx; no
+# global install). CI runs the same checks against the pull request's base
+# (security-checks.yml).
 minimum_pre_commit_version: "3.2.0"
 default_stages: [pre-commit]
 fail_fast: false

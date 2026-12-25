@@ -1,46 +1,93 @@
 #!/usr/bin/env bash
-# The repo's security checks for .husky/pre-commit: .pre-commit-config.yaml run on
-# the files this commit changes. Each check reads the staged version of a file
-# from git and blocks only on findings the change introduces.
+# The repo's security checks for .husky/pre-commit, run on what this commit records.
 #
-# `pre-commit run` without --files stashes unstaged work while it runs, which would
-# yank edits out from under other sessions sharing this checkout; with --files it
-# never stashes, and the checks never read the working tree.
+# Every check reads the staged files, and the rules and ignore file it applies, from
+# git (tools/security/diff-findings.py), so an edit another session makes to the
+# shared working tree while the hook runs changes nothing. The pre-commit framework
+# is not used here: it compares the working tree before and after each hook and
+# fails the commit when anything in it changed. .pre-commit-config.yaml runs the
+# same checks by hand.
 #
-# Without pre-commit (or uvx to fetch it), only the semgrep repo rules run, and they
-# fail closed: on a direct push to development they are the last check before the
-# deploy, while zizmor, actionlint and bandit also run blocking in CI
-# (security-checks.yml).
+# The checks run in parallel; each prints its report under its name. The semgrep
+# repo rules and their fixtures fail closed. zizmor, actionlint and bandit only
+# warn when the tool cannot run here; CI runs them blocking (security-checks.yml).
 set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
-files=()
-while IFS= read -r -d '' path; do
-  files+=("$path")
-done < <(git -c core.fsmonitor=false diff --cached --name-only --diff-filter=ACMR -z)
-[ ${#files[@]} -eq 0 ] && exit 0
+changed=$(git -c core.fsmonitor=false diff --cached --name-only --diff-filter=ACMRD)
+[ -n "$changed" ] || exit 0
 
-PRE_COMMIT_VERSION=4.7.0
+tools=tools/security
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gps-pre-commit.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+names=()
 
-# .husky/pre-commit has already run gitleaks on the staged changes. SKIP is
-# set here, not inherited, so a SKIP=... in the caller's environment can't turn
-# a check off.
-export SKIP=gitleaks
+has() {
+  printf '%s\n' "$changed" | grep -Eq "$1"
+}
 
-if command -v pre-commit >/dev/null 2>&1; then
-  pre-commit run --hook-stage pre-commit --files "${files[@]}"
-  exit $?
+start() {
+  local name=$1
+  shift
+  names+=("$name")
+  ( "$@" >"$tmp/$name.log" 2>&1; echo $? >"$tmp/$name.status" ) &
+}
+
+# export_staged <dest> <path>...: the index's version of each file under the paths.
+export_staged() {
+  local dest=$1 entry meta path
+  shift
+  git -c core.fsmonitor=false ls-files -s -z -- "$@" | while IFS= read -r -d '' entry; do
+    meta=${entry%%$'\t'*}
+    path=${entry#*$'\t'}
+    mkdir -p "$dest/$(dirname "$path")" || return 2
+    git -c core.fsmonitor=false cat-file blob "$(echo "$meta" | cut -d' ' -f2)" >"$dest/$path" || return 2
+  done
+}
+
+rule_fixtures() {
+  export_staged "$tmp/rules" .semgrep || return 2
+  "$tools/run-tool.sh" semgrep --metrics=off --disable-version-check --quiet --test "$tmp/rules/.semgrep"
+}
+
+if has '\.(kt|kts|py|ts|tsx|js|jsx|mjs|cjs|swift|ya?ml)$|(^|/)Dockerfile[^/]*$|\.dockerfile$'; then
+  start "semgrep repo rules" python3 "$tools/diff-findings.py" semgrep --staged --required \
+    --config .semgrep --label "semgrep repo rules"
 fi
-if command -v uvx >/dev/null 2>&1; then
-  uvx --quiet "pre-commit==$PRE_COMMIT_VERSION" run --hook-stage pre-commit --files "${files[@]}"
-  exit $?
+if has '^\.semgrep/'; then
+  start "semgrep rule fixtures" rule_fixtures
+fi
+if has '^\.github/(workflows|actions)/'; then
+  start "zizmor" python3 "$tools/diff-findings.py" zizmor --staged --zizmor-arg=--min-severity=medium
+fi
+if has '^\.github/workflows/'; then
+  start "actionlint" python3 "$tools/diff-findings.py" actionlint --staged
+fi
+if has '^(genai-engine|encoding-server|encoding-library)/.*\.py$'; then
+  start "bandit" python3 "$tools/diff-findings.py" bandit --staged
 fi
 
-cat >&2 <<'EOF'
-Neither pre-commit nor uv is installed, so only the semgrep repo rules run here
-(zizmor, actionlint and bandit run in CI). Install uv to get every check:
+wait
+
+failed=0
+for name in ${names[@]+"${names[@]}"}; do
+  status=$(cat "$tmp/$name.status" 2>/dev/null || echo 2)
+  if [ "$status" = 0 ]; then
+    echo "security check: $name passed"
+  else
+    echo "security check: $name FAILED"
+    failed=1
+  fi
+  if [ -s "$tmp/$name.log" ]; then
+    sed 's/^/  /' "$tmp/$name.log"
+  fi
+done
+
+if [ "$failed" != 0 ] && ! command -v uvx >/dev/null 2>&1; then
+  cat >&2 <<'EOF'
+Tools resolve through tools/security/run-tool.sh with uv; install it once:
   brew install uv        # or: curl -LsSf https://astral.sh/uv/install.sh | sh
 EOF
-exec python3 tools/security/diff-findings.py semgrep --staged --required --config .semgrep \
-  --label "semgrep repo rules"
+fi
+exit "$failed"
