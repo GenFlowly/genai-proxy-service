@@ -47,6 +47,38 @@ class PurgeRepository(
                 listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CONVERSATION_ID_KEY to s(conversationId)))
             )
 
+    /**
+     * Removes the reported text, title and details from every report on
+     * [entityId] (a conversation, instruction or part being deleted); who
+     * reported it, why, and what an admin did stay for the moderation record.
+     * Returns how many reports it changed.
+     */
+    suspend fun scrubReportsOn(entityId: String): Int {
+        val reports = keys(
+            DynamoDBConstants.CONTENT_REPORTS_TABLE, DynamoDBConstants.ENTITY_ID_KEY, entityId,
+            listOf(DynamoDBConstants.ENTITY_ID_KEY, DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY)
+        )
+        val names = ContentReportRepository.CONTENT_ATTRIBUTES.withIndex().associate { (i, name) -> "#c$i" to name }
+        for (key in reports) {
+            try {
+                withContext(Dispatchers.IO) {
+                    dynamoDbClient.updateItem(
+                        UpdateItemRequest.builder()
+                            .tableName(DynamoDBConstants.CONTENT_REPORTS_TABLE)
+                            .key(key)
+                            .updateExpression("REMOVE ${names.keys.joinToString(", ")}")
+                            .conditionExpression("attribute_exists(#e)")
+                            .expressionAttributeNames(names + ("#e" to DynamoDBConstants.ENTITY_ID_KEY))
+                            .build()
+                    )
+                }
+            } catch (e: ConditionalCheckFailedException) {
+                continue
+            }
+        }
+        return reports.size
+    }
+
     /** Deletes every share of the conversation, its public link included. */
     suspend fun deleteConversationShares(conversationId: String): Int =
         deleteKeys(

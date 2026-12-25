@@ -2395,6 +2395,7 @@
 "serverMessages.ACCOUNT_DELETE_ADMIN_PANEL_REFUSED" = "Admin-panel accounts can't be deleted here";
 "serverMessages.ACCOUNT_PROFILE_NOT_FOUND" = "Profile not found";
 "serverMessages.ACCOUNT_DELETED" = "This account no longer exists. Its keys were removed from this Mac; its data stays here.";
+"serverMessages.ACCOUNT_LOGIN_NOT_DELETED" = "Your data is being deleted, but your sign-in can't be removed automatically. Contact support to have it removed.";
 "serverMessages.ACCOUNT_USERNAME_TAKEN" = "Username is already taken";
 "serverMessages.ADMIN_NO_MAPPING_TO_DISABLE" = "No mapping to disable";
 "serverMessages.ADMIN_REQUEST_TYPE_UNKNOWN" = "Unknown requestType: {{requestType}}. Valid: {{validTypes}}";
