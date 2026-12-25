@@ -20,6 +20,17 @@ if (deployPrincipalArn && !/^arn:aws:iam::\d{12}:(user|role)\//.test(deployPrinc
     throw new Error(`DEPLOY_PRINCIPAL_ARN must be an IAM user or role ARN, got: ${deployPrincipalArn}`);
 }
 
+// A positive number from the environment, or the default when unset.
+function positiveNumberFromEnv(name: string, fallback: number): number {
+    const raw = process.env[name];
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) {
+        throw new Error(`${name} must be a positive number, got: ${raw}`);
+    }
+    return value;
+}
+
 const app = new cdk.App();
 
 const ecrStack = new EcrStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-EcrStack`, { stage, deployPrincipalArn });
@@ -77,4 +88,8 @@ const apiGatewayStack = new ApiGatewayStack(app, `${RESOURCE_NAMES.ENCODING_SERV
     createCollectionsLambda: lambdaStack.createCollectionsLambda,
     purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
     auth0Domain: process.env.AUTH0_SPA_DOMAIN || 'dummy.auth0.com',
+    createCollectionsThrottle: {
+        rateLimit: positiveNumberFromEnv('ENCODING_API_CREATE_COLLECTIONS_RATE_LIMIT', 5),
+        burstLimit: positiveNumberFromEnv('ENCODING_API_CREATE_COLLECTIONS_BURST_LIMIT', 10),
+    },
 });

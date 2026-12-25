@@ -8,6 +8,8 @@ them; no app shows them, so no app translation exists.
 # The item's data type has no source table, so its text would travel whole
 # through SQS, the Step Functions execution history and the dead-letter queue.
 DATA_TYPE_NOT_ACCEPTED = "DATA_TYPE_NOT_ACCEPTED"
+# The request names an embedding model this route does not accept.
+EMBEDDING_MODEL_NOT_ALLOWED = "EMBEDDING_MODEL_NOT_ALLOWED"
 
 
 class Refused(ValueError):

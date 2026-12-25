@@ -136,6 +136,15 @@ Creates the customer's collections for the given model (skips existing ones).
 Omitting the model falls back to the registry default (MiniLM, 384-dim) — 
 always pass it explicitly.
 
+On a platform cluster the shared collections belong to every tenant on it, so
+only a registry model (`EMBEDDING_MODEL_DIMENSIONS`) may define one, at the
+registry's dimension: a body `dimension` is ignored and any other model gets
+400 `EMBEDDING_MODEL_NOT_ALLOWED`. On the customer's own cluster an explicit
+`dimension` still wins. The route has its own API Gateway throttle
+(`ENCODING_API_CREATE_COLLECTIONS_RATE_LIMIT` / `_BURST_LIMIT` at deploy,
+default 5 / 10). Collections of a model the warm-up refuses are created on
+first write, with the dimension of the real vectors.
+
 ### POST /purge-vectors
 
 Deletes a customer's vectors when genai-proxy-server purges the customer or

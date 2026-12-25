@@ -52,6 +52,7 @@ const apiTemplate = Template.fromStack(
     createCollectionsLambda: lambdaStack.createCollectionsLambda,
     purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
     auth0Domain: 'example.auth0.com',
+    createCollectionsThrottle: { rateLimit: 5, burstLimit: 10 },
   })
 ).toJSON();
 const template = Template.fromStack(lambdaStack).toJSON();
@@ -231,4 +232,15 @@ test('no route or lambda ingests email', () => {
     .filter((r) => r.Type === 'AWS::Lambda::Function')
     .flatMap((r) => r.Properties.ImageConfig?.Command ?? []);
   assert.deepEqual(commands.filter((c: string) => c.includes('ingest_email')), []);
+});
+
+// Each call can define shared collections on a cluster (UA-698).
+test('POST /create-collections has its own throttle on the stage', () => {
+  const stages = Object.values<any>(apiTemplate.Resources).filter((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+  assert.equal(stages.length, 1);
+  assert.deepEqual(stages[0].Properties.RouteSettings?.['POST /create-collections'], {
+    ThrottlingRateLimit: 5,
+    ThrottlingBurstLimit: 10,
+  });
+  assert.ok(route('POST /create-collections'));
 });

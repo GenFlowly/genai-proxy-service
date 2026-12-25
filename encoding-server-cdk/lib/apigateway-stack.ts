@@ -14,6 +14,8 @@ export interface ApiGatewayStackProps extends cdk.StackProps {
     createCollectionsLambda: lambda.IFunction;
     purgeVectorsLambda: lambda.IFunction;
     auth0Domain: string;
+    /** Throttle of POST /create-collections, which defines shared collections on a cluster. */
+    createCollectionsThrottle: apigatewayv2.ThrottleSettings;
 }
 
 export class ApiGatewayStack extends cdk.Stack {
@@ -52,7 +54,7 @@ export class ApiGatewayStack extends cdk.Stack {
         });
 
         // Create a named stage
-        new apigatewayv2.HttpStage(this, 'Stage', {
+        const stage = new apigatewayv2.HttpStage(this, 'Stage', {
             httpApi: this.api,
             stageName: props.stage,
             autoDeploy: true,
@@ -129,12 +131,23 @@ export class ApiGatewayStack extends cdk.Stack {
             props.createCollectionsLambda
         );
 
-        this.api.addRoutes({
+        const createCollectionsRoutes = this.api.addRoutes({
             path: '/create-collections',
             methods: [apigatewayv2.HttpMethod.POST],
             integration: createCollectionsIntegration,
             authorizer: authorizer,
         });
+        // Every call can define shared collections on a cluster (Zilliz's
+        // per-cluster collection quota), so this route has its own, lower limit.
+        const cfnStage = stage.node.defaultChild as apigatewayv2.CfnStage;
+        cfnStage.routeSettings = {
+            'POST /create-collections': {
+                ThrottlingRateLimit: props.createCollectionsThrottle.rateLimit,
+                ThrottlingBurstLimit: props.createCollectionsThrottle.burstLimit,
+            },
+        };
+        // A route setting names an existing route.
+        createCollectionsRoutes.forEach((route) => cfnStage.node.addDependency(route));
 
         // Customer and conversation vector purges (PDF plan 3.9): the same JWT
         // authorizer, then the handler admits only the proxy's M2M client
