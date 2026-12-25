@@ -41,6 +41,9 @@ _HOST: dict[str, str] = {
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
     "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
+    # A call's sideband was asked to post the model's function calls to a URL: the engine posts nowhere
+    # a caller names; tool outputs go back as conversation.item.create events.
+    "VOICE_WEBHOOK_UNSUPPORTED": "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",

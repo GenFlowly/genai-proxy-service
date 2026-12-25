@@ -5,8 +5,12 @@ session: the browser's SDP exchange returns a call id (Location header), and
 wss://api.openai.com/v1/realtime?call_id=... joins the same session with full
 event rights. This module holds that control leg per call: it forwards caller
 events (session.update, conversation.item.create, response.create, ...),
-relays the model's function calls to a customer webhook and feeds the outputs
-back, and accumulates usage from response.done for metering.
+answers the model's function calls, and accumulates usage from response.done
+for metering.
+
+No webhook: the engine never posts a call's function calls to a URL the
+caller names (F-09). A caller that handles tools sends the outputs itself as
+conversation.item.create events; attach() refuses a webhook_url.
 
 State is process-local (an in-memory registry of live WebSockets) — the same
 single-process assumption the voice WebSocket relay already makes. A control
@@ -20,6 +24,8 @@ import logging
 import time
 
 import websockets
+
+from graph.messages import CodedMessage
 
 logger = logging.getLogger(__name__)
 
@@ -40,14 +46,15 @@ ALLOWED_EVENT_TYPES = {
 }
 
 
+class WebhookRefused(CodedMessage, PermissionError):
+    """attach() was given a webhook_url: the engine posts to no caller-named URL."""
+
+
 class CallControl:
-    def __init__(self, call_id: str, customer_id: str, ws,
-                 webhook_url: str | None, webhook_secret: str | None):
+    def __init__(self, call_id: str, customer_id: str, ws):
         self.call_id = call_id
         self.customer_id = customer_id
         self.ws = ws
-        self.webhook_url = webhook_url
-        self.webhook_secret = webhook_secret
         self.attached_at = time.time()
         self.last_activity = time.time()
         self.closed = False
@@ -108,11 +115,15 @@ def get_control(call_id: str, customer_id: str) -> CallControl | None:
 
 async def attach(call_id: str, api_key: str, customer_id: str,
                  session_update: dict | None,
-                 webhook_url: str | None, webhook_secret: str | None,
+                 webhook_url: str | None = None, webhook_secret: str | None = None,
                  connect=None) -> CallControl:
     """Opens the control WebSocket for a live call and starts its reader.
     `connect(call_id)` opens it another way (the Mac's, through its gateway,
-    which holds the key); `api_key` is then unused."""
+    which holds the key); `api_key` is then unused. A webhook_url is refused
+    (WebhookRefused) before anything opens."""
+    if webhook_url or webhook_secret:
+        logger.warning("Refused a tool webhook on call %s", call_id)
+        raise WebhookRefused("VOICE_WEBHOOK_UNSUPPORTED")
     await _sweep()
     existing = _registry.get(call_id)
     if existing is not None and not existing.closed:
@@ -131,7 +142,7 @@ async def attach(call_id: str, api_key: str, customer_id: str,
         except TypeError:  # websockets < 13
             ws = await websockets.connect(url, extra_headers=headers, max_size=None)
 
-    control = CallControl(call_id, customer_id, ws, webhook_url, webhook_secret)
+    control = CallControl(call_id, customer_id, ws)
     _registry[call_id] = control
 
     if session_update:
@@ -230,12 +241,7 @@ def _record_usage(control: CallControl, event: dict) -> None:
 async def _relay_function_call(control: CallControl, item: dict) -> None:
     name = item.get("name", "")
     tool_call_id = item.get("call_id", "")
-    arguments = item.get("arguments") or "{}"
-
-    if not control.webhook_url:
-        output = json.dumps({"error": f"No tool webhook configured; call to '{name}' dropped"})
-    else:
-        output = await _post_webhook(control, name, tool_call_id, arguments)
+    output = json.dumps({"error": f"No tool webhook configured; call to '{name}' dropped"})
 
     control.tool_calls_relayed += 1
     try:
@@ -250,26 +256,3 @@ async def _relay_function_call(control: CallControl, item: dict) -> None:
         await control.ws.send(json.dumps({"type": "response.create"}))
     except Exception as e:
         logger.warning("Control channel %s: failed to send tool output: %s", control.call_id, e)
-
-
-async def _post_webhook(control: CallControl, name: str, tool_call_id: str, arguments: str) -> str:
-    import httpx
-
-    headers = {"Content-Type": "application/json"}
-    if control.webhook_secret:
-        headers["X-Genflowly-Webhook-Secret"] = control.webhook_secret
-    payload = {
-        "call_id": control.call_id,
-        "tool_call_id": tool_call_id,
-        "name": name,
-        "arguments": arguments,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.post(control.webhook_url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-            return data.get("output") or json.dumps({"result": "ok"})
-    except Exception as e:
-        logger.warning("Tool webhook failed for call %s tool %s: %s", control.call_id, name, e)
-        return json.dumps({"error": f"Tool execution failed: {e}"})
