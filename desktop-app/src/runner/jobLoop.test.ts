@@ -191,12 +191,12 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   };
   const onJob = jest.fn();
   const currentJobPath = path.join(dir, 'current-job.json');
-  // The tests of the level record itself pass a real one; the others take every saved level as chosen here.
+  // The tests of the level record itself pass a real one; the others take every saved level, and the servers they use, as chosen here.
   const loop = new JobLoop({
     api: server.api, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, sleep: (ms) => wait(Math.min(ms, 5)),
-    localLevels: { allows: () => true, remember: () => undefined },
+    localLevels: { allows: () => true, servers: () => ['connector:mcp-github', 'connector:deepwiki', 'local:lms_1'], remember: () => undefined },
     appDirs: [],
     ...extra,
   });
@@ -1315,6 +1315,30 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
     expect(t.localLevels.allows(t.repo, { conversationId: 'C1' }, 'edit')).toBe(true);
     expect(t.localLevels.allows(t.repo, { conversationId: 'C1' }, 'edit_and_run')).toBe(false);
     expect(t.localLevels.allows('/somewhere/else', { conversationId: 'C1' }, 'edit')).toBe(false);
+  });
+
+  it("a run's servers are only ones the person ticked on this Mac: without the dialog, the record's; from the dialog, the ticked ones; never one the cloud adds", async () => {
+    const jira = { kind: 'local' as const, id: 'lms_1', name: 'Jira', command: '/bin/sh', args: ['-c', 'true'], secretNames: ['JIRA_TOKEN'] };
+    const github = { kind: 'connector' as const, id: 'mcp-github', name: 'GitHub' };
+    const t = withRecord([
+      // Read only runs without asking, and the record has no servers for it yet: none.
+      synced('read'),
+      // Nothing saved: the dialog; nothing ticked, so none of the payload's.
+      synced('read', { jobId: 'job_2', preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1', agentId: null, mcpServers: [github, jira] } }),
+      // The dialog again: GitHub ticked; the cloud's answer adds Jira, which the run doesn't get.
+      synced('read', { jobId: 'job_3', preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1', agentId: null, mcpServers: [] } }),
+      // Saved in the account at Edit files, chosen here with GitHub: the record's servers of the cloud's.
+      synced('edit', { jobId: 'job_4' }),
+    ], {});
+    cleanup = t.cleanup;
+    t.dialogs.approve
+      .mockResolvedValueOnce({ level: 'read', remember: 'run', servers: [] })
+      .mockResolvedValueOnce({ level: 'edit', remember: 'chat', servers: [{ kind: 'connector', id: 'mcp-github' }] });
+    t.api.startJob.mockImplementation(async (_r: string, jobId: string) => (jobId === 'job_3' ? { status: 200, body: { mcpServers: [github, jira] } } : { status: 204, body: null }));
+    t.loop.start();
+    await until(() => t.finished.length === 4);
+    expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([[], [], ['mcp-github'], ['mcp-github']]);
+    expect(t.localLevels.servers(t.repo, { conversationId: 'C1' })).toEqual(['connector:mcp-github']);
   });
 
   it('a level capped by the step is still a saved level: the dialog asks for what it would run at', async () => {

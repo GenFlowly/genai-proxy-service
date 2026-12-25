@@ -223,6 +223,12 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | 
   });
 }
 
+/** Narrows the job's MCP servers to the ones the person chose on this Mac (`kind:id` keys); it never adds one. */
+function keepServers(job: Job, chosen: ReadonlySet<string>): void {
+  if (!job.preferences?.mcpServers?.length) return;
+  job.preferences = { ...job.preferences, mcpServers: job.preferences.mcpServers.filter((server) => chosen.has(serverKey(server))) };
+}
+
 function stringParams(params: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
 }
@@ -370,6 +376,9 @@ export class JobLoop {
     if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
     const { level, approval } = approved;
     const ticked = approved.servers ?? [];
+    // Answered in the run dialog: the run's servers are the ones ticked there, never more than the cloud's answer has.
+    const tickedKeys = new Set(ticked.map(serverKey));
+    if (approved.servers) keepServers(job, tickedKeys);
     try {
       const started = await this.options.api.startJob(this.options.runnerId, job.jobId, {
         folder,
@@ -379,10 +388,9 @@ export class JobLoop {
         approval,
         ...(ticked.length && { mcpServers: ticked }),
       });
-      // The servers ticked in the run dialog, as our app checked them, are this run's.
       const allowed = (started.body as { mcpServers?: JobMcpServer[] } | null)?.mcpServers;
       if (ticked.length && started.status === 200 && Array.isArray(allowed)) {
-        job.preferences = { level, source: 'dialog', ...job.preferences, mcpServers: allowed };
+        job.preferences = { level, source: 'dialog', ...job.preferences, mcpServers: allowed.filter((server) => tickedKeys.has(serverKey(server))) };
       } else if (ticked.length) {
         this.options.log('mcp servers not allowed', { jobId: job.jobId, status: started.status });
       }
@@ -534,6 +542,8 @@ export class JobLoop {
     if (resolved && PERMISSION_LEVELS.includes(resolved)) {
       const level = levels.includes(resolved) ? resolved : levels[levels.length - 1];
       if (level === 'read' || this.options.localLevels.allows(folder, job.preferences, level)) {
+        // Without the dialog, the run's servers are those the person ticked here for this chat or project, of the ones the cloud sends.
+        keepServers(job, new Set(this.options.localLevels.servers(folder, job.preferences)));
         return { level, approval: { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) } };
       }
       saved = { level, source: job.preferences?.source ?? 'saved' };
@@ -569,7 +579,7 @@ export class JobLoop {
     const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
     if (id && answer.remember !== 'run') {
       try {
-        this.options.localLevels.remember(folder, answer.remember, id, answer.level);
+        this.options.localLevels.remember(folder, answer.remember, id, answer.level, answer.servers.map(serverKey));
       } catch (error) {
         this.options.log('level not kept on this Mac', { scope: answer.remember, message: (error as Error).message });
       }

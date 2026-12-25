@@ -298,11 +298,12 @@ export async function jobEnded(job: FakeJob, status: FakeJob['status'], answered
 }
 
 /**
- * A profile in which the person chose `level` for chat C1 in `folder` on this Mac before (UA-689),
- * so a job whose saved level is at most that runs without the run dialog.
+ * A profile in which the person chose `level`, and ticked `servers` (`kind:id`), for chat C1 in
+ * `folder` on this Mac before (UA-689), so a job whose saved level is at most that runs without the
+ * run dialog, with those of its servers.
  */
-export function chosenLevel(folder: string, level: 'read' | 'edit' | 'edit_and_run' = 'edit'): Record<string, unknown> {
-  return { [LOCAL_LEVELS_FILE]: { version: 1, folders: { [folder]: { 'chat:C1': level } } } };
+export function chosenLevel(folder: string, level: 'read' | 'edit' | 'edit_and_run' = 'edit', servers: string[] = []): Record<string, unknown> {
+  return { [LOCAL_LEVELS_FILE]: { version: 1, folders: { [folder]: { 'chat:C1': { level, servers } } } } };
 }
 
 /** The dialog that asks before a local MCP server's command line runs on this Mac (UA-681). */
