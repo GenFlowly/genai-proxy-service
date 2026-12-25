@@ -22,9 +22,9 @@ export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
 // CloudFormation creates the new keys, the secrets below take them, and the old keys are
 // deleted when the deploy finishes. 0 leaves the keys as first created (no Serial).
 export const FLY_ACCESS_KEY_SERIAL: Record<STAGES, number> = {
-    [STAGES.BETA]: 0,
+    [STAGES.BETA]: 1,
     [STAGES.GAMMA]: 0,
-    [STAGES.PROD]: 0,
+    [STAGES.PROD]: 1,
 };
 
 // The Fly apps' credentials live only in these Secrets Manager secrets: never in a stack

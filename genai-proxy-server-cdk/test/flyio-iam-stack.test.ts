@@ -189,6 +189,10 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.equal(checked, dynamo.dynamoDbTableList.length - 1);
   });
 
+  test(`${stage}: the keys that were printed in CI logs before UA-678 are replaced (UA-678)`, () => {
+    for (const [, key] of resourcesOfType(template, 'AWS::IAM::AccessKey')) assert.ok(key.Properties.Serial >= 1);
+  });
+
   test(`${stage}: both access keys follow FLY_ACCESS_KEY_SERIAL, so raising it replaces them (UA-678)`, () => {
     const serials = (t: any) => resourcesOfType(t, 'AWS::IAM::AccessKey').map(([, k]) => k.Properties.Serial);
     assert.deepEqual(serials(template), [FLY_ACCESS_KEY_SERIAL[stage] || undefined, FLY_ACCESS_KEY_SERIAL[stage] || undefined]);
