@@ -1,6 +1,7 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.config.PublicRoute
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -16,6 +17,7 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 
+@PublicRoute("The edge router reads a PUBLIC conversation's title for link previews without a credential; it gets the title only.")
 fun Route.registerGetConversationMetaRoutes(
     customerProfileService: CustomerProfileService,
     conversationService: ConversationService

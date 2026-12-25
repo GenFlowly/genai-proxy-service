@@ -78,7 +78,7 @@ class EnginePathRoutesTest {
             EngineStream(emptyMap(), flowOf("{\"t\":\"c\",\"v\":\"from the engine\"}\n"))
         }
         coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{\"text\":\"from the engine\"}]}"
-        coEvery { runs.resumeRun(any(), any()) } returns true
+        coEvery { runs.resumeRun(any(), any(), any()) } returns true
         coEvery {
             orchestrator.processTextGenerateStreamRequest(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -179,7 +179,7 @@ class EnginePathRoutesTest {
         val resumed = client.post("/api/v1/runs/$mine/resume") { bearerAuth("gfy_test"); setBody("{}") }
         assertEquals(HttpStatusCode.OK, resumed.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/api/v1/runs/$theirs/resume") { bearerAuth("gfy_test"); setBody("{}") }.status)
-        coVerify(exactly = 1) { runs.resumeRun(mine, "{}") }
+        coVerify(exactly = 1) { runs.resumeRun(customer, mine, "{}") }
     }
 
     /** The real checks: the orchestrator's own validation, with a real GenerationRequestValidator. */

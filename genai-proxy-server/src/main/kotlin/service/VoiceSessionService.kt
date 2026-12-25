@@ -90,9 +90,9 @@ class VoiceSessionService(
 ) {
     private val logger = LoggerFactory.getLogger("VoiceSessionService")
 
-    /** Opens the upstream retrieval-server voice WebSocket and runs [handler] on it. */
-    suspend fun connectUpstream(handler: suspend DefaultClientWebSocketSession.() -> Unit) =
-        retrievalServerClient.voiceSession(handler)
+    /** Opens the upstream retrieval-server voice WebSocket for [customerId] and runs [handler] on it. */
+    suspend fun connectUpstream(customerId: String, handler: suspend DefaultClientWebSocketSession.() -> Unit) =
+        retrievalServerClient.voiceSession(customerId, handler)
 
     /**
      * Attaches genflowly's server-side control channel to a live WebRTC call

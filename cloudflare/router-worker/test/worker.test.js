@@ -116,6 +116,45 @@ describe("the router worker", () => {
     assert.ok((await response.text()).includes("<title>App</title>"));
   });
 
+  test("a share page spelled another way is still never indexed", async () => {
+    upstream = (request) =>
+      request.url.includes("/api/v1/chat/meta")
+        ? Response.json({ title: "Shared title" })
+        : new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+    const spellings = [
+      `/CHAT/${CHAT_ID.toUpperCase()}`,
+      `/Chat/${CHAT_ID}`,
+      `/%63hat/${CHAT_ID}`,
+      `/%43HAT/${CHAT_ID}`,
+      `//chat/${CHAT_ID}`,
+      `/chat/${CHAT_ID}/`,
+      "/BUILD/b-1",
+      "/chat/%E0%A4%A",
+    ];
+    for (const path of spellings) {
+      const response = await run(`https://genflowly.test${path}`);
+      assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow", path);
+    }
+  });
+
+  test("the preview title looks up the conversation however its path is spelled", async () => {
+    upstream = (request) =>
+      request.url.includes("/api/v1/chat/meta")
+        ? Response.json({ title: "Shared title" })
+        : new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+    const response = await run(`https://genflowly.test/%43HAT/${CHAT_ID.toUpperCase()}`);
+    assert.ok(calls.some((c) => c.url === `https://api.example.test/api/v1/chat/meta?conversationId=${CHAT_ID}`), JSON.stringify(calls));
+    assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
+  });
+
+  test("a path that only starts like a share page is indexed as usual", async () => {
+    upstream = () => new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+    for (const path of ["/chatroom", "/builder", "/privacy-policy"]) {
+      const response = await run(`https://genflowly.test${path}`);
+      assert.equal(response.headers.get("x-robots-tag"), null, path);
+    }
+  });
+
   test("other pages pass through unchanged", async () => {
     upstream = () => new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
     const response = await run("https://genflowly.test/privacy-policy");

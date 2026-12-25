@@ -62,7 +62,7 @@ class RunResumeRoutesTest {
         coEvery { conversations.getPendingRuns(owner, conv) } returns listOf(PendingRun("msg-1", runId, "OPENAI", "gpt-5.4-nano"))
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { blocks.isBlockedEitherWay(any(), any()) } returns false
-        coEvery { runsClient.resumeRun(any(), any()) } returns true
+        coEvery { runsClient.resumeRun(any(), any(), any()) } returns true
     }
 
     private fun ApplicationTestBuilder.app(caller: String) {
@@ -90,7 +90,7 @@ class RunResumeRoutesTest {
     fun `the owner answers`() = testApplication {
         app(owner)
         assertEquals(HttpStatusCode.OK, answer().status)
-        coVerify(exactly = 1) { runsClient.resumeRun(runId, """{"decision":"approve"}""") }
+        coVerify(exactly = 1) { runsClient.resumeRun(owner, runId, """{"decision":"approve"}""") }
     }
 
     @Test
@@ -98,7 +98,8 @@ class RunResumeRoutesTest {
         coEvery { shares.getConversationShare(conv, "CU-EDITOR") } returns ShareRole.EDIT
         app("CU-EDITOR")
         assertEquals(HttpStatusCode.OK, answer().status)
-        coVerify(exactly = 1) { runsClient.resumeRun(runId, any()) }
+        // The engine serves the run only to the account it ran as, the owner.
+        coVerify(exactly = 1) { runsClient.resumeRun(owner, runId, any()) }
     }
 
     @Test
@@ -108,7 +109,7 @@ class RunResumeRoutesTest {
         val response = answer()
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("GENERATION_RUN_ANSWER_FORBIDDEN", codeOf(response))
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
     }
 
     @Test
@@ -122,7 +123,7 @@ class RunResumeRoutesTest {
                 assertEquals("GENERATION_RUN_ANSWER_FORBIDDEN", codeOf(response))
             }
         }
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
     }
 
     @Test
@@ -133,7 +134,7 @@ class RunResumeRoutesTest {
         val response = answer()
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("GENERATION_RUN_ANSWER_FORBIDDEN", codeOf(response))
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
     }
 
     @Test
@@ -142,13 +143,13 @@ class RunResumeRoutesTest {
         val response = answer()
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("ACCESS_DENIED", codeOf(response))
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
     }
 
     @Test
     fun `a run that isn't pending for the conversation is not found`() = testApplication {
         app(owner)
         assertEquals(HttpStatusCode.NotFound, answer("run_other").status)
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
     }
 }

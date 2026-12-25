@@ -143,5 +143,7 @@ class RouteRegistryTest {
             .map { it.relativeTo(root).path }
             .toSet()
         assertEquals(optionalAuthFiles, optional)
+        val unmarked = optionalAuthFiles.filterNot { "@PublicRoute(" in File(root, it).readText() }
+        assertEquals(emptyList(), unmarked, "optional-auth registrations without @PublicRoute")
     }
 }

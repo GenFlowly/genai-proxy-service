@@ -80,7 +80,7 @@ class GenerationMemoryContextTest {
                 turnId = any(), testRun = any()
             )
         } returns "run_1"
-        every { runsClient.streamRun("run_1", any()) } returns flowOf()
+        every { runsClient.streamRun(any(), "run_1", any()) } returns flowOf()
     }
 
     @Test

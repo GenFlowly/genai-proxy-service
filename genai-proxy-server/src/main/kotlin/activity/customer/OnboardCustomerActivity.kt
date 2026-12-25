@@ -16,14 +16,18 @@ import com.genflowly.utils.bearerToken
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
-import io.ktor.server.request.receive
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.http.HttpHeaders
 import com.genflowly.models.OnboardCustomerRequest
+import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("OnboardCustomerRoute")
+
+/** Clients send the Auth0 user and more; only the request's own fields are read. */
+private val onboardJson = Json { ignoreUnknownKeys = true }
 
 fun Route.registerOnboardCustomerRoutes(
     customerProfileService: CustomerProfileService,
@@ -38,12 +42,12 @@ fun Route.registerOnboardCustomerRoutes(
                     "identity. Must be called once before any other endpoint; other endpoints " +
                     "return 403 for identities without a profile. Returns the full bootstrap state: " +
                     "preferences, API-key statuses, instructions and configuration statuses. " +
-                    "The profile's email is the verified one Auth0's /userinfo returns for the token; " +
-                    "the body's email is ignored, its name and picture are only display fallbacks. " +
+                    "The profile's email, name and picture are Auth0's (/userinfo for the token), its app " +
+                    "account the token's azp; the body's name is only a display fallback, anything else in it is ignored. " +
                     "Web-app only: requires an Auth0 JWT; not accessible with a developer API key."
             request {
                 body<OnboardCustomerRequest> {
-                    description = "The token's sub, the app (client), and display fallbacks (name, picture)"
+                    description = "The token's sub and a display name fallback"
                     required = true
                 }
             }
@@ -54,7 +58,8 @@ fun Route.registerOnboardCustomerRoutes(
                 }
             }
         }) {
-            val request = call.receive<OnboardCustomerRequest>()
+            val request = runCatching { onboardJson.decodeFromString(OnboardCustomerRequest.serializer(), call.receiveText()) }
+                .getOrElse { return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT) }
 
             // The profile identity comes from the token, never the body — a
             // caller must not be able to onboard (or read) another sub's profile.
@@ -68,13 +73,9 @@ fun Route.registerOnboardCustomerRoutes(
                 return@post
             }
 
-            // When the token's azp maps to a known app, it decides which app's
-            // account this is — the body's client is only a legacy fallback.
-            val azpClient = appConfig.clientAppForAzp(call.authenticatedAzp())
-            if (azpClient != null && azpClient != request.client) {
-                logger.warn("Onboarding client mismatch: body client={} azp client={}", request.client, azpClient)
-            }
-            val client = azpClient ?: request.client
+            // The token's azp decides which app's account this is; an azp no list names
+            // (the iOS app's, today) is the web app's, as every other route resolves it.
+            val client = appConfig.clientAppForAzp(call.authenticatedAzp()) ?: AppConfig.CLIENT_REACT_APP
 
             logger.info("Onboarding user: sub={}, client={}", LogSanitize.sub(tokenSub), client)
 
@@ -86,7 +87,6 @@ fun Route.registerOnboardCustomerRoutes(
                     sub = tokenSub,
                     client = client,
                     displayName = request.name,
-                    displayPicture = request.picture,
                     authHeader = authHeader,
                     userInfo = { userInfo.userInfo(accessToken) },
                 )

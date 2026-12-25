@@ -3,6 +3,7 @@ package com.genflowly.activity.account
 import com.genflowly.Routes
 import com.genflowly.messages.AccountMessage
 import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.errorResponse
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.DeleteAccountRequest
@@ -54,7 +55,7 @@ fun Route.registerAccountRoutes(
             }
             response {
                 code(HttpStatusCode.Accepted) {
-                    description = "Deletion started"
+                    description = "Deletion started; notices name what it can't do (ACCOUNT_LOGIN_NOT_DELETED: the sign-in stays)"
                     body<DeleteAccountResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
@@ -81,8 +82,8 @@ fun Route.registerAccountRoutes(
             }
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                accountDeletionService.requestDeletion(customerId)
-                call.respond(HttpStatusCode.Accepted, DeleteAccountResponse(status = "deletion_started"))
+                val notices = accountDeletionService.requestDeletion(customerId)
+                call.respond(HttpStatusCode.Accepted, DeleteAccountResponse(status = "deletion_started", notices = notices.map { errorResponse(it) }))
             } catch (e: AccountDeletionRefusedException) {
                 call.respondError(HttpStatusCode.Forbidden, e, AccountMessage.ACCOUNT_DELETE_REFUSED)
             } catch (e: Exception) {

@@ -78,7 +78,7 @@ function folderEntries(folder: string, access: 'read' | 'write'): Record<string,
  * may be in one). Never `:danger-full-access`. (Codex starts the job's MCP servers outside this
  * sandbox, as Claude Code does, so their relays reach the runner's sockets.)
  */
-export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string, review = false): Record<string, unknown> {
+export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string, review = false, domains: readonly string[] = COMMAND_DOMAINS): Record<string, unknown> {
   const denied = deniedReads(home);
   // A review pass (UA-404): read-only everywhere, except the learned notes folder, which it may write.
   if (review && learnedDir) return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read'), ...folderEntries(learnedDir, 'write') } };
@@ -89,7 +89,7 @@ export function permissionProfile(level: PermissionLevel, home: string, folder: 
   return {
     extends: ':workspace',
     filesystem: { ...filesystem, [commandCacheFolder(home)]: 'write' },
-    network: { enabled: true, domains: Object.fromEntries(COMMAND_DOMAINS.map((domain) => [domain, 'allow'])) },
+    network: { enabled: true, domains: Object.fromEntries(domains.map((domain) => [domain, 'allow'])) },
   };
 }
 
@@ -187,7 +187,7 @@ export function skillsText(start: StartOptions): string {
 /** The review pass in words (UA-404). */
 export const REVIEW_NOTE = "In this run you can read files, and write only in your notes folder named below. You can't change the folder's files or run commands.";
 
-export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
+export function codexArgs(start: StartOptions, home = os.homedir(), domains: readonly string[] = COMMAND_DOMAINS): string[] {
   const { model, effort } = modelAndEffort(start.model);
   const instructions = [
     start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level],
@@ -203,7 +203,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', 'agents.enabled=false',
     '-c', 'skills.include_instructions=false',
     '-c', `default_permissions=${toml(PROFILE)}`,
-    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir, start.review))}`,
+    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir, start.review, domains))}`,
     ...(start.review ? LEVEL_FLAGS.edit : LEVEL_FLAGS[start.level]),
     ...mcpOverride(start.mcp?.servers ?? []),
     '-c', `developer_instructions=${toml(instructions)}`,
@@ -249,8 +249,9 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
  */
 const OWN_ENV = ['CODEX_HOME', 'CODEX_API_KEY'];
 
-/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
-export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
+/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture); `commandDomains`: where commands may connect, COMMAND_DOMAINS by default. */
+export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; commandDomains?: readonly string[] }): Adapter {
+  const domains = options.commandDomains ?? COMMAND_DOMAINS;
   const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
 
   return {
@@ -260,7 +261,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
     reviews: true,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
     contextBudget: 24_000,
-    args: (start) => codexArgs(start),
+    args: (start) => codexArgs(start, os.homedir(), domains),
 
     async check(): Promise<CheckResult> {
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
@@ -289,7 +290,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
         fs.mkdirSync(commandCacheFolder(home), { recursive: true });
         Object.assign(env, commandCacheEnv(home), { TMPDIR: `${fs.realpathSync(runTmp)}/` });
       }
-      const cli = startCli(file, codexArgs(start, home), { cwd: start.folder, env });
+      const cli = startCli(file, codexArgs(start, home, domains), { cwd: start.folder, env });
       const parser = new CodexParser(start.mcp?.servers ?? []);
       const queue = new EventQueue<AgentEvent>();
       let unsupported = false;

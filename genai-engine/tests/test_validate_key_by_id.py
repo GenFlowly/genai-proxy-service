@@ -5,19 +5,16 @@ No AWS or vendor is reached."""
 import unittest
 from unittest.mock import MagicMock, patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 import graph.credentials as credentials
 import routes.validate_key as validate_key_module
+from tests.service_auth_support import guarded_app, signed_client
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
 
 
-def _app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(validate_key_module.router)
-    return app
+def _app():
+    return guarded_app(validate_key_module.router)
 
 
 class StoredKeyReadsTest(unittest.TestCase):
@@ -76,7 +73,7 @@ class ValidateKeyRouteTest(unittest.TestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.client = TestClient(_app())
+        self.client = signed_client(_app())
 
     def test_a_staged_customer_key_is_checked_by_id(self):
         with patch.object(validate_key_module, "stored_customer_key", return_value="pa-staged") as read:

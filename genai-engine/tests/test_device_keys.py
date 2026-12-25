@@ -12,12 +12,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from encoding_library.utils import secrets_cache
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from graph import device_keys
 from graph.tool_credentials import SEALED_PREFIX, sealed_aad
 from routes import device_keys as route
+from tests.service_auth_support import guarded_app, signed_client
 
 CUSTOMER = "cust-1"
 DEVICE = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
@@ -154,9 +153,7 @@ class OpenStoredTest(unittest.TestCase):
 
 
 def client():
-    app = FastAPI()
-    app.include_router(route.router)
-    return TestClient(app)
+    return signed_client(guarded_app(route.router))
 
 
 class RewrapRouteTest(unittest.TestCase):

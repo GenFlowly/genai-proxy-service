@@ -36,7 +36,8 @@ fun Route.registerDesktopReleaseRoutes(releases: DesktopReleaseService) {
             "dims, maxTokens, pooling, license, documentPrefix, queryPrefix, variants, files[].path/size/sha256, " +
             "bytes, sha256, pubDate) each with packageUrl, the download route's path for its package, relative " +
             "to this feed; releases[].minimumMacOS (the oldest macOS it runs on) and releases[].engine (the engine " +
-            "version it is paired with), also in updateTo; and engines[] (version, bytes, sha256, manifestSha256, " +
+            "version it is paired with) and releases[].sha256 (the zip's SHA-256, which the app checks before it installs; " +
+            "absent for a release from before the key), also in updateTo; and engines[] (version, bytes, sha256, manifestSha256, " +
             "minimumMacOS, files, unpackedBytes, python, pubDate) each with packageUrl. 404 DESKTOP_RELEASES_UNAVAILABLE " +
             "when no release is published."
     }) {

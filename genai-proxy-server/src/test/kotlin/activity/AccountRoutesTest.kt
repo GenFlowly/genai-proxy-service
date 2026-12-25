@@ -27,6 +27,9 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -73,8 +76,20 @@ class AccountRoutesTest {
         val response = deleteAccount("""{"confirmation":"DELETE"}""")
 
         assertEquals(HttpStatusCode.Accepted, response.status)
-        assertEquals("""{"status":"deletion_started"}""", response.bodyAsText())
+        assertEquals("""{"status":"deletion_started","notices":[]}""", response.bodyAsText())
         coVerify { accountDeletionService.requestDeletion("CU-1") }
+    }
+
+    @Test
+    fun `a deletion that can't remove the login says so with a code (F-25)`() = testApplication {
+        setUpRoutes()
+        coEvery { accountDeletionService.requestDeletion("CU-1") } returns listOf(AccountMessage.ACCOUNT_LOGIN_NOT_DELETED)
+
+        val response = deleteAccount("""{"confirmation":"DELETE"}""")
+
+        assertEquals(HttpStatusCode.Accepted, response.status)
+        val notices = Json.parseToJsonElement(response.bodyAsText()).jsonObject["notices"]!!.jsonArray
+        assertEquals("ACCOUNT_LOGIN_NOT_DELETED", notices.single().jsonObject["code"]!!.jsonPrimitive.content)
     }
 
     @Test

@@ -14,11 +14,18 @@ struct AI_WrapperApp: App {
     @StateObject private var router: AppRouter
     @StateObject private var history = HistoryStore()
     @StateObject private var memories = MemoriesStore()
+    @StateObject private var appLock: AppLock
     @AppStorage("theme") private var themeMode: ThemeMode = .system
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // `AsyncImage` and the app's other `URLSession.shared` loads (attachment thumbnails among
+        // them) keep responses in memory only. First, before anything creates the shared session.
+        LegacyURLCache.removeFiles()
+        AttachmentFiles.removeAll()
+        URLCache.shared = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 0)
         LegacyDefaults.removeStaleValues()
+        KeychainVault().migrateLegacyItems()
         #if DEBUG
         DebugBackend.startIfEnabled()
         #endif
@@ -27,6 +34,9 @@ struct AI_WrapperApp: App {
         let auth = AuthStore()
         _auth = StateObject(wrappedValue: auth)
         _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
+        let appLock = AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated })
+        _appLock = StateObject(wrappedValue: appLock)
+        PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
     }
 
     var body: some Scene {
@@ -39,6 +49,7 @@ struct AI_WrapperApp: App {
                 .environmentObject(router)
                 .environmentObject(history)
                 .environmentObject(memories)
+                .environment(\.openURL, OpenURLAction { url in ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded })
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
                 .onAppear {
@@ -313,8 +324,12 @@ struct AI_WrapperApp: App {
                 .onChange(of: ai.systemPrompt) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedInstructionId) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedAgentId) { _, _ in ai.persistSelections() }
+                .onChange(of: auth.isAuth0Authenticated) { _, signedIn in
+                    if !signedIn { appLock.signedOut() }
+                }
                 .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { previous, phase in
+                    if phase == .active { CacheStore.shared.reopenIfNeeded() }
                     if phase == .active, previous == .background {
                         Task { await auth.checkSessionOnReturn() }
                         // Replies that finished while away show as unread.

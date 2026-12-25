@@ -153,6 +153,7 @@ object Routes {
     const val DEVICE_REVOKE = "$API_V1/devices/{deviceId}/revoke"
     const val DEVICE_AUDIT = "$API_V1/devices/{deviceId}/audit"
     const val DEVICE_KEYS = "$API_V1/devices/{deviceId}/keys"
+    const val DEVICE_CHALLENGE = "$API_V1/devices/{deviceId}/challenge"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
@@ -438,7 +439,7 @@ fun Application.configureRouting(
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
-        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.activity.desktop.DeviceLimits.of(appConfig)) }
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null) {
             registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, appConfig.syncVectorsMaxRows, desktopReleases)
         }

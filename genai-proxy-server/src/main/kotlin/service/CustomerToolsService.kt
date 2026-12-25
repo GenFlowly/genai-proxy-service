@@ -19,6 +19,7 @@ import com.genflowly.utils.SecretRedaction
 import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.repository.CustomerToolsRepository
 import io.ktor.client.HttpClient
+import com.genflowly.providers.engineCustomer
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -223,6 +224,7 @@ class CustomerToolsService(
         )
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/tools/dry-run") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }

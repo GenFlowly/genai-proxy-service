@@ -122,14 +122,15 @@ class MessageUsageByModelTest {
     }
 
     @Test
-    fun `the usage endpoint answers someone the conversation is shared with, and no one else`() = runTest {
+    fun `the usage endpoint answers the reply's author, and no one else`() = runTest {
         coEvery { conversationRepo.getMessage(conv, "m-2") } returns reply()
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = author, client = "REACT_APP")
         coEvery { shareRepo.getConversationShare(conv, "cust-viewer") } returns ShareRole.VIEW
         coEvery { shareRepo.getConversationShare(conv, "cust-stranger") } returns null
         coEvery { shareRepo.getConversationShare(conv, "PUBLIC") } returns null
 
-        assertEquals(expectedShares, service.getMessageUsage(conv, "m-2", "cust-viewer")?.usageByModel)
+        assertEquals(expectedShares, service.getMessageUsage(conv, "m-2", author)?.usageByModel)
+        assertNull(service.getMessageUsage(conv, "m-2", "cust-viewer"))
         assertNull(service.getMessageUsage(conv, "m-2", "cust-stranger"))
     }
 

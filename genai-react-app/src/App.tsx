@@ -49,6 +49,7 @@ function SignInProvider({ children }: { children: React.ReactElement }): React.R
       }}
       onRedirectCallback={onRedirectCallback}
       cacheLocation={config.auth0.cacheLocation}
+      sessionCheckExpiryDays={config.auth0.sessionCheckExpiryDays}
       useRefreshTokens={true}
       useRefreshTokensFallback={silentSignInInFrame(navigator.userAgent, config.desktop.signInCallback)}
     >
