@@ -170,7 +170,9 @@ System API keys endpoints (`activity/admin/SystemVendorApiKeysActivity.kt`, `Sys
 
 Every write bumps `SYSTEM_KEYS`, which the other instances' pools follow within 10 s, and is audited with the key id as its target. No request body is logged, and a failure that may quote the key or the endpoint goes through `Throwable.redacting` before it is.
 
-CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
+CORS (`config/Cors.kt`): a browser page may call the API only from an origin in `CORS_ALLOWED_ORIGINS` or `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). The allowed origin is echoed back (never `*`), no `Access-Control-Allow-Credentials` is sent (bearer tokens, no cookies), and any other origin gets 403 with no `Access-Control-Allow-Origin`. Callers without an `Origin` header (iOS, the Mac app's own calls, servers) are unaffected. A preflight may name only the clients' own request headers (Authorization, Content-Type, Accept, Accept-Language, If-None-Match, X-Request-Id, X-Requested-With and the tracing headers `sentry-trace`, `baggage`, `traceparent`, `tracestate`); add one with `CORS_ALLOWED_HEADERS_EXTRA` (a refused preflight logs the headers it named at WARN). For the local web app (CRA on :3000, which proxies to :8080) and the Mac app's local page (:3500), set `CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3500` in `genai-proxy-server/.env`.
+
+`/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS`. Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
 
 ```
 ADMIN_PANEL_ORIGINS=http://localhost:4000

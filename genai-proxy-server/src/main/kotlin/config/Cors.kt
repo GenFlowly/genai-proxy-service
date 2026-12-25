@@ -19,17 +19,25 @@ import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
 
-// The request headers our own clients send. The admin panel sends
-// If-None-Match to revalidate a cached admin list (304 when unchanged).
-private val listedRequestHeaders = listOf(
-    HttpHeaders.ContentType,
+/**
+ * The request headers the web app, the admin panel and the Mac app's live-site page send (the
+ * admin panel's If-None-Match revalidates a cached list), the tracing headers of the browser SDKs,
+ * and X-Requested-With, which some HTTP libraries add. A preflight naming any other header is
+ * refused unless CORS_ALLOWED_HEADERS_EXTRA lists it.
+ */
+private val clientRequestHeaders = listOf(
     HttpHeaders.Authorization,
-    HttpHeaders.AccessControlAllowOrigin,
-    HttpHeaders.AccessControlAllowHeaders,
-    HttpHeaders.AccessControlAllowMethods,
+    HttpHeaders.ContentType,
+    HttpHeaders.Accept,
+    HttpHeaders.AcceptLanguage,
     HttpHeaders.IfNoneMatch,
+    HttpHeaders.XRequestId,
+    "X-Requested-With",
+    "sentry-trace",
+    "baggage",
+    "traceparent",
+    "tracestate",
 )
-private val listedRequestHeadersLowercase = listedRequestHeaders.map { it.lowercase() }.toSet()
 
 private const val ADMIN_PATH = "/api/v1/admin"
 
@@ -40,17 +48,35 @@ fun isAdminPath(path: String): Boolean {
 }
 
 /** Whether a browser on [origin] may call the admin routes. [allowed] holds lowercase origins without a trailing slash. */
-fun allowsAdminOrigin(origin: String, allowed: Set<String>): Boolean =
-    origin.trim().trimEnd('/').lowercase() in allowed
+fun allowsAdminOrigin(origin: String, allowed: Set<String>): Boolean = normalizeOrigin(origin) in allowed
+
+/** [origin] as the allow-list holds it: trimmed, lowercase, no trailing slash. */
+fun normalizeOrigin(origin: String): String = origin.trim().trimEnd('/').lowercase()
 
 /**
- * CORS for every route, with one narrowing: a browser call to /api/v1/admin
- * from an origin outside [adminPanelOrigins] (ADMIN_PANEL_ORIGINS) is refused
- * with 403, preflight included, so the browser never sends it. Empty
- * [adminPanelOrigins] refuses every cross-origin admin call. Calls without an
- * Origin header (not from a browser page) are left to the admin guard.
+ * CORS for every route: a browser page on one of [allowedOrigins] (CORS_ALLOWED_ORIGINS) or
+ * [adminPanelOrigins] (ADMIN_PANEL_ORIGINS) may call the API, and gets its origin echoed back,
+ * never a wildcard and never Access-Control-Allow-Credentials: the API authenticates with bearer
+ * tokens, not cookies. A call or preflight from any other origin is refused with 403 and no
+ * Access-Control-Allow-Origin; callers that send no Origin (the iOS app, the Mac app's own calls,
+ * servers) are not affected. A preflight may name only [clientRequestHeaders] and
+ * [extraHeaders]; a refused one is logged with the headers it named.
+ *
+ * One narrowing on top: a browser call to /api/v1/admin from an origin outside
+ * [adminPanelOrigins] is refused with 403 ADMIN_ORIGIN_NOT_ALLOWED, preflight included. Empty
+ * [adminPanelOrigins] refuses every cross-origin admin call. Calls without an Origin header are
+ * left to the admin guard.
  */
-fun Application.configureCors(adminPanelOrigins: Set<String> = emptySet()) {
+fun Application.configureCors(
+    adminPanelOrigins: Set<String> = emptySet(),
+    allowedOrigins: Set<String> = emptySet(),
+    extraHeaders: Set<String> = emptySet(),
+) {
+    val origins = (allowedOrigins + adminPanelOrigins).map(::normalizeOrigin).toSet()
+    val headers = clientRequestHeaders + extraHeaders.filter { it.isNotBlank() }
+    val headersLowercase = headers.map { it.lowercase() }.toSet()
+    if (origins.isEmpty()) logger.warn { "CORS_ALLOWED_ORIGINS is empty: browser pages on other origins can't call the API" }
+
     intercept(ApplicationCallPipeline.Plugins) {
         val origin = call.request.header(HttpHeaders.Origin) ?: return@intercept
         if (isAdminPath(call.request.path()) && !allowsAdminOrigin(origin, adminPanelOrigins)) {
@@ -60,27 +86,24 @@ fun Application.configureCors(adminPanelOrigins: Set<String> = emptySet()) {
         }
     }
 
-    // Name any unlisted header a preflight asks for. It was added outside our
-    // clients, and production keeps no other record of what added it.
     // Registered before CORS so it runs before the preflight is answered.
     intercept(ApplicationCallPipeline.Plugins) {
         val requested = call.request.header(HttpHeaders.AccessControlRequestHeaders)
         if (call.request.httpMethod == HttpMethod.Options && requested != null) {
             val unlisted = requested.split(',')
                 .map { it.trim().lowercase() }
-                .filter { it.isNotEmpty() && it !in listedRequestHeadersLowercase }
+                .filter { it.isNotEmpty() && it !in headersLowercase }
             if (unlisted.isNotEmpty()) {
                 logger.warn {
-                    "CORS preflight for ${call.request.path()} from ${call.request.header(HttpHeaders.Origin)} " +
-                        "asks for unlisted request headers $unlisted — allowed"
+                    "CORS preflight for ${call.request.path()} from ${call.request.header(HttpHeaders.Origin)?.take(200)} " +
+                        "names unlisted request headers ${unlisted.take(20)}: refused"
                 }
             }
         }
     }
 
     install(CORS) {
-        // Allow all origins for development
-        anyHost()
+        allowOrigins { normalizeOrigin(it) in origins }
 
         allowMethod(HttpMethod.Options)
         allowMethod(HttpMethod.Get)
@@ -89,14 +112,7 @@ fun Application.configureCors(adminPanelOrigins: Set<String> = emptySet()) {
         allowMethod(HttpMethod.Delete)
         allowMethod(HttpMethod.Patch)
 
-        listedRequestHeaders.forEach { allowHeader(it) }
-        // The web app calls api.genflowly.com cross-origin, so each call waits
-        // on a preflight, and a browser extension or security agent can add a
-        // header of its own. Refusing that header 403'd the preflight, and the
-        // browser dropped the call: the session's sidebar, models and agents
-        // stayed empty. The API authenticates with a bearer token, so an extra
-        // header gets a caller nothing.
-        allowHeaders { true }
+        headers.forEach { allowHeader(it) }
         exposeHeader(ResponseHeaders.CONVERSATION_ID)
         exposeHeader(ResponseHeaders.MESSAGE_ID)
         exposeHeader(ResponseHeaders.RESPONSE_MESSAGE_ID)
@@ -109,11 +125,7 @@ fun Application.configureCors(adminPanelOrigins: Set<String> = emptySet()) {
         exposeHeader(HttpHeaders.RetryAfter)
         exposeHeader(HttpHeaders.ETag)
 
-        allowCredentials = true
+        allowCredentials = false
         allowNonSimpleContentTypes = true
-
-        // For production, replace anyHost() with specific hosts:
-        // allowHost("localhost:3000", schemes = listOf("http"))
-        // allowHost("your-frontend-domain.com", schemes = listOf("https"))
     }
 }

@@ -375,7 +375,7 @@ fun Application.module() {
         }
     }
 
-    configureCors(auth0Config.adminPanelOrigins)
+    configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins, auth0Config.serving.corsExtraHeaders)
 
 
     // Cancel supervised background work (embedding sync, backfills, usage

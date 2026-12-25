@@ -85,6 +85,9 @@ data class AppConfig(
     val deviceRegistrationsPerHour: Int = DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
     /** DEVELOPER_API_KEY_TTL_DAYS: how long a developer API key works after it is made. */
     val developerApiKeyTtlDays: Long = DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
+
+    /** How the API answers browsers and callers (ServingConfig.fromEnv). */
+    val serving: ServingConfig = ServingConfig(),
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -149,6 +152,8 @@ data class AppConfig(
             deviceMaxActive = positiveInt("DEVICE_MAX_ACTIVE") ?: DEFAULT_DEVICE_MAX_ACTIVE,
             deviceRegistrationsPerHour = positiveInt("DEVICE_REGISTRATIONS_PER_HOUR") ?: DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
             developerApiKeyTtlDays = positiveInt("DEVELOPER_API_KEY_TTL_DAYS")?.toLong() ?: DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
+
+            serving = ServingConfig.fromEnv(),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
