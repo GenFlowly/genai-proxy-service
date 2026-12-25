@@ -728,7 +728,7 @@ starlette==1.10.0
     #   fastapi
     #   mcp
     #   sse-starlette
-svglib==2.3.2
+svglib==2.5.0
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
