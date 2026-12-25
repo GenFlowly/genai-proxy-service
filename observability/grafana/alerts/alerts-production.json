@@ -798,5 +798,55 @@
       "summary": "More than 20 requests in 5 minutes refused by the engine's service check, by result: a key mismatch between the proxy and the engine (bad_signature), no ENGINE_SERVICE_KEY (not_configured), or a caller on the private network without the key. Backend Services > Engine service identity (UA-679)."
     },
     "labels": { "severity": "critical", "service": "retrieval-server" }
+  },
+  {
+    "uid": "engine-report-mode-long-prod",
+    "title": "Engine in report mode for over an hour",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 600, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "max(service_auth_report_mode{app=\"genai-retrieval-server-production\"}) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "1h",
+    "annotations": {
+      "summary": "The production engine has let unsigned requests through (ENGINE_SERVICE_AUTH=report) for over an hour: a deploy's rollout lasts minutes, so its proxy deploy failed or report mode was set by hand. It ends by itself at ENGINE_SERVICE_AUTH_REPORT_UNTIL; deploy the proxy, or set ENGINE_SERVICE_AUTH=enforce on genai-retrieval-server-production. Backend Services > Engine service identity (UA-679)."
+    },
+    "labels": { "severity": "critical", "service": "retrieval-server" }
   }
 ]
