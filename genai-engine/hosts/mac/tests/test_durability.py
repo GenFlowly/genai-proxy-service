@@ -113,7 +113,11 @@ class _Durable(unittest.TestCase):
                 if row["seq"] > after_seq and test(row):
                     return row
             time.sleep(0.1)
-        raise AssertionError(f"{run_id}: not seen in {[r['event'] for r in self.events(run_id)]}")
+        # A run that never gets there is only diagnosable from the sidecar's side: its DBOS status and its log
+        # (UA-658: on CI the runner's log is gone with the test's folder).
+        raise AssertionError(f"{run_id}: not seen in {[r['event'] for r in self.events(run_id)]}; "
+                             f"workflow status {self.status(run_id)}; sidecar alive: {self.sidecar.proc.poll() is None}\n"
+                             f"{self.sidecar.logs()[-6000:]}")
 
     def parked(self, run_id: str, timeout: float = 60.0, after_seq: int = 0) -> dict:
         return self.wait_event(run_id, lambda r: "awaiting_input" in r["event"], timeout, after_seq)
