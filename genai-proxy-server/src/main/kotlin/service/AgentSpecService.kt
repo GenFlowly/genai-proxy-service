@@ -1021,7 +1021,7 @@ class AgentSpecService(
                 if (step.type == GENERATION_NODE_TYPE && (instructionRequired || step.config["instruction_id"].let { it != null && it !is JsonNull })) {
                     runCatching { configJson.decodeFromString(GenerationNodeConfig.serializer(), step.config.toString()) }.onFailure {
                         issue(path, AgentSpecMessage.AGENT_SPEC_STEP_GENERATION_CONFIG_INVALID, "stepId" to step.specId,
-                            stepId = step.specId, field = "config", detail = "${it.message?.lineSequence()?.firstOrNull()}")
+                            stepId = step.specId, field = "config")
                     }
                 }
             }
