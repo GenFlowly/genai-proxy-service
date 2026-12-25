@@ -598,7 +598,7 @@ class PartService(
             name = part.name,
             text = part.text,
             role = access.role,
-            creatorId = part.creator,
+            creatorId = if (access.role == ShareRole.OWNER) part.creator else "",
             creatorName = usernameOf(part.creator, names),
             visibility = access.visibility,
             createdAt = part.createdAt,

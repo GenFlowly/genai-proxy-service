@@ -138,6 +138,17 @@ class PartSharingTest {
     }
 
     @Test
+    fun `only its creator sees a part's creator id (F-10 follow-up)`() = runTest {
+        service.sharePart(prt, viewer, owner, ShareRole.VIEW)
+        service.sharePart(prt, "PUBLIC", owner, ShareRole.VIEW)
+
+        assertEquals(owner, service.getPart(owner, prt)!!.creatorId)
+        assertEquals("", service.getPart(viewer, prt)!!.creatorId)
+        assertEquals("", service.getPart(stranger, prt)!!.creatorId)
+        assertTrue(service.listParts(stranger, PartScope.LIBRARY, null, 50).parts.all { it.creatorId.isEmpty() })
+    }
+
+    @Test
     fun `a share with PUBLIC publishes it to the Library, and unpublishing takes it out`() = runTest {
         service.sharePart(prt, "PUBLIC", owner, ShareRole.VIEW)
 
