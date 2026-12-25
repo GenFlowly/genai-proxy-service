@@ -70,3 +70,14 @@ export function* walk(value: any): Generator<any> {
   if (Array.isArray(value)) for (const v of value) yield* walk(v);
   else if (value && typeof value === 'object') for (const v of Object.values(value)) yield* walk(v);
 }
+
+// CloudFormation joins with the pseudo parameters; tests read the ARNs as literal strings.
+export const flat = (value: any): any => {
+  if (Array.isArray(value)) return value.map(flat);
+  if (value && typeof value === 'object') {
+    if (value['Fn::Join']) return value['Fn::Join'][1].map(flat).join(value['Fn::Join'][0]);
+    if (value.Ref?.startsWith('AWS::')) return `<${value.Ref.slice(5)}>`;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, flat(v)]));
+  }
+  return value;
+};

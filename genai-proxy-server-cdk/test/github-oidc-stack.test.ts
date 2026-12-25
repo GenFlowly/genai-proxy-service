@@ -3,21 +3,10 @@ import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
 import { flyioSecretNames } from '../lib/flyio-iam-stack';
 import { GitHubOidcStack, SECURITY_SCAN_ENVIRONMENT } from '../lib/github-oidc-stack';
-import { buildStacks, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
+import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
 const REPOSITORY = 'ExampleOrg/example-repo';
 const ISSUER = 'token.actions.githubusercontent.com';
-
-// CloudFormation joins with the pseudo parameters; tests read the ARNs as literal strings.
-const flat = (value: any): any => {
-  if (Array.isArray(value)) return value.map(flat);
-  if (value && typeof value === 'object') {
-    if (value['Fn::Join']) return value['Fn::Join'][1].map(flat).join(value['Fn::Join'][0]);
-    if (value.Ref?.startsWith('AWS::')) return `<${value.Ref.slice(5)}>`;
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, flat(v)]));
-  }
-  return value;
-};
 
 for (const stage of STAGES_UNDER_TEST) {
   const app = new cdk.App();

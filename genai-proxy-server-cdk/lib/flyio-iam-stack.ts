@@ -11,6 +11,13 @@ import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
 // IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
 const DYNAMODB_TABLES_PER_POLICY = 40;
 
+// Tables deleted from AWS whose entries stay in the DynamoDB stack's list only to hold their
+// place in the grant groups below. They get no grant: a table created later under the same
+// name would otherwise inherit read/write for both Fly apps.
+const DELETED_TABLES = new Set(['SystemVendorApiKeys']);
+
+export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
+
 // Raising a stage's number replaces both Fly users' access keys on that stage's next deploy:
 // CloudFormation creates the new keys, the secrets below take them, and the old keys are
 // deleted when the deploy finishes. 0 leaves the keys as first created (no Serial).
@@ -86,10 +93,12 @@ export class FlyioIamStack extends cdk.Stack {
                             'dynamodb:DeleteItem',
                             'dynamodb:DescribeTable',
                         ],
-                        resources: group.flatMap((table) => [
-                            table.tableArn,
-                            `${table.tableArn}/index/*`,
-                        ]),
+                        resources: group
+                            .filter((table) => !DELETED_TABLES.has(table.tableName))
+                            .flatMap((table) => [
+                                table.tableArn,
+                                `${table.tableArn}/index/*`,
+                            ]),
                     }),
                 ],
             });
@@ -216,10 +225,26 @@ export class FlyioIamStack extends cdk.Stack {
         props.sealingKey.grant(flyioUser, 'kms:GetPublicKey');
         props.sealingKey.grant(retrievalServerUser, 'kms:Decrypt');
 
-        // Grant access to invoke Lambda functions
+        // The admin audit log is append-only for both apps, whatever the table grants above say:
+        // the proxy only puts and queries rows (AdminAuditLogRepository) and the engine never
+        // touches the table. DynamoDB's TTL expires rows without either user's permissions.
+        const adminAuditLogArn = `arn:${cdk.Aws.PARTITION}:dynamodb:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:table/${ADMIN_AUDIT_LOG_TABLE}`;
+        const auditLogRewrites = [
+            'dynamodb:UpdateItem',
+            'dynamodb:DeleteItem',
+            'dynamodb:BatchWriteItem',
+            'dynamodb:PartiQLUpdate',
+            'dynamodb:PartiQLDelete',
+        ];
         flyioUser.addToPrincipalPolicy(new iam.PolicyStatement({
-            actions: ['lambda:InvokeFunction'],
-            resources: ['*'], // Can be scoped down to specific lambda ARNs if known
+            effect: iam.Effect.DENY,
+            actions: auditLogRewrites,
+            resources: [adminAuditLogArn],
+        }));
+        retrievalServerUser.addToPrincipalPolicy(new iam.PolicyStatement({
+            effect: iam.Effect.DENY,
+            actions: [...auditLogRewrites, 'dynamodb:PutItem', 'dynamodb:PartiQLInsert'],
+            resources: [adminAuditLogArn],
         }));
 
         const serial = props.accessKeySerial ?? FLY_ACCESS_KEY_SERIAL[props.stage];

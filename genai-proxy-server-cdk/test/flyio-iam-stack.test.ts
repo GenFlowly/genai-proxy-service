@@ -2,14 +2,15 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
 import { GITHUB_ACTIONS_IAM_USER } from '@genflowly/cdk-commons';
-import { FLY_ACCESS_KEY_SERIAL, flyioSecretNames } from '../lib/flyio-iam-stack';
-import { buildStacks, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
+import { ADMIN_AUDIT_LOG_TABLE, FLY_ACCESS_KEY_SERIAL, flyioSecretNames } from '../lib/flyio-iam-stack';
+import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
 for (const stage of STAGES_UNDER_TEST) {
-  const { kms: kmsStack, iam: iamStack, bootstrap } = buildStacks(stage);
+  const { dynamo, kms: kmsStack, iam: iamStack, bootstrap } = buildStacks(stage);
   const template = toJson(iamStack);
   const kmsTemplate = toJson(kmsStack);
   const bootstrapTemplate = toJson(bootstrap);
+  const dynamoTemplate = toJson(dynamo);
 
   // Each key is imported from the KMS stack; its export names the key's logical id.
   const keyOfExport = new Map<string, string>(
@@ -137,6 +138,55 @@ for (const stage of STAGES_UNDER_TEST) {
       PasswordLength: 64,
     });
     assert.ok(template.Outputs.EngineServiceKeySecretArn.Value.Ref);
+  });
+
+  test(`${stage}: neither Fly user may invoke a Lambda, and no Allow names every resource (UA-708)`, () => {
+    const all = statements(template).map((s) => s.statement);
+    assert.deepEqual(all.flatMap((s) => list<string>(s.Action)).filter((a) => a.startsWith('lambda:')), []);
+    assert.deepEqual(all.filter((s) => s.Effect === 'Allow' && list(s.Resource).includes('*')), []);
+  });
+
+  // Write actions each user is explicitly denied on the admin audit log.
+  const auditLogDenies = (prefix: string) =>
+    statementsOf(prefix)
+      .map((s) => flat(s.statement))
+      .filter((s) => s.Effect === 'Deny')
+      .filter((s) => list(s.Resource).includes(`arn:<Partition>:dynamodb:<Region>:<AccountId>:table/${ADMIN_AUDIT_LOG_TABLE}`))
+      .flatMap((s) => list<string>(s.Action))
+      .sort();
+
+  test(`${stage}: the admin audit log is append-only for the proxy and read-only for the retrieval server (UA-708)`, () => {
+    assert.ok(
+      resourcesOfType(dynamoTemplate, 'AWS::DynamoDB::Table').some(([, t]) => t.Properties.TableName === ADMIN_AUDIT_LOG_TABLE)
+    );
+    const rewrites = ['dynamodb:BatchWriteItem', 'dynamodb:DeleteItem', 'dynamodb:PartiQLDelete', 'dynamodb:PartiQLUpdate', 'dynamodb:UpdateItem'];
+    assert.deepEqual(auditLogDenies('FlyioServiceUser'), rewrites);
+    assert.deepEqual(auditLogDenies('RetrievalServerUser'), [...rewrites, 'dynamodb:PartiQLInsert', 'dynamodb:PutItem'].sort());
+  });
+
+  test(`${stage}: the deleted SystemVendorApiKeys table gets no grant, and no table moves between the table policies (UA-724)`, () => {
+    const policies = Object.keys(template.Resources).filter((id) => /^FlyioDynamoDbAccess\d*[0-9A-F]{8}$/.test(id));
+    const policyIndex = (id: string) => Number(/^FlyioDynamoDbAccess(\d*)[0-9A-F]{8}$/.exec(id)![1] || '1') - 1;
+    const resourcesOf = (id: string) => list<any>(template.Resources[id].Properties.PolicyDocument.Statement).flatMap((s) => list(s.Resource));
+    assert.ok(policies.length >= 2);
+    assert.ok(!JSON.stringify(template).includes('SystemVendorApiKeys'));
+
+    // A created table is imported by the export that names its ARN.
+    const exportOf = new Map<string, string>(
+      Object.values<any>(dynamoTemplate.Outputs ?? {})
+        .filter((o) => o.Export && o.Value?.['Fn::GetAtt']?.[1] === 'Arn')
+        .map((o) => [o.Value['Fn::GetAtt'][0], o.Export.Name])
+    );
+    let checked = 0;
+    dynamo.dynamoDbTableList.forEach((table, position) => {
+      if (table.tableName === 'SystemVendorApiKeys') return;
+      const exportName = exportOf.get(dynamo.getLogicalId(table.node.defaultChild as cdk.CfnElement));
+      assert.ok(exportName, `table at ${position} is exported`);
+      const holders = policies.filter((id) => resourcesOf(id).some((r) => JSON.stringify(r).includes(`"${exportName}"`)));
+      assert.deepEqual(holders.map(policyIndex), [Math.floor(position / 40)], `table at ${position}`);
+      checked++;
+    });
+    assert.equal(checked, dynamo.dynamoDbTableList.length - 1);
   });
 
   test(`${stage}: both access keys follow FLY_ACCESS_KEY_SERIAL, so raising it replaces them (UA-678)`, () => {
