@@ -16,6 +16,7 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -173,5 +174,53 @@ class CorsTest {
             assertTrue(response.exposed().containsAll(setOf("x-conversation-id", "x-request-id", "etag")), "exposed: ${response.exposed()}")
         }
         assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/conversations") { header(HttpHeaders.Origin, "https://evil.example") }.status)
+    }
+
+    private fun preflightWarnings(block: suspend ApplicationTestBuilder.() -> Unit): List<String> {
+        val root = org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        root.addAppender(appender)
+        try {
+            testApplication { block() }
+        } finally {
+            root.detachAppender(appender)
+        }
+        return appender.list.map { it.formattedMessage }.filter { "unlisted request headers" in it }
+    }
+
+    @Test
+    fun `an unlisted header is logged for our own origins only, and once a minute`() {
+        val logged = preflightWarnings {
+            application { configureCors(allowedOrigins = setOf(web)) }
+            repeat(3) {
+                client.options("/api/v1/models") {
+                    header(HttpHeaders.Origin, "https://evil.example")
+                    header(HttpHeaders.AccessControlRequestMethod, "GET")
+                    header(HttpHeaders.AccessControlRequestHeaders, "x-flood-$it")
+                }
+            }
+            repeat(3) {
+                client.options("/api/v1/models") {
+                    header(HttpHeaders.Origin, web)
+                    header(HttpHeaders.AccessControlRequestMethod, "GET")
+                    header(HttpHeaders.AccessControlRequestHeaders, "authorization,x-client-extension")
+                }
+            }
+        }
+        assertEquals(1, logged.size, "$logged")
+        assertTrue("x-client-extension" in logged.single() && "evil" !in logged.single(), logged.single())
+    }
+
+    @Test
+    fun `the unlisted-header log remembers a bounded set of names`() {
+        var now = 0L
+        val log = UnlistedHeaderLog(maxNames = 2, intervalNanos = 1_000, nanoTime = { now })
+        assertTrue(log.due("a"))
+        assertFalse(log.due("a"))
+        assertTrue(log.due("b"))
+        assertFalse(log.due("c"))
+        now += 1_000
+        assertTrue(log.due("c"))
+        assertTrue(log.due("a"))
     }
 }
