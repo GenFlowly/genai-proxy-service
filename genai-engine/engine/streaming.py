@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import time
+import traceback
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from dbos._error import DBOSMaxStepRetriesExceeded
@@ -9,6 +10,7 @@ from dbos._error import DBOSMaxStepRetriesExceeded
 from activity import ActivityRecorder
 from activity.recorder import routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
+from content_logging import LOG_USER_CONTENT
 from encoding_library.observability import count, redact
 from encoding_library.utils.paygo import PaygoRefusal
 from graph import messages
@@ -105,6 +107,17 @@ def _extract_provider_detail(raw: str) -> str:
     detail = detail.replace("\\", " ")
     # A vendor refusing a key tends to quote it (UA-504).
     return redact(" ".join(detail.split()), strict=True, max_length=300) or ""
+
+
+def log_stream_failure(e: BaseException, kind: str) -> None:
+    """The failure in the log. A vendor's text quotes what it was sent (the prompt, a key it
+    refused), so outside development (content_logging) the line keeps the error's class, its kind
+    and the frames, never its text."""
+    if LOG_USER_CONTENT:
+        logger.error("Stream: unhandled exception — %s", e, exc_info=True)
+        return
+    logger.error("Stream: unhandled exception — %s (%s)\n%s", type(e).__name__, kind,
+                 "".join(traceback.format_tb(e.__traceback__)).rstrip())
 
 
 def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
@@ -497,8 +510,8 @@ async def stream_events_dicts(
         # The HTTP status is already 200 by now — this counter is the only
         # failure signal for errors surfaced mid-stream.
         count("stream_error_total", vendor=_provider)
-        logger.error("Stream: unhandled exception — %s", e, exc_info=True)
         kind, error = user_facing_llm_error(e, _provider)
+        log_stream_failure(e, kind)
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
