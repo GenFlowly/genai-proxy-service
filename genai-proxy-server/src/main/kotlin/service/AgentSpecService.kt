@@ -32,7 +32,6 @@ import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.UpsertHelperRequest
 import com.genflowly.models.api.ValidationIssue
 import com.genflowly.repository.InstructionRepository
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -530,7 +529,7 @@ class AgentSpecService(
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
-        if (currentCoroutineContext()[DeveloperKeyCaller] != null) {
+        if (byDeveloperKey()) {
             plan.steps.firstOrNull { GraphNodeTypes.isCoding(it.type) }?.let { step ->
                 invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to step.name)
             }

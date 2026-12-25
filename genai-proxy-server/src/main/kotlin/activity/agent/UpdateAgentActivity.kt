@@ -16,7 +16,6 @@ import com.genflowly.service.AdminAuditService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.models.api.AgentValidationErrorResponse
 import com.genflowly.service.GraphService
-import com.genflowly.service.asCaller
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.SystemAgentEditForbiddenException
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -109,12 +108,10 @@ fun Route.registerUpdateAgentRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val body = call.receive<ByteArray>()
                 val req = updateAgentRequestOf(body)
-                val response = call.asCaller {
-                    graphService.updateAgent(customerId, graphId, req) {
-                        systemEditor = call.systemAgentEditor(adminGuard, customerId)
-                        bodySha256 = systemEditor?.let { AdminAuditService.redactedBodyHash(body) }
-                        systemEditor != null
-                    }
+                val response = graphService.updateAgent(customerId, graphId, req) {
+                    systemEditor = call.systemAgentEditor(adminGuard, customerId)
+                    bodySha256 = systemEditor?.let { AdminAuditService.redactedBodyHash(body) }
+                    systemEditor != null
                 }
                 call.respond(response)
             } catch (e: GraphValidationException) {

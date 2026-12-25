@@ -83,6 +83,8 @@ class InstructionService(
     private val cacheVersions: CacheVersionService? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
     private val purge: com.genflowly.repository.PurgeRepository? = null,
+    /** Refuses a developer key's delete of an instruction that can steer a Coding step. */
+    private val keyWrites: DeveloperKeyWrites? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -828,6 +830,7 @@ class InstructionService(
         if (latestVersion != null) {
             val instruction = instructionRepository.getInstruction(instructionId, latestVersion)
             if (instruction != null && instruction.creator == customerId) {
+                keyWrites?.requireMayDelete(customerId, VersionedType.INSTRUCTION, instructionId)
                 // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
                 purge?.scrubReportsOn(instructionId)
                 instructionRepository.deleteInstruction(instructionId)

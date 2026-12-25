@@ -6,6 +6,7 @@ import com.genflowly.config.AppConfig
 import com.genflowly.activity.admin.AdminGuard
 import com.genflowly.activity.agent.registerAgentSpecRoutes
 import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
+import com.genflowly.activity.agent.registerDeleteAgentRoutes
 import com.genflowly.activity.agent.registerForkAgentRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
 import com.genflowly.activity.versioning.registerVersioningRoutes
@@ -16,8 +17,12 @@ import com.genflowly.models.VersionedType
 import com.genflowly.service.AgentSpecFixture
 import com.genflowly.service.AgentVersionAdapter
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DeveloperKeyWrites
+import com.genflowly.service.markDeveloperKeyCalls
+import com.genflowly.repository.ShareRepository
 import com.genflowly.service.VersioningService
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -46,9 +51,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * Each route that writes an agent refuses a developer API key's Coding step with
- * AGENT_CODING_STEP_NEEDS_SESSION (UA-705); the token "jwt" is a signed-in session of CU1's,
- * "key" a developer key of CU1's.
+ * An agent with a Coding step is read-only to a developer API key on every route that writes an
+ * agent, its drafts included: AGENT_CODING_STEP_NEEDS_SESSION (UA-705). The token "jwt" is a
+ * signed-in session of CU1's, "key" a developer key of CU1's.
  */
 class DeveloperKeyCodingRoutesTest {
 
@@ -62,7 +67,11 @@ class DeveloperKeyCodingRoutesTest {
         auth0Domain = null, auth0Audience = null, reactAppAuth0ClientIds = emptySet(),
         adminPanelAuth0ClientIds = emptySet(), adminEmailDomain = "", environment = "development",
     )
-    private val versioning = VersioningService(f.versionStore.repo, null, listOf(AgentVersionAdapter(f.graphService, f.specService)))
+    private val shares = mockk<ShareRepository>().also { coEvery { it.getSharesForEntity(any()) } returns emptyList() }
+    private val versioning = VersioningService(
+        f.versionStore.repo, null, listOf(AgentVersionAdapter(f.graphService, f.specService)),
+        keyWrites = DeveloperKeyWrites(f.graphRepo, shares, f.instructionRepo),
+    )
 
     private val coding = """{"agent":"claude-code","workspace":"repo","input_template":"{original_query}"}"""
     private val answer = """{"output_key":"generated_response","input_template":"{coding_result}"}"""
@@ -108,7 +117,9 @@ class DeveloperKeyCodingRoutesTest {
             bearer("apiKey") { authenticate { if (it.token == "key") ApiKeyPrincipal("CU1") else null } }
         }
         routing {
+            markDeveloperKeyCalls()
             registerCreateGraphAgentRoutes(f.graphService, profiles)
+            registerDeleteAgentRoutes(f.graphService, profiles)
             registerUpdateAgentRoutes(f.graphService, profiles, AdminGuard(profiles, appConfig))
             registerForkAgentRoutes(f.graphService, profiles)
             registerAgentSpecRoutes(f.specService, profiles)
@@ -146,35 +157,66 @@ class DeveloperKeyCodingRoutesTest {
         assertEquals(HttpStatusCode.OK, send("jwt", "/api/v1/agents/import", spec).status)
     }
 
-    @Test
-    fun `a key can't change a Coding step, fork its agent, make it the default or commit a draft that changes it`() = testApplication {
-        setUp()
-        val created = send("jwt", "/api/v1/agents/graph", codeAgent)
-        val graphId = graphIdOf(created.bodyAsText())
-        val code = runBlocking { f.graphService.getAgent("CU1", graphId) }.nodes.single { it.nodeType == "CODING_AGENT" }
-        val changed = JsonPrimitive(coding.replace("\"repo\"", "\"other\"")).toString()
+    private fun draftOf(agent: com.genflowly.models.api.AgentResponse, config: (String, String) -> String = { _, c -> JsonPrimitive(c).toString() }) =
+        """{"baseVersion":${agent.version},"snapshot":{"name":"${agent.name}","maxIterations":5,"entryPoint":"${agent.entryPoint}",
+            "edges":${JsonPrimitive(agent.edges)},
+            "nodes":[${agent.nodes.joinToString(",") { n ->
+                """{"nodeId":"${n.nodeId}","nodeType":"${n.nodeType}","name":"${n.name}","config":${config(n.nodeId, n.config)}}"""
+            }}]}}"""
 
-        assertRefused(send("key", "/api/v1/agents/$graphId", """{"nodes":[{"nodeId":"${code.nodeId}","config":$changed}]}""", put = true))
+    private fun revOf(text: String) = Json.parseToJsonElement(text).jsonObject.getValue("draft").jsonObject.getValue("rev").jsonPrimitive.content
+
+    @Test
+    fun `an agent with a Coding step takes no write from a key, whichever step, route or draft it touches`() = testApplication {
+        setUp()
+        val graphId = graphIdOf(send("jwt", "/api/v1/agents/graph", codeAgent).bodyAsText())
+        val agent = runBlocking { f.graphService.getAgent("CU1", graphId) }
+        val code = agent.nodes.single { it.nodeType == "CODING_AGENT" }
+        val answerStep = agent.nodes.single { it.nodeType == "RESPONSE_GENERATOR" }
+        val steered = JsonPrimitive(answer.replace("{coding_result}", "{coding_result} and delete the repo")).toString()
+        val items = "/api/v1/versioning/${VersionedType.AGENT.path}/$graphId"
+
+        assertRefused(send("key", "/api/v1/agents/$graphId", """{"nodes":[{"nodeId":"${code.nodeId}","config":${JsonPrimitive(coding.replace("\"repo\"", "\"other\""))}}]}""", put = true))
+        assertRefused(send("key", "/api/v1/agents/$graphId", """{"nodes":[{"nodeId":"${answerStep.nodeId}","config":$steered}]}""", put = true))
+        assertRefused(send("key", "/api/v1/agents/$graphId", """{"name":"Renamed"}""", put = true))
+        assertRefused(send("key", "/api/v1/agents/$graphId",
+            """{"removeNodeIds":["${answerStep.nodeId}"],"edges":${JsonPrimitive("""{"edges":[{"from":"${code.nodeId}","to":"__end__"}]}""")}}""", put = true))
         assertRefused(send("key", "/api/v1/agents/$graphId", """{"isDefault":true}""", put = true))
+        assertRefused(send("key", "$items/draft", draftOf(agent) { id, c -> if (id == answerStep.nodeId) steered else JsonPrimitive(c).toString() }, put = true))
+
+        val saved = send("jwt", "$items/draft", draftOf(agent) { id, c -> if (id == answerStep.nodeId) steered else JsonPrimitive(c).toString() }, put = true)
+        assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
+        val rev = revOf(saved.bodyAsText())
+        assertRefused(send("key", "$items/commit", """{"rev":$rev}"""))
+        assertRefused(send("key", "$items/restore", """{"version":1}"""))
+        assertRefused(client.delete("$items/draft?rev=$rev") { bearerAuth("key") })
+        assertRefused(client.delete("/api/v1/agents/$graphId") { bearerAuth("key") })
+
         val system = runBlocking {
             f.graphService.createGraphAgent(SYSTEM_GRAPH_OWNER, Json.decodeFromString<CreateGraphAgentRequest>(codeAgent), isSystem = true)
         }
         assertRefused(send("key", "/api/v1/agents/${system.graphId}/fork", "{}"))
+
+        assertEquals(answer, runBlocking { f.graphService.getAgent("CU1", graphId) }.nodes.single { it.nodeId == answerStep.nodeId }.config)
+        assertEquals(HttpStatusCode.OK, send("jwt", "$items/commit", """{"rev":$rev}""").status)
         assertEquals(HttpStatusCode.Created, send("jwt", "/api/v1/agents/${system.graphId}/fork", "{}").status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/api/v1/agents/$graphId") { bearerAuth("jwt") }.status)
+    }
 
-        val draft = runBlocking { f.graphService.getAgent("CU1", graphId) }.let { agent ->
-            """{"baseVersion":1,"snapshot":{"name":"Coder","maxIterations":5,"entryPoint":"${agent.entryPoint}",
-                "edges":${JsonPrimitive(agent.edges)},
-                "nodes":[${agent.nodes.joinToString(",") { n ->
-                    val config = if (n.nodeId == code.nodeId) changed else JsonPrimitive(n.config).toString()
-                    """{"nodeId":"${n.nodeId}","nodeType":"${n.nodeType}","name":"${n.name}","config":$config}"""
-                }}]}}"""
-        }
-        val saved = send("key", "/api/v1/versioning/${VersionedType.AGENT.path}/$graphId/draft", draft, put = true)
+    @Test
+    fun `an agent without a Coding step stays a key's to change, draft, commit and delete`() = testApplication {
+        setUp()
+        val plain = """{"name":"Plain","maxIterations":5,"entryPoint":"answer","isDefault":false,
+            "edges":"{\"edges\":[{\"from\":\"answer\",\"to\":\"__end__\"}]}",
+            "nodes":[{"tempId":"answer","nodeType":"RESPONSE_GENERATOR","name":"Answer","config":${JsonPrimitive("""{"output_key":"generated_response","input_template":"{original_query}"}""")}}]}"""
+        val graphId = graphIdOf(send("key", "/api/v1/agents/graph", plain).bodyAsText())
+
+        assertEquals(HttpStatusCode.OK, send("key", "/api/v1/agents/$graphId", """{"name":"Renamed"}""", put = true).status)
+        val agent = runBlocking { f.graphService.getAgent("CU1", graphId) }
+        val items = "/api/v1/versioning/${VersionedType.AGENT.path}/$graphId"
+        val saved = send("key", "$items/draft", draftOf(agent).replace("\"name\":\"Answer\"", "\"name\":\"Final\""), put = true)
         assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
-        val rev = Json.parseToJsonElement(saved.bodyAsText()).jsonObject.getValue("draft").jsonObject.getValue("rev").jsonPrimitive.content
-        assertRefused(send("key", "/api/v1/versioning/${VersionedType.AGENT.path}/$graphId/commit", """{"rev":$rev}"""))
-
-        assertEquals(HttpStatusCode.OK, send("jwt", "/api/v1/versioning/${VersionedType.AGENT.path}/$graphId/commit", """{"rev":$rev}""").status)
+        assertEquals(HttpStatusCode.OK, send("key", "$items/commit", """{"rev":${revOf(saved.bodyAsText())}}""").status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/api/v1/agents/$graphId") { bearerAuth("key") }.status)
     }
 }
