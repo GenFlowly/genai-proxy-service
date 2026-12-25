@@ -9,6 +9,7 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.repository.ShareRow
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -46,6 +47,7 @@ class SharingModerationTest {
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns title
         coEvery { conversationRepo.getMessagesForConversation(conv) } returns texts.map(::message)
         coEvery { shareRepo.getConversationShare(conv, any()) } returns null
+        coEvery { shareRepo.getConversationShareRow(conv, any()) } returns null
     }
 
     @Test
@@ -68,7 +70,7 @@ class SharingModerationTest {
     @Test
     fun `changing the role of someone already shared with skips the filter`() = runTest {
         stubConversation(texts = listOf("a badword here"))
-        coEvery { shareRepo.getConversationShare(conv, target) } returns ShareRole.VIEW
+        coEvery { shareRepo.getConversationShareRow(conv, target) } returns ShareRow(target, ShareRole.VIEW, owner)
         management.shareConversation(conv, target, owner, ShareRole.EDIT)
         coVerify { shareRepo.shareConversationWithCustomer(conv, target, owner, ShareRole.EDIT) }
     }
@@ -76,7 +78,7 @@ class SharingModerationTest {
     @Test
     fun `sharing is refused when the sharer or the owner has a block with the target`() = runTest {
         stubConversation()
-        coEvery { shareRepo.getConversationShare(conv, editor) } returns ShareRole.EDIT
+        coEvery { shareRepo.getConversationShareRow(conv, editor) } returns ShareRow(editor, ShareRole.EDIT, owner)
         coEvery { blockService.ensureNotBlocked(owner, target) } throws UserBlockedException()
         assertFailsWith<UserBlockedException> { management.shareConversation(conv, target, editor, ShareRole.VIEW) }
         coVerify { blockService.ensureNotBlocked(editor, target) }

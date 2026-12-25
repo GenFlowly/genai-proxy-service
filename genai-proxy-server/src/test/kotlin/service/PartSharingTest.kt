@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.PartMessage
 import com.genflowly.models.CustomerProfile
@@ -89,6 +90,32 @@ class PartSharingTest {
 
         assertNull(service.getPart(viewer, prt))
         assertNull(service.getPart(stranger, prt))
+    }
+
+    @Test
+    fun `an EDIT sharee can't publish it, grant EDIT or ask for OWNER, and nobody can grant OWNER (F-06)`() = runTest {
+        parts.share(prt, editor, ShareRole.EDIT, by = owner)
+
+        assertFailsWith<ForbiddenException> { service.sharePart(prt, "PUBLIC", editor, ShareRole.VIEW) }
+        assertFailsWith<ForbiddenException> { service.sharePart(prt, viewer, editor, ShareRole.EDIT) }
+        assertFailsWith<InvalidInputException> { service.sharePart(prt, viewer, editor, ShareRole.OWNER) }
+        assertFailsWith<InvalidInputException> { service.sharePart(prt, viewer, owner, ShareRole.OWNER) }
+
+        assertEquals<Map<String, ShareRole>?>(mapOf(editor to ShareRole.EDIT), parts.shares[prt])
+    }
+
+    @Test
+    fun `an EDIT sharee takes off only the people they added, never the Library (F-06)`() = runTest {
+        parts.share(prt, editor, ShareRole.EDIT, by = owner)
+        parts.share(prt, "PUBLIC", ShareRole.VIEW, by = owner)
+        parts.share(prt, stranger, ShareRole.VIEW, by = owner)
+        service.sharePart(prt, viewer, editor, ShareRole.VIEW)
+
+        assertFailsWith<ForbiddenException> { service.unsharePart(prt, "PUBLIC", editor) }
+        assertFailsWith<ForbiddenException> { service.unsharePart(prt, stranger, editor) }
+        service.unsharePart(prt, viewer, editor)
+
+        assertEquals(setOf(editor, "PUBLIC", stranger), parts.shares.getValue(prt).keys)
     }
 
     @Test

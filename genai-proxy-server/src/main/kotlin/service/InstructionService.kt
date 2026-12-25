@@ -536,15 +536,6 @@ class InstructionService(
             ?.let { if (it.length > FALLBACK_NAME_CHARS) it.take(FALLBACK_NAME_CHARS - 1).trimEnd() + "…" else it }
             ?: "Untitled instruction"
 
-    /** True when [customerId] has EDIT via a direct or PUBLIC share on [instructionId], which [creator] owns. */
-    private suspend fun hasEditAccess(customerId: String, instructionId: String, creator: String): Boolean {
-        val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instructionId)
-        val specificShare = sharedUsers.find { it.customerId == customerId }
-        val publicShare = sharedUsers.find { it.customerId == "PUBLIC" }
-        if (specificShare?.role == ShareRole.EDIT) return true
-        return publicShare?.role == ShareRole.EDIT && !blockService.isBlockedEitherWay(customerId, creator)
-    }
-
     private fun ensureInstructionIsShareable(instructionId: String, name: String, text: String) {
         if (!contentFilter.isAllowed(name) || !contentFilter.isAllowed(text)) {
             logger.warn { "Refused shared instruction content on $instructionId: it breaks the content rules" }
@@ -741,32 +732,51 @@ class InstructionService(
         )
     }
 
+    /** Shares [instructionId] as [SharePolicy] allows [sharedByCustomerId]: its creator, or a collaborator adding people as VIEW. */
     suspend fun shareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String, role: ShareRole) {
-        val instruction = requireOwnerOrEdit(sharedByCustomerId, instructionId)
+        SharePolicy.requireGrantable(role)
+        val instruction = sharedRow(instructionId) ?: throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
+        val shares = shareRepository.getShareRowsForEntity(instructionId)
+        val isOwner = instruction.creator == sharedByCustomerId
+        if (!isOwner && !isCollaborator(shares, sharedByCustomerId)) {
+            throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
+        }
         blockService.ensureNotBlocked(sharedByCustomerId, targetCustomerId)
-        instruction?.let { blockService.ensureNotBlocked(it.creator, targetCustomerId) }
-        val alreadyShared = shareRepository.getSharesForEntity(instructionId).any { it.first == targetCustomerId }
-        if (!alreadyShared && instruction != null) ensureInstructionIsShareable(instructionId, instruction.name, instruction.instructions)
+        blockService.ensureNotBlocked(instruction.creator, targetCustomerId)
+        val existing = shares.find { it.sharedWith == targetCustomerId }
+        when (SharePolicy.grant(sharedByCustomerId, isOwner, targetCustomerId, role, existing)) {
+            SharePolicy.Grant.UNCHANGED -> return
+            SharePolicy.Grant.REFUSED -> throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
+            SharePolicy.Grant.WRITE -> Unit
+        }
+        if (existing == null) ensureInstructionIsShareable(instructionId, instruction.name, instruction.instructions)
         shareRepository.shareEntityWithCustomer(instructionId, targetCustomerId, sharedByCustomerId, role)
-        changed(instructionId, instruction?.creator)
+        changed(instructionId, instruction.creator)
     }
 
-    /** Anyone may take themselves off a share; removing someone else needs owner or EDIT rights. */
+    /** Takes [targetCustomerId] off [instructionId], as [SharePolicy.mayRevoke] allows [sharedByCustomerId]. */
     suspend fun unshareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String) {
-        if (targetCustomerId != sharedByCustomerId) requireOwnerOrEdit(sharedByCustomerId, instructionId)
+        if (targetCustomerId != sharedByCustomerId) {
+            val instruction = sharedRow(instructionId) ?: throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
+            val shares = shareRepository.getShareRowsForEntity(instructionId)
+            val isOwner = instruction.creator == sharedByCustomerId
+            val isCollaborator = !isOwner && isCollaborator(shares, sharedByCustomerId)
+            val existing = shares.find { it.sharedWith == targetCustomerId }
+            if (!SharePolicy.mayRevoke(sharedByCustomerId, isOwner, isCollaborator, targetCustomerId, existing)) {
+                throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
+            }
+        }
         shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
         changed(instructionId, also = listOf(targetCustomerId))
     }
 
-    private suspend fun requireOwnerOrEdit(customerId: String, instructionId: String): com.genflowly.models.Instruction? {
-        val latestVersion = instructionRepository.getLatestInstructionVersion(instructionId)
-        val instruction = if (latestVersion != null) instructionRepository.getInstruction(instructionId, latestVersion) else null
+    /** The latest row of [instructionId], whose creator owns its shares. */
+    private suspend fun sharedRow(instructionId: String): com.genflowly.models.Instruction? =
+        instructionRepository.getLatestInstructionVersion(instructionId)?.let { instructionRepository.getInstruction(instructionId, it) }
 
-        if (instruction?.creator != customerId && !hasEditAccess(customerId, instructionId, instruction?.creator.orEmpty())) {
-            throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
-        }
-        return instruction
-    }
+    /** Whether [shares] give [customerId] EDIT directly: a public link makes no collaborator. */
+    private fun isCollaborator(shares: List<com.genflowly.repository.ShareRow>, customerId: String): Boolean =
+        shares.any { it.sharedWith == customerId && it.role == ShareRole.EDIT }
 
     private fun editForbidden(customerId: String, instructionId: String) = InstructionForbiddenException(
         InstructionMessage.INSTRUCTION_EDIT_FORBIDDEN,
