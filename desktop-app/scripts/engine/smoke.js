@@ -72,6 +72,17 @@ async function main() {
   } else {
     console.error(`The engine didn't start: ${JSON.stringify(state)}`);
   }
+  if (ok && options.sandbox) {
+    // The profile the sidecar just ran under, tried by its own interpreter: TCP, ~/Documents and KERN_PROCARGS2 refused (UA-645).
+    const { probeSandbox } = require('./sandboxProbe');
+    const probed = await probeSandbox({
+      python: path.join(root, 'bin', 'python3.11'),
+      sandboxed,
+      profile: { engineRoot: root, dataDir, modelsDirs: [modelsDir], socketDir: path.join(work, 'probe-sockets') },
+    });
+    ok = probed.ok;
+    if (!ok) console.error(`The sandbox probe did not refuse everything it must: inside ${JSON.stringify(probed.inside)}, outside ${JSON.stringify(probed.outside)}`);
+  }
   await supervisor.stop();
   fs.rmSync(work, { recursive: true, force: true });
   if (!ok) process.exit(1);

@@ -11,6 +11,7 @@ on:
       - 'genai-engine/**'
       - 'desktop-app/src/engine/**'
       - 'desktop-app/scripts/engine/**'
+      - 'desktop-app/test/security/**'
       - '.github/workflows/mac-engine-tests.yml'
 
 permissions:
@@ -72,6 +73,19 @@ jobs:
       - name: Install and build the app's engine code
         working-directory: desktop-app
         run: npm ci && npm run build
+
+      # UA-645 (I-9 rule 44): fake keys of every kind planted where the app keeps them, the real
+      # sidecar (this job's Python, the Mac host's packages) runs a turn the vendor refuses while
+      # quoting the key and the prompt back, then pushes to a fake of our sync route; the database,
+      # the push bodies, the Sentry envelopes, the sidecar's output and Electron's engine log are
+      # scanned for every decoy.
+      - name: Decoy-leak test against the real sidecar
+        working-directory: desktop-app
+        env:
+          DECOY_LEAK: '1'
+          GENFLOWLY_HIDDEN: '1'
+          GENFLOWLY_ENGINE_SOURCE: ${{ github.workspace }}/genai-engine
+        run: GENFLOWLY_ENGINE_PYTHON="$(python -c 'import sys; print(sys.executable)')" npx jest test/security/decoyLeak.test.ts --forceExit
 
       - name: Cache the engine build's downloads
         uses: actions/cache@v4
