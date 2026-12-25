@@ -1,0 +1,144 @@
+name: Mac Engine Publish
+
+# Publishes an engine package to a stage's feed, by hand only (UA-600, UA-601, UA-604): the signed
+# CPython tree scripts/engine/build.js assembles on Apple silicon, notarized on its own (loose files
+# can't be stapled: the app checks the tree against its pin), started once as the app starts it, then
+# uploaded to the stage's desktop releases bucket under engines/<version>/engine.zip with its entry in
+# releases.json's `engines` (scripts/manifest.js add-engine), the package first and the manifest
+# last. The run's summary gives the pin to commit as desktop-app/resources/engine/engine.json: the
+# next Mac App Release is then paired with that engine (its `engine` in releases.json), and its app
+# downloads the engine at first launch, and before installing an update that pairs with a newer one.
+#
+# Development stays a choice here although the app no longer releases there (UA-662): a local build
+# against the dev API reads the dev feed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The engine version to build and publish (major.minor.patch, as genai-engine/hosts/mac/VERSION says).
+        type: string
+        required: true
+      target:
+        description: Which stage's feed to publish to
+        type: choice
+        options: [production, development]
+        default: production
+
+permissions:
+  contents: read
+
+# One writer of the stage's releases.json at a time, with Mac App Release and Mac Model Publish.
+concurrency:
+  group: mac-releases-${{ inputs.target }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TARGET: ${{ inputs.target }}
+
+jobs:
+  engine:
+    name: Build, notarize and publish the engine package
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: ${{ inputs.target }}
+    defaults:
+      run:
+        working-directory: desktop-app
+    env:
+      ENGINE: ${{ inputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install and build
+        run: npm ci && npm run build
+
+      - name: Signing certificate and notarization key
+        uses: ./.github/actions/mac-signing
+        with:
+          certificate: ${{ secrets.MAC_DEVELOPER_ID_CERT_P12 }}
+          certificate-password: ${{ secrets.MAC_DEVELOPER_ID_CERT_PASSWORD }}
+          notary-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+
+      - name: Build and sign the engine package
+        run: |
+          set -euo pipefail
+          IDENTITY="$(node -e "const r=require('./scripts/release.js');console.log(r.findIdentity()||'')")"
+          if [ -z "$IDENTITY" ]; then echo "::error::No Developer ID Application identity to sign the engine with."; exit 1; fi
+          node scripts/engine/build.js --version "$ENGINE" --identity "$IDENTITY" --out "$RUNNER_TEMP/engine-build"
+
+      # The zip is notarized on its own and the job fails on any issue the notary lists. Nothing is
+      # stapled (loose files can't be): the app checks every file against its pin before each launch.
+      - name: Notarize the engine package
+        env:
+          APPLE_API_KEY: ${{ runner.temp }}/notary.p8
+          APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          ZIP="$RUNNER_TEMP/engine-build/engine-$ENGINE.zip"
+          xcrun notarytool submit "$ZIP" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
+            --wait --timeout 45m --output-format json > "$RUNNER_TEMP/notary.json"
+          ID="$(node -p "require('$RUNNER_TEMP/notary.json').id")"
+          STATUS="$(node -p "require('$RUNNER_TEMP/notary.json').status")"
+          xcrun notarytool log "$ID" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" "$RUNNER_TEMP/notary-log.json"
+          ISSUES="$(node -p "(require('$RUNNER_TEMP/notary-log.json').issues || []).length")"
+          node -e "for (const i of require('$RUNNER_TEMP/notary-log.json').issues || []) console.log(i.severity + ' ' + i.path + ': ' + i.message)"
+          echo "Notarization $ID: $STATUS, $ISSUES issue(s)." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$STATUS" != "Accepted" ] || [ "$ISSUES" != "0" ]; then echo "::error::The engine package was not notarized cleanly ($STATUS, $ISSUES issues)."; exit 1; fi
+
+      - name: Smoke test the engine
+        run: node scripts/engine/smoke.js --engine "$RUNNER_TEMP/engine-build/engine" --entry "$RUNNER_TEMP/engine-build/engine.json"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          KEY="engines/$ENGINE/engine.zip"
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/releases.json"
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          fi
+          node scripts/manifest.js add-engine --in "$RUNNER_TEMP/releases.json" --dry-run --entry "$RUNNER_TEMP/engine-build/engine.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/engine-build/engine-$ENGINE.zip" "s3://$BUCKET/$KEY" --content-type application/zip --only-show-errors
+          node scripts/manifest.js add-engine --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+            --entry "$RUNNER_TEMP/engine-build/engine.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors
+          PIN="$(node -p "const e=require('$RUNNER_TEMP/engine-build/engine.json'); JSON.stringify({ version: e.version, manifestSha256: e.manifestSha256 }, null, 2)")"
+          {
+            echo "Published engine $ENGINE to $TARGET: s3://$BUCKET/$KEY and releases.json."
+            echo ""
+            echo "To pair the next release with it, commit this as desktop-app/resources/engine/engine.json:"
+            echo '```json'
+            echo "$PIN"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
