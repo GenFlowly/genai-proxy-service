@@ -13,6 +13,7 @@ import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -31,7 +32,9 @@ class ContentReportsContractTest {
     private val ddb = DynamoDbLocal.client
     private val reports = ContentReportRepository(ddb)
     private val purge = PurgeRepository(ddb, KotlinLogging.logger("ContentReportsContractTest"))
-    private val filed = Instant.parse("2026-12-25T10:00:00Z")
+    // DynamoDB Local removes a row once its TTL has passed, so the reports are filed now and expire later.
+    private val filed = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+    private val expires = filed.plusSeconds(86400)
 
     @BeforeTest
     fun setUp() {
@@ -60,9 +63,9 @@ class ContentReportsContractTest {
 
     @Test
     fun `deleting the reported item removes its excerpt, title and details from every report on it, and no other`() = runTest {
-        reports.createIfAbsent(report("conv-1", "CU-R1"), filed)
-        reports.createIfAbsent(report("conv-1", "CU-R2"), filed)
-        reports.createIfAbsent(report("conv-2", "CU-R1"), filed)
+        reports.createIfAbsent(report("conv-1", "CU-R1"), expires)
+        reports.createIfAbsent(report("conv-1", "CU-R2"), expires)
+        reports.createIfAbsent(report("conv-2", "CU-R1"), expires)
 
         assertEquals(2, purge.scrubReportsOn("conv-1"))
 
@@ -76,5 +79,27 @@ class ContentReportsContractTest {
         }
         assertEquals("user: PHI excerpt", reports.get("conv-2", "CU-R1")!!.contentSnapshot)
         assertEquals(0, purge.scrubReportsOn("conv-none"))
+    }
+
+    @Test
+    fun `a deleted account's reports lose what it wrote and its username, open or resolved, and no one else's do`() = runTest {
+        reports.createIfAbsent(report("conv-1", "CU-GONE").copy(reporterUsername = "gone"), expires)
+        reports.createIfAbsent(report("conv-2", "CU-GONE").copy(reporterUsername = "gone"), expires)
+        reports.resolveIfOpen("conv-2", "CU-GONE", ReportResolution.DISMISSED, null, "ADMIN", filed.toString(), expires)
+        reports.createIfAbsent(report("conv-1", "CU-STAYS").copy(reporterUsername = "stays"), expires)
+
+        assertEquals(2, purge.scrubReportsBy("CU-GONE"))
+
+        for (entity in listOf("conv-1", "conv-2")) {
+            val scrubbed = reports.get(entity, "CU-GONE")!!
+            assertNull(scrubbed.details)
+            assertNull(scrubbed.reporterUsername)
+            assertEquals(ReportReason.HARASSMENT, scrubbed.reason)
+            assertEquals("user: PHI excerpt", scrubbed.contentSnapshot)
+        }
+        assertEquals(ReportStatus.RESOLVED, reports.get("conv-2", "CU-GONE")!!.status)
+        val other = reports.get("conv-1", "CU-STAYS")!!
+        assertEquals("my words" to "stays", other.details to other.reporterUsername)
+        assertEquals(0, purge.scrubReportsBy("CU-NONE"))
     }
 }

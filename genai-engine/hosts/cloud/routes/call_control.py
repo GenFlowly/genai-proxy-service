@@ -27,7 +27,9 @@ class AttachCallRequest(BaseModel):
     customer_id: str
     # Optional initial session.update payload (e.g. tool declarations).
     session_update: dict | None = None
-    # Where to POST the model's function calls; response {"output": str}.
+    # Refused when set (voice.call_control.WebhookRefused): the engine posts a
+    # call's function calls to no URL a caller names. Declared so a caller that
+    # sends one is told, rather than silently ignored.
     webhook_url: str | None = None
     webhook_secret: str | None = None
 

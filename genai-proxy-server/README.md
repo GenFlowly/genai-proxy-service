@@ -94,8 +94,8 @@ client ──WS──> genai-proxy-server ──WS──> retrieval-server /voic
 1. The client sends a `session.init` frame shaped like a GenerateText request
    (`aiConfig {aiVendor, model, maxTokens}`, optional
    `prompt {instructionId, instructionVersion}`, optional `conversationId`,
-   `client`, `agentic`, optional `voice`). Browsers can pass the Auth0 JWT as an
-   `access_token` query parameter (WebSockets cannot set headers).
+   `client`, `agentic`, optional `voice`). The token goes in the `Authorization`
+   header only; a browser relays the WebSocket through its own backend.
 2. The proxy resolves the customer, instruction and conversation, loads prior
    messages, injects `customer_id` + `llm_credentials` server-side (dropping any
    client-supplied values) and forwards the enriched init to the
@@ -126,12 +126,11 @@ resampler, gapless playback, barge-in handling, live transcript) lives in
 
 ### Voice troubleshooting
 
-- **Browser + developer API key**: the `access_token` query-parameter fallback
-  is wired to the Auth0 JWT provider only; `gfy_` keys are read exclusively
-  from the `Authorization` header, which browsers cannot set on WebSockets.
-  Browser apps using a developer key must relay the WebSocket through their own
-  backend (the pattern used by `examples/realtime-voice-app`). A `gfy_` key
-  passed via `access_token` yields a 401 on the upgrade.
+- **Browser clients**: tokens (Auth0 JWTs and `gfy_` keys alike) are read from
+  the `Authorization` header only, which browsers cannot set on WebSockets.
+  Browser apps relay the WebSocket through their own backend (the pattern used
+  by `examples/realtime-voice-app`). A token passed in the URL
+  (`?access_token=`) yields a 401 on the upgrade.
 - **`Failed to connect to openai: ... model_not_found`** (relayed as an `error`
   frame, WS close 3003/4004): the vendor rejected the model id at connect time.
   See the model-listing caveat above — the catalog lists ids the customer's key

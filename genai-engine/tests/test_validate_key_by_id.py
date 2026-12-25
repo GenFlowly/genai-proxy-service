@@ -3,7 +3,7 @@ whatever its status, or the customer's stored or staged item; a body that
 carries a key of its own is refused (UA-509). The vendor's words come back redacted.
 No AWS or vendor is reached."""
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 import graph.credentials as credentials
@@ -112,6 +112,61 @@ class ValidateKeyRouteTest(unittest.TestCase):
             )
         self.assertEqual(response.json(), {"provider": "openai", "valid": False, "error": "no key to check"})
         self.assertEqual(self.checked, [])
+
+
+class ListModelsProbeTest(unittest.IsolatedAsyncioTestCase):
+    """The OpenAI-compatible probe goes through safe_client: the base comes from
+    the provider the request names, and the key rides in its header."""
+
+    async def test_a_base_on_our_network_or_plain_http_is_never_called(self):
+        import litellm
+
+        from graph_tools.providers import safe_client
+
+        for base in ("http://localhost:11434", "https://127.0.0.1:8000/v1",
+                     "https://genai-retrieval-server-production.flycast/v1"):
+            with patch.object(validate_key_module, "_openai_compat_base", return_value=base), \
+                    patch.object(litellm, "models_by_provider", {"probe": ["probe/m"]}), \
+                    patch.object(litellm, "acompletion", side_effect=AssertionError("completion called")) as done:
+                with self.assertRaises(safe_client.UnsafeRequestError, msg=base):
+                    await validate_key_module._check_via_litellm("probe", "key-value-123456")
+            done.assert_not_called()
+
+    async def test_a_redirect_is_not_followed_and_the_probe_falls_through(self):
+        import litellm
+
+        from graph_tools.providers import safe_client
+
+        calls = []
+
+        async def request(method, url, **kwargs):
+            calls.append((method, url, kwargs.get("headers")))
+            return safe_client.HttpResponse(302, {"location": "http://169.254.169.254/"}, "")
+
+        completion = AsyncMock()
+        with patch.object(validate_key_module, "_openai_compat_base", return_value="https://api.example.com/v1"), \
+                patch.object(validate_key_module.safe_client, "request", side_effect=request), \
+                patch.object(litellm, "models_by_provider", {"probe": ["probe/m"]}), \
+                patch.object(litellm, "model_cost", {}), \
+                patch.object(litellm, "acompletion", completion):
+            await validate_key_module._check_via_litellm("probe", "key-value-123456")
+        self.assertEqual([c[1] for c in calls], ["https://api.example.com/v1/models"])
+        completion.assert_awaited_once()
+
+    async def test_a_rejected_key_is_invalid(self):
+        import litellm
+
+        from graph_tools.providers import safe_client
+
+        async def request(method, url, **kwargs):
+            return safe_client.HttpResponse(401, {}, '{"error": "bad key key-value-123456"}')
+
+        with patch.object(validate_key_module, "_openai_compat_base", return_value="https://api.example.com/v1"), \
+                patch.object(validate_key_module.safe_client, "request", side_effect=request), \
+                patch.object(litellm, "models_by_provider", {"probe": ["probe/m"]}):
+            with self.assertRaises(PermissionError) as refused:
+                await validate_key_module._check_via_litellm("probe", "key-value-123456")
+        self.assertNotIn("key-value-123456", str(refused.exception))
 
 
 if __name__ == "__main__":

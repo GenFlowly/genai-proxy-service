@@ -13,6 +13,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 /** F-06 (UA-684): an instruction's shares follow [SharePolicy]; its creator owns them, never a share row. */
@@ -80,6 +81,14 @@ class InstructionShareRoleTest {
         assertFailsWith<InstructionForbiddenException> { service.unshareInstruction(ins, public, editor) }
         assertFailsWith<InstructionForbiddenException> { service.unshareInstruction(ins, "CU-OTHER", editor) }
         coVerify(exactly = 0) { shareRepo.unshareEntityWithCustomer(any(), any()) }
+    }
+
+    @Test
+    fun `the public share is VIEW only, the creator's included, and one stored as EDIT reads as VIEW (F-06 follow-up)`() = runTest {
+        assertFailsWith<InstructionForbiddenException> { service.shareInstruction(ins, public, owner, ShareRole.EDIT) }
+        assertNoShareWritten()
+        shares += ShareRow(public, ShareRole.EDIT, owner)
+        assertEquals(ShareRole.VIEW, service.getInstructionVersion("CU-PASSERBY", ins, 1)?.role)
     }
 
     @Test

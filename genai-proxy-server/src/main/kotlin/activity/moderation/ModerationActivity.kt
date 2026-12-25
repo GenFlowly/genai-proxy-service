@@ -71,7 +71,15 @@ fun Route.registerModerationRoutes(
             call.handleModerationErrors("create block") {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val request = call.receive<CreateBlockRequest>()
-                blockService.block(customerId, request.customerId)
+                val entityType = request.entityType
+                val entityId = request.entityId
+                val blocked = when {
+                    entityType != null && !entityId.isNullOrBlank() -> contentReportService.ownerToBlock(customerId, entityType, entityId)
+                    else -> request.targetCustomerId?.takeIf { it.isNotBlank() }
+                } ?: return@handleModerationErrors call.respondMessage(
+                    HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "targetCustomerId, or entityType and entityId"
+                )
+                blockService.block(customerId, blocked)
                 call.respond(StatusResponse("success"))
             }
         }

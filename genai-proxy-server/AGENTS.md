@@ -45,9 +45,12 @@ fun Route.registerThingRoutes(service: ThingService, customerProfileService: Cus
   enums in `messages/AllServerMessages.kt` and add the text to
   `genai-react-app/src/i18n/locales/en/translation.json` (`serverMessages`) and
   `IOS App/AI Wrapper/en.lproj/Localizable.strings`.
-- Tokens come from the `Authorization` header. Do not widen the `access_token` query fallback in
-  `Application.kt` (semgrep `access-token-query-param`, F-28).
-- CORS (`config/Cors.kt`): origins come from config; no `anyHost()` (semgrep `cors-anyhost`).
+- Tokens come from the `Authorization` header only; no route reads one from the URL (semgrep
+  `access-token-query-param`, F-28; `config/AccessTokenQueryTest.kt`).
+- CORS (`config/Cors.kt`): origins come from config (`CORS_ALLOWED_ORIGINS` plus
+  `ADMIN_PANEL_ORIGINS`), echoed exactly, never with credentials. Any request header passes a
+  preflight (an extension's header once emptied the web app); unlisted ones are logged. No
+  `anyHost()` or `allowCredentials = true` (semgrep `cors-anyhost`, `config/CorsTest.kt`).
 
 ## Public routes (no credential, or optional credential)
 
@@ -63,9 +66,9 @@ annotation, and when a pending row's file has been annotated.
 | -- | -- | -- | -- | -- |
 | `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string; `/health` also `X-Engine-Calls-Signed: v1` when the proxy signs its engine calls (the deploy workflows read it) | rule allowlist |
 | `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy | rule allowlist |
-| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec | rule allowlist |
+| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation; routed only when `API_DOCS_ENABLED=true` (off by default on every stage; dev's fly.toml sets it) | the OpenAPI spec | rule allowlist |
 | `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) | pending (UA-730) |
-| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares | the shared conversation as every non-author gets it: senders as per-conversation aliases with a display name (no picture through the link), no customer ids, storage keys, instruction ids, tokens, costs or run ids; `/chat/meta` the title only | `@PublicRoute` |
+| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares | the shared conversation as every non-author gets it: senders as per-conversation aliases with a display name (no picture through the link), no customer ids, storage keys, instruction ids, tokens or costs; in-flight run ids only to a signed-in reader, whose reattach stream (`GET /api/v1/runs/{runId}/stream`) gives anyone but the turn's author the text, stop reason, redacted activity and sources and file names without keys, never tool calls or input requests; `/chat/meta` the title only | `@PublicRoute` |
 | `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only | `@PublicRoute` |
 
 The pending rows still need their `@PublicRoute` annotation; until then the semgrep inventory
@@ -81,19 +84,24 @@ lists them. When one is annotated, change its row to `@PublicRoute` in the same 
 - Every new route, repository method or share path gets a negative test: another customer gets
   403/404. Copy `src/test/kotlin/activity/GenerationWriteAccessRoutesTest.kt` (routes) or
   `src/test/kotlin/contract/*ContractTest.kt` (DynamoDB Local).
-- Invariant tests to extend: `activity/admin/RouteTableTest.kt` (walks the real route tree),
+- Invariant tests to extend: `activity/RouteRegistryTest.kt` (every route authenticated unless
+  in the public-route table above), `activity/admin/RouteTableTest.kt` (walks the real route tree),
   `messages/ServerMessageTest.kt`, `config/InternalErrorsTest.kt`, `config/CorsTest.kt`,
   `contract/DynamoDbSchemaContractTest.kt`.
 
 ## Logs and outbound calls
 
 - Never log a token, key, email, prompt or message text in production: user content is logged
-  only when `logContent` (= not production) is set; use `LogSanitize.sub()`, `SecretRedaction`
+  only when `logContent` is set (`LOG_CONTENT=true`, off by default and refused in production,
+  `config/ServingConfig.kt`); use `LogSanitize.sub()`, `SecretRedaction`
   and `redactedForLog()`; `LogValueMasker` scrubs every line as a last resort. Prove it with a
   `ListAppender` test (`utils/SecretRedactionTest.kt`).
 - The proxy never fetches a customer-supplied URL itself: previews and discovery go to the
-  engine's `safe_client`. Customer endpoints are validated on write (`VectorDbEndpoints.normalize`
-  is the strict pattern: https, no IPs or localhost, host allowlist).
+  engine's `safe_client`. Customer endpoints are validated on write with `utils/PublicUrls.check`
+  (https, a public DNS name, no IP literals or internal names, every resolved address public):
+  vector-DB endpoints, custom tool and MCP URLs, voice webhooks. `VectorDbEndpoints.normalize`
+  adds a host allowlist for platform clusters. Tool headers never carry `{{args.*}}` or a header
+  the connection or the platform owns (`CustomerToolValidator`).
 - Calls to the engine (`providers/Engine*Client.kt`, `RunsClient`, `CodingJobsClient`,
   `RetrievalServerClient`) must carry the signed service identity the engine verifies (F-02);
   never rely on the private network, and never send a customer id the engine trusts without it.

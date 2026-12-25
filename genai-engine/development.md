@@ -190,10 +190,14 @@ All three are read-only by design: they return proposals the proxy then saves.
 The two connector endpoints take a URL the USER typed, which is why they live
 here rather than in the proxy — this is where the SSRF-hardened client
 (`graph_tools/providers/safe_client.py`) is. That module refuses non-https
-destinations, any host resolving to loopback/private/link-local/reserved space,
-redirects, unbounded time or size, and caller-set transport headers. Its one
-known gap, DNS rebinding between validation and connection, is documented in the
-module rather than left to be discovered.
+destinations, any host resolving to loopback/private/link-local/reserved space or
+to a special-purpose block Python 3.11 doesn't know (CGNAT, NAT64, benchmarking,
+IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`, `.fly.dev`,
+single labels; `SAFE_CLIENT_DENIED_HOST_SUFFIXES` adds more), redirects,
+unbounded time or size, and caller-set transport headers. The connection goes to
+the address the check approved (`pinned_transport`), so a DNS answer that changes
+after the check is never used; MCP connections (`mcp_tool.mcp_session`) are
+validated and pinned the same way each time they open.
 
 A tool stays `draft` until a dry run succeeds. Only `active` records are ever
 bound, and a customer-defined tool is never enabled implicitly — see
@@ -224,7 +228,10 @@ multi-hop retrieval a feed-forward pipeline cannot express. It is
 **explicit-only**: excluded from the all-built-ins enablement default
 (`_EXPLICIT_ONLY_TOOLS` in `graph/tools_runtime.py`) so an existing pipeline
 graph with an unscoped TOOL_EXECUTOR node never starts retrieving twice; a
-TOOL_EXECUTOR config must name it in `"tools"`.
+TOOL_EXECUTOR config must name it in `"tools"`. `generate_pdf` is explicit-only
+too, and in production it exists only while `PDF_TOOL_ENABLED=true`: it renders
+model-written markdown, with raw HTML escaped and every resource the document
+asks for refused except inline `data:` images.
 
 A turn's tool calls execute **concurrently** (`asyncio.gather` in
 `graph/nodes/tool_executor.py`) with per-call error isolation; rendering and
@@ -297,9 +304,13 @@ in the ciphertext), memoized per run so a looping graph does one DDB+KMS round-t
 node. Mirrors the proxy's own `CustomerCredentialsRepository`/`KMSProvider` path; needs
 `dynamodb:GetItem` on that table + `kms:Decrypt` granted to this service's IAM role.
 
-**Supabase connection mode matters.** Use the Supabase **session pooler** URL (port 5432,
-`sslmode=require`) for `DATABASE_URL` — never the **transaction pooler** (6543), which breaks
-advisory locks. P0 confirmed `LISTEN/NOTIFY` does **not** work over Supabase's pooler in any mode,
+**Supabase connection mode matters.** Use the Supabase **session pooler** URL (port 5432) for
+`DATABASE_URL` — never the **transaction pooler** (6543), which breaks advisory locks. In production
+(`APP_ENV=production`) the URL must carry `sslmode=verify-full` and the server's CA must be given:
+either `sslrootcert=` in the URL or the CA's PEM text in the `DATABASE_SSL_ROOT_CERT` Fly secret
+(Supabase dashboard → Database settings → SSL configuration → download the certificate). Without
+both, `durable_runtime` logs `DATABASE_TLS_UNVERIFIED` and leaves durable runs off (the proxy then
+streams statelessly); development accepts any `sslmode`. P0 confirmed `LISTEN/NOTIFY` does **not** work over Supabase's pooler in any mode,
 so DBOS runs with `use_listen_notify=False` (it polls) and the reattach channel polls the events
 table; neither needs NOTIFY. DBOS keeps its tables in a schema via `dbos_system_schema`, so the one
 Supabase `postgres` database is sufficient.
@@ -334,9 +345,18 @@ internals, which is why `dbos` is pinned exactly; re-check those internals befor
 Ended runs don't linger. Each workflow deletes its LangGraph checkpoints when it ends, and a sweep
 (`run_cleanup.sweep`, at startup and then every `RUN_CLEANUP_INTERVAL_SEC`, default 10 minutes)
 deletes runs that ended more than `RUN_RETENTION_SEC` (default 30 minutes) ago, plus any checkpoint
-or event rows left without a run. Customer content therefore stays in Supabase only while a run is
-in flight and for under an hour after, which is what the privacy policy promises; keep the two
-settings' sum under an hour.
+or event rows left without a run. An ended run's streamed events (tokens, sources, tool calls,
+activity) go sooner, once `RUN_EVENT_CONTENT_RETENTION_SEC` (default 5 minutes) has passed; its
+terminal event, which carries the answer, stays for status reads and reattach. Customer content
+therefore stays in Supabase only while a run is in flight and for under an hour after, which is what
+the privacy policy promises; keep the two settings' sum under an hour.
+
+**What DBOS stores is JSON.** `graph/durable_serializer.py` is the serializer: it writes JSON and
+reads back only plain values and the few types it rebuilds itself (an LLM step's message, a tool
+step's `ToolResult`, `PersistedError` and DBOS's own exceptions); it refuses anything else when it
+is written. DBOS's pickle path is replaced by one that refuses, so a `py_pickle` row is never
+unpickled, and at startup runs an earlier serializer left pending end `CANCELLED` without being
+read. Startup also turns on row-level security for every table in the DBOS schema.
 
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process

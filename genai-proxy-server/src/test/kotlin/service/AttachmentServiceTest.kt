@@ -1,6 +1,9 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AttachmentMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.DEFAULT_ATTACHMENT_MEDIA_TYPE
+import com.genflowly.models.MAX_ATTACHMENT_SIZE_BYTES
 import com.genflowly.models.MAX_PDF_SIZE_BYTES
 import com.genflowly.models.PDF_MEDIA_TYPE
 import com.genflowly.providers.S3Provider
@@ -14,7 +17,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * POST /attachments accepts any media type and any size >= 1 byte. The
+ * POST /attachments accepts any media type, from 1 byte up to the size cap. The
  * effective (normalized) type is what gets bound into the presigned PUT and
  * returned to the client, which must upload with exactly that Content-Type.
  */
@@ -38,8 +41,17 @@ class AttachmentServiceTest {
 
     @Test
     fun `accepts sizes far beyond the old 5 MB limit`() = runTest {
-        val upload = service.createUploadUrl(customerId, "image/png", 4L * 1024 * 1024 * 1024)
+        val upload = service.createUploadUrl(customerId, "image/png", MAX_ATTACHMENT_SIZE_BYTES)
         assertEquals("image/png", upload.mediaType)
+    }
+
+    @Test
+    fun `rejects an image declared over the size limit at presign`() = runTest {
+        val e = assertFailsWith<InvalidInputException> {
+            service.createUploadUrl(customerId, "image/png", 4L * 1024 * 1024 * 1024)
+        }
+        assertEquals(AttachmentMessage.ATTACHMENT_UPLOAD_TOO_LARGE, e.serverMessage)
+        coVerify(exactly = 0) { s3Provider.presignPut(any(), any(), any()) }
     }
 
     @Test

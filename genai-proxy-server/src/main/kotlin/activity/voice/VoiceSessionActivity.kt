@@ -46,12 +46,10 @@ fun voiceSessionSpecPath(): io.swagger.v3.oas.models.PathItem =
                 |
                 |### Connecting
                 |Authenticate with an Auth0 JWT or developer API key (`Authorization: Bearer ...`).
-                |Browsers cannot set WebSocket headers — pass the JWT as an `access_token` query
-                |parameter instead. **The `access_token` fallback accepts Auth0 JWTs only**;
-                |developer API keys (`gfy_...`) are read exclusively from the `Authorization`
-                |header, so a browser app using a developer key must relay the WebSocket through
-                |its own backend, which attaches the header (see `examples/realtime-voice-app`
-                |for a working Next.js relay).
+                |Tokens are read from the `Authorization` header only, never from the URL. Browsers
+                |cannot set WebSocket headers, so a browser app relays the WebSocket through its
+                |own backend, which attaches the header (see `examples/realtime-voice-app` for a
+                |working Next.js relay).
                 |
                 |### Handshake
                 |First frame from the client must be `session.init` (JSON text frame):
@@ -93,8 +91,8 @@ fun voiceSessionSpecPath(): io.swagger.v3.oas.models.PathItem =
                 |  include retired snapshots or models the customer's (often project-scoped)
                 |  vendor key cannot access; pick a current-generation id such as
                 |  `gpt-realtime-2.1`.
-                |- Immediate 401 on the upgrade — credentials missing/revoked, or a `gfy_` key
-                |  was passed via `access_token` (header-only, see Connecting above).
+                |- Immediate 401 on the upgrade — credentials missing/revoked, or the token was
+                |  passed in the URL instead of the `Authorization` header (see Connecting above).
                 |
                 |Full protocol reference: genai-proxy-server README and
                 |retrieval-server `voice/session.py`. A complete browser client (mic capture,
@@ -117,6 +115,9 @@ fun voiceSessionSpecPath(): io.swagger.v3.oas.models.PathItem =
             )
         }
     )
+
+/** session.init names a model, a persona and a conversation: a few kilobytes at most. */
+internal const val MAX_INIT_FRAME_BYTES = 64 * 1024
 
 /**
  * Authenticated WebSocket API for realtime voice conversations — the voice
@@ -155,7 +156,7 @@ fun Route.registerVoiceSessionRoutes(
             summary = "Realtime voice conversation (WebSocket)"
             description = "WebSocket endpoint (wss) — the voice counterpart of " +
                     "generate-text-stream. Connect with an Auth0 JWT or developer API key " +
-                    "(browsers may pass the JWT as an `access_token` query parameter), then " +
+                    "in the Authorization header (a browser relays through its own backend), then " +
                     "send a `session.init` JSON frame with `aiConfig {aiVendor, model, " +
                     "maxTokens}`, optional `prompt {instructionId, instructionVersion}`, " +
                     "optional `conversationId`, `client`, `agentic` and `voice`. The server " +
@@ -191,9 +192,10 @@ fun Route.registerVoiceSessionRoutes(
                     return@webSocket reject(VoiceMessage.VOICE_AI_DATA_CONSENT_REQUIRED)
                 }
 
-                val initText = (clientSession.incoming.receiveCatching().getOrNull() as? Frame.Text)
-                    ?.readText()
+                val initFrame = clientSession.incoming.receiveCatching().getOrNull() as? Frame.Text
                     ?: return@webSocket reject(VoiceMessage.VOICE_INIT_NOT_TEXT)
+                if (initFrame.data.size > MAX_INIT_FRAME_BYTES) return@webSocket reject(GeneralMessage.REQUEST_TOO_LARGE)
+                val initText = initFrame.readText()
 
                 val session = when (val result = voiceSessionService.initSession(customerId, initText)) {
                     is VoiceSessionService.SessionInitResult.Rejected -> return@webSocket reject(result.message, result.params, result.detail)

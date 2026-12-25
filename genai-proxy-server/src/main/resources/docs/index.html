@@ -9,8 +9,14 @@
   <body>
     <div id="app"></div>
 
-    <!-- Scalar API Reference: https://github.com/scalar/scalar -->
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <!-- Scalar API Reference: https://github.com/scalar/scalar. Pinned with its SRI hash: a
+         version bump changes both. -->
+    <script
+      src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.87.0/dist/browser/standalone.js"
+      integrity="sha384-+sgZYb2eSTs2GLw3iFI0qYbCoogQntMNTpDj7r+JdL53zyrzVGjlh2zhF9SPmc7M"
+      crossorigin="anonymous"
+      referrerpolicy="no-referrer"
+    ></script>
     <script>
       Scalar.createApiReference('#app', {
         // Spec is generated at runtime by the server (see Application.kt / ktor-openapi)

@@ -234,6 +234,9 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
 
     try:
         server_name, tools = await _list_mcp_tools(req.server_url, headers)
+    except safe_client.UnsafeRequestError as e:
+        logger.warning("MCP discover refused at connect for customer=%s: %s", req.customer_id, e)
+        return McpDiscoverResponse(ok=False, **_coded(e))
     except Exception as e:
         logger.warning(
             "MCP discover failed for %s: %s",
@@ -259,17 +262,9 @@ async def _list_mcp_tools(server_url: str, headers: dict):
     The server's own `instructions` are deliberately ignored: that is a third
     party offering text for our prompt, and it is not going there.
     """
-    from mcp import Client
-    from mcp.client.streamable_http import (
-        create_mcp_http_client,
-        streamable_http_client,
-    )
+    from graph_tools.providers.mcp_tool import mcp_session
 
-    transport = streamable_http_client(
-        server_url,
-        http_client=create_mcp_http_client(headers=headers or None),
-    )
-    async with Client(transport, read_timeout_seconds=MCP_TIMEOUT_SECONDS) as client:
+    async with mcp_session(server_url, headers, MCP_TIMEOUT_SECONDS) as client:
         listed = await client.list_tools()
         server_name = ""
         initialize_result = getattr(client, "initialize_result", None)

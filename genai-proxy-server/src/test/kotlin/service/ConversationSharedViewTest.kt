@@ -147,12 +147,21 @@ class ConversationSharedViewTest {
     }
 
     @Test
-    fun `a public-link reader gets no run ids, and the in-flight card stays`() = runTest {
+    fun `an anonymous reader, who can't reattach, gets no run ids, and the in-flight card stays`() = runTest {
         val response = readAs(anonymous)
         assertNull(response.pendingRunId)
         val inFlight = turn(response, "u3").responses!!.single { it.inFlight }
         assertNull(inFlight.runId)
         assertEquals("a3", inFlight.messageId)
+    }
+
+    @Test
+    fun `a signed-in reader who isn't the turn's author gets its run id, to watch the redacted stream live`() = runTest {
+        for (viewer in listOf(owner, passerby)) {
+            val response = readAs(viewer)
+            assertEquals("run-1", response.pendingRunId, viewer)
+            assertEquals("run-1", turn(response, "u3").responses!!.single { it.inFlight }.runId, viewer)
+        }
     }
 
     @Test
@@ -176,7 +185,7 @@ class ConversationSharedViewTest {
     }
 
     @Test
-    fun `the owner sees a collaborator's turns redacted and gets no run id for their in-flight turn`() = runTest {
+    fun `the owner sees a collaborator's turns redacted`() = runTest {
         val response = readAs(owner)
         val theirs = turn(response, "u2")
         assertEquals("participant-2", theirs.sender!!.customerId)
@@ -185,8 +194,6 @@ class ConversationSharedViewTest {
         assertNull(theirs.responses!!.single().inputTokens)
         assertEquals(owner, turn(response, "u1").sender!!.customerId)
         assertEquals("INS-OWNER", turn(response, "u1").prompt.instructionId)
-        assertNull(response.pendingRunId)
-        assertNull(turn(response, "u3").responses!!.single { it.inFlight }.runId)
         assertFalse(editor in json(response))
     }
 

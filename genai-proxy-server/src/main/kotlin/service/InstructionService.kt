@@ -82,6 +82,7 @@ class InstructionService(
     private val healer: RenderHealer? = null,
     private val cacheVersions: CacheVersionService? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
+    private val purge: com.genflowly.repository.PurgeRepository? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -533,7 +534,8 @@ class InstructionService(
         val publicShare = sharedUsers.find { it.customerId == PUBLIC_CUSTOMER_ID }
         if ((specificShare ?: publicShare) == null) return null
         if (customerId != PUBLIC_CUSTOMER_ID && blockService.isBlockedEitherWay(customerId, instruction.creator)) return null
-        return if (specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
+        // The public share is read-only whatever its row says (SharePolicy grants it VIEW only).
+        return if (specificShare?.role == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
     }
 
     /** The instruction's first line, without markdown markers, when nothing else names it. */
@@ -808,9 +810,7 @@ class InstructionService(
             if (!isOwner) {
                 val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instructionId)
                 val specificShare = sharedUsers.find { it.customerId == customerId }
-                val publicShare = sharedUsers.find { it.customerId == "PUBLIC" }
-                val hasEdit = specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT
-                if (!hasEdit) {
+                if (specificShare?.role != ShareRole.EDIT) {
                     throw editForbidden(customerId, instructionId)
                 }
                 return sharedUsersResolver.getUsersWithSharedEntityFor(customerId, instructionId)
@@ -828,6 +828,8 @@ class InstructionService(
         if (latestVersion != null) {
             val instruction = instructionRepository.getInstruction(instructionId, latestVersion)
             if (instruction != null && instruction.creator == customerId) {
+                // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
+                purge?.scrubReportsOn(instructionId)
                 instructionRepository.deleteInstruction(instructionId)
                 versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
                 followers?.deleteForInstruction(instructionId)

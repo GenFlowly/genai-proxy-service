@@ -37,7 +37,8 @@ enum SharedItem: Equatable, Hashable {
 }
 
 struct SharedItemOwner: Decodable, Equatable {
-    let ownerCustomerId: String
+    /// Only when the item is shared with this person directly; a public-link reader blocks by the item.
+    var ownerCustomerId: String?
     var ownerUsername: String?
     var ownerName: String?
     var canBlock: Bool
@@ -123,7 +124,11 @@ enum ModerationService {
         let details: String?
     }
 
-    private struct BlockRequest: Encodable { let customerId: String }
+    private struct BlockRequest: Encodable { let targetCustomerId: String }
+    private struct BlockItemOwnerRequest: Encodable {
+        let entityType: String
+        let entityId: String
+    }
 
     static func owner(token: String, item: SharedItem) async throws -> SharedItemOwner {
         var components = URLComponents(url: Endpoints.sharedItemOwner, resolvingAgainstBaseURL: false)!
@@ -144,7 +149,13 @@ enum ModerationService {
     }
 
     static func block(token: String, customerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: BlockRequest(customerId: customerId))
+        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: BlockRequest(targetCustomerId: customerId))
+    }
+
+    /// Blocks the owner of an item this person can see; the server finds who that is.
+    static func blockOwner(token: String, item: SharedItem) async throws {
+        let body = BlockItemOwnerRequest(entityType: item.entityType, entityId: item.entityId)
+        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: body)
     }
 
     static func unblock(token: String, customerId: String) async throws {
