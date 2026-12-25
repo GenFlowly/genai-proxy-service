@@ -66,7 +66,7 @@ annotation, and when a pending row's file has been annotated.
 | -- | -- | -- | -- | -- |
 | `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string | rule allowlist |
 | `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy | rule allowlist |
-| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation; routed only when `API_DOCS_ENABLED` (off in production unless set) | the OpenAPI spec | rule allowlist |
+| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation; routed only when `API_DOCS_ENABLED=true` (off by default on every stage; dev's fly.toml sets it) | the OpenAPI spec | rule allowlist |
 | `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) | pending (UA-730) |
 | `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares | the shared conversation as every non-author gets it: senders as per-conversation aliases with a display name (no picture through the link), no customer ids, storage keys, instruction ids, tokens, costs or run ids; `/chat/meta` the title only | `@PublicRoute` |
 | `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only | `@PublicRoute` |

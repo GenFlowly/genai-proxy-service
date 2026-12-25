@@ -10,11 +10,14 @@ class ServingConfigTest {
         ServingConfig.fromEnv(environment) { name -> vars.toMap()[name] }
 
     @Test
-    fun `production serves no docs unless asked to`() {
+    fun `docs are served only when API_DOCS_ENABLED is true, whatever APP_ENV says`() {
         assertFalse(config("production").apiDocsEnabled)
-        assertTrue(config("production", "API_DOCS_ENABLED" to "true").apiDocsEnabled)
-        assertTrue(config("development").apiDocsEnabled)
-        assertFalse(config("development", "API_DOCS_ENABLED" to "false").apiDocsEnabled)
+        assertFalse(config("development").apiDocsEnabled)
+        assertFalse(config(ServingConfig.environmentOf(null)).apiDocsEnabled)
+        assertFalse(config("prodution").apiDocsEnabled)
+        assertFalse(config("development", "API_DOCS_ENABLED" to "yes").apiDocsEnabled)
+        assertTrue(config("development", "API_DOCS_ENABLED" to "true").apiDocsEnabled)
+        assertTrue(config("production", "API_DOCS_ENABLED" to "TRUE").apiDocsEnabled)
     }
 
     @Test

@@ -408,7 +408,7 @@ fun Application.configureRouting(
         }
 
         // The generated OpenAPI spec, Swagger UI and the Scalar docs page: public when served,
-        // and served only when API_DOCS_ENABLED (off in production unless set).
+        // and served only when API_DOCS_ENABLED=true (off by default on every stage).
         if (appConfig.serving.apiDocsEnabled) {
             route("/api.json") {
                 openApi()

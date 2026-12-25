@@ -187,7 +187,7 @@ A live run of the admin panel against the dev data needs four local pieces: an a
 
 ## API Documentation (OpenAPI / Swagger)
 
-The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step. The three docs routes below are routed only when `API_DOCS_ENABLED` is on: by default outside production, and in production only when it is set to `true`.
+The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step. The three docs routes below are routed only when `API_DOCS_ENABLED=true`: off by default on every stage, so a missing or misspelled `APP_ENV` can't publish them. The dev Fly app sets it (`fly.toml`); for a local run, set it in `genai-proxy-server/.env`.
 
 - Spec (JSON): `http://localhost:8080/api.json`
 - Swagger UI (internal/dev): `http://localhost:8080/swagger` (redirects to `/swagger/index.html`)

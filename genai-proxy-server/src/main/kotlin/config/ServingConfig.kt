@@ -13,7 +13,7 @@ data class ServingConfig(
      * the API's own origin.
      */
     val corsAllowedOrigins: Set<String> = emptySet(),
-    /** API_DOCS_ENABLED: whether /docs, /swagger and /api.json are served. Off in production unless set to "true". */
+    /** API_DOCS_ENABLED: whether /docs, /swagger and /api.json are served: only when set to "true", on any stage. */
     val apiDocsEnabled: Boolean = false,
     /** REQUEST_BODY_LIMIT_BYTES: the largest request body any route reads; a larger one is 413. */
     val requestBodyLimitBytes: Long = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
@@ -45,18 +45,12 @@ data class ServingConfig(
         fun environmentOf(raw: String?): String = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "development"
 
         fun fromEnv(environment: String, env: (String) -> String? = System::getenv): ServingConfig {
-            val production = environment == PRODUCTION
             fun list(name: String): Set<String> =
                 env(name)?.split(",")?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
-            fun flag(name: String): Boolean? = when (env(name)?.trim()?.lowercase()) {
-                "true" -> true
-                "false" -> false
-                else -> null
-            }
             fun positiveLong(name: String): Long? = env(name)?.trim()?.toLongOrNull()?.takeIf { it > 0 }
             return ServingConfig(
                 corsAllowedOrigins = list("CORS_ALLOWED_ORIGINS").map { it.trimEnd('/') }.toSet(),
-                apiDocsEnabled = flag("API_DOCS_ENABLED") ?: !production,
+                apiDocsEnabled = env("API_DOCS_ENABLED")?.trim().equals("true", ignoreCase = true),
                 requestBodyLimitBytes = positiveLong("REQUEST_BODY_LIMIT_BYTES") ?: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
                 syncVectorsBodyLimitBytes = positiveLong("SYNC_VECTORS_BODY_LIMIT_BYTES") ?: DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
                 rateLimitPerIpPerMinute = env("RATE_LIMIT_PER_IP_PER_MINUTE")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
