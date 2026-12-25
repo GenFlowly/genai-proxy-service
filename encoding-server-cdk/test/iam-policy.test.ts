@@ -161,6 +161,16 @@ test("a vendor-key reader gets one customer's row (GetItem), never a Scan of eve
   }
 });
 
+test("usage rollups are added to per customer and read by key, never scanned, since a Scan lists every customer (UA-708)", () => {
+  for (const name of ROLES.keys()) {
+    const actions = actionsOnTableOrIndex(name, 'CustomerAIUsage');
+    assert.ok(actions.every((a) => ['dynamodb:UpdateItem', 'dynamodb:BatchGetItem'].includes(a)), `${name}: ${actions}`);
+  }
+  for (const name of ['create-and-store', 'poll-voyage-batches']) {
+    assert.ok(actionsOnTableOrIndex(name, 'CustomerAIUsage').includes('dynamodb:UpdateItem'), name);
+  }
+});
+
 test('a profile is read by its key (GetItem on (sub, client), Query on sub), never scanned', () => {
   for (const name of ['ingest-notes', 'create-collections']) {
     assert.deepEqual(actionsOn(name, tableArn('CustomerProfile')), ['dynamodb:GetItem', 'dynamodb:Query'], name);

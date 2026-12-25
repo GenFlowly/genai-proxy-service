@@ -32,6 +32,12 @@ export const AUDITED_TABLES: readonly string[] = [
     'SharedConversations',
     'ContentReports',
     'AdminAuditLog',
+    'CustomerGraphs',
+    'CustomerGraphNodes',
+    'CustomerPreferences',
+    'CustomerLocalMcpServers',
+    'CodingJobs',
+    'AgentTestRuns',
 ];
 
 /** Context flag (`-c genai-proxy-service:guardDutyDetector=true`) that creates the region's GuardDuty detector. */
@@ -91,6 +97,10 @@ export class AuditStack extends cdk.Stack {
             objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
             enforceSSL: true,
             versioned: true,
+            // Each log file stays undeletable for the retention period by anyone without
+            // s3:BypassGovernanceRetention; COMPLIANCE would bind even the root user, irreversibly.
+            objectLockEnabled: true,
+            objectLockDefaultRetention: s3.ObjectLockRetention.governance(RETENTION),
             removalPolicy: cdk.RemovalPolicy.RETAIN,
             lifecycleRules: [
                 {

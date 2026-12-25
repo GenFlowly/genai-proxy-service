@@ -50,7 +50,7 @@ fun Route.registerCustomerRequestAgentRoutes(
     customerRequestAgentMapService: CustomerRequestAgentMapService,
     customerProfileService: CustomerProfileService,
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.REQUEST_AGENT_MAP, {
             tags("Agents")
             summary = "List default actions and this account's agent overrides"

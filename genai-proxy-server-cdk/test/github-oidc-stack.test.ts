@@ -85,8 +85,10 @@ for (const stage of STAGES_UNDER_TEST) {
     const wildcard = deployStatements.filter((s) => list(s.statement.Resource).includes('*'));
     assert.deepEqual(wildcard.map((s) => list(s.statement.Action)), [['ecr:GetAuthorizationToken']]);
     const actions = deployStatements.flatMap((s) => list<string>(s.statement.Action));
+    const tableCheck = ['dynamodb:DescribeContinuousBackups', 'dynamodb:DescribeTable'];
+    assert.deepEqual(actions.filter((a) => a.startsWith('dynamodb:')).sort(), tableCheck, 'only the table hardening check reads DynamoDB (UA-692)');
     for (const forbidden of [/^iam:/, /^ec2:/, /^ecs:/, /^kms:/, /^dynamodb:/, /^lambda:/, /:\*$/, /^\*$/]) {
-      assert.deepEqual(actions.filter((a) => forbidden.test(a)), [], `no ${forbidden}`);
+      assert.deepEqual(actions.filter((a) => forbidden.test(a) && !tableCheck.includes(a)), [], `no ${forbidden}`);
     }
     assert.ok(deployStatements.every((s) => s.statement.Effect === 'Allow'));
   });

@@ -55,19 +55,21 @@ A route outside `authenticate(...)` / `adminRoutes` / `desktopRunnerRoutes`, or 
 `optional = true`, is accepted by semgrep only when its registration function carries
 `@PublicRoute("<reason>")` (`config/PublicRoute.kt`), or it is one of the infrastructure
 endpoints the rule itself allows (`/`, `/health`, `/metrics`, `/docs`). Add a row here in the
-same change.
+same change. `tools/security/check-public-routes.py` (commit hook and CI) fails when a file
+carries `@PublicRoute` without a row marked `@PublicRoute`, when such a row's file has no
+annotation, and when a pending row's file has been annotated.
 
-| Route | Registered in | Why it is public | What an anonymous caller gets |
-| -- | -- | -- | -- |
-| `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string |
-| `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy |
-| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec |
-| `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) |
-| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares | the shared conversation as every non-author gets it: senders as per-conversation aliases with a display name (no picture through the link), no customer ids, storage keys, instruction ids, tokens, costs or run ids; `/chat/meta` the title only |
-| `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only |
+| Route | Registered in | Why it is public | What an anonymous caller gets | Marked by |
+| -- | -- | -- | -- | -- |
+| `GET /`, `/health` | `Routing.kt` | liveness probes | a fixed string | rule allowlist |
+| `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy | rule allowlist |
+| `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec | rule allowlist |
+| `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) | pending (UA-730) |
+| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares | the shared conversation as every non-author gets it: senders as per-conversation aliases with a display name (no picture through the link), no customer ids, storage keys, instruction ids, tokens, costs or run ids; `/chat/meta` the title only | `@PublicRoute` |
+| `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only | `@PublicRoute` |
 
-`DesktopReleaseActivity` still needs its `@PublicRoute` annotation; until then the semgrep
-inventory lists it.
+The pending rows still need their `@PublicRoute` annotation; until then the semgrep inventory
+lists them. When one is annotated, change its row to `@PublicRoute` in the same commit.
 
 ## Data access
 

@@ -55,3 +55,27 @@ jobs:
       - name: Install everything without scripts
         # ruleid: npm-install-in-ci
         run: npm install --ignore-scripts
+
+      - name: Install a global tool at a major version only
+        # ruleid: npm-install-in-ci
+        run: npm install -g aws-cdk@2
+
+      - name: Install a global tool next to an unpinned one
+        # ruleid: npm-install-in-ci
+        run: npm install -g @openai/codex@0.177.4 left-pad
+
+      - name: Install the latest of a named package without scripts
+        # ruleid: npm-install-in-ci
+        run: npm install evil@latest --ignore-scripts
+
+      - name: Install a named package without a version
+        # ruleid: npm-install-in-ci
+        run: npm install @types/node --ignore-scripts
+
+      - name: Bump without turning scripts off
+        # ruleid: npm-install-in-ci
+        run: npm install "$PACKAGE@$latest" --no-audit
+
+      - name: Bump inside a subshell
+        # ok: npm-install-in-ci
+        run: (cd "$app" && npm install "$PACKAGE@$latest" --ignore-scripts --no-audit --no-fund)

@@ -23,6 +23,7 @@ COPY hosts/cloud/durable_runtime.py .
 COPY hosts/cloud/mcp_bridge.py .
 COPY hosts/cloud/run_cleanup.py .
 COPY hosts/cloud/run_events.py .
+COPY hosts/cloud/service_auth.py .
 COPY hosts/cloud/turn_store.py .
 COPY hosts/cloud/routes/ ./routes/
 COPY engine/content_logging.py .

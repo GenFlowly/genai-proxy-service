@@ -1,8 +1,9 @@
+import { createHash } from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { contentLength, downloadFile, LocalUpdateFiles, UpdateServer } from './updateFiles';
+import { contentLength, DigestMismatch, downloadFile, LocalUpdateFiles, UpdateServer } from './updateFiles';
 
 /** A server of the test's own: each path answers as told, a piece at a time. */
 async function serve(routes: Record<string, { status?: number; pieces: Buffer[]; length?: number | false }>): Promise<{ url: string; hits: string[]; close(): Promise<void> }> {
@@ -36,6 +37,7 @@ async function serve(routes: Record<string, { status?: number; pieces: Buffer[];
 }
 
 const piece = (byte: number, size = 1000) => Buffer.alloc(size, byte);
+const sha256 = (...pieces: Buffer[]) => createHash('sha256').update(Buffer.concat(pieces)).digest('hex');
 let dir: string;
 
 beforeEach(() => {
@@ -192,7 +194,7 @@ describe('LocalUpdateFiles', () => {
     const files = new LocalUpdateFiles({ dir: path.join(dir, 'updates'), fetch, log });
     try {
       const reports: number[] = [];
-      const file = await files.download(`${remote.url}/r.zip`, '0.2.0', (received) => reports.push(received));
+      const file = await files.download(`${remote.url}/r.zip`, '0.2.0', (received) => reports.push(received), sha256(piece(1), piece(2)));
       expect(file).toBe(path.join(dir, 'updates', 'Unbiase Code 0.2.0.zip'));
       expect(fs.statSync(file).size).toBe(2000);
       expect(reports.at(-1)).toBe(2000);
@@ -202,7 +204,7 @@ describe('LocalUpdateFiles', () => {
       expect(fs.existsSync(path.join(dir, 'updates'))).toBe(false);
       expect((await fetch(feedUrl)).status).toBe(404);
       // A download after a discard starts clean, in the same folder.
-      const again = await files.download(`${remote.url}/r.zip`, '0.2.1', () => undefined);
+      const again = await files.download(`${remote.url}/r.zip`, '0.2.1', () => undefined, sha256(piece(1), piece(2)).toUpperCase());
       expect(fs.readdirSync(path.join(dir, 'updates'))).toEqual(['Unbiase Code 0.2.1.zip']);
       expect(fs.statSync(again).size).toBe(2000);
     } finally {
@@ -217,8 +219,26 @@ describe('LocalUpdateFiles', () => {
     try {
       fs.mkdirSync(path.join(dir, 'updates'));
       fs.writeFileSync(path.join(dir, 'updates', 'Unbiase Code 0.1.9.zip'), 'old');
-      await files.download(`${remote.url}/r.zip`, '0.2.0', () => undefined);
+      await files.download(`${remote.url}/r.zip`, '0.2.0', () => undefined, sha256(piece(1)));
       expect(fs.readdirSync(path.join(dir, 'updates'))).toEqual(['Unbiase Code 0.2.0.zip']);
+    } finally {
+      await files.close();
+      await remote.close();
+    }
+  });
+});
+
+describe("the update zip's SHA-256 (UA-711)", () => {
+  it('a zip whose bytes don\'t hash to the feed\'s SHA-256 is refused and leaves no file', async () => {
+    const remote = await serve({ '/r.zip': { pieces: [piece(1), piece(2)] } });
+    const files = new LocalUpdateFiles({ dir: path.join(dir, 'updates'), fetch, log: jest.fn() });
+    try {
+      await expect(files.download(`${remote.url}/r.zip`, '0.2.0', () => undefined, sha256(piece(1), piece(3)))).rejects.toBeInstanceOf(DigestMismatch);
+      expect(fs.readdirSync(path.join(dir, 'updates'))).toEqual([]);
+      await expect(downloadFile(`${remote.url}/r.zip`, path.join(dir, 'x.zip'), () => undefined, { fetch, sha256: '0'.repeat(64) })).rejects.toThrow("doesn't match");
+      expect(fs.existsSync(path.join(dir, 'x.zip'))).toBe(false);
+      await downloadFile(`${remote.url}/r.zip`, path.join(dir, 'y.zip'), () => undefined, { fetch, sha256: sha256(piece(1), piece(2)) });
+      expect(fs.statSync(path.join(dir, 'y.zip')).size).toBe(2000);
     } finally {
       await files.close();
       await remote.close();

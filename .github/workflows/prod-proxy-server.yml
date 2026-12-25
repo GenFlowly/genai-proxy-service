@@ -142,30 +142,45 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
 
+      # DynamoDBStack can report success while a table it never re-applied stays on the
+      # AWS-owned key or without PITR (the drift behind UA-692). Report every table of the
+      # stack that is not KMS-encrypted, PITR-enabled and deletion-protected; report only, so
+      # a missing read permission or a slow PITR enable never blocks a release.
+      - name: Check the tables' encryption, PITR and deletion protection
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          tables=$(aws cloudformation list-stack-resources --stack-name gen-ai-proxy-service-DynamoDBStack \
+            --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId" --output text) || {
+            echo "::warning::Cannot list the DynamoDBStack tables; table hardening not checked"; exit 0; }
+          bad=0
+          for table in $tables; do
+            state=$(aws dynamodb describe-table --table-name "$table" \
+              --query 'Table.[SSEDescription.SSEType, DeletionProtectionEnabled]' --output text 2>/dev/null) || {
+              echo "::warning::Cannot describe $table"; continue; }
+            pitr=$(aws dynamodb describe-continuous-backups --table-name "$table" \
+              --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus' --output text 2>/dev/null) || pitr=unknown
+            read -r sse protection <<< "$state"
+            if [ "$sse" != "KMS" ] || [ "$protection" != "True" ] || [ "$pitr" != "ENABLED" ]; then
+              echo "::error::$table: SSE=$sse deletionProtection=$protection PITR=$pitr (expected KMS, True, ENABLED)"
+              bad=$((bad + 1))
+            fi
+          done
+          echo "Tables not hardened: $bad" >> "$GITHUB_STEP_SUMMARY"
+          [ "$bad" -eq 0 ]
+
       # Must deploy before FlyioIamStack, which imports the bucket ARN
       - name: Deploy S3 stack
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
       # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
-      # A changed key id means this deploy replaced the keys (FLY_ACCESS_KEY_SERIAL) and deleted
-      # the old ones, so the next step applies the new keys at once instead of staging them.
+      # A rotation adds a key generation while the old keys keep working, and drops the old
+      # generation in a later deploy (FLY_ACCESS_KEY_GENERATIONS), so staging the keys below is
+      # always safe.
       - name: Deploy FlyioIamStack
-        id: iam
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: |
-          set -euo pipefail
-          key_ids() {
-            aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack \
-              --query "Stacks[0].Outputs[?OutputKey=='ProxyAwsAccessKeyId' || OutputKey=='RetrievalAwsAccessKeyId'].OutputValue" \
-              --output text 2>/dev/null | tr -s '[:space:]' '\n' | sort | paste -sd, - || true
-          }
-          BEFORE=$(key_ids)
-          cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
-          AFTER=$(key_ids)
-          if [ -n "$BEFORE" ] && [ "$BEFORE" != "None" ] && [ "$BEFORE" != "$AFTER" ]; then
-            echo "rotated=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
       - name: Set up Fly.io CLI
         uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
@@ -176,13 +191,11 @@ jobs:
       # rollout still lets unsigned requests through (variable ENGINE_SERVICE_AUTH, default
       # enforce) (UA-679). Every value is read from Secrets Manager and masked before any other
       # use; a missing or empty one stops the job before any `flyctl secrets` call.
-      # Staged: each app's `flyctl deploy` below applies them in its release. Keys this run
-      # replaced are applied right away instead, ahead of the builds: the old ones no longer work.
+      # Staged: each app's `flyctl deploy` below applies them in its release.
       - name: Set the Fly apps' AWS keys and service key
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           ENGINE_SERVICE_AUTH: ${{ vars.ENGINE_SERVICE_AUTH || 'enforce' }}
-          FLY_KEYS_ROTATED: ${{ steps.iam.outputs.rotated == 'true' }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1" >&2; exit 1; }
@@ -207,9 +220,7 @@ jobs:
             fail "cannot read the secret $1 names"
           }
           field() { printf '%s' "$2" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null || true; }
-          fly_import() {
-            if [ "$FLY_KEYS_ROTATED" = true ]; then flyctl secrets import --app "$1"; else flyctl secrets import --app "$1" --stage; fi
-          }
+          fly_import() { flyctl secrets import --app "$1" --stage; }
 
           PROXY_KEY=$(secret ProxyAwsAccessKeySecretArn) || fail "no proxy AWS key"
           masked "the proxy AWS key" "$PROXY_KEY"

@@ -10,9 +10,12 @@ An encode request may name a registry model or a hosted model (voyage,
 openai) whose name follows its vendor's convention, the rule genai-proxy-server
 applies to a customer's choice (EmbeddingConstants.vendorFor) before its
 probed catalog: a hosted model embeds at the vendor on the customer's key and
-loads nothing here. A sentence-transformer name is a Hugging Face repository
-the Lambda would download and run, so only a registry one is accepted.
+loads nothing here. A sentence-transformer model is a Hugging Face repository
+the Lambda downloads (over a gigabyte for the large registry models) and runs
+in its 512 MB /tmp, and no first-party client sends one, so a request may name
+one only when ENCODING_LOCAL_MODELS_ENABLED is true, and then only a registry one.
 """
+import os
 import re
 from typing import Optional
 
@@ -40,10 +43,20 @@ _HOSTED_MODEL_NAMES = {
 }
 
 
+_LOCAL_MODEL_TYPES = {"sentence-transformer"}
+
+
+def local_models_enabled() -> bool:
+    return os.environ.get("ENCODING_LOCAL_MODELS_ENABLED", "").strip().lower() == "true"
+
+
 def require_accepted_model(model_type: Optional[str], model_name: Optional[str]) -> None:
     """Refused unless the model (unset parts resolve to the registry default)
-    is a registry model or a vendor-named hosted model."""
+    is a vendor-named hosted model, a hosted registry model, or, with local
+    models enabled, a registry sentence-transformer model."""
     model_type, model_name = resolve_model(model_type, model_name)
+    if model_type in _LOCAL_MODEL_TYPES and not local_models_enabled():
+        raise Refused(EMBEDDING_MODEL_NOT_ALLOWED, "This embedding model is not accepted")
     if registry_dimension(model_type, model_name) is not None:
         return
     pattern = _HOSTED_MODEL_NAMES.get(model_type) if isinstance(model_type, str) else None

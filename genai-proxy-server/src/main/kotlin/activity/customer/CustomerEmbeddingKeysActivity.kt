@@ -33,7 +33,7 @@ fun Route.registerEmbeddingKeyRoutes(
     customerCredentialsService: CustomerCredentialsService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.EMBEDDING_KEYS, {
             tags("Customer")
             summary = "Embedding API key status per provider"

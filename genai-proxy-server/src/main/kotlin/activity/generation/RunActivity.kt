@@ -95,6 +95,9 @@ fun Route.registerRunRoutes(
                 return@get
             }
             val isTestRun = TestRuns.isTestRun(runId)
+            // The account the run ran as: the engine serves a run only to it, and a
+            // shared conversation's runs are its owner's.
+            var runOwner = customerId
             if (isTestRun) {
                 if (!TestRuns.belongsTo(runId, customerId)) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
@@ -116,10 +119,11 @@ fun Route.registerRunRoutes(
                     call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
                     return@get
                 }
-                if (runId !in pending) {
+                if (runId !in pending.runIds) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
                     return@get
                 }
+                runOwner = pending.owner
             }
             // Memory privacy: the activity log's memory step and developer
             // excerpts carry the turn author's memory texts, and the sources
@@ -142,7 +146,7 @@ fun Route.registerRunRoutes(
                 try {
                     write(" ")  // heartbeat so the client sees TTFB immediately
                     flush()
-                    runsClient.streamRun(runId, fromSeq).collect { received ->
+                    runsClient.streamRun(runOwner, runId, fromSeq).collect { received ->
                         // The same vendor-detail scrub as the live relay: a
                         // reconnecting client is no more entitled to the
                         // vendor's words (which can quote the key) than the
@@ -189,6 +193,7 @@ fun Route.registerRunRoutes(
                 return@post
             }
             val body = call.receiveText()
+            var runOwner = customerId
             if (engineRelay != null && com.genflowly.service.EngineRuns.isEngineRun(runId)) {
                 if (!com.genflowly.service.EngineRuns.belongsTo(runId, customerId)) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
@@ -218,12 +223,13 @@ fun Route.registerRunRoutes(
                     call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
                     return@post
                 }
-                if (runId !in pending) {
+                if (runId !in pending.runIds) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
                     return@post
                 }
+                runOwner = pending.owner
             }
-            val ok = runsClient.resumeRun(runId, body.ifBlank { "{}" })
+            val ok = runsClient.resumeRun(runOwner, runId, body.ifBlank { "{}" })
             logger.info("Resume run {} by {} -> {}", runId, customerId, ok)
             call.respond(if (ok) HttpStatusCode.OK else HttpStatusCode.InternalServerError, mapOf("resumed" to ok))
         }

@@ -30,6 +30,33 @@ function onlyLambdaInvokeOnEveryResource(user: iam.User): boolean {
     return onEvery.length > 0 && onEvery.every((s) => list(s.Action).every((action) => action === 'lambda:InvokeFunction'));
 }
 
+/** A resource rendered as text, each token (a reference to another resource or a pseudo parameter) as <T>. */
+function rendered(resource: unknown): string {
+    if (typeof resource === 'string') return resource;
+    const parts = (resource as any)?.['Fn::Join']?.[1];
+    if (Array.isArray(parts)) return parts.map((part) => (typeof part === 'string' ? part : '<T>')).join('');
+    return JSON.stringify(resource).includes('*') ? '*' : '<T>';
+}
+
+/**
+ * A resource whose only wildcard ends a path under one named resource: a referenced table's indexes,
+ * a referenced bucket's objects (or a prefix of them), or the objects of a bucket named in full.
+ */
+function isScopedWildcard(resource: unknown): boolean {
+    const text = rendered(resource);
+    if (!text.includes('*')) return true;
+    if (text.indexOf('*') !== text.length - 1) return false;
+    return text.includes('<T>/') || /^arn:(<T>|aws[a-z-]*):s3:::[a-z0-9][a-z0-9.-]+\//.test(text);
+}
+
+/** True while every Allow in the policy names its actions and wildcards only a named resource's indexes or objects. */
+function onlyScopedWildcards(policy: iam.ManagedPolicy): boolean {
+    const statements: any[] = cdk.Stack.of(policy).resolve(policy.document.toJSON())?.Statement ?? [];
+    return statements.every((s) => s.Effect !== 'Allow'
+        || (list(s.Action).every((action) => typeof action === 'string' && !action.includes('*'))
+            && list(s.Resource).every(isScopedWildcard)));
+}
+
 /** The deploy role's scoped wildcards (GitHubOidcStack, UA-694): bootstrap roles and version, its stacks, images, release objects. */
 function deployRoleFindings(stage: STAGES): string[] {
     const arn = (rest: string) => `AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:${rest}]`;
@@ -42,6 +69,7 @@ function deployRoleFindings(stage: STAGES): string[] {
         arn('cloudformation:<AWS::Region>:<AWS::AccountId>:stack/CDKToolkit/*'),
         arn(`s3:::gen-ai-proxy-service-${stage}-desktop-releases/*`),
         arn(`ecr:<AWS::Region>:<AWS::AccountId>:repository/encoding-service-${stage}-*`),
+        arn('dynamodb:<AWS::Region>:<AWS::AccountId>:table/*'),
     ];
 }
 
@@ -80,14 +108,14 @@ class TrackedFindings implements cdk.IAspect {
                 }
                 if (node instanceof iam.ManagedPolicy) {
                     acknowledgeNag(node, 'HIPAA.Security-IAMUserNoPolicies', `${STATIC_FLY_USERS}; ${STATIC_DEPLOY_USER}`);
-                    if (FLY_MANAGED_POLICIES.test(id)) acknowledgeNag(node, 'AwsSolutions-IAM5', NAMED_RESOURCES_ONLY);
+                    if (FLY_MANAGED_POLICIES.test(id) && onlyScopedWildcards(node)) acknowledgeNag(node, 'AwsSolutions-IAM5', NAMED_RESOURCES_ONLY);
                 }
                 if (node instanceof secretsmanager.Secret) this.accessKeySecret(node);
                 break;
             case 'gen-ai-proxy-service-GitHubOidcStack':
                 if (node instanceof iam.ManagedPolicy && id === 'GitHubDeployPolicy') {
                     for (const rule of deployRoleFindings(this.stage)) {
-                        acknowledgeNag(node, rule, 'ecr:GetAuthorizationToken has no resource; every other wildcard is a name prefix of the stage\'s own roles, stacks, images, release objects or secrets (UA-694)');
+                        acknowledgeNag(node, rule, 'ecr:GetAuthorizationToken has no resource; the table wildcard allows only DescribeTable and DescribeContinuousBackups for the post-deploy hardening check (UA-692); every other wildcard is a name prefix of the stage\'s own roles, stacks, images, release objects or secrets (UA-694)');
                     }
                 }
                 if (node instanceof iam.Role && id === 'GitHubSecurityAuditRole') {

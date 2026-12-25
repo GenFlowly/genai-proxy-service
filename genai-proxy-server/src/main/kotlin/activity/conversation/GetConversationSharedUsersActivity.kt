@@ -23,7 +23,7 @@ fun Route.registerGetConversationSharedUsersRoutes(
     customerProfileService: CustomerProfileService,
     conversationManagementService: ConversationManagementService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.GET_CONVERSATION_SHARED_USERS, {
             tags("Conversations")
             summary = "List users a conversation is shared with"

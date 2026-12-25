@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { CfnOutput, SecretValue } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 
 export class FixtureStack extends cdk.Stack {
     constructor(scope: cdk.App, id: string, props: cdk.StackProps) {
@@ -29,6 +30,39 @@ export class FixtureStack extends cdk.Stack {
         new CfnOutput(this, 'Joined', {
             // ruleid: cdk-secret-output
             value: cdk.Fn.join(':', [user.userName, SecretValue.secretsManager('db').unsafeUnwrap()]),
+        });
+
+        const secret = cfnKey.attrSecretAccessKey;
+        new cdk.CfnOutput(this, 'ViaVariable', {
+            // ruleid: cdk-secret-output
+            value: secret,
+        });
+
+        const joined = `${user.userName}:${accessKey.secretAccessKey.unsafeUnwrap()}`;
+        new CfnOutput(this, 'ViaTemplate', {
+            // ruleid: cdk-secret-output
+            value: joined,
+        });
+
+        // ruleid: cdk-secret-output
+        this.exportValue(cfnKey.attrSecretAccessKey);
+
+        const keyId = accessKey.accessKeyId;
+        new CfnOutput(this, 'KeyIdViaVariable', {
+            // ok: cdk-secret-output
+            value: keyId,
+        });
+
+        const stored = new secretsmanager.Secret(this, 'StoredKey', {
+            secretObjectValue: { secretAccessKey: accessKey.secretAccessKey },
+        });
+        new CfnOutput(this, 'StoredKeyArn', {
+            // ok: cdk-secret-output
+            value: stored.secretArn,
+        });
+        new CfnOutput(this, 'StoredKeyValue', {
+            // ruleid: cdk-secret-output
+            value: stored.secretValue.unsafeUnwrap(),
         });
 
         new CfnOutput(this, 'KeyArn', {

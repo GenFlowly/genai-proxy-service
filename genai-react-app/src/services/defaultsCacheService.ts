@@ -1,10 +1,12 @@
 import { GetCustomerAgentsResponse } from '../models/agents.models'
 import { GetEmbeddingModelsResponse } from './embeddingKeysService'
 import { GetCustomerRequestAgentsResponse } from './requestAgentsService'
+import { contentStorage } from '../utils/contentStorage'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
 
 /**
- * localStorage seed envelopes for the react-query hooks in hooks/queries/*:
+ * Seed envelopes for the react-query hooks in hooks/queries/*, in the tab's
+ * content storage (utils/contentStorage.ts):
  * the last server response per customer, stamped with the cache version it
  * was fetched at. A hook serves the envelope WITHOUT a network call when its
  * version matches the counter from /onboard, paints it as placeholder data
@@ -44,7 +46,7 @@ function createSeededCache<T>(suffix: string): SeededCache<T> {
         getEnvelope(customerId: string): Envelope<T> | null {
             if (memory?.customerId === customerId) return memory
             try {
-                const stored = localStorage.getItem(customerKey(customerId, suffix))
+                const stored = contentStorage()?.getItem(customerKey(customerId, suffix))
                 if (stored) {
                     const parsed = JSON.parse(stored) as Envelope<T>
                     if (parsed.customerId === customerId) {
@@ -60,13 +62,13 @@ function createSeededCache<T>(suffix: string): SeededCache<T> {
 
         save(customerId: string, data: T, version: CacheVersionKey): void {
             memory = { customerId, version, data }
-            try { localStorage.setItem(customerKey(customerId, suffix), JSON.stringify(memory)) } catch { /* quota */ }
+            try { contentStorage()?.setItem(customerKey(customerId, suffix), JSON.stringify(memory)) } catch { /* quota */ }
         },
 
         patchData(updater: (data: T) => T): void {
             if (!memory) return
             memory = { ...memory, data: updater(memory.data) }
-            try { localStorage.setItem(customerKey(memory.customerId, suffix), JSON.stringify(memory)) } catch { /* quota */ }
+            try { contentStorage()?.setItem(customerKey(memory.customerId, suffix), JSON.stringify(memory)) } catch { /* quota */ }
         },
     }
 }

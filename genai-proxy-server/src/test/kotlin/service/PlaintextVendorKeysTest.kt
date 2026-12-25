@@ -119,8 +119,8 @@ class PlaintextVendorKeysTest {
         testApplication {
             install(ContentNegotiation) { json() }
             install(Authentication) {
-                bearer("apiKey") { authenticate { ApiKeyPrincipal("CU1") } }
-                bearer("auth0") { authenticate { null } }
+                bearer("apiKey") { authenticate { null } }
+                bearer("auth0") { authenticate { ApiKeyPrincipal("CU1") } }
             }
             routing {
                 registerStoreApiKeyRoutes(service, mockk<CustomerProfileService>())

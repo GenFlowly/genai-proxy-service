@@ -42,7 +42,7 @@ class CustomerProfileServiceTest {
             "customerId" to s("cust-1")
         )
 
-        val profile = service.onboardCustomer(sub, client, null, "John", null)
+        val profile = service.onboardCustomer(sub, client, "John", null)
 
         assertEquals(true, profile.onboardingCompleted)
     }
@@ -54,7 +54,7 @@ class CustomerProfileServiceTest {
             "onboardingCompleted" to AttributeValue.builder().bool(false).build()
         )
 
-        val profile = service.onboardCustomer(sub, client, null, "John", null)
+        val profile = service.onboardCustomer(sub, client, "John", null)
 
         assertEquals(false, profile.onboardingCompleted)
     }
@@ -64,7 +64,7 @@ class CustomerProfileServiceTest {
         coEvery { profileRepo.getCustomerProfile(sub, client) } returns null
         coEvery { profileRepo.onboardCustomer(sub, client, any(), null, "Jane", null) } returns "jane-abc123"
 
-        val profile = service.onboardCustomer(sub, client, null, "Jane", null)
+        val profile = service.onboardCustomer(sub, client, "Jane", null)
 
         assertEquals(false, profile.onboardingCompleted)
     }
@@ -93,7 +93,7 @@ class CustomerProfileServiceTest {
         existingProfile()
         stubBootstrapReads()
 
-        val response = service.onboardAndBootstrap(sub, client, null, "John", null)
+        val response = service.onboardAndBootstrap(sub, client, "John", null)
 
         assertEquals(true, response.aiDataConsentRequired)
         assertNull(response.aiDataConsentAt)
@@ -108,7 +108,7 @@ class CustomerProfileServiceTest {
         )
         stubBootstrapReads()
 
-        val response = service.onboardAndBootstrap(sub, client, null, "John", null)
+        val response = service.onboardAndBootstrap(sub, client, "John", null)
 
         assertEquals(false, response.aiDataConsentRequired)
         assertEquals("2026-11-08T21:00:00Z", response.aiDataConsentAt)
@@ -120,15 +120,19 @@ class CustomerProfileServiceTest {
         existingProfile("aiDataConsentVersion" to n(CURRENT_AI_DATA_CONSENT_VERSION - 1))
         stubBootstrapReads()
 
-        assertEquals(true, service.onboardAndBootstrap(sub, client, null, "John", null).aiDataConsentRequired)
+        assertEquals(true, service.onboardAndBootstrap(sub, client, "John", null).aiDataConsentRequired)
     }
 
     @Test
     fun `the admin panel is never asked`() = runTest {
         coEvery { profileRepo.getCustomerProfile(sub, "ADMIN_PANEL") } returns mapOf("customerId" to s("cust-1"))
+        coEvery { profileRepo.refreshIdentity(sub, "ADMIN_PANEL", "john@genflowly.com", "John", null) } returns Unit
+        every { appConfig.adminEmailDomain } returns "genflowly.com"
         stubBootstrapReads()
 
-        val response = service.onboardAndBootstrap(sub, "ADMIN_PANEL", null, "John", null)
+        val response = service.onboardAndBootstrap(sub, "ADMIN_PANEL", "John", null) {
+            com.genflowly.providers.Auth0UserInfo(sub, "john@genflowly.com", "John", null)
+        }
 
         assertEquals(false, response.aiDataConsentRequired)
     }

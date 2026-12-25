@@ -35,11 +35,14 @@ class CustomerToolsDryRunTest {
 
     private val requestBodies = mutableListOf<String>()
 
+    private val requestCustomers = mutableListOf<String?>()
+
     private fun serviceReturning(
         responseBody: String,
         status: HttpStatusCode = HttpStatusCode.OK,
     ): CustomerToolsService {
         val engine = MockEngine { request ->
+            requestCustomers += request.headers["X-Customer-Id"]
             requestBodies += String((request.body as io.ktor.http.content.OutgoingContent.ByteArrayContent).bytes())
             respond(
                 content = responseBody,
@@ -186,6 +189,7 @@ class CustomerToolsDryRunTest {
         assertEquals(1, requestBodies.size)
         val forwarded = requestBodies.single()
         assertTrue(forwarded.contains(""""customer_id":"cust-1""""))
+        assertEquals(listOf<String?>("cust-1"), requestCustomers, "the engine acts for the signed X-Customer-Id")
         assertTrue(forwarded.contains("create_linear_issue"))
         assertTrue(forwarded.contains("Ship it"))
         // The credential reference travels; no credential value ever does.

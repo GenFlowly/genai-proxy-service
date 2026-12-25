@@ -2755,6 +2755,12 @@
 "serverMessages.DEVICE_REVOKED" = "This Mac was removed from {{account}}. Its keys for that account were deleted.";
 "serverMessages.DEVICE_NOT_FOUND" = "No Mac '{{deviceId}}' is registered on this account.";
 "serverMessages.DEVICE_INVALID" = "A Mac registers with its name (at most {{maxName}} characters), its P-256 public key and the app's version.";
+"serverMessages.DEVICE_KEY_CHANGED" = "This Mac is registered with a different device key. Remove it from the account's Macs, then sign in on it again.";
+"serverMessages.DEVICE_LIMIT_REACHED" = "This account already has {{max}} Macs signed in. Remove one from the account's Macs first.";
+"serverMessages.DEVICE_REGISTRATIONS_RATE_LIMITED" = "Too many new Macs were added to this account in the last hour. Try again later.";
+"serverMessages.DEVICE_CLIENT_NOT_ALLOWED" = "Only the Mac app can register a Mac or receive its keys.";
+"serverMessages.DEVICE_PROOF_REQUIRED" = "This Mac has to prove it holds its device key. Update the Mac app.";
+"serverMessages.DEVICE_PROOF_INVALID" = "This Mac's proof of its device key didn't check out. Sign in on it again.";
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
@@ -2863,6 +2869,7 @@
 "serverMessages.KEY_PLAINTEXT_REFUSED" = "This version of the app can't save keys any more. Update the app, then save the key again.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
+"serverMessages.KEY_DEVELOPER_EXPIRED" = "This API key has expired. Create a new one in Settings → Developer.";
 "serverMessages.KEY_REJECTED" = "The provider rejected this key. Check the key and your account with the provider, then try again.";
 "serverMessages.KEY_VALIDATION_UNAVAILABLE" = "The key couldn't be checked with the provider right now. Try again shortly.";
 "serverMessages.MEMORY_MESSAGE_NOT_FOUND" = "Message not found";
@@ -3716,3 +3723,6 @@
 "agentEditor.summary.loopEmpty_other" = "Until {{key}} is empty · up to {{count}} passes";
 /* No internet (I-9 rule 38): the toast when the phone loses the connection (web connectivity.noInternet). */
 "connectivity.noInternet" = "No internet. Nothing works until you're back online.";
+/* App lock (UA-696, iOS only): the lock screen's button, and what Touch ID and the passcode prompt say. */
+"appLock.unlock" = "Unlock";
+"appLock.reason" = "Unlock {{appName}} to see your conversations.";

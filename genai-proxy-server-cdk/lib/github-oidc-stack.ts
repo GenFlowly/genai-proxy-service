@@ -102,12 +102,19 @@ export class GitHubOidcStack extends cdk.Stack {
                 }),
                 new iam.PolicyStatement({
                     sid: 'ReadStacks',
-                    actions: ['cloudformation:DescribeStacks', 'cloudformation:GetTemplate'],
+                    actions: ['cloudformation:DescribeStacks', 'cloudformation:GetTemplate', 'cloudformation:ListStackResources'],
                     resources: [
                         `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-*`,
                         'encoding-service-*',
                         'CDKToolkit',
                     ].map((stack) => `arn:${partition}:cloudformation:${region}:${account}:stack/${stack}/*`),
+                }),
+                // The deploy checks every table it manages is KMS-encrypted, PITR-enabled and
+                // deletion-protected after the DynamoDB stack deploy (UA-692).
+                new iam.PolicyStatement({
+                    sid: 'CheckTableHardening',
+                    actions: ['dynamodb:DescribeTable', 'dynamodb:DescribeContinuousBackups'],
+                    resources: [`arn:${partition}:dynamodb:${region}:${account}:table/*`],
                 }),
                 new iam.PolicyStatement({
                     sid: 'ReadFlySecrets',

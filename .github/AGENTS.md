@@ -16,10 +16,13 @@ tracked in UA-694, UA-697, UA-716, UA-717 and UA-722.
 - `actions/checkout` sets `persist-credentials: false` (only `fast-forward-dev-to-main.yml`
   pushes).
 - Secrets and untrusted values (`github.event.*`, `inputs.*`) never appear inside a `run:`
-  script: pass them through the step's `env:` and quote them (`"$NAME"`). Semgrep
-  `workflow-secret-in-run` and zizmor `template-injection` check this.
+  script: pass them through the step's `env:` and quote them (`"$NAME"`). `${{ env.NAME }}` of
+  such a value is the value itself: use `"$NAME"`. Semgrep `workflow-secret-in-run`, zizmor
+  `template-injection` and the workflow policy check (which follows env vars) check this.
 - Installs come from the lock: `npm ci`, never `npm install` (semgrep `npm-install-in-ci`); a
-  global CLI at an exact version; Python with `--require-hashes` where the lock has hashes.
+  global CLI with every package at an exact x.y.z; a deliberate bump only as
+  `npm install "$PACKAGE@$VERSION" --ignore-scripts` with `PACKAGE` set to an `@genflowly/` name
+  in the workflow; Python with `--require-hashes` where the lock has hashes.
 - Cloud access through OIDC (`aws-actions/configure-aws-credentials` with a role), not stored
   keys; `id-token: write` only on the job that consumes it.
 - Production jobs run only from `main`: `if: github.ref == 'refs/heads/main'` plus the
@@ -33,11 +36,13 @@ tracked in UA-694, UA-697, UA-716, UA-717 and UA-722.
 ## Checks
 
 ```sh
-python3 .github/scripts/workflow_policy_check.py .   # pins, permissions, credentials, main guard, installs
+python3 .github/scripts/workflow_policy_check.py .   # workflows (*.yml, *.yaml) and composite actions
 tools/security/run-tool.sh zizmor --offline --min-severity medium .github
 tools/security/run-tool.sh actionlint -shellcheck= -config-file .github/actionlint.yaml
 ```
 
-The commit hook runs zizmor and actionlint on the workflows a commit changes (new findings block);
-`security-checks.yml` runs all three on the whole tree. A known violation is listed in `KNOWN` in
+The commit hook runs zizmor and actionlint on the workflows a commit changes (new findings block)
+and the workflow policy on the staged `.github` tree, with HEAD's script and the staged one;
+`security-checks.yml` runs all three on the whole tree, the policy with the base's script beside
+the head's. A known violation is listed in `KNOWN` in
 the policy script with the issue that removes it, and deleted when it is fixed.
