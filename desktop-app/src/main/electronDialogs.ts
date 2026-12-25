@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import path from 'path';
 import { JobDialogs } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
+import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
+import { APPROVE_URL, approvalPage, LOCAL_SERVER_URL, localServerPage, localServerTitle, parseApproval, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
@@ -112,6 +113,28 @@ export class ElectronJobDialogs implements JobDialogs {
       });
       window.on('closed', () => answer(null));
       void window.loadURL(secretPage(request, cancelLabel));
+    });
+  }
+
+  /** Whether a local MCP server's command line may run (UA-681); null when the window closes or `signal` aborts first. */
+  approveLocalServer(request: LocalServerApprovalRequest, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    const window = localWindow({ title: localServerTitle(request), width: 560, height: 470 }, this.presence);
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: LocalServerAnswer | null) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+        if (!window.isDestroyed()) window.close();
+      };
+      closeOnAbort(window, signal, answer);
+      window.webContents.on('will-navigate', (event, url) => {
+        event.preventDefault();
+        answer(url.startsWith(LOCAL_SERVER_URL) ? parseLocalServerAnswer(url) : null);
+      });
+      window.on('closed', () => answer(null));
+      void window.loadURL(localServerPage(request));
     });
   }
 

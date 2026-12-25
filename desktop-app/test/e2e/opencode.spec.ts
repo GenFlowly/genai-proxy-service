@@ -6,7 +6,7 @@ import path from 'path';
 import { LEVEL_DETAILS } from '../../src/adapters/opencode';
 import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { closeApp, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, runDialog, runFoldersOf, runnerState, screenshotOnFailure } from './app';
+import { closeApp, DIALOG_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, localServerDialog, runDialog, runFoldersOf, runnerState, screenshotOnFailure, sinceClaim } from './app';
 
 function gitRepo(): string {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));
@@ -110,6 +110,7 @@ test.describe('OpenCode jobs, CI mode', () => {
       ...openCodeEnv('mcp', repo),
       GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': secret }),
     } });
+    await (await localServerDialog(launched.app, 'Fake local', await sinceClaim(job, DIALOG_MS))).getByRole('button', { name: 'Allow once' }).click();
     await jobEnded(job, 'finished');
 
     expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);

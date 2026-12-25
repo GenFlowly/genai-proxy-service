@@ -78,10 +78,14 @@ const tempProfiles = new Set<string>();
  * watching. In CI mode pass the fake server's page as startUrl.
  */
 export async function launchApp(
-  options: { startUrl?: string; userDataDir?: string; env?: Record<string, string>; systemColorScheme?: boolean } = {},
+  options: { startUrl?: string; userDataDir?: string; env?: Record<string, string>; systemColorScheme?: boolean; profileFiles?: Record<string, unknown> } = {},
 ): Promise<LaunchedApp> {
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-e2e-'));
   if (!options.userDataDir) tempProfiles.add(userDataDir);
+  // What the person chose on this Mac before, such as the local servers they always allow: JSON files in the profile.
+  for (const [name, value] of Object.entries(options.profileFiles ?? {})) {
+    fs.writeFileSync(path.join(userDataDir, name), JSON.stringify(value), { mode: 0o600 });
+  }
   const launch: (typeof launches)[number] = { profile: userDataDir };
   launches.push(launch);
   const env: Record<string, string> = {
@@ -290,6 +294,11 @@ export async function jobEnded(job: FakeJob, status: FakeJob['status'], answered
     await test.info().attach(`${job.job.jobId}.json`, { body: JSON.stringify({ ...job, job: undefined }, null, 2), contentType: 'application/json' });
     throw error;
   }
+}
+
+/** The dialog that asks before a local MCP server's command line runs on this Mac (UA-681). */
+export function localServerDialog(app: ElectronApplication, name: string, timeout = DIALOG_MS): Promise<Page> {
+  return windowTitled(app, `Allow "${name}" to run on this Mac?`, timeout);
 }
 
 /** The job's run dialog, within DIALOG_MS of the claim. */

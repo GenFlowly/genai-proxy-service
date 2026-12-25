@@ -2,6 +2,7 @@ import { leftOutText } from '../runner/mcp-bridge/host';
 import { parseServerKey } from '../runner/mcpServers';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import { Approval, ApprovalRequest, Remember } from '../runner/jobLoop';
+import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
 import { dataPage, escapeAttribute, escapeText } from './page';
 
 /** Where our local pages send their answers; the window catches the navigation, nothing loads. */
@@ -36,7 +37,9 @@ table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px soli
 td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}
 td ul{list-style:none;margin:6px 0 0;padding:0}td ul li{padding:2px 0}td ul a,td small+a{margin-left:8px;color:var(--accent);text-decoration:none}
 small.exposed{display:none;color:var(--warn)}form:has(input[name=level][data-exposes]:checked) label:has(input[name=server]:checked) small.exposed{display:block}
-label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}`;
+label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}
+pre.command{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+p.warn{color:var(--warn);font-weight:600;margin:0 0 10px}code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}`;
 
 /** A local page with the app's dialog styles and a CSP that lets its forms answer only to `formAction`. */
 export function page(title: string, body: string, formAction: string): string {
@@ -106,3 +109,60 @@ export function secretPage(request: { server: string; name: string }, cancelLabe
 </form>`, SECRET_URL));
 }
 
+
+/** Where the local server dialog's answers go; the window catches them. */
+export const LOCAL_SERVER_URL = 'https://local-server.unbiase.invalid/';
+
+/** Characters that change how text reads without being seen: controls, zero-width marks and direction overrides. */
+// eslint-disable-next-line no-control-regex -- control characters are what it finds.
+const HIDDEN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu;
+
+/** An argument as a shell would read it back: plain when it is safe, else single-quoted; hidden characters spelled out. */
+export function shellWord(arg: string): string {
+  const shown = arg.replace(HIDDEN_CHARACTERS, (c) => `\\u{${c.codePointAt(0)!.toString(16).padStart(4, '0')}}`);
+  if (shown !== '' && /^[A-Za-z0-9_/.,:=@%+-]+$/.test(shown)) return shown;
+  return `'${shown.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The program and its arguments as one command line, each word quoted as a shell would need it. */
+export function commandLine(command: string, args: readonly string[]): string {
+  return [command, ...args].map(shellWord).join(' ');
+}
+
+const PURPOSES: Record<LocalServerApprovalRequest['purpose'], string> = {
+  run: 'A coding run wants to start it as an MCP server.',
+  test: 'Test in Settings wants to start it.',
+  agent: 'An agent wants to call one of its tools, which starts it.',
+};
+
+export function localServerTitle(request: Pick<LocalServerApprovalRequest, 'name'>): string {
+  return `Allow "${request.name}" to run on this Mac?`;
+}
+
+/**
+ * Asks before a local MCP server's command line runs on this Mac (UA-681): the definition comes
+ * from the account, so the page shows exactly what will run, in a monospace block, every argument
+ * quoted and every hidden character spelled out, and the names of the secrets it gets. Deny has
+ * the focus.
+ */
+export function localServerPage(request: LocalServerApprovalRequest): string {
+  const title = localServerTitle(request);
+  const secrets = request.secretNames.length
+    ? `<dt>Secrets it gets</dt><dd>${request.secretNames.map((name) => `<code>${escapeText(name)}</code>`).join(', ')}</dd>` : '';
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+${request.changed ? '<p class="warn" data-testid="command-changed">Its command line changed since you allowed it.</p>' : ''}
+<p>${escapeText(PURPOSES[request.purpose])} It is defined in your Unbiase AI account. It runs as you, with access to your files and the network, so allow it only if you know this command.</p>
+<h2>Command line</h2><pre class="command" data-testid="command-line">${escapeText(commandLine(request.command, request.args))}</pre>
+<dl style="margin-top:10px"><dt>Server</dt><dd>${escapeText(request.name)}</dd><dt>Program</dt><dd><code>${escapeText(shellWord(request.command))}</code></dd><dt>Arguments</dt><dd>${request.args.length}</dd>${secrets}</dl>
+<form method="get" action="${LOCAL_SERVER_URL}answer">
+<footer><a class="button" href="${LOCAL_SERVER_URL}deny" autofocus>Deny</a><button type="submit" name="answer" value="once">Allow once</button><button type="submit" name="answer" value="always">Always allow</button></footer>
+</form>`, LOCAL_SERVER_URL));
+}
+
+/** The local server dialog's answer: null for anything it didn't offer. */
+export function parseLocalServerAnswer(rawUrl: string): LocalServerAnswer | null {
+  if (rawUrl === `${LOCAL_SERVER_URL}deny`) return 'deny';
+  if (!rawUrl.startsWith(`${LOCAL_SERVER_URL}answer?`)) return null;
+  const answer = new URL(rawUrl).searchParams.get('answer');
+  return answer === 'once' || answer === 'always' ? answer : null;
+}

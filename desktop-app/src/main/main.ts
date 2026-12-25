@@ -29,7 +29,8 @@ import { EngineSync } from '../engine/sync';
 import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
-import { baseEnv } from '../runner/mcp-bridge/localServer';
+import { serverEnv } from '../runner/mcp-bridge/localServer';
+import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { serverCall, serverGet } from '../facade/forward';
 import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
@@ -614,6 +615,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  // A Mac-run server's definition comes from the account; its command line starts only once the person allowed it here (UA-681).
+  const localServerGate = new LocalServerGate({
+    approvals: new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE)),
+    ask: (request, signal) => dialogs.approveLocalServer(request, signal),
+    log: (event, fields) => log.write(event, fields ?? {}),
+  });
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
@@ -714,6 +721,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
       reported: { has: (key) => reported.read().includes(key), add: (key) => reported.write([...reported.read(), key]) },
       env: cliEnv(await loginShellPath(), []),
+      gate: localServerGate,
+      signal: ended,
       log: (event, fields) => log.write(event, fields),
     }),
   });
@@ -761,7 +770,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
     connectors: heldConnectors,
-    serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
+    serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
+    localServerGate,
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
     online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
@@ -924,7 +934,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
-    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => lists.reportLocalTools(id, tools) }),
+    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
