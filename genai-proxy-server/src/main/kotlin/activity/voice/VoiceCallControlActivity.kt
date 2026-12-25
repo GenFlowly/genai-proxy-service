@@ -2,6 +2,8 @@ package com.genflowly.activity.voice
 
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AttachVoiceCallRequest
 import com.genflowly.models.api.ErrorResponse
@@ -36,8 +38,9 @@ fun Route.registerVoiceCallControlRoutes(
                     "browser holds over WebRTC (wss://api.openai.com/v1/realtime?call_id=…), " +
                     "authenticated with the customer's stored OPENAI vendor key. The callId " +
                     "comes from the Location header of the browser's SDP exchange. Optionally " +
-                    "applies an initial session.update (e.g. tool declarations) and registers a " +
-                    "webhook that receives the model's function calls " +
+                    "applies an initial session.update (e.g. tool declarations) and, where the " +
+                    "deployment enables webhooks, registers one (https, a public host name, port " +
+                    "443) that receives the model's function calls " +
                     "({call_id, tool_call_id, name, arguments} → respond {\"output\": \"…\"}); " +
                     "outputs are fed back into the session automatically. Usage from every " +
                     "response.done is accumulated and returned by the status/detach endpoints. " +
@@ -46,7 +49,10 @@ fun Route.registerVoiceCallControlRoutes(
             request { body<AttachVoiceCallRequest> { required = true } }
             response {
                 code(HttpStatusCode.OK) { description = "Attach status: {attached, usage, …} or {attached: false, error}" }
-                code(HttpStatusCode.BadRequest) { description = "Missing callId"; body<ErrorResponse>() }
+                code(HttpStatusCode.BadRequest) {
+                    description = "Missing callId, or a webhook that isn't allowed (VOICE_WEBHOOK_DISABLED, VOICE_WEBHOOK_URL_REFUSED, VOICE_WEBHOOK_SECRET_INVALID)"
+                    body<ErrorResponse>()
+                }
             }
         }) {
             val request = call.receive<AttachVoiceCallRequest>()
@@ -55,7 +61,11 @@ fun Route.registerVoiceCallControlRoutes(
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "callId")
                 return@post
             }
-            call.respond(voiceSessionService.attachCallControl(customerId, request))
+            try {
+                call.respond(voiceSessionService.attachCallControl(customerId, request))
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            }
         }
 
         post(Routes.VOICE_CALL_EVENTS, {
