@@ -588,6 +588,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     appVersion: app.getVersion(),
     fetch: (url, init) => net.fetch(url, init),
     revoked: (user) => void sendNotice(mainWindow?.webContents ?? null, { code: DEVICE_REVOKED_CODE, params: { account: user.name } }, config.appOrigins),
+    // A key that changed, too many Macs or too many registrations: the page says what to do, in its catalog's words.
+    refused: (user, code) => void sendNotice(mainWindow?.webContents ?? null, { code, params: { account: user.name } }, config.appOrigins),
     log: (event, fields) => log.write(event, fields),
   });
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
