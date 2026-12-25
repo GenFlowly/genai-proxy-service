@@ -39,13 +39,48 @@ export function parseCommandDomains(value: unknown): string[] | null {
 }
 
 /**
- * Files in a workspace folder that configure or run code outside a run (UA-689, UA-711): git's own
- * data and hooks, Claude Code's settings and hooks, the folder's MCP setup, the editor's tasks,
- * direnv's file and the CI workflows. What a run wrote there would run at the person's next git,
- * claude or editor session in the folder, outside every sandbox, so no run may write them. Paths
- * are relative to the folder, in gitignore style.
+ * Folders and files in a workspace folder that configure or run code outside a run (UA-689, UA-711):
+ * git's own data and hooks (and the hook managers' folders), Claude Code's, Codex's, Cursor's and
+ * the editor's settings, the CI workflows, the folder's MCP setup, direnv's file, the package
+ * managers' settings and the pre-commit setup. What a run wrote there would run at the person's
+ * next git, claude, codex, editor or package manager session in the folder, outside every sandbox,
+ * so no run may write them, at the folder's top or below. A folder is protected itself as well as
+ * what is in it, so a command can't rename it, delete it or put a link in its place. Paths are
+ * relative to the folder.
  */
-export const PROTECTED_WORKSPACE_FILES = ['.git', '.git/**', '.claude/**', '.mcp.json', '.vscode/**', '.envrc', '.github/workflows/**'];
+export const PROTECTED_WORKSPACE_DIRS = ['.git', '.claude', '.vscode', '.github/workflows', '.husky', '.githooks', '.codex', '.cursor'];
+export const PROTECTED_WORKSPACE_FILES = ['.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.yarnrc.yaml', '.pre-commit-config.yaml'];
+
+/** Every protected path of a folder, for the sandboxes that take paths: its folders and its files at the top. */
+export function protectedWorkspacePaths(folder: string): string[] {
+  return folderPaths(folder).flatMap((root) => [...PROTECTED_WORKSPACE_DIRS, ...PROTECTED_WORKSPACE_FILES].map((name) => path.join(root, name)));
+}
+
+/** Whether a path inside the folder (relative to it) is one a run may not write: a protected folder, inside one, or a protected file, at any depth. Case is ignored, as macOS's file system does. */
+export function isProtectedWorkspacePath(relative: string): boolean {
+  const parts = relative.split(/[\\/]+/).filter((part) => part && part !== '.').map((part) => part.toLowerCase());
+  for (let i = 0; i < parts.length; i++) {
+    const rest = parts.slice(i).join('/');
+    if (PROTECTED_WORKSPACE_DIRS.some((dir) => rest === dir || rest.startsWith(`${dir}/`))) return true;
+  }
+  return parts.length > 0 && PROTECTED_WORKSPACE_FILES.includes(parts[parts.length - 1]);
+}
+
+/** Characters a gitignore-style pattern reads as syntax; a path's own are escaped so they match only themselves. */
+const GLOB_SYNTAX = /[\\[\]*?(){}!#]/g;
+
+/** A literal path as a gitignore-style pattern: its glob characters escaped. */
+export function globEscape(literal: string): string {
+  return literal.replace(GLOB_SYNTAX, (c) => `\\${c}`);
+}
+
+/** A literal path as a gitignore-style pattern that matches it in any case, as macOS's file system does: each letter a class of both cases. */
+export function globAnyCase(literal: string): string {
+  return [...literal].map((c) => {
+    if (/[a-z]/i.test(c)) return `[${c.toLowerCase()}${c.toUpperCase()}]`;
+    return c.replace(GLOB_SYNTAX, (m) => `\\${m}`);
+  }).join('');
+}
 
 /** The folder by its path and by its real path, the one a tool's check may see. */
 export function folderPaths(folder: string): string[] {
@@ -72,6 +107,19 @@ export const CREDENTIAL_PATHS = [
  * encrypted secrets. Each adapter matches every folder whose name starts with it.
  */
 export const APP_PROFILES = 'Library/Application Support/Unbiase Code';
+
+/**
+ * What in an app profile a run must never read or change (UA-681), for a CLI whose own file tools
+ * run outside the OS sandbox: the trust records and secrets (every JSON at its top), the agent data
+ * folder's index and store, the engine's data, and the window's storage, cookies and sign-ins. The
+ * agent data folder's workspaces stay out of it, as a run's learned notes folder is in one; anything
+ * else outside the run's folders is refused by the app's own check (runner/pathPolicy.ts).
+ */
+export const APP_PROFILE_GUARDED = [
+  '*.json', '*.json.tmp', 'agent-data/*.json', 'agent-data/*.sqlite*', 'engine-data', 'engine', 'updates', 'opened', 'models',
+  'Cookies*', 'Local Storage', 'Local State', 'Session Storage', 'IndexedDB', 'WebStorage', 'Network Persistent State', 'Preferences',
+  'Partitions', 'Service Worker', 'blob_storage', 'Trust Tokens*', 'TransportSecurity',
+];
 
 /** The start of the app's profile folders' paths in this home folder. */
 export function appProfilesPrefix(home: string): string {

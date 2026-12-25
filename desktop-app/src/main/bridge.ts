@@ -9,6 +9,7 @@ import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
+import type { ListedApproval } from '../runner/mcp-bridge/localApproval';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
@@ -31,6 +32,8 @@ export const BRIDGE_CHANNELS = {
   setLocalSecret: 'unbiase:set-local-secret',
   forgetLocalSecret: 'unbiase:forget-local-secret',
   testLocalServer: 'unbiase:test-local-server',
+  localServerApprovals: 'unbiase:local-server-approvals',
+  forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
@@ -176,6 +179,8 @@ export interface SettingsBridgeDeps {
    */
   confirm(request: ConfirmRequest): Promise<boolean>;
   test(server: LocalServer): Promise<TestOutcome>;
+  /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
+  approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): string[] };
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
@@ -186,8 +191,12 @@ export interface SettingsBridgeDeps {
   agentData: AgentDataService;
   /** The updater, for the page's update toast. */
   updates: Pick<Updater, 'state' | 'action'>;
-  /** Who the app is, and the sign-in and sign-out the page asks for (UA-446); a sign-out says what keys left this Mac (UA-636). */
-  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<SignOutEffects | void> };
+  /**
+   * Who the app is, and the sign-in and sign-out the page asks for (UA-446); a sign-out says what
+   * keys left this Mac (UA-636). `keysOnSignOut` is how many of the account's keys a sign-out would
+   * delete from this Mac, so the person confirms that first (UA-719).
+   */
+  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<SignOutEffects | void>; keysOnSignOut?(): number };
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461): the TypeScript engine's, or the sidecar's while the engine runs (UA-630). */
   sync: SyncBridge;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
@@ -363,6 +372,19 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('mcp server tested', { server: server.id, ok: !('error' in outcome) });
       return outcome;
     },
+    // What is allowed always is only ever a server the account still has: the rest is forgotten as it is listed.
+    localServerApprovals: async () => {
+      if (!deps.approvals) return [];
+      const servers = await deps.localServers();
+      deps.approvals.prune(new Set(servers.map((server) => server.id)));
+      return deps.approvals.list();
+    },
+    forgetLocalServerApproval: async (serverId) => {
+      if (typeof serverId !== 'string' || !serverId || serverId.length > MAX_ID) throw new Error('Not a local server.');
+      const forgotten = deps.approvals?.forget(serverId) ?? false;
+      deps.log('local server approval removed', { server: serverId, forgotten });
+      return forgotten;
+    },
     folders: async () => deps.workspaces.list().map((w) => ({ ...w, exists: deps.folderExists(w.folder) })),
     changeFolder: async (workspaceName) => {
       const name = workspace(workspaceName);
@@ -419,16 +441,29 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     },
     deleteNote: async (file) => {
       if (typeof file !== 'string' || !file || file.length > MAX_PATH) throw new Error('Not a note.');
+      await confirmed({
+        title: `Delete ${path.basename(file)}?`,
+        message: 'This note is deleted from the agent data folder on this Mac. Coding runs in its folder no longer get it.',
+        details: [file],
+        action: 'Delete',
+      }, 'note deletion', {});
       return deps.agentData.deleteNote(file);
     },
     revealAgentData: async () => deps.agentData.reveal(),
-    removeImported: async (vendor) => deps.agentData.removeImported(vendorArg(vendor)),
+    removeImported: async (vendor) => {
+      const tool = vendorArg(vendor);
+      await confirmed({
+        title: `Remove what was imported from ${VENDOR_NAMES[tool]}?`,
+        message: `Unbiase Code's copies of ${VENDOR_NAMES[tool]}'s conversations, notes, instructions and skills are deleted from the agent data folder on this Mac. ${VENDOR_NAMES[tool]}'s own files stay where they are.`,
+        action: 'Remove',
+      }, 'imported data removal', { vendor: tool });
+      return deps.agentData.removeImported(tool);
+    },
     planRemoveOriginals: async (vendor) => deps.agentData.planRemoveOriginals(vendorArg(vendor)),
     removeOriginals: async (vendor, planId) => {
       const tool = vendorArg(vendor);
       const id = idArg(planId, 'a plan');
       const plan = deps.agentData.removalPlan(id);
-      // A plan that is gone, or another tool's, is refused by removeOriginals itself, as before.
       if (plan && plan.vendor === tool) {
         await confirmed({
           title: `Move ${VENDOR_NAMES[tool]}'s originals to the Trash?`,
@@ -443,7 +478,6 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const proposalArg = idArg(proposalId, 'a proposal');
       const serverArg = idArg(serverId, 'a server');
       const proposal = (await deps.agentData.proposals()).find((p) => p.id === proposalArg);
-      // A proposal that is gone is refused by adoptProposalSecrets itself, as before.
       if (proposal) {
         const server = (await deps.localServers()).find((s) => s.id === serverArg);
         await confirmed({
@@ -514,6 +548,11 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const model = modelArg(id);
       if (!deps.models) throw new Error('Not a model.');
       deps.log('model remove asked', { model });
+      await confirmed({
+        title: `Remove the model ${model}?`,
+        message: 'Its files are deleted from this Mac. Search that uses it stops until it is downloaded again.',
+        action: 'Remove',
+      }, 'model removal', { model });
       await deps.models.remove(model);
     },
     continueInBuild: async (conversationId) => deps.agentData.continueInBuild(idArg(conversationId, 'a conversation')),
@@ -530,6 +569,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     },
     signOut: async () => {
       deps.log('sign-out asked', {});
+      const identity = deps.identity.current();
+      const keys = identity.mode === 'signedIn' || identity.mode === 'cached' ? deps.identity.keysOnSignOut?.() ?? 0 : 0;
+      if (keys > 0) {
+        await confirmed({
+          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.name : 'the account'}?`,
+          message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. The account's data on this Mac stays.`,
+          action: 'Sign Out',
+        }, 'sign-out', { keys });
+      }
       return deps.identity.signOut();
     },
     syncStatus: async () => deps.sync.status(),
@@ -546,7 +594,6 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
       const partition = (await deps.sync.partitions()).find((p) => p.id === id);
-      // An account that isn't on this Mac is refused by removeAccountData itself, as before.
       if (partition) {
         const { counts } = partition;
         await confirmed({
@@ -709,6 +756,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   setLocalSecret: [SETTINGS_ROUTE],
   forgetLocalSecret: [SETTINGS_ROUTE],
   testLocalServer: [SETTINGS_ROUTE],
+  forgetLocalServerApproval: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
   forgetFolder: [SETTINGS_ROUTE],
   chooseFolder: [AGENT_EDITOR_ROUTE],
@@ -722,6 +770,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   deleteNote: [SETTINGS_ROUTE],
   revealAgentData: [SETTINGS_ROUTE],
   removeImported: [SETTINGS_ROUTE],
+  removeModel: [SETTINGS_ROUTE],
   planRemoveOriginals: [SETTINGS_ROUTE],
   removeOriginals: [SETTINGS_ROUTE],
   adoptProposalSecrets: [SETTINGS_ROUTE],
