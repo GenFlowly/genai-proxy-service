@@ -12,14 +12,15 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from fastapi import APIRouter, Request, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import service_auth
-from tests.service_auth_support import guarded_app, signed_client, signed_headers
+from tests.service_auth_support import guarded_app, signed_client, signed_headers, signed_request
 
 VECTORS = os.path.join(os.path.dirname(__file__), "fixtures", "service_auth_vectors.json")
 
@@ -51,6 +52,19 @@ async def health():
 @router.get("/metrics")
 async def metrics():
     return {"metrics": True}
+
+
+@router.get("/stream")
+async def stream(request: Request):
+    from fastapi.responses import StreamingResponse
+
+    async def chunks():
+        for n in range(3):
+            if await request.is_disconnected():
+                return
+            yield f"{n};"
+
+    return StreamingResponse(chunks(), media_type="text/plain")
 
 
 @router.websocket("/ws")
@@ -174,6 +188,10 @@ class EngineAuthTest(unittest.TestCase):
         response = self.client.post("/echo", content=b"{}", headers=raw)
         self.assertEqual(response.status_code, 401)
 
+    def test_a_streamed_reply_still_polls_for_the_client_going_away(self):
+        response = self.client.get("/stream", headers=signed_headers("GET", "/stream", customer="CU-1"))
+        self.assertEqual((response.status_code, response.text), (200, "0;1;2;"))
+
     def test_health_and_metrics_need_no_signature(self):
         self.assertEqual(self.client.get("/health").status_code, 200)
         self.assertEqual(self.client.get("/metrics").status_code, 200)
@@ -296,6 +314,180 @@ class WebSocketTest(unittest.TestCase):
                 pass
 
 
+class RunScopingTest(unittest.TestCase):
+    """/runs/{id}/* serve a run only to the customer its workflow input names."""
+
+    def setUp(self):
+        import routes.runs as runs_route
+
+        self.runs_route = runs_route
+        self.client = signed_client(guarded_app(runs_route.router))
+        status = SimpleNamespace(status="PENDING", created_at=1, updated_at=2, error=None)
+        for p in (patch.object(runs_route, "_require_ready", lambda: None),
+                  patch.object(runs_route, "_owner", AsyncMock(return_value="CU-1")),
+                  patch.object(runs_route, "_status", AsyncMock(return_value=status)),
+                  patch.object(runs_route.run_events, "latest_seq", AsyncMock(return_value=3))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_another_customers_run_is_not_found_on_every_route(self):
+        with patch("dbos.DBOS.send_async", AsyncMock()) as send, \
+                patch("dbos.DBOS.cancel_workflow_async", AsyncMock(), create=True) as cancel:
+            for method, path in (("GET", "/runs/run_1"), ("GET", "/runs/run_1/stream"),
+                                 ("POST", "/runs/run_1/resume"), ("POST", "/runs/run_1/cancel")):
+                with self.subTest(path):
+                    response = self.client.request(method, path, json={} if method == "POST" else None,
+                                                   headers={"X-Customer-Id": "CU-2"})
+                    self.assertEqual((response.status_code, response.json()), (404, {"detail": "run not found"}))
+        send.assert_not_awaited()
+        cancel.assert_not_awaited()
+
+    def test_the_owner_reads_their_run(self):
+        response = self.client.get("/runs/run_1", headers={"X-Customer-Id": "CU-1"})
+        self.assertEqual((response.status_code, response.json()["last_seq"]), (200, 3))
+
+    def test_a_run_route_without_a_signed_customer_is_refused(self):
+        self.assertEqual(self.client.get("/runs/run_1").status_code, 403)
+
+    def test_report_mode_serves_an_unsigned_caller_that_names_no_customer_as_before(self):
+        client = TestClient(guarded_app(self.runs_route.router, mode=service_auth.REPORT))
+        self.assertEqual(client.get("/runs/run_1").status_code, 200)
+        self.assertEqual(client.get("/runs/run_1", headers={"X-Customer-Id": "CU-2"}).status_code, 404)
+
+    def test_the_platform_wide_listing_and_the_raw_events_are_gone(self):
+        self.assertEqual(self.client.get("/runs", headers={"X-Customer-Id": "CU-1"}).status_code, 405)
+        self.assertEqual(self.client.get("/runs/run_1/events", headers={"X-Customer-Id": "CU-1"}).status_code, 404)
+
+    def test_a_run_is_started_only_for_the_signed_customer_and_under_an_id_it_may_choose(self):
+        body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "raw_data": {"query_data": "hi"},
+                "llm_provider": "openai", "llm_model": "m"}
+        with patch.object(self.runs_route.runs_module, "start_run", AsyncMock()) as start:
+            mismatch = self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-2"})
+            squatted = self.client.post("/runs", json={**body, "run_id": "test_CU-2_abc"})
+            engine_named = self.client.post("/runs", json={**body, "run_id": "eng_CU-1_abc"})
+            mine = self.client.post("/runs", json={**body, "run_id": "test_CU-1_abc"})
+        self.assertEqual(mismatch.status_code, 403)
+        self.assertEqual((squatted.status_code, squatted.json()), (400, {"detail": {"code": "RUN_ID_NOT_ALLOWED"}}))
+        self.assertEqual(engine_named.status_code, 400)
+        self.assertEqual((mine.status_code, mine.json()), (200, {"run_id": "test_CU-1_abc"}))
+        self.assertEqual(start.await_count, 1)
+        self.assertEqual(start.await_args.args[1]["customer_id"], "CU-1")
+
+
+class RunOwnerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_owner_is_the_customer_the_workflow_input_names_and_is_remembered(self):
+        import routes.runs as runs_route
+
+        runs_route._owners.clear()
+        found = [SimpleNamespace(input={"args": ("run_7", {"customer_id": "CU-7"}), "kwargs": {}})]
+        with patch("dbos.DBOS.list_workflows_async", AsyncMock(return_value=found)) as listed:
+            self.assertEqual(await runs_route._owner("run_7"), "CU-7")
+            self.assertEqual(await runs_route._owner("run_7"), "CU-7")
+        self.assertEqual(listed.await_count, 1)
+        self.assertEqual(listed.await_args.kwargs["workflow_ids"], ["run_7"])
+
+    async def test_an_unknown_run_or_one_without_a_customer_has_no_owner(self):
+        import routes.runs as runs_route
+
+        runs_route._owners.clear()
+        with patch("dbos.DBOS.list_workflows_async", AsyncMock(return_value=[])):
+            self.assertIsNone(await runs_route._owner("run_8"))
+        with patch("dbos.DBOS.list_workflows_async",
+                   AsyncMock(return_value=[SimpleNamespace(input={"args": ("run_9", {}), "kwargs": {}})])):
+            self.assertIsNone(await runs_route._owner("run_9"))
+        with patch("dbos.DBOS.list_workflows_async", AsyncMock(side_effect=RuntimeError("db down"))):
+            self.assertIsNone(await runs_route._owner("run_10"))
+
+
+class CodingScopingTest(unittest.TestCase):
+    def setUp(self):
+        from routes.coding import router
+
+        self.client = signed_client(guarded_app(router), mirror_identity=False)
+        p = patch("durable_runtime.is_ready", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_runner_or_customer_the_body_names_must_be_the_signed_ones(self):
+        import coding_jobs
+
+        body = {"customer_id": "CU-1", "runner_id": "r1"}
+        with patch.object(coding_jobs, "register_runner", AsyncMock(return_value={})) as register:
+            other_runner = self.client.post("/coding/runners/register", json=body,
+                                            headers={"X-Customer-Id": "CU-1", "X-Runner-Id": "r2"})
+            no_runner = self.client.post("/coding/runners/register", json=body, headers={"X-Customer-Id": "CU-1"})
+            other_customer = self.client.post("/coding/runners/register", json=body,
+                                              headers={"X-Customer-Id": "CU-2", "X-Runner-Id": "r1"})
+            signed = self.client.post("/coding/runners/register", json=body,
+                                      headers={"X-Customer-Id": "CU-1", "X-Runner-Id": "r1"})
+        self.assertEqual([r.status_code for r in (other_runner, no_runner, other_customer, signed)], [403, 403, 403, 200])
+        self.assertEqual(register.await_args.args[:2], ("CU-1", "r1"))
+
+    def test_a_query_runner_must_be_the_signed_one(self):
+        import coding_jobs
+
+        with patch.object(coding_jobs, "is_registered", AsyncMock(return_value=True)), \
+                patch.object(coding_jobs, "wait_for_job", AsyncMock(return_value=None)):
+            refused = self.client.get("/coding/runners/next-job", params={"customer_id": "CU-1", "runner_id": "r2", "wait": 0},
+                                      headers={"X-Customer-Id": "CU-1", "X-Runner-Id": "r1"})
+            taken = self.client.get("/coding/runners/next-job", params={"customer_id": "CU-1", "runner_id": "r1", "wait": 0},
+                                    headers={"X-Customer-Id": "CU-1", "X-Runner-Id": "r1"})
+        self.assertEqual((refused.status_code, taken.status_code), (403, 204))
+
+
+class NestedCustomerTest(unittest.TestCase):
+    def test_a_vendor_entry_for_another_customer_is_refused(self):
+        import routes.probe_models as probe_models
+
+        client = signed_client(guarded_app(probe_models.router))
+        with patch.object(probe_models, "resolve_api_key") as resolve:
+            response = client.post("/probe-embedding-models", json={"vendors": [{"provider": "voyage", "customer_id": "CU-2"}]},
+                                   headers={"X-Customer-Id": "CU-1"})
+        self.assertEqual((response.status_code, response.json()), (403, {"detail": {"code": "SERVICE_CUSTOMER_MISMATCH"}}))
+        resolve.assert_not_called()
+
+
+class ReportModeNestedCustomerTest(unittest.TestCase):
+    def test_report_mode_takes_an_unsigned_callers_vendor_customer_as_before(self):
+        import routes.probe_models as probe_models
+
+        client = TestClient(guarded_app(probe_models.router, mode=service_auth.REPORT))
+        with patch.object(probe_models, "resolve_api_key", return_value=None) as resolve:
+            response = client.post("/probe-embedding-models", json={"vendors": [{"provider": "voyage", "customer_id": "CU-2"}]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(resolve.call_args.args[1], "CU-2")
+
+
+class VoiceInitTest(unittest.TestCase):
+    def test_a_session_init_for_another_customer_is_refused_before_any_key_is_read(self):
+        import routes.voice as voice_route
+        import voice.session as session_module
+
+        client = TestClient(guarded_app(voice_route.router))
+        with patch.object(session_module, "resolve_api_key", return_value=None) as resolve:
+            with client.websocket_connect("/voice", headers=signed_headers("GET", "/voice", customer="CU-1")) as socket:
+                socket.send_text(json.dumps({"type": "session.init", "provider": "openai", "customer_id": "CU-2"}))
+                refused = socket.receive_json()
+            with client.websocket_connect("/voice", headers=signed_headers("GET", "/voice", customer="CU-1")) as socket:
+                socket.send_text(json.dumps({"type": "session.init", "provider": "openai", "customer_id": "CU-1"}))
+                own = socket.receive_json()
+        self.assertEqual(refused["code"], "SERVICE_CUSTOMER_MISMATCH")
+        self.assertEqual(resolve.call_args.args[:2], ("openai", "CU-1"))
+        self.assertEqual(own["type"], "error")
+        self.assertNotIn("code", own)
+
+    def test_report_mode_takes_an_unsigned_session_init_as_before(self):
+        import routes.voice as voice_route
+        import voice.session as session_module
+
+        client = TestClient(guarded_app(voice_route.router, mode=service_auth.REPORT))
+        with patch.object(session_module, "resolve_api_key", return_value=None) as resolve:
+            with client.websocket_connect("/voice") as socket:
+                socket.send_text(json.dumps({"type": "session.init", "provider": "openai", "customer_id": "CU-1"}))
+                socket.receive_json()
+        self.assertEqual(resolve.call_args.args[:2], ("openai", "CU-1"))
+
+
 _PROBE = """
 import json, sys
 sys.path.insert(0, "hosts/cloud")
@@ -334,8 +526,6 @@ class AppWiringTest(unittest.TestCase):
 class RequireTest(unittest.TestCase):
     def test_the_route_helpers_read_the_signed_identity(self):
         from fastapi import HTTPException
-
-        from tests.service_auth_support import signed_request
 
         request = signed_request("CU-1", runner_id="r1")
         self.assertEqual(service_auth.require_customer(request), "CU-1")

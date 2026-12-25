@@ -98,3 +98,8 @@ def signed_request(customer_id: str = "", runner_id: str = "", client_app: str =
     identity = service_auth.ServiceIdentity(customer_id, client_app, runner_id, scope, signed=True)
     return Request({"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b"",
                     "state": {service_auth.STATE_KEY: identity}})
+
+
+def signed_call(route, req, *args, **kwargs):
+    """Calls a route function directly, with a request signed for the customer [req] names."""
+    return route(req, signed_request(getattr(req, "customer_id", None) or ""), *args, **kwargs)

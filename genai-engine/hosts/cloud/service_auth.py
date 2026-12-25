@@ -362,15 +362,26 @@ def identity(request) -> Optional[ServiceIdentity]:
     return found if isinstance(found, ServiceIdentity) else None
 
 
+def unsigned_without_customer(request) -> bool:
+    """True for a request let through unsigned (report mode, a keyless development
+    engine) that names no customer: a caller from before service auth, served as
+    then. Never true on an engine that has a key and enforces it."""
+    found = identity(request)
+    return found is not None and not found.signed and not found.customer_id
+
+
 def _refused(status: int, code: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code})
 
 
 def require_customer(request, claimed: Optional[str] = None) -> str:
     """The customer the request was signed for; a customer the body or query
-    names must be that one."""
+    names must be that one. An unsigned caller that names no customer of its own
+    (unsigned_without_customer) is taken at its word, as before service auth."""
     found = identity(request)
     customer = found.customer_id if found else ""
+    if claimed is not None and unsigned_without_customer(request):
+        return claimed
     if not customer:
         raise _refused(403, CUSTOMER_REQUIRED)
     if claimed is not None and claimed != customer:

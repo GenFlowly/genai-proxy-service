@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import durable_runtime
+import service_auth
 
 from content_logging import LOG_USER_CONTENT
 from graph.dynamic_graph import get_or_build_graph
@@ -39,6 +40,7 @@ router = APIRouter()
 
 @router.post("/retrieve")
 async def retrieve(req: RetrieveRequest, request: Request):
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.llm_credentials, source="retrieve", vendor=req.llm_provider)
     # Anchor for the "thinking" duration: request receipt → first generated token
     request_start = time.monotonic()
@@ -131,7 +133,7 @@ def _coded(e: ImageNormalizationError) -> dict:
 
 
 @router.post("/execute-agent-graph")
-async def execute_agent_graph(req: ExecuteAgentGraphRequest):
+async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
     """
     Execute a specific agent graph (request agents — titles, personas, memory
     extraction, …) through the same LangGraph runtime that serves customer
@@ -143,6 +145,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest):
     when the durable runtime is up: exactly-once LLM steps. Runtime down →
     degrade to the plain in-process path.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.llm_credentials, source="agent_graph", vendor=req.llm_provider)
     graph_data = get_graph_and_nodes_by_id(req.graph_id)
     if graph_data is None:
