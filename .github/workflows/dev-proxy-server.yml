@@ -159,6 +159,33 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
 
+      # DynamoDBStack can report success while a table it never re-applied stays on the
+      # AWS-owned key or without PITR (the drift behind UA-692). Report every table of the
+      # stack that is not KMS-encrypted, PITR-enabled and deletion-protected; report only, so
+      # a missing read permission or a slow PITR enable never blocks a release.
+      - name: Check the tables' encryption, PITR and deletion protection
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          tables=$(aws cloudformation list-stack-resources --stack-name gen-ai-proxy-service-DynamoDBStack \
+            --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId" --output text) || {
+            echo "::warning::Cannot list the DynamoDBStack tables; table hardening not checked"; exit 0; }
+          bad=0
+          for table in $tables; do
+            state=$(aws dynamodb describe-table --table-name "$table" \
+              --query 'Table.[SSEDescription.SSEType, DeletionProtectionEnabled]' --output text 2>/dev/null) || {
+              echo "::warning::Cannot describe $table"; continue; }
+            pitr=$(aws dynamodb describe-continuous-backups --table-name "$table" \
+              --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus' --output text 2>/dev/null) || pitr=unknown
+            read -r sse protection <<< "$state"
+            if [ "$sse" != "KMS" ] || [ "$protection" != "True" ] || [ "$pitr" != "ENABLED" ]; then
+              echo "::error::$table: SSE=$sse deletionProtection=$protection PITR=$pitr (expected KMS, True, ENABLED)"
+              bad=$((bad + 1))
+            fi
+          done
+          echo "Tables not hardened: $bad" >> "$GITHUB_STEP_SUMMARY"
+          [ "$bad" -eq 0 ]
+
       # Must deploy before FlyioIamStack, which imports the bucket ARN
       - name: Deploy S3 stack
         working-directory: ${{ env.CDK_APP_PATH }}

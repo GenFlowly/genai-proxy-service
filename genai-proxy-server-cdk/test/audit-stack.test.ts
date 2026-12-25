@@ -72,7 +72,7 @@ for (const stage of DEPLOYED_STAGES) {
         .map((r) => r.Properties.TableName)
     );
     assert.deepEqual(AUDITED_TABLES.filter((name) => !defined.has(name)), []);
-    for (const name of ['Message', 'Conversation', 'CustomerVendorApiKeys', 'AdminAuditLog']) {
+    for (const name of ['Message', 'Conversation', 'CustomerVendorApiKeys', 'AdminAuditLog', 'CustomerGraphs', 'CustomerGraphNodes', 'CustomerPreferences', 'CustomerLocalMcpServers', 'CodingJobs', 'AgentTestRuns']) {
       assert.ok(AUDITED_TABLES.includes(name), name);
     }
   });
@@ -116,6 +116,11 @@ for (const stage of DEPLOYED_STAGES) {
       LogFilePrefix: 'audit-trail/',
     });
     assert.equal(bucket.DeletionPolicy, 'Retain');
+    assert.deepEqual(p.ObjectLockConfiguration, {
+      ObjectLockEnabled: 'Enabled',
+      Rule: { DefaultRetention: { Mode: 'GOVERNANCE', Days: 2190 } },
+    });
+    assert.equal(p.ObjectLockEnabled, true);
   });
 
   test(`${stage}: only this trail may write to the trail bucket, over TLS (UA-693)`, () => {
