@@ -38,6 +38,10 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
  *
+ * The vectors live in the customer's vector DB, which may be unreachable: the
+ * job then stays open and retries until they are gone, and
+ * [VectorPurgeEscalation] tells support once it has taken too long.
+ *
  * A reply still generating, or an encoding run still in flight, can write
  * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
  * runs once more. Facts learned from the item stay: they are managed in
@@ -68,6 +72,8 @@ class ContentDeletionService(
     private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     /** The retrieval server's copies of the coding jobs (prompt and result, diff included), deleted with them. */
     private val codingJobs: CodingJobsClient? = null,
+    /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
+    private val vectorEscalation: VectorPurgeEscalation? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -268,11 +274,9 @@ class ContentDeletionService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // The vector DB is the customer's own: its cluster may be gone or
-            // its credentials revoked. After enough attempts, finish without it.
-            if (job.attempts < AccountDeletionService.VECTOR_ATTEMPTS) throw e
-            logger.warn("Deletion job {}: the customer's vector DB could not be reached", job.jobKey)
-            purgeJobs.addWarning(job, "vectors_not_deleted: the customer's vector DB could not be reached")
+            // Never finished without the vectors: the job retries until they
+            // are gone, and support is told once it has taken too long.
+            vectorEscalation?.failed(job, e) ?: throw e
         }
     }
 

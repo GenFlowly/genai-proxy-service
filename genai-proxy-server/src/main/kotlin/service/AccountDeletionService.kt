@@ -51,14 +51,17 @@ class AccountDeletionRefusedException(
  * [PurgeJobWorker] re-runs any job that a restart or a failure interrupted,
  * with backoff.
  *
- * Content goes before the vectors, so the encoding pipeline (which reloads
- * text from the source rows) can't store new vectors after the purge, and
- * the vectors go before the credentials that reach the customer's vector DB
- * (their own, and the platform cluster assignment of a PAYGO customer,
- * whose cluster gets the customer back).
- * A reply still generating when deletion starts can write after the content
- * stage, so content, credentials and files are swept once more
- * [FINAL_SWEEP_DELAY] after the request.
+ * Everything that needs no vector DB goes first: the content (so the
+ * encoding pipeline, which reloads text from the source rows, can't store
+ * new vectors after the purge), the files and their versions, the Auth0
+ * login, and every credential but the vector DB's. Then the vectors, and
+ * last the credentials that reach them (the customer's vector DB row, and
+ * the platform cluster assignment of a PAYGO customer, whose cluster gets
+ * the customer back). A vector DB that can't be reached leaves only those
+ * and the job open, retrying; [VectorPurgeEscalation] flags it for support
+ * after a while. A reply still generating when deletion starts can write
+ * after the content stage, so content, credentials and files are swept once
+ * more [FINAL_SWEEP_DELAY] after the request.
  *
  * Everything the account owns is deleted, shared conversations included:
  * their links stop working and recipients lose access. Reports filed about
@@ -90,6 +93,8 @@ class AccountDeletionService(
     private val authCache: AuthCache? = null,
     /** The platform vector DB cluster assignment, given back once the customer's vectors are gone. */
     private val vectorDbAssignments: com.genflowly.repository.PlatformVectorDbAssignmentRepository? = null,
+    /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
+    private val vectorEscalation: VectorPurgeEscalation? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -151,7 +156,7 @@ class AccountDeletionService(
     /** One attempt from the job's recorded stage. Throws on failure, and the caller backs off. */
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val customerId = job.customerId
-        var stage = job.stage
+        var stage = resumeStage(job.stage)
         suspend fun completed(next: Int) {
             stage = next
             purgeJobs.recordStage(job, next, clock().plus(PurgeJobRunner.LEASE))
@@ -159,15 +164,17 @@ class AccountDeletionService(
 
         if (stage < STAGE_DISCONNECTED) { disconnect(job); completed(STAGE_DISCONNECTED) }
         if (stage < STAGE_CONTENT) { deleteContent(job); completed(STAGE_CONTENT) }
-        if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
-        if (stage < STAGE_CREDENTIALS) { deleteCredentials(customerId); completed(STAGE_CREDENTIALS) }
         if (stage < STAGE_FILES) { deleteFiles(job); completed(STAGE_FILES) }
         if (stage < STAGE_LOGIN) { deleteLogin(job); completed(STAGE_LOGIN) }
+        if (stage < STAGE_CREDENTIALS) { deleteCredentials(customerId); completed(STAGE_CREDENTIALS) }
+        if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
+        if (stage < STAGE_VECTOR_CREDENTIALS) { deleteVectorCredentials(customerId); completed(STAGE_VECTOR_CREDENTIALS) }
 
         val finalSweepAt = job.requestedAt.plus(FINAL_SWEEP_DELAY)
         if (clock().isBefore(finalSweepAt)) return PurgeOutcome.WaitUntil(finalSweepAt)
         deleteContent(job)
         deleteCredentials(customerId)
+        deleteVectorCredentials(customerId)
         deleteFiles(job)
         return PurgeOutcome.Done
     }
@@ -223,9 +230,8 @@ class AccountDeletionService(
     /**
      * The customer's vectors, before the credentials that reach them: a
      * failure fails the attempt, so the job stays open and retries with
-     * backoff (every 6 h at most) until they are gone. The customer's own
-     * cluster may be gone or its credentials revoked; from [VECTOR_ATTEMPTS]
-     * on the job says so for a person to resolve.
+     * backoff (every 6 h at most) until they are gone, and
+     * [VectorPurgeEscalation] tells support once it has taken too long.
      */
     private suspend fun deleteVectors(job: PurgeJob) {
         try {
@@ -234,18 +240,21 @@ class AccountDeletionService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (job.attempts >= VECTOR_ATTEMPTS) {
-                warn(job, "vectors_pending: the customer's vector DB could not be reached; the job keeps retrying and keeps the credentials")
-            }
-            throw e
+            vectorEscalation?.failed(job, e) ?: throw e
         }
     }
 
+    /** Every key and connection setting but the vector DB's. */
     private suspend fun deleteCredentials(customerId: String) {
+        for ((table, sortKey) in CREDENTIAL_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
+    }
+
+    /** The vector DB's connection: the platform cluster assignment, then the customer's row. */
+    private suspend fun deleteVectorCredentials(customerId: String) {
         vectorDbAssignments?.release(customerId)?.let {
             logger.info("Released platform vector DB cluster {} of customer {}", it, customerId)
         }
-        for ((table, sortKey) in CREDENTIAL_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
+        purge.deleteCustomerPartition(customerId, DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null)
     }
 
     private suspend fun deleteFiles(job: PurgeJob) {
@@ -332,14 +341,29 @@ class AccountDeletionService(
     companion object {
         const val STAGE_DISCONNECTED = 1
         const val STAGE_CONTENT = 2
-        const val STAGE_VECTORS = 3
-        const val STAGE_CREDENTIALS = 4
-        const val STAGE_FILES = 5
-        const val STAGE_LOGIN = 6
+        // 3 to 6 were vectors, credentials, files and login before the vectors moved last; see resumeStage.
+        const val STAGE_FILES = 7
+        const val STAGE_LOGIN = 8
+        const val STAGE_CREDENTIALS = 9
+        const val STAGE_VECTORS = 10
+        const val STAGE_VECTOR_CREDENTIALS = 11
+
+        /**
+         * The stage to resume a job from. A job recorded under the old order
+         * (3 vectors, 4 credentials, 5 files, 6 login) resumes where the new
+         * order has done no less: before the files at 3 and 4 (the vectors or
+         * credentials it repeats are already gone, and deleting them again is
+         * harmless), after the files at 5, and at the final sweep at 6.
+         */
+        internal fun resumeStage(recorded: Int): Int = when (recorded) {
+            3, 4 -> STAGE_CONTENT
+            5 -> STAGE_FILES
+            6 -> STAGE_VECTOR_CREDENTIALS
+            else -> recorded
+        }
 
         val FINAL_SWEEP_DELAY: Duration = Duration.ofMinutes(15)
         private const val LEASE_RENEW_EVERY = 100
-        const val VECTOR_ATTEMPTS = 6
         const val AUTH0_NOT_CONFIGURED = "auth0_not_configured: AUTH0_MGMT_* is not set, so the Auth0 user is kept"
         const val VERSIONS_NOT_PERMITTED =
             "file_versions_kept: s3:ListBucketVersions/s3:DeleteObjectVersion not granted; the bucket's lifecycle rule expires them"
@@ -370,10 +394,13 @@ class AccountDeletionService(
             DynamoDBConstants.CUSTOMER_DEVICES_TABLE to DynamoDBConstants.DEVICE_ID_KEY,
         )
 
-        /** Keys and connection settings, deleted only after the vectors they reach. */
+        /**
+         * Keys and settings deleted before the vectors: deleting the vectors
+         * reads only the vector DB row (CUSTOMER_VECTOR_DB_CONFIG_TABLE) and
+         * the platform cluster assignment, which go after them.
+         */
         private val CREDENTIAL_PARTITIONS = listOf(
             DynamoDBConstants.CUSTOMER_API_KEY_TABLE to DynamoDBConstants.AI_VENDOR_KEY,
-            DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE to null,
             DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE to DynamoDBConstants.TOOL_TYPE_KEY,
             DynamoDBConstants.CUSTOMER_EMBEDDING_MODELS_TABLE to DynamoDBConstants.VENDOR_KEY,
         )

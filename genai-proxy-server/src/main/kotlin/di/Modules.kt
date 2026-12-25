@@ -365,11 +365,18 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(), vectorDbAssignments = get(),
+            authCache = get(), vectorDbAssignments = get(), vectorEscalation = get(),
         )
     }
     single {
-        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get())
+        com.genflowly.service.ContentDeletionService(
+            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), vectorEscalation = get(),
+        )
+    }
+    single {
+        com.genflowly.service.VectorPurgeEscalation(
+            get(), get(), java.time.Duration.ofDays(get<AppConfig>().vectorPurgeEscalationDays),
+        )
     }
     single {
         com.genflowly.service.PurgeJobWorker(
