@@ -1,16 +1,25 @@
 name: Mac Model Publish
 
-# Publishes an embedding model package to a stage's feed, by hand only (UA-476):
-# scripts/models/fetch.mjs downloads the pinned revision, checks every file against the manifest
-# committed in desktop-app/resources/models/<id>/, zips the package and writes its entry; the zip goes
-# to the stage's desktop releases bucket under models/<id>/<version>/package.zip and the entry into
+# Publishes embedding model packages to a stage's feed (UA-476): scripts/models/fetch.mjs downloads
+# the pinned revision, checks every file against the manifest committed in
+# desktop-app/resources/models/<id>/, zips the package and writes its entry; the zip goes to the
+# stage's desktop releases bucket under models/<id>/<version>/package.zip and the entry into
 # releases.json's `models` (scripts/manifest.js add-model), the package first and the manifest last,
 # so a failed upload never offers a package. A model published again replaces its entry. The Mac
 # app reads the feed and downloads the package on request (UA-475).
 #
-# Development stays a choice here although the app no longer releases there (UA-662): a local build
-# against the dev API reads the dev feed.
+# After each Mac App Release on main (UA-662): every model the catalog in fetch.mjs marks `ship`
+# whose version isn't in production's feed yet. The catalog is the app's code, so a model turned on
+# or raised there goes out with the release that carries it; following the release, rather than the
+# push, keeps this from queueing beside the release and Mac Engine Publish, since GitHub keeps one
+# waiting run per concurrency group and cancels another. A run by hand publishes the model it names
+# to the stage it names, whether marked or listed already. Development stays a choice for a local
+# build against the dev API, which reads the dev feed.
 on:
+  workflow_run:
+    workflows: [Mac App Release]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       model:
@@ -28,24 +37,22 @@ permissions:
 
 # One writer of the stage's releases.json at a time, with Mac App Release and Mac Engine Publish.
 concurrency:
-  group: mac-releases-${{ inputs.target }}
+  group: mac-releases-${{ inputs.target || 'production' }}
   cancel-in-progress: false
 
 env:
   AWS_REGION: us-east-1
-  TARGET: ${{ inputs.target }}
+  TARGET: ${{ inputs.target || 'production' }}
 
 jobs:
-  model:
-    name: Fetch, check and publish the model package
+  models:
+    name: Fetch, check and publish model packages
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    environment: ${{ inputs.target }}
+    environment: ${{ inputs.target || 'production' }}
     defaults:
       run:
         working-directory: desktop-app
-    env:
-      MODEL: ${{ inputs.model }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -62,15 +69,9 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Fetch the model and make the package
-        run: |
-          set -euo pipefail
-          node scripts/models/fetch.mjs --model "$MODEL" --package "$RUNNER_TEMP/package.zip" --entry "$RUNNER_TEMP/model.json"
-          VERSION="$(node -p "require('$RUNNER_TEMP/model.json').version")"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "KEY=models/$MODEL/$VERSION/package.zip" >> "$GITHUB_ENV"
-
-      - name: Publish
+      - name: Which models to publish
+        env:
+          MODEL: ${{ inputs.model }}
         run: |
           set -euo pipefail
           BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
@@ -79,16 +80,50 @@ jobs:
             echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
             exit 1
           fi
-          rm -f "$RUNNER_TEMP/releases.json"
-          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
-            --query "Contents[?Key=='releases.json'].Key" --output text)"
-          if [ "$FOUND" = "releases.json" ]; then
-            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          echo "BUCKET=$BUCKET" >> "$GITHUB_ENV"
+          if [ -n "$MODEL" ]; then
+            PUBLISH="$MODEL"
+          else
+            FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+              --query "Contents[?Key=='releases.json'].Key" --output text)"
+            if [ "$FOUND" = "releases.json" ]; then
+              aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+            fi
+            PUBLISH="$(FEED="$RUNNER_TEMP/releases.json" node --input-type=module -e "
+              import fs from 'fs';
+              import { MODELS } from './scripts/models/fetch.mjs';
+              const feed = fs.existsSync(process.env.FEED) ? JSON.parse(fs.readFileSync(process.env.FEED, 'utf8')) : {};
+              const listed = new Set((feed.models || []).map((m) => m.id + '@' + m.version));
+              console.log(Object.values(MODELS).filter((m) => m.ship && !listed.has(m.id + '@' + m.version)).map((m) => m.id).join(' '));
+            ")"
           fi
-          node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --dry-run --entry "$RUNNER_TEMP/model.json" --package "$KEY"
-          aws s3 cp "$RUNNER_TEMP/package.zip" "s3://$BUCKET/$KEY" --content-type application/zip --only-show-errors
-          node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
-            --entry "$RUNNER_TEMP/model.json" --package "$KEY"
-          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
-            --content-type application/json --cache-control no-cache --only-show-errors
-          echo "Published $MODEL $VERSION to $TARGET: s3://$BUCKET/$KEY and releases.json."
+          echo "PUBLISH=$PUBLISH" >> "$GITHUB_ENV"
+          if [ -z "$PUBLISH" ]; then
+            echo "Every model marked to ship is in $TARGET's feed at its version; nothing to publish." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fetch the models, make the packages and publish them
+        if: env.PUBLISH != ''
+        run: |
+          set -euo pipefail
+          for MODEL in $PUBLISH; do
+            node scripts/models/fetch.mjs --model "$MODEL" --package "$RUNNER_TEMP/$MODEL.zip" --entry "$RUNNER_TEMP/$MODEL.json"
+            VERSION="$(node -p "require('$RUNNER_TEMP/$MODEL.json').version")"
+            KEY="models/$MODEL/$VERSION/package.zip"
+
+            rm -f "$RUNNER_TEMP/releases.json"
+            FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+              --query "Contents[?Key=='releases.json'].Key" --output text)"
+            if [ "$FOUND" = "releases.json" ]; then
+              aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+            fi
+            node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --dry-run --entry "$RUNNER_TEMP/$MODEL.json" --package "$KEY"
+            aws s3 cp "$RUNNER_TEMP/$MODEL.zip" "s3://$BUCKET/$KEY" --content-type application/zip --only-show-errors
+            node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+              --entry "$RUNNER_TEMP/$MODEL.json" --package "$KEY"
+            aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+              --content-type application/json --cache-control no-cache --only-show-errors
+            echo "Published $MODEL $VERSION to $TARGET: s3://$BUCKET/$KEY and releases.json."
+            echo "Published $MODEL $VERSION to $TARGET." >> "$GITHUB_STEP_SUMMARY"
+            rm -f "$RUNNER_TEMP/$MODEL.zip"
+          done
