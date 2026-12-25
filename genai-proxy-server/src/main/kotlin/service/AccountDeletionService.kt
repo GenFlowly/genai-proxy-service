@@ -58,16 +58,20 @@ class AccountDeletionRefusedException(
  * last the credentials that reach them (the customer's vector DB row, and
  * the platform cluster assignment of a PAYGO customer, whose cluster gets
  * the customer back). A vector DB that can't be reached leaves only those
- * and the job open, retrying; [VectorPurgeEscalation] flags it for support
- * after a while. A reply still generating when deletion starts can write
- * after the content stage, so content, credentials and files are swept once
- * more [FINAL_SWEEP_DELAY] after the request.
+ * and the job open, retrying; an Auth0 login the management API won't
+ * delete holds back nothing else, and the job retries it. [PurgeEscalation]
+ * tells support about either after a while; an admin can waive the vectors
+ * of a cluster that is gone for good ([PurgeJob.vectorsWaived]). A reply
+ * still generating when deletion starts can write after the content stage,
+ * so content, credentials and files are swept once more
+ * [FINAL_SWEEP_DELAY] after the request.
  *
  * Everything the account owns is deleted, shared conversations included:
  * their links stop working and recipients lose access. Reports filed about
- * what it owned lose their excerpt and title, and reports it filed lose what
- * it wrote in them and its username; who reported what, and why, stays for
- * the moderation record. Messages the customer wrote in other
+ * what it owned lose their excerpt, title, the admin's note and its
+ * username, and reports it filed lose what it wrote in them and its
+ * username; who reported what, why, and what was done stays for the
+ * moderation record. Messages the customer wrote in other
  * people's conversations stay with those conversations.
  * Coding jobs go with the chat they ran in, whoever ran them, and with the
  * account that ran them: its Macs' jobs in other people's chats go too, as
@@ -93,8 +97,8 @@ class AccountDeletionService(
     private val authCache: AuthCache? = null,
     /** The platform vector DB cluster assignment, given back once the customer's vectors are gone. */
     private val vectorDbAssignments: com.genflowly.repository.PlatformVectorDbAssignmentRepository? = null,
-    /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
-    private val vectorEscalation: VectorPurgeEscalation? = null,
+    /** What an unreachable vector DB or a refused Auth0 login leads to; without it the job just keeps retrying. */
+    private val escalation: PurgeEscalation? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -156,27 +160,76 @@ class AccountDeletionService(
     /** One attempt from the job's recorded stage. Throws on failure, and the caller backs off. */
     override suspend fun run(job: PurgeJob): PurgeOutcome {
         val customerId = job.customerId
-        var stage = resumeStage(job.stage)
+        val (recorded, done) = resume(job)
+        var stage = recorded
+        val steps = done.toMutableSet()
         suspend fun completed(next: Int) {
             stage = next
             purgeJobs.recordStage(job, next, clock().plus(PurgeJobRunner.LEASE))
         }
+        suspend fun did(step: String) {
+            steps += step
+            purgeJobs.recordStep(job, step)
+        }
 
         if (stage < STAGE_DISCONNECTED) { disconnect(job); completed(STAGE_DISCONNECTED) }
         if (stage < STAGE_CONTENT) { deleteContent(job); completed(STAGE_CONTENT) }
-        if (stage < STAGE_FILES) { deleteFiles(job); completed(STAGE_FILES) }
-        if (stage < STAGE_LOGIN) { deleteLogin(job); completed(STAGE_LOGIN) }
-        if (stage < STAGE_CREDENTIALS) { deleteCredentials(customerId); completed(STAGE_CREDENTIALS) }
+        // What needs no vector DB, before the vectors. These are steps, not
+        // stages: the recorded stage stays CONTENT until the vectors are gone
+        // ([resume] says why).
+        if (stage < STAGE_FILES && STEP_FILES !in steps) { deleteFiles(job); did(STEP_FILES) }
+        var loginFailure: Exception? = null
+        if (stage < STAGE_LOGIN && STEP_LOGIN !in steps) {
+            loginFailure = loginFailureOf(job)
+            if (loginFailure == null) did(STEP_LOGIN)
+        }
+        if (stage < STAGE_CREDENTIALS && STEP_CREDENTIALS !in steps) { deleteCredentials(customerId); did(STEP_CREDENTIALS) }
         if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
-        if (stage < STAGE_VECTOR_CREDENTIALS) { deleteVectorCredentials(customerId); completed(STAGE_VECTOR_CREDENTIALS) }
+        if (stage < STAGE_CREDENTIALS) {
+            deleteCredentials(customerId)
+            deleteVectorCredentials(customerId)
+            completed(STAGE_CREDENTIALS)
+        }
+        if (stage < STAGE_FILES) {
+            if (STEP_FILES !in steps) deleteFiles(job)
+            completed(STAGE_FILES)
+        }
 
         val finalSweepAt = job.requestedAt.plus(FINAL_SWEEP_DELAY)
+        if (stage < STAGE_LOGIN) {
+            if (loginFailure != null) {
+                // Everything else is gone; a late write still goes at its time while the login waits.
+                if (!clock().isBefore(finalSweepAt)) finalSweep(job)
+                throw loginFailure
+            }
+            completed(STAGE_LOGIN)
+        }
         if (clock().isBefore(finalSweepAt)) return PurgeOutcome.WaitUntil(finalSweepAt)
-        deleteContent(job)
-        deleteCredentials(customerId)
-        deleteVectorCredentials(customerId)
-        deleteFiles(job)
+        finalSweep(job)
         return PurgeOutcome.Done
+    }
+
+    private suspend fun finalSweep(job: PurgeJob) {
+        deleteContent(job)
+        deleteCredentials(job.customerId)
+        deleteVectorCredentials(job.customerId)
+        deleteFiles(job)
+    }
+
+    /**
+     * Deletes the Auth0 login; on a refusal (an expired management secret, a
+     * missing scope, throttling) returns it instead of throwing, so the rest
+     * of the purge goes on, and escalates it once it has gone on too long.
+     */
+    private suspend fun loginFailureOf(job: PurgeJob): Exception? = try {
+        deleteLogin(job)
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.warn("Account deletion for customer {}: the Auth0 login could not be deleted yet: {}", job.customerId, e.message)
+        escalation?.overdue(job, PurgeEscalation.Kind.LOGIN)
+        e
     }
 
     private suspend fun disconnect(job: PurgeJob) {
@@ -202,6 +255,7 @@ class AccountDeletionService(
         purge.deleteSharesWith(customerId)
         purge.deleteBlocks(customerId)
         purge.scrubReportsBy(customerId)
+        purge.scrubReportsAbout(customerId)
 
         val instructions = purge.instructionIdsByCreator(customerId)
         val kept = instructions.intersect(instructionsUsedBySystemAgents())
@@ -231,16 +285,18 @@ class AccountDeletionService(
      * The customer's vectors, before the credentials that reach them: a
      * failure fails the attempt, so the job stays open and retries with
      * backoff (every 6 h at most) until they are gone, and
-     * [VectorPurgeEscalation] tells support once it has taken too long.
+     * [PurgeEscalation] tells support once it has taken too long. Waived by
+     * an admin ([PurgeJob.vectorsWaived]), they are skipped with a warning.
      */
     private suspend fun deleteVectors(job: PurgeJob) {
+        if (job.vectorsWaived) return warn(job, VECTORS_WAIVED)
         try {
             val deleted = retrievalServerClient.deleteCustomerVectors(job.customerId)
             logger.info("Deleted {} vector(s) of customer {}", deleted, job.customerId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            vectorEscalation?.failed(job, e) ?: throw e
+            escalation?.failed(job, e) ?: throw e
         }
     }
 
@@ -339,32 +395,46 @@ class AccountDeletionService(
     }
 
     companion object {
+        /*
+         * The stage numbers are stored in PurgeJobs (`stage`) and read by
+         * every version of this class that resumes a job, older ones
+         * included: each says the stages up to it are done, in this order.
+         * Code from before the files, login and credentials moved ahead of
+         * the vectors reads 3 and up as "the vectors are gone", so those
+         * moves are recorded as steps ([PurgeJob.steps]) and the stage only
+         * passes CONTENT once the vectors are deleted: rolled back, that
+         * code deletes the vectors again rather than leave them. Never
+         * renumber these; a new stage takes a new number above the last.
+         */
         const val STAGE_DISCONNECTED = 1
         const val STAGE_CONTENT = 2
-        // 3 to 6 were vectors, credentials, files and login before the vectors moved last; see resumeStage.
-        const val STAGE_FILES = 7
-        const val STAGE_LOGIN = 8
-        const val STAGE_CREDENTIALS = 9
-        const val STAGE_VECTORS = 10
-        const val STAGE_VECTOR_CREDENTIALS = 11
+        const val STAGE_VECTORS = 3
+        const val STAGE_CREDENTIALS = 4
+        const val STAGE_FILES = 5
+        const val STAGE_LOGIN = 6
+
+        const val STEP_FILES = "files"
+        const val STEP_LOGIN = "login"
+        const val STEP_CREDENTIALS = "credentials"
 
         /**
-         * The stage to resume a job from. A job recorded under the old order
-         * (3 vectors, 4 credentials, 5 files, 6 login) resumes where the new
-         * order has done no less: before the files at 3 and 4 (the vectors or
-         * credentials it repeats are already gone, and deleting them again is
-         * harmless), after the files at 5, and at the final sweep at 6.
+         * The stage to resume [job] from and the steps it has done. A job a
+         * build between UA-704's two changes recorded (7 files, 8 login, 9
+         * credentials, 10 vectors, 11 the vector DB's row) maps onto them.
          */
-        internal fun resumeStage(recorded: Int): Int = when (recorded) {
-            3, 4 -> STAGE_CONTENT
-            5 -> STAGE_FILES
-            6 -> STAGE_VECTOR_CREDENTIALS
-            else -> recorded
+        internal fun resume(job: PurgeJob): Pair<Int, Set<String>> = when (job.stage) {
+            7 -> STAGE_CONTENT to job.steps + STEP_FILES
+            8 -> STAGE_CONTENT to job.steps + setOf(STEP_FILES, STEP_LOGIN)
+            9 -> STAGE_CONTENT to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
+            10 -> STAGE_VECTORS to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
+            11 -> STAGE_LOGIN to job.steps + setOf(STEP_FILES, STEP_LOGIN, STEP_CREDENTIALS)
+            else -> job.stage to job.steps
         }
 
         val FINAL_SWEEP_DELAY: Duration = Duration.ofMinutes(15)
         private const val LEASE_RENEW_EVERY = 100
         const val AUTH0_NOT_CONFIGURED = "auth0_not_configured: AUTH0_MGMT_* is not set, so the Auth0 user is kept"
+        const val VECTORS_WAIVED = "vectors_waived: an admin waived the vectors, whose vector DB is gone; see vectorsWaivedReason"
         const val VERSIONS_NOT_PERMITTED =
             "file_versions_kept: s3:ListBucketVersions/s3:DeleteObjectVersion not granted; the bucket's lifecycle rule expires them"
 

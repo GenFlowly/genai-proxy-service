@@ -40,7 +40,15 @@ data class PurgeJob(
     val client: String? = null,
     val username: String? = null,
     val parentId: String? = null,
-    val keptFileKeys: Set<String> = emptySet()
+    val keptFileKeys: Set<String> = emptySet(),
+    /**
+     * Steps done out of the order the recorded [stage] counts (the account
+     * purge's files, login and credentials, before the vectors), so the
+     * stage still means what code from before that order reads it as.
+     */
+    val steps: Set<String> = emptySet(),
+    /** An admin waived the vectors: the vector DB holding them is gone for good, so the job ends without them. */
+    val vectorsWaived: Boolean = false,
 ) {
     val jobKey: String get() = PurgeJobRepository.jobKey(type, customerId, itemId)
 }
@@ -149,6 +157,39 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         update(job, "DELETE $KEPT_FILE_KEYS :k", mapOf(":k" to AttributeValue.builder().ss(keys).build()))
     }
 
+    /** Records that [step] is done ([PurgeJob.steps]). */
+    suspend fun recordStep(job: PurgeJob, step: String) =
+        update(job, "ADD $STEPS :s", mapOf(":s" to AttributeValue.builder().ss(step).build()))
+
+    /**
+     * Waives the vectors of the open job [jobKey] on [adminCustomerId]'s word,
+     * with [reason]: only a job flagged [flag] (its vector DB unreachable past
+     * the escalation period), and once. Makes it due at [at], so it finishes
+     * the rest of its stages. Returns false when there is no such open job,
+     * it isn't flagged, or its vectors were waived already.
+     */
+    suspend fun waiveVectors(jobKey: String, flag: String, adminCustomerId: String, reason: String, at: Instant): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(TABLE)
+                        .key(mapOf(JOB_KEY to s(jobKey)))
+                        .updateExpression("SET $VECTORS_WAIVED_AT = :at, $VECTORS_WAIVED_BY = :by, $VECTORS_WAIVED_REASON = :why, $DUE_AT = :at")
+                        .conditionExpression(
+                            "attribute_exists($PENDING_SHARD) AND contains($WARNINGS, :flag) AND attribute_not_exists($VECTORS_WAIVED_AT)"
+                        )
+                        .expressionAttributeValues(
+                            mapOf(":at" to s(at.toString()), ":by" to s(adminCustomerId), ":why" to s(reason), ":flag" to s(flag))
+                        )
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
     /** Makes the job due again at [at]. */
     suspend fun reschedule(job: PurgeJob, at: Instant) =
         update(job, "SET $DUE_AT = :due", mapOf(":due" to s(at.toString())))
@@ -232,7 +273,9 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
             client = item[CLIENT]?.s(),
             username = item[USERNAME]?.s(),
             parentId = item[PARENT_ID]?.s(),
-            keptFileKeys = item[KEPT_FILE_KEYS]?.ss()?.toSet().orEmpty()
+            keptFileKeys = item[KEPT_FILE_KEYS]?.ss()?.toSet().orEmpty(),
+            steps = item[STEPS]?.ss()?.toSet().orEmpty(),
+            vectorsWaived = item[VECTORS_WAIVED_AT] != null,
         )
     }
 
@@ -257,6 +300,10 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val PENDING = "PENDING"
         private const val DUE_AT = "dueAt"
         private const val WARNINGS = "warnings"
+        private const val STEPS = "steps"
+        private const val VECTORS_WAIVED_AT = "vectorsWaivedAt"
+        private const val VECTORS_WAIVED_BY = "vectorsWaivedBy"
+        private const val VECTORS_WAIVED_REASON = "vectorsWaivedReason"
         private const val LAST_ERROR = "lastError"
         private const val STATE = "state"
         private const val STATE_DONE = "DONE"

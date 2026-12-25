@@ -84,13 +84,29 @@ class PurgeRepository(
      * Removes what [reporterCustomerId] wrote in every report they filed (its
      * details) and their username, open or resolved: their account is being
      * deleted. The report's ids, reason, excerpt and outcome stay for the
-     * moderation record. The table is keyed by item, so this reads the
-     * status index, which holds every report, for that reporter's rows.
-     * Returns how many reports it changed.
+     * moderation record. Returns how many reports it changed.
      */
-    suspend fun scrubReportsBy(reporterCustomerId: String): Int {
-        val reports = ReportStatus.entries.flatMap { status -> reportKeysBy(status, reporterCustomerId) }
-        val names = ContentReportRepository.REPORTER_ATTRIBUTES.withIndex().associate { (i, name) -> "#r$i" to name }
+    suspend fun scrubReportsBy(reporterCustomerId: String): Int =
+        removeFromReports(
+            reportKeysWith(DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY, reporterCustomerId),
+            ContentReportRepository.REPORTER_ATTRIBUTES,
+        )
+
+    /**
+     * Removes everything of [ownerCustomerId]'s from the reports about what
+     * they owned, open or resolved, kept items included: the reported text,
+     * title and details, the admin's note on it, and their username. Their
+     * account is being deleted; the ids, reason and outcome stay for the
+     * moderation record. Returns how many reports it changed.
+     */
+    suspend fun scrubReportsAbout(ownerCustomerId: String): Int =
+        removeFromReports(
+            reportKeysWith(ContentReportRepository.OWNER_ID_ATTRIBUTE, ownerCustomerId),
+            ContentReportRepository.OWNER_ATTRIBUTES,
+        )
+
+    private suspend fun removeFromReports(reports: List<Map<String, AttributeValue>>, attributes: List<String>): Int {
+        val names = attributes.withIndex().associate { (i, name) -> "#r$i" to name }
         for (key in reports) {
             try {
                 withContext(Dispatchers.IO) {
@@ -111,7 +127,15 @@ class PurgeRepository(
         return reports.size
     }
 
-    private suspend fun reportKeysBy(status: ReportStatus, reporterCustomerId: String): List<Map<String, AttributeValue>> =
+    /**
+     * The keys of every report whose [attribute] is [value], open or resolved.
+     * The table is keyed by item, so this reads the status index, which holds
+     * every report.
+     */
+    private suspend fun reportKeysWith(attribute: String, value: String): List<Map<String, AttributeValue>> =
+        ReportStatus.entries.flatMap { status -> reportKeysWith(status, attribute, value) }
+
+    private suspend fun reportKeysWith(status: ReportStatus, attribute: String, value: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             val keyNames = listOf(DynamoDBConstants.ENTITY_ID_KEY, DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY)
             val found = mutableListOf<Map<String, AttributeValue>>()
@@ -122,14 +146,15 @@ class PurgeRepository(
                         .tableName(DynamoDBConstants.CONTENT_REPORTS_TABLE)
                         .indexName(DynamoDBConstants.CONTENT_REPORTS_STATUS_GSI)
                         .keyConditionExpression("#s = :s")
-                        .filterExpression("#r = :r")
+                        .filterExpression("#f = :f")
                         .projectionExpression("#e, #r")
                         .expressionAttributeNames(mapOf(
                             "#s" to DynamoDBConstants.REPORT_STATUS_KEY,
+                            "#f" to attribute,
                             "#r" to DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY,
                             "#e" to DynamoDBConstants.ENTITY_ID_KEY,
                         ))
-                        .expressionAttributeValues(mapOf(":s" to s(status.name), ":r" to s(reporterCustomerId)))
+                        .expressionAttributeValues(mapOf(":s" to s(status.name), ":f" to s(value)))
                         .apply { start?.let { exclusiveStartKey(it) } }
                         .build()
                 )

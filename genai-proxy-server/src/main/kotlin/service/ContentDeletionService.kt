@@ -40,7 +40,8 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  *
  * The vectors live in the customer's vector DB, which may be unreachable: the
  * job then stays open and retries until they are gone, and
- * [VectorPurgeEscalation] tells support once it has taken too long.
+ * [PurgeEscalation] tells support once it has taken too long; an admin can
+ * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
  *
  * A reply still generating, or an encoding run still in flight, can write
  * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
@@ -73,7 +74,7 @@ class ContentDeletionService(
     /** The retrieval server's copies of the coding jobs (prompt and result, diff included), deleted with them. */
     private val codingJobs: CodingJobsClient? = null,
     /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
-    private val vectorEscalation: VectorPurgeEscalation? = null,
+    private val escalation: PurgeEscalation? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -263,6 +264,10 @@ class ContentDeletionService(
 
     private suspend fun deleteVectors(job: PurgeJob) {
         val itemId = job.itemId ?: return
+        if (job.vectorsWaived) {
+            logger.warn("Deletion job {}: an admin waived its vectors", job.jobKey)
+            return purgeJobs.addWarning(job, AccountDeletionService.VECTORS_WAIVED)
+        }
         try {
             when (job.type) {
                 PurgeJobType.CONVERSATION -> retrievalServerClient.deleteConversationVectors(job.customerId, itemId)
@@ -276,7 +281,7 @@ class ContentDeletionService(
         } catch (e: Exception) {
             // Never finished without the vectors: the job retries until they
             // are gone, and support is told once it has taken too long.
-            vectorEscalation?.failed(job, e) ?: throw e
+            escalation?.failed(job, e) ?: throw e
         }
     }
 
