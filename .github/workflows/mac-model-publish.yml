@@ -1,0 +1,94 @@
+name: Mac Model Publish
+
+# Publishes an embedding model package to a stage's feed, by hand only (UA-476):
+# scripts/models/fetch.mjs downloads the pinned revision, checks every file against the manifest
+# committed in desktop-app/resources/models/<id>/, zips the package and writes its entry; the zip goes
+# to the stage's desktop releases bucket under models/<id>/<version>/package.zip and the entry into
+# releases.json's `models` (scripts/manifest.js add-model), the package first and the manifest last,
+# so a failed upload never offers a package. A model published again replaces its entry. The Mac
+# app reads the feed and downloads the package on request (UA-475).
+#
+# Development stays a choice here although the app no longer releases there (UA-662): a local build
+# against the dev API reads the dev feed.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: The embedding model to publish
+        type: choice
+        options: [granite-embedding-small-english-r2, qwen3-embedding-0.6b]
+      target:
+        description: Which stage's feed to publish to
+        type: choice
+        options: [production, development]
+        default: production
+
+permissions:
+  contents: read
+
+# One writer of the stage's releases.json at a time, with Mac App Release and Mac Engine Publish.
+concurrency:
+  group: mac-releases-${{ inputs.target }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TARGET: ${{ inputs.target }}
+
+jobs:
+  model:
+    name: Fetch, check and publish the model package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.target }}
+    defaults:
+      run:
+        working-directory: desktop-app
+    env:
+      MODEL: ${{ inputs.model }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Fetch the model and make the package
+        run: |
+          set -euo pipefail
+          node scripts/models/fetch.mjs --model "$MODEL" --package "$RUNNER_TEMP/package.zip" --entry "$RUNNER_TEMP/model.json"
+          VERSION="$(node -p "require('$RUNNER_TEMP/model.json').version")"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "KEY=models/$MODEL/$VERSION/package.zip" >> "$GITHUB_ENV"
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/releases.json"
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          fi
+          node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --dry-run --entry "$RUNNER_TEMP/model.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/package.zip" "s3://$BUCKET/$KEY" --content-type application/zip --only-show-errors
+          node scripts/manifest.js add-model --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+            --entry "$RUNNER_TEMP/model.json" --package "$KEY"
+          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors
+          echo "Published $MODEL $VERSION to $TARGET: s3://$BUCKET/$KEY and releases.json."

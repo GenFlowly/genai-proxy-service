@@ -1,0 +1,41 @@
+name: Mac signing
+description: >-
+  Puts the Developer ID Application certificate into a throwaway keychain codesign can use, and
+  writes the App Store Connect API key notarytool uses to <runner temp>/notary.p8. A composite
+  action has no post step, so the job removes both at its end (security delete-keychain
+  "$RUNNER_TEMP/release.keychain-db", rm "$RUNNER_TEMP/notary.p8").
+
+inputs:
+  certificate:
+    description: The "Developer ID Application" certificate and key, .p12, base64
+    required: true
+  certificate-password:
+    description: Its password
+    required: true
+  notary-key:
+    description: The App Store Connect API key, .p8, base64
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        P12: ${{ inputs.certificate }}
+        P12_PASSWORD: ${{ inputs.certificate-password }}
+        P8: ${{ inputs.notary-key }}
+      run: |
+        set -euo pipefail
+        KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+        KEYCHAIN_PASSWORD="$(uuidgen)"
+        echo "$P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security set-keychain-settings -lut 3600 "$KEYCHAIN"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security import "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
+        security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/developer-id.p12"
+
+        printf '%s' "$P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+        chmod 600 "$RUNNER_TEMP/notary.p8"
