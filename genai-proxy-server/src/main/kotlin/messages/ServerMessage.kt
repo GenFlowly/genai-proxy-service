@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory
 import org.slf4j.MDC
 
 private val internalErrorLogger = LoggerFactory.getLogger("com.genflowly.messages.InternalError")
+private val fallbackLogger = LoggerFactory.getLogger("com.genflowly.messages.ErrorFallback")
 
 /** The MDC key of the request id on every log line (CallLogging's `callIdMdc`). */
 private const val REQUEST_ID_MDC = "request_id"
@@ -40,9 +41,9 @@ interface ServerMessage {
         (literals + params).entries.fold(english) { text, (key, value) -> text.replace("{$key}", value) }
 }
 
-/** Builds the body of an error response. [detail] is text the server didn't write — an
- *  exception's or a vendor's — which the apps show after the message as it is. [requestId]
- *  goes on a 5xx only (see [respondInternalError]). */
+/** Builds the body of an error response. [detail] is a vendor's own words, already redacted,
+ *  which the apps show after the message as it is; never an exception's text ([errorResponseOf]).
+ *  [requestId] goes on a 5xx only (see [respondInternalError]). */
 fun errorResponse(
     message: ServerMessage,
     params: Map<String, String> = emptyMap(),
@@ -137,11 +138,16 @@ fun conflict(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing
 fun forbidden(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing =
     throw ForbiddenException(message, params(*values))
 
-/** The response body for [e]: its own message when it carries one, else [fallback] (filled
- *  with [fallbackParams]) with e's text as the detail. */
-fun errorResponseOf(e: Throwable, fallback: ServerMessage, fallbackParams: Map<String, String> = emptyMap()): ErrorResponse =
-    if (e is HasServerMessage) errorResponse(e.serverMessage, e.params)
-    else errorResponse(fallback, fallbackParams, detail = e.message)
+/**
+ * The response body for [e]: its own message when it carries one, else [fallback] (filled with
+ * [fallbackParams]). Never e's text: an exception's message can name tables and classes, carry
+ * an SDK's or a vendor's words, or quote the request. Only its class is logged, at INFO.
+ */
+fun errorResponseOf(e: Throwable, fallback: ServerMessage, fallbackParams: Map<String, String> = emptyMap()): ErrorResponse {
+    if (e is HasServerMessage) return errorResponse(e.serverMessage, e.params)
+    fallbackLogger.info("Answered {} for an uncoded {}", fallback.name, e.javaClass.name)
+    return errorResponse(fallback, fallbackParams)
+}
 
 /** A 5xx is the server's own failure: see [respondInternalError]. */
 private fun HttpStatusCode.isServerError(): Boolean = value >= 500
