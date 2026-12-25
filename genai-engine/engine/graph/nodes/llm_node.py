@@ -27,7 +27,7 @@ from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
 from graph.model_capabilities import max_output_tokens, supports_structured_output
-from graph.reply_footer import with_reply_footer
+from graph.reply_footer import render_reply_footer, with_reply_record
 from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
@@ -679,6 +679,9 @@ RECALLED_MEMORIES_TAG = "recalled_memories"
 _RECALLED_MEMORIES_RE = re.compile(
     rf"^<{RECALLED_MEMORIES_TAG}>\n.*?\n</{RECALLED_MEMORIES_TAG}>\n\n", re.DOTALL
 )
+# The previous reply's record (graph/reply_footer.py) rides after the recalled
+# memories and before the person's text.
+_REPLY_RECORD_RE = re.compile(r"^<reply_record>\n.*?\n</reply_record>\n\n", re.DOTALL)
 
 
 def with_recalled_memories(text: str, block: str) -> str:
@@ -696,9 +699,12 @@ def with_recalled_memories(text: str, block: str) -> str:
     )
 
 
-def strip_recalled_memories(text: str) -> tuple[str, bool]:
-    """(text without a leading recalled-memories block, whether it had one)."""
+def strip_app_notes(text: str) -> tuple[str, bool]:
+    """(text without the app's leading notes, whether recalled memories were
+    among them). The notes are the recalled-memories block and the previous
+    reply's record; what is left is the person's own text."""
     stripped, n = _RECALLED_MEMORIES_RE.subn("", text or "", count=1)
+    stripped = _REPLY_RECORD_RE.sub("", stripped, count=1)
     return stripped, bool(n)
 
 
@@ -1515,10 +1521,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             query_file_blocks = await _file_blocks(
                 state.get("query_files", []), provider, effective_model, image_plan,
             )
-        current_text = (
-            with_recalled_memories(rendered_input, recalled_memories) if rendered_input.strip() else rendered_input
-        )
-        current_content = _user_content(current_text, query_image_blocks + query_file_blocks)
+        def _current_content(record: str):
+            """The current message: recalled memories, then the record of the
+            reply before it, then the person's text and attachments."""
+            text = with_reply_record(rendered_input, record) if rendered_input.strip() or record else rendered_input
+            text = with_recalled_memories(text, recalled_memories) if text.strip() else text
+            return _user_content(text, query_image_blocks + query_file_blocks)
 
         # Tool results for the current turn — must directly follow the assistant
         # message whose tool_calls they answer (the last history turn).
@@ -1529,10 +1537,10 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # empty user message in that case.
         has_current_text = bool(rendered_input.strip()) or bool(query_image_blocks) or bool(query_file_blocks)
 
-        def _append_current_turn():
+        def _append_current_turn(record: str = ""):
             messages.extend(current_tool_messages)
             if has_current_text or not current_tool_messages:
-                messages.append(HumanMessage(content=current_content))
+                messages.append(HumanMessage(content=_current_content(record)))
 
         if include_history:
             history = state.get("conversation_history", [])
@@ -1541,8 +1549,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             if not turns:
                 _append_current_turn()
             elif is_response_node:
-                # For response generation, pass as actual chat turns
+                # For response generation, pass as actual chat turns. The
+                # record of what a reply cited, made and ran leads the user
+                # turn after it, so its [n] markers keep their meaning; it
+                # never ends the reply itself, which a model would copy as
+                # its own (UA-664).
                 last_idx = len(turns) - 1
+                pending_record = ""
                 for i, turn in enumerate(turns):
                     role = turn.get("role", "user")
                     content = turn.get("content", "")
@@ -1559,11 +1572,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                         if file_note:
                             turn_blocks = turn_blocks + [{"type": "text", "text": file_note}]
                         if content or turn_blocks:
+                            content = with_reply_record(content, pending_record)
+                            pending_record = ""
                             messages.append(_make_human(_user_content(content, turn_blocks), cache_this))
                     else:
-                        # What the reply cited, made and ran, so its [n]
-                        # markers keep their meaning (static per message).
-                        content = with_reply_footer(content, turn)
+                        record = render_reply_footer(turn)
+                        if record:
+                            pending_record = f"{pending_record}\n\n{record}" if pending_record else record
                         turn_tool_calls = turn.get("tool_calls") or []
                         if turn_tool_calls:
                             messages.append(_history_ai_message(content, turn_tool_calls, cache_this))
@@ -1571,7 +1586,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                             # A reply stopped before any text has nothing to
                             # replay, and vendors reject an empty assistant turn.
                             messages.append(_make_ai(content, cache_this))
-                _append_current_turn()
+                _append_current_turn(pending_record)
             else:
                 # For extraction/classification, Anthropic expects context in XML tags
                 history_text = "\n".join(f"{t.get('role', 'user').capitalize()}: {t.get('content', '')}" for t in turns)

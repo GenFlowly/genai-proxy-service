@@ -27,7 +27,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 import graph.nodes.llm_node as llm_node_module
 from activity.recorder import model_call
-from graph.nodes.llm_node import make_llm_node, strip_recalled_memories, with_recalled_memories
+from graph.nodes.llm_node import make_llm_node, strip_app_notes, with_recalled_memories
 
 _CORE = "## What you know about this user\nLearned from earlier conversations:\n- Is named Alex."
 _RECALLED = "## Possibly relevant background for this message\nRecalled:\n- Is building an agent platform."
@@ -279,8 +279,8 @@ class AnswerCacheMetricTests(unittest.IsolatedAsyncioTestCase):
 class ActivityPromptTests(unittest.TestCase):
     def test_round_trip(self):
         tagged = with_recalled_memories("plan my week", _RECALLED)
-        self.assertEqual(strip_recalled_memories(tagged), ("plan my week", True))
-        self.assertEqual(strip_recalled_memories("plan my week"), ("plan my week", False))
+        self.assertEqual(strip_app_notes(tagged), ("plan my week", True))
+        self.assertEqual(strip_app_notes("plan my week"), ("plan my week", False))
         self.assertEqual(with_recalled_memories("plan my week", ""), "plan my week")
 
     def test_the_step_prompt_is_the_persons_words(self):
