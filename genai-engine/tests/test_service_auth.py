@@ -6,8 +6,10 @@ EngineServiceAuthTest checks too.
 
 Run with `python -m unittest tests.test_service_auth`.
 """
+import datetime
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -15,7 +17,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from fastapi import APIRouter, Request, WebSocket
+from fastapi import APIRouter, FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -412,6 +414,111 @@ class ReportReminderTest(unittest.TestCase):
             client.get("/health")
         reminders = [line for line in logs.output if "report" in line and line.startswith("ERROR")]
         self.assertEqual(len(reminders), 2)
+
+
+def _utc(*parts) -> float:
+    return datetime.datetime(*parts, tzinfo=datetime.timezone.utc).timestamp()
+
+
+class ReportDeadlineTest(unittest.TestCase):
+    """Report mode ends by itself at ENGINE_SERVICE_AUTH_REPORT_UNTIL, and a gauge says while it is on."""
+
+    def test_report_mode_lets_unsigned_requests_through_until_its_deadline_and_then_enforces(self):
+        now = [1_800_000_000.0]
+        client = TestClient(guarded_app(router, mode=service_auth.REPORT, report_until=now[0] + 100,
+                                        clock=lambda: now[0]))
+        before = client.post("/echo", json={"customer_id": "CU-1"})
+        now[0] += 100
+        with self.assertLogs("service_auth", "WARNING") as logs:
+            after = client.post("/echo", json={"customer_id": "CU-1"})
+            client.post("/echo", json={"customer_id": "CU-1"})
+            now[0] += 601
+            client.get("/health")
+        signed = post(client, customer="CU-1", timestamp=str(int(now[0])))
+        self.assertEqual((before.status_code, after.status_code, signed.status_code), (200, 401, 200))
+        self.assertEqual(len([line for line in logs.output if "report mode ended" in line]), 1)
+        self.assertFalse(any(line.startswith("ERROR") and "are accepted" in line for line in logs.output))
+
+    def test_report_mode_without_a_deadline_enforces_and_says_so(self):
+        app = FastAPI()
+        with self.assertLogs("service_auth", "ERROR") as logs:
+            service_auth.install(app, service_auth.Settings(service_auth_support.TEST_KEY.encode(),
+                                                            service_auth.REPORT, False))
+        app.include_router(router)
+        response = TestClient(app).post("/echo", json={"customer_id": "CU-1"})
+        self.assertEqual(response.status_code, 401)
+        self.assertTrue(any(service_auth.REPORT_UNTIL_ENV in line for line in logs.output))
+
+    def test_the_deadline_comes_from_the_environment(self):
+        now = _utc(2026, 12, 25, 12)
+        report = {"ENGINE_SERVICE_AUTH": "report"}
+
+        def until(value):
+            return service_auth.settings_from_env({**report, service_auth.REPORT_UNTIL_ENV: value}, now=now).report_until
+
+        self.assertEqual(until("2026-12-27"), _utc(2026, 12, 27))
+        for value in ("2026-12-25T14:00:00Z", "2026-12-25T15:00:00+01:00", "2026-12-25T14:00:00"):
+            with self.subTest(value=value):
+                self.assertEqual(until(value), now + 7200)
+        for value in ("soon", "2027-01-02T12:00:01Z", "1798200000"):
+            with self.subTest(value=value), self.assertLogs("service_auth", "ERROR"):
+                self.assertIsNone(until(value))
+        self.assertIsNone(service_auth.settings_from_env({service_auth.REPORT_UNTIL_ENV: "2026-12-27"},
+                                                         now=now).report_until)
+
+    def test_a_gauge_reads_one_while_report_mode_is_on(self):
+        now = [1_800_000_000.0]
+        with patch.object(service_auth, "gauge") as registered:
+            guarded_app(router, mode=service_auth.REPORT, report_until=now[0] + 100, clock=lambda: now[0])
+        name, read = registered.call_args.args
+        on = read()
+        now[0] += 100
+        self.assertEqual((name, on, read()), ("service_auth_report_mode", 1.0, 0.0))
+        with patch.object(service_auth, "gauge") as registered:
+            guarded_app(router, clock=lambda: now[0])
+        self.assertEqual(registered.call_args.args[1](), 0.0)
+
+
+class PreviousKeyTest(unittest.TestCase):
+    """ENGINE_SERVICE_KEY_PREVIOUS verifies signatures, until its deadline, while a rotated key rolls out."""
+
+    PREVIOUS = secrets.token_hex(32)
+
+    def test_a_request_signed_with_the_previous_key_passes_until_its_deadline(self):
+        now = [float(int(time.time()))]
+        client = TestClient(guarded_app(router, previous_key=self.PREVIOUS, previous_until=now[0] + 100,
+                                        clock=lambda: now[0]))
+
+        def sent(key):
+            return post(client, key=key, customer="CU-1", timestamp=str(int(now[0]))).status_code
+
+        before = [sent(self.PREVIOUS), sent(service_auth_support.TEST_KEY), sent(secrets.token_hex(32))]
+        now[0] += 100
+        after = [sent(self.PREVIOUS), sent(service_auth_support.TEST_KEY)]
+        self.assertEqual((before, after), ([200, 200, 401], [401, 200]))
+
+    def test_the_previous_key_needs_a_deadline(self):
+        client = TestClient(guarded_app(router, previous_key=self.PREVIOUS))
+        self.assertEqual(post(client, key=self.PREVIOUS, customer="CU-1").status_code, 401)
+
+    def test_the_previous_key_comes_from_the_environment(self):
+        now = _utc(2026, 12, 25, 12)
+        key, previous = "k" * 40, "p" * 40
+        env = {"ENGINE_SERVICE_KEY": key, service_auth.PREVIOUS_KEY_ENV: previous,
+               service_auth.PREVIOUS_UNTIL_ENV: "2026-12-25T14:00:00Z"}
+        found = service_auth.settings_from_env(env, now=now)
+        self.assertEqual((found.previous_key, found.previous_until), (previous.encode(), now + 7200))
+        self.assertNotIn(previous, repr(found))
+        cases = {
+            "no deadline": {k: v for k, v in env.items() if k != service_auth.PREVIOUS_UNTIL_ENV},
+            "short": {**env, service_auth.PREVIOUS_KEY_ENV: "short"},
+            "far": {**env, service_auth.PREVIOUS_UNTIL_ENV: "2027-01-03"},
+        }
+        for name, case in cases.items():
+            with self.subTest(name), self.assertLogs("service_auth", "ERROR"):
+                self.assertIsNone(service_auth.settings_from_env(case, now=now).previous_key)
+        same = service_auth.settings_from_env({**env, service_auth.PREVIOUS_KEY_ENV: key}, now=now)
+        self.assertIsNone(same.previous_key)
 
 
 class WebSocketTest(unittest.TestCase):

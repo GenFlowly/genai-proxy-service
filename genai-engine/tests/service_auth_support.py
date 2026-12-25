@@ -25,15 +25,24 @@ except ImportError:
 TEST_KEY = secrets.token_hex(32)
 
 
-def settings(key: Optional[str] = TEST_KEY, mode: str = service_auth.ENFORCE, production: bool = False):
+def settings(key: Optional[str] = TEST_KEY, mode: str = service_auth.ENFORCE, production: bool = False,
+             report_until: Optional[float] = None, previous_key: Optional[str] = None,
+             previous_until: Optional[float] = None):
     return service_auth.Settings(key=key.encode() if key else None, mode=mode, production=production,
-                                 max_body=service_auth.DEFAULT_MAX_BODY)
+                                 max_body=service_auth.DEFAULT_MAX_BODY, report_until=report_until,
+                                 previous_key=previous_key.encode() if previous_key else None,
+                                 previous_until=previous_until)
 
 
 def guarded_app(*routers, key: Optional[str] = TEST_KEY, mode: str = service_auth.ENFORCE, production: bool = False,
-                clock=time.time, nonces=None) -> FastAPI:
+                clock=time.time, nonces=None, report_until: Optional[float] = None, previous_key: Optional[str] = None,
+                previous_until: Optional[float] = None) -> FastAPI:
+    """An app behind the check. Report mode lasts an hour from the clock's now unless [report_until] says."""
+    if mode == service_auth.REPORT and report_until is None:
+        report_until = clock() + 3600
     app = FastAPI()
-    service_auth.install(app, settings(key, mode, production), clock=clock, nonces=nonces)
+    service_auth.install(app, settings(key, mode, production, report_until, previous_key, previous_until),
+                         clock=clock, nonces=nonces)
     for router in routers:
         app.include_router(router)
     return app
