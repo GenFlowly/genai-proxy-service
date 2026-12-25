@@ -19,6 +19,7 @@ import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.SharedMessageView
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -284,8 +285,10 @@ class ConversationManagementService(
      *
      * Any read access (owner, direct share, PUBLIC) suffices — a fork only
      * duplicates content the caller can already see, into the caller's own
-     * account. Pin state and project grouping are per-customer, so they are
-     * inherited only when the caller owns the source.
+     * account: a message the caller wrote is copied whole, anyone else's as
+     * the shared view shows it ([SharedMessageView.forkCopy]). Pin state and
+     * project grouping are per-customer, so they are inherited only when the
+     * caller owns the source.
      */
     suspend fun forkConversation(
         conversationId: String,
@@ -338,8 +341,9 @@ class ConversationManagementService(
         // when the exchange is already in the prompt.
         val newIdByOldId = toCopy.associate { it.messageId to UUID.randomUUID().toString() }
         for (message in toCopy) {
+            val visible = if (message.customerId == callerCustomerId) message else SharedMessageView.forkCopy(message)
             conversationRepository.createMessage(
-                message.copy(
+                visible.copy(
                     messageId = newIdByOldId.getValue(message.messageId),
                     conversationId = fork.conversationId,
                     previousMessageId = message.previousMessageId

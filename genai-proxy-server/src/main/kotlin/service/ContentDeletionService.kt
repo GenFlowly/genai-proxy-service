@@ -41,9 +41,15 @@ import org.slf4j.LoggerFactory
  * runs once more. Facts learned from the item stay: they are managed in
  * Settings, and other conversations may have taught them too.
  *
- * Files are shared along forks (a fork copies its messages' file
- * references), so a file still used by another conversation in the same fork
- * tree is kept, and checked again by the final sweep.
+ * Files are shared along the owner's own forks (a fork copies the file
+ * references of the messages its caller wrote), so a file still used by
+ * another conversation in the same fork tree is kept, and checked again by
+ * the final sweep. A fork someone else made holds no reference to the
+ * owner's files and none of their private fields
+ * ([com.genflowly.utils.SharedMessageView.forkCopy]);
+ * a fork made before that holds its copies until its own owner deletes it,
+ * and no read serves them: every reader but a message's author gets the
+ * shared view, and a file is fetched only under the caller's own prefix.
  */
 class ContentDeletionService(
     private val purgeJobs: PurgeJobRepository,
