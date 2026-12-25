@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
 import {
-  APP_PROFILE_GUARDED, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, folderPaths, globAnyCase, globEscape, personalPaths,
+  APP_PROFILE_GUARDED, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, folderPaths, globAnyCase, globEscape, HISTORY_GLOB, personalPaths,
   PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, workspaceInPersonalFolder,
 } from '../commandRules';
 import { claudeCodeCatalogDir, readClaudeCodeModels } from '../models';
@@ -67,7 +67,9 @@ const writesLearned = (start: StartOptions): boolean => Boolean(start.learnedDir
  * commands unsandboxed. Claude Code itself runs outside it, so its sign-in folder stays its own;
  * commands read only its shell snapshots there (shellSnapshots).
  */
-export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env, learnedDir?: string, domains: readonly string[] = COMMAND_DOMAINS): { sandbox: Record<string, unknown> } {
+export function commandSandbox(
+  home: string, folder: string, env: NodeJS.ProcessEnv = process.env, learnedDir?: string, domains: readonly string[] = COMMAND_DOMAINS, appDirs: readonly string[] = [],
+): { sandbox: Record<string, unknown> } {
   // The learned notes folder sits inside the app's profile, which is denied, so it is read again and written.
   const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env), ...(learnedDir ? [learnedDir] : [])];
   return {
@@ -79,7 +81,7 @@ export function commandSandbox(home: string, folder: string, env: NodeJS.Process
       network: { allowedDomains: [...domains] },
       filesystem: {
         allowWrite: [commandCacheFolder(home), ...(learnedDir ? [learnedDir] : [])],
-        denyRead: [...credentialPaths(home, env), `${appProfilesPrefix(home)}*`, ...personalPaths(home)],
+        denyRead: [...credentialPaths(home, env), path.join(home, HISTORY_GLOB), `${appProfilesPrefix(home)}*`, ...appDirs.flatMap(folderPaths), ...personalPaths(home)],
         allowRead: reopened,
       },
     },
@@ -162,7 +164,7 @@ export function protectedFileRules(folder: string): string[] {
  */
 export function guardedPathRules(home: string, appDirs: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): string[] {
   const below = (patterns: string[]) => patterns.flatMap((pattern) => [pattern, `${pattern}/**`]);
-  const saved = below(credentialPaths(home, env).flatMap(absolutePatterns));
+  const saved = [...below(credentialPaths(home, env).flatMap(absolutePatterns)), ...absolutePatterns(home).map((pattern) => `${pattern}/${HISTORY_GLOB}`)];
   const prefix = appProfilesPrefix(home).replace(/^\/+/, '');
   const profiles = [`//${globEscape(prefix)}*`, `//${globAnyCase(prefix)}*`, ...appDirs.flatMap(absolutePatterns)];
   const guarded = below(profiles.flatMap((profile) => APP_PROFILE_GUARDED.map((entry) => `${profile}/${entry}`)));
@@ -179,7 +181,7 @@ export function guardedPathRules(home: string, appDirs: readonly string[] = [], 
 export function runSettings(
   start: StartOptions, home = os.homedir(), env: NodeJS.ProcessEnv = process.env, domains: readonly string[] = COMMAND_DOMAINS, appDirs: readonly string[] = [],
 ): Record<string, unknown> {
-  const sandbox = start.level === 'edit_and_run' ? commandSandbox(home, start.folder, env, start.learnedDir, domains) : {};
+  const sandbox = start.level === 'edit_and_run' ? commandSandbox(home, start.folder, env, start.learnedDir, domains, appDirs) : {};
   const edits = start.level !== 'read' || start.review ? protectedFileRules(start.folder) : [];
   const denied = { permissions: { deny: [...guardedPathRules(home, appDirs, env), ...edits] } };
   const memory = writesLearned(start) ? { autoMemoryDirectory: start.learnedDir } : { autoMemoryEnabled: false };
