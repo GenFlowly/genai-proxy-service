@@ -124,10 +124,14 @@ fun Application.module() {
 
                 Authenticate with a developer API key, created in the web app under
                 Settings → Developer. Pass it on every request as
-                `Authorization: Bearer gfy_...`. Keys are shown once at creation and can be
-                revoked at any time from the same page. A few web-app-only endpoints
-                (onboarding, profile, user search, notes) additionally require an Auth0 session
-                and are marked as such in their descriptions.
+                `Authorization: Bearer gfy_...`. Keys are shown once at creation, expire after
+                90 days and can be revoked at any time from the same page. A key works on the
+                data plane: generation and its runs, conversations, projects, instructions,
+                parts, agents and their versions, helpers, search, attachments, models and
+                voice. Everything else needs a signed-in session in the app: storing provider
+                keys, vector-DB, tool and connector credentials, account settings and
+                preferences, sharing, the Mac app's routes, coding records, onboarding, profile,
+                user search and notes.
 
                 ## Tool use (function calling)
 

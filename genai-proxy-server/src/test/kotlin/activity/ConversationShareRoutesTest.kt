@@ -61,8 +61,8 @@ class ConversationShareRoutesTest {
     private fun ApplicationTestBuilder.setUp(caller: String) {
         install(ContentNegotiation) { json() }
         install(Authentication) {
-            bearer("auth0") { authenticate { null } }
-            bearer("apiKey") { authenticate { ApiKeyPrincipal(caller) } }
+            bearer("auth0") { authenticate { ApiKeyPrincipal(caller) } }
+            bearer("apiKey") { authenticate { null } }
         }
         routing { registerCreateConversationShareRoutes(profiles, management) }
     }

@@ -199,6 +199,29 @@ fun Route.registerPartRoutes(
             }
         }
 
+        delete(Routes.PART, {
+            tags("Parts")
+            summary = "Delete a part"
+            description = "Every version, draft and share of it; only its creator may. 409 PART_IN_USE while " +
+                "instructions place it (params.names), unless `freezeOwn` and they are all yours to edit."
+            request {
+                pathParameter<String>("partId")
+                queryParameter<Boolean>("freezeOwn") { required = false }
+            }
+            response {
+                code(HttpStatusCode.NoContent) { description = "Deleted" }
+                errorResponses()
+            }
+        }) {
+            call.parts(customerProfileService) { customerId ->
+                val freezeOwn = call.request.queryParameters["freezeOwn"]?.toBooleanStrictOrNull() == true
+                partService.deletePart(customerId, call.parameters["partId"].orEmpty(), freezeOwn)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+    }
+
+    authenticate("auth0") {
         post(Routes.PART_SHARE, {
             tags("Parts")
             summary = "Share a part"
@@ -251,27 +274,6 @@ fun Route.registerPartRoutes(
                         SearchCustomerResponse(customerId = it.customerId, name = it.name, username = it.username ?: "", picture = it.picture, role = it.role)
                     }
                 )
-            }
-        }
-
-        delete(Routes.PART, {
-            tags("Parts")
-            summary = "Delete a part"
-            description = "Every version, draft and share of it; only its creator may. 409 PART_IN_USE while " +
-                "instructions place it (params.names), unless `freezeOwn` and they are all yours to edit."
-            request {
-                pathParameter<String>("partId")
-                queryParameter<Boolean>("freezeOwn") { required = false }
-            }
-            response {
-                code(HttpStatusCode.NoContent) { description = "Deleted" }
-                errorResponses()
-            }
-        }) {
-            call.parts(customerProfileService) { customerId ->
-                val freezeOwn = call.request.queryParameters["freezeOwn"]?.toBooleanStrictOrNull() == true
-                partService.deletePart(customerId, call.parameters["partId"].orEmpty(), freezeOwn)
-                call.respond(HttpStatusCode.NoContent)
             }
         }
     }
