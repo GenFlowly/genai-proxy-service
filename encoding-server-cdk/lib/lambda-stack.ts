@@ -71,6 +71,23 @@ export interface LambdaStackProps extends cdk.StackProps {
     logRetention: logs.RetentionDays;
 }
 
+// The ingest-email and purge-vectors functions are gone (UA-695, UA-725), but the deployed
+// ApiGatewayStack still imports their ARNs until its own update in the same deploy drops the
+// routes, and CloudFormation refuses to delete an export that is in use. These outputs keep each
+// export under its original logical id and name with the same ARN, written out instead of read
+// from the deleted function, so the LambdaStack update goes through. Remove them once every
+// stage has deployed the ApiGatewayStack without those routes.
+const RETIRED_FUNCTION_EXPORTS: Partial<Record<STAGES, Record<string, string>>> = {
+    [STAGES.BETA]: {
+        'ingest-email': 'ExportsOutputFnGetAttencodingservicedevelopmentingestemaillambda86FACD7DArn76A20F19',
+        'purge-vectors': 'ExportsOutputFnGetAttencodingservicedevelopmentpurgevectorslambda9079C45AArn0BD5AFE4',
+    },
+    [STAGES.PROD]: {
+        'ingest-email': 'ExportsOutputFnGetAttencodingserviceproductioningestemaillambda41210CD4Arn381CADF0',
+        'purge-vectors': 'ExportsOutputFnGetAttencodingserviceproductionpurgevectorslambda7D633798Arn70944BF1',
+    },
+};
+
 export class LambdaStack extends cdk.Stack {
 
     public readonly ingestNotesLambda: lambda.Function;
@@ -563,5 +580,14 @@ export class LambdaStack extends cdk.Stack {
             schedule: events.Schedule.rate(cdk.Duration.days(1)),
             targets: [new targets.LambdaFunction(this.zillizHeartbeatLambda)],
         });
+
+        for (const [name, outputId] of Object.entries(RETIRED_FUNCTION_EXPORTS[props.stage] ?? {})) {
+            const functionName = `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-${name}-lambda`;
+            const output = new cdk.CfnOutput(this, `Retired-${name}-export`, {
+                value: cdk.Fn.sub(`arn:\${AWS::Partition}:lambda:\${AWS::Region}:\${AWS::AccountId}:function:${functionName}`),
+                exportName: `${this.stackName}:${outputId}`,
+            });
+            output.overrideLogicalId(outputId);
+        }
     }
 }

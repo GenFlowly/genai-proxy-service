@@ -20,7 +20,7 @@ const stage = STAGES.PROD;
 const ecr = new EcrStack(app, 'Ecr', { stage });
 const s3 = new S3Stack(app, 'S3', { stage });
 const sqs = new SqsStack(app, 'Sqs', { stage });
-const lambdaStack = new LambdaStack(app, 'Lambda', {
+const lambdaStackProps = {
   stage,
   ingestionQueue: sqs.ingestionQueue,
   rawEmailBucket: s3.rawEmailBucket,
@@ -48,7 +48,8 @@ const lambdaStack = new LambdaStack(app, 'Lambda', {
   reactAppAuth0ClientIds: 'web-client-id',
   adminPanelAuth0ClientIds: 'admin-client-id',
   logRetention: RetentionDays.THREE_MONTHS,
-});
+};
+const lambdaStack = new LambdaStack(app, 'Lambda', lambdaStackProps);
 const apiTemplate = Template.fromStack(
   new ApiGatewayStack(app, 'Api', {
     stage,
@@ -297,4 +298,56 @@ test('no route or lambda purges vectors', () => {
     .filter((r) => r.Type === 'AWS::Lambda::Function')
     .flatMap((r) => r.Properties.ImageConfig?.Command ?? []);
   assert.deepEqual(commands.filter((c: string) => c.includes('purge')), []);
+});
+
+test('the removed ingest-email and purge-vectors ARNs stay exported under the names the deployed API stack imports (UA-695, UA-725)', () => {
+  const expected: Record<string, string> = {
+    [STAGES.BETA]: 'development',
+    [STAGES.PROD]: 'production',
+  };
+  const imported: Record<string, string[]> = {
+    [STAGES.BETA]: [
+      'ExportsOutputFnGetAttencodingservicedevelopmentingestemaillambda86FACD7DArn76A20F19:ingest-email',
+      'ExportsOutputFnGetAttencodingservicedevelopmentpurgevectorslambda9079C45AArn0BD5AFE4:purge-vectors',
+    ],
+    [STAGES.PROD]: [
+      'ExportsOutputFnGetAttencodingserviceproductioningestemaillambda41210CD4Arn381CADF0:ingest-email',
+      'ExportsOutputFnGetAttencodingserviceproductionpurgevectorslambda7D633798Arn70944BF1:purge-vectors',
+    ],
+  };
+  for (const st of [STAGES.BETA, STAGES.PROD]) {
+    const stageApp = new cdk.App();
+    const stageEcr = new EcrStack(stageApp, 'Ecr', { stage: st });
+    const stageS3 = new S3Stack(stageApp, 'S3', { stage: st });
+    const stageSqs = new SqsStack(stageApp, 'Sqs', { stage: st });
+    const stack = new LambdaStack(stageApp, 'encoding-service-LambdaStack', {
+      ...(lambdaStackProps as any),
+      stage: st,
+      ingestionQueue: stageSqs.ingestionQueue,
+      rawEmailBucket: stageS3.rawEmailBucket,
+      customerDocumentsBucket: stageS3.customerDocumentsBucket,
+      ingestionRepo: stageEcr.ingestionRepo,
+      parseAndChunkRepo: stageEcr.parseAndChunkRepo,
+      storeEmbeddingsRepo: stageEcr.storeEmbeddingsRepo,
+      createAndStoreRepo: stageEcr.createAndStoreRepo,
+      createCollectionsRepo: stageEcr.createCollectionsRepo,
+    });
+    const outputs = Template.fromStack(stack).toJSON().Outputs ?? {};
+    for (const entry of imported[st]) {
+      const [outputId, name] = entry.split(':');
+      const output = outputs[outputId];
+      assert.ok(output, `${st}: ${outputId} is still an output`);
+      assert.equal(output.Export.Name, `encoding-service-LambdaStack:${outputId}`);
+      assert.deepEqual(output.Value, {
+        'Fn::Sub': `arn:\${AWS::Partition}:lambda:\${AWS::Region}:\${AWS::AccountId}:function:encoding-service-${expected[st]}-${name}-lambda`,
+      });
+    }
+    assert.equal(
+      Object.values<any>(Template.fromStack(stack).toJSON().Resources).filter(
+        (r) => r.Type === 'AWS::Lambda::Function' && /ingest-email|purge-vectors/.test(JSON.stringify(r.Properties.FunctionName ?? ''))
+      ).length,
+      0,
+      `${st}: no ingest-email or purge-vectors function exists`
+    );
+  }
 });
