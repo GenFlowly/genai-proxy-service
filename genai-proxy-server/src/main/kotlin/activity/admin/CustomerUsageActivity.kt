@@ -26,7 +26,7 @@ private val logger = LoggerFactory.getLogger("CustomerUsageActivity")
  * The admin Customers page's usage view: everything one customer used in
  * a date window, as JSON and as a CSV export. Behind [adminRoutes], hidden
  * from the public spec; ids and dates are query parameters. Usage only,
- * never content. The export is audited as a read with its window.
+ * never content. Both reads are audited, refused or not, with their window.
  */
 fun Route.registerCustomerUsageRoutes(
     customerUsage: CustomerUsageAdminService,
@@ -36,7 +36,12 @@ fun Route.registerCustomerUsageRoutes(
         get(Routes.ADMIN_CUSTOMERS_USAGE, { hidden = true }) {
             call.respondingAdminErrors(logger, "Customer usage read failed") {
                 val params = call.request.queryParameters
+                call.auditRead(
+                    "usage ${params["from"].orEmpty()}..${params["to"].orEmpty()}",
+                    params["customerId"]?.trim()?.take(CustomerAccountAdminService.MAX_CUSTOMER_ID_LENGTH),
+                )
                 val report = customerUsage.report(params["customerId"], params["from"], params["to"])
+                call.auditRead("usage ${report.from}..${report.to}", report.customerId)
                 val body = DefaultJson.encodeToString(report.toResponse())
                 // The panel keeps the body and revalidates: the same window
                 // with no new usage answers 304 and sends nothing.
