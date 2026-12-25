@@ -19,6 +19,13 @@ export function secretsExposed(server: string): string {
   return leftOutText('LOCAL_MCP_SERVER_KEY_READABLE', { name: server });
 }
 
+const SAVED_FOR: Record<string, string> = { chat: 'this chat', project: 'this project', step: 'this step', agent: 'this agent' };
+
+/** Why the run dialog asks although a level was saved (UA-689): it was saved in the account, not chosen on this Mac. */
+export function savedElsewhere(saved: { level: PermissionLevel; source: string }): string {
+  return `"${LEVEL_LABELS[saved.level].label}" is saved for ${SAVED_FOR[saved.source] ?? 'this run'} in your Unbiase AI account, but wasn't chosen on this Mac for this folder. Check it before it runs.`;
+}
+
 const REMEMBER_LABELS: Record<Remember, string> = { chat: 'For this chat', project: 'For this project', run: 'For this run only' };
 
 const STYLE = `:root{color-scheme:light dark;--fg:#1f2328;--muted:#656d76;--bg:#fff;--line:#d0d7de;--well:#f6f8fa;--accent:#0969da;--accent-fg:#fff;--warn:#9a6700}
@@ -63,12 +70,13 @@ export function approvalPage(request: ApprovalRequest): string {
 <span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(request.levelDetails?.[level] ?? LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
   const remember = request.remember.map((choice) => `<label><input type="radio" name="remember" value="${choice}"${choice === request.remember[0] ? ' checked' : ''}>
 <span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
-  const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}">
+  const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}"${server.ticked ? ' checked' : ''}>
 <span>${escapeText(server.name)}<small>${server.kind === 'connector' ? 'Connector' : 'On this Mac'}</small>${server.kind === 'local' && server.hasSecrets && exposes.size
     ? `<small class="exposed" data-testid="secrets-exposed">${escapeText(secretsExposed(server.name))}</small>` : ''}</span></label>`).join('');
   const title = `Run ${request.cli}?`;
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
 <dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${escapeText(value)}</dd>`).join('')}</dl>
+${request.saved ? `<p class="warn" data-testid="saved-elsewhere">${escapeText(savedElsewhere(request.saved))}</p>` : ''}
 <h2>Prompt</h2><blockquote>${escapeText(request.prompt)}</blockquote>
 <form method="get" action="${APPROVE_URL}run">
 <h2>What it may do</h2><fieldset>${levels}</fieldset>${request.note ? `<p class="note">${escapeText(request.note)}</p>` : ''}

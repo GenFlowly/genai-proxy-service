@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { harnessEnv } from '../../src/main/hidden';
+import { LOCAL_LEVELS_FILE } from '../../src/runner/localLevels';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import type { FakeJob } from '../fake-server/fakeServer';
@@ -294,6 +295,14 @@ export async function jobEnded(job: FakeJob, status: FakeJob['status'], answered
     await test.info().attach(`${job.job.jobId}.json`, { body: JSON.stringify({ ...job, job: undefined }, null, 2), contentType: 'application/json' });
     throw error;
   }
+}
+
+/**
+ * A profile in which the person chose `level` for chat C1 in `folder` on this Mac before (UA-689),
+ * so a job whose saved level is at most that runs without the run dialog.
+ */
+export function chosenLevel(folder: string, level: 'read' | 'edit' | 'edit_and_run' = 'edit'): Record<string, unknown> {
+  return { [LOCAL_LEVELS_FILE]: { version: 1, folders: { [folder]: { 'chat:C1': level } } } };
 }
 
 /** The dialog that asks before a local MCP server's command line runs on this Mac (UA-681). */

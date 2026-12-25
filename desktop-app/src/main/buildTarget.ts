@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { COMMAND_DOMAINS, parseCommandDomains } from '../adapters/commandRules';
 import { BuildTarget, isBuildTarget } from './config';
 
 export const BUILD_TARGET_FILE = 'build-target.json';
@@ -45,5 +46,24 @@ export function readSentryDsn(distDir: string, isPackaged: boolean, readFile = f
     return typeof parsed?.sentryDsn === 'string' && parsed.sentryDsn ? parsed.sentryDsn : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Where a coding agent's commands may connect (UA-689): the deployment's list, written into
+ * build-target.json by `npm run package` from GENFLOWLY_COMMAND_DOMAINS (which refuses a list it
+ * can't read). An unpackaged app takes GENFLOWLY_COMMAND_DOMAINS from the environment. Without one,
+ * COMMAND_DOMAINS.
+ */
+export function readCommandDomains(distDir: string, isPackaged: boolean, readFile = fs.readFileSync, env: Record<string, string | undefined> = process.env): readonly string[] {
+  if (!isPackaged) {
+    const fromEnv = parseCommandDomains(env.GENFLOWLY_COMMAND_DOMAINS);
+    if (fromEnv) return fromEnv;
+  }
+  try {
+    const parsed = JSON.parse(readFile(path.join(distDir, BUILD_TARGET_FILE), 'utf8'));
+    return parseCommandDomains(parsed?.commandDomains) ?? COMMAND_DOMAINS;
+  } catch {
+    return COMMAND_DOMAINS;
   }
 }

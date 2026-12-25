@@ -1,7 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { readBuildTarget, targetAppName } from './buildTarget';
+import { COMMAND_DOMAINS } from '../adapters/commandRules';
+import { readBuildTarget, readCommandDomains, targetAppName } from './buildTarget';
 import { APP_ORIGINS, APP_SCHEME_ORIGIN, APP_START_URL, AUTH0_ORIGIN, AUTH0_TARGETS, auth0Target, BuildTarget, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS, SIGN_IN_REDIRECT_URI } from './config';
 
 describe('resolveConfig', () => {
@@ -173,6 +174,30 @@ describe('readBuildTarget', () => {
     expect(readBuildTarget(dir, true)).toBe('production');
     fs.writeFileSync(path.join(dir, 'build-target.json'), '{not json');
     expect(readBuildTarget(dir, false)).toBe('local');
+  });
+});
+
+describe('readCommandDomains (UA-689)', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-target-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it("takes the deployment's list from the package script's file, else the default", () => {
+    expect(readCommandDomains(dir, true)).toBe(COMMAND_DOMAINS);
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'production', commandDomains: ['registry.npmjs.org', 'pypi.org'] }));
+    expect(readCommandDomains(dir, true)).toEqual(['registry.npmjs.org', 'pypi.org']);
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'production', commandDomains: [] }));
+    expect(readCommandDomains(dir, true)).toEqual([]);
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'production' }));
+    expect(readCommandDomains(dir, true)).toBe(COMMAND_DOMAINS);
+  });
+
+  it('an unpackaged app takes GENFLOWLY_COMMAND_DOMAINS; a packaged one never reads the environment', () => {
+    expect(readCommandDomains(dir, false, fs.readFileSync, { GENFLOWLY_COMMAND_DOMAINS: 'pypi.org' })).toEqual(['pypi.org']);
+    expect(readCommandDomains(dir, true, fs.readFileSync, { GENFLOWLY_COMMAND_DOMAINS: 'pypi.org' })).toBe(COMMAND_DOMAINS);
+    expect(readCommandDomains(dir, false, fs.readFileSync, { GENFLOWLY_COMMAND_DOMAINS: '*' })).toBe(COMMAND_DOMAINS);
   });
 });
 

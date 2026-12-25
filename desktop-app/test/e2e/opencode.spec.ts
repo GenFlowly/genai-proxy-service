@@ -6,7 +6,7 @@ import path from 'path';
 import { LEVEL_DETAILS } from '../../src/adapters/opencode';
 import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { closeApp, DIALOG_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, localServerDialog, runDialog, runFoldersOf, runnerState, screenshotOnFailure, sinceClaim } from './app';
+import { chosenLevel, closeApp, DIALOG_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, localServerDialog, runDialog, runFoldersOf, runnerState, screenshotOnFailure, sinceClaim } from './app';
 
 function gitRepo(): string {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));
@@ -87,7 +87,7 @@ test.describe('OpenCode jobs, CI mode', () => {
   test('a saved "Edit files and run commands" runs OpenCode at that level: its commands run, and nothing is capped', async () => {
     test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode_commands', preferences: { ...SAVED_FOR_CHAT, level: 'edit_and_run' } }, SETTINGS));
-    launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('happy-path', repo) });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('happy-path', repo), profileFiles: chosenLevel(repo, 'edit_and_run') });
     await jobEnded(job, 'finished');
     expect(job.start).toMatchObject({ level: 'edit_and_run', approval: { source: 'chat' } });
     expect(job.start!.approval).not.toHaveProperty('cappedFrom');

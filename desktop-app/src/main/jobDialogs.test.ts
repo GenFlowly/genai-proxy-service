@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, commandLine, LOCAL_SERVER_URL, localServerPage, parseApproval, parseLocalServerAnswer, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
+import { APPROVE_URL, approvalPage, commandLine, LOCAL_SERVER_URL, localServerPage, parseApproval, parseLocalServerAnswer, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -157,5 +157,22 @@ describe('the local server dialog (UA-681)', () => {
     expect(parseLocalServerAnswer(`${LOCAL_SERVER_URL}answer?answer=always`)).toBe('always');
     expect(parseLocalServerAnswer(`${LOCAL_SERVER_URL}answer?answer=forever`)).toBeNull();
     expect(parseLocalServerAnswer('https://example.com/answer?answer=always')).toBeNull();
+  });
+});
+
+describe('the run dialog for a level saved in the account (UA-689)', () => {
+  it('says the level was saved elsewhere, suggests it, and ticks its servers', () => {
+    const page = html(approvalPage({
+      ...WITH_SERVERS, levels: ['read', 'edit', 'edit_and_run'], suggested: 'edit_and_run',
+      servers: [{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki', ticked: true }, { kind: 'local', id: 'lms_1', name: 'Browser' }],
+      saved: { level: 'edit_and_run', source: 'chat' },
+    }));
+    expect(page).toContain('data-testid="saved-elsewhere">"Edit files and run commands" is saved for this chat in your Unbiase AI account, but wasn\'t chosen on this Mac for this folder. Check it before it runs.</p>');
+    expect(page).toMatch(/value="edit_and_run" checked/);
+    expect(page).toContain('value="connector:deepwiki" checked>');
+    expect(page).toContain('value="local:lms_1">');
+    expect(savedElsewhere({ level: 'edit', source: 'step' })).toContain('saved for this step');
+    expect(savedElsewhere({ level: 'edit', source: 'other' })).toContain('saved for this run');
+    expect(html(approvalPage(REQUEST))).not.toContain('saved-elsewhere');
   });
 });

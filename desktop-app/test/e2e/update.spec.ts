@@ -9,7 +9,7 @@ import { FakeHome, layClaudeCodeHome } from '../agent-data/fakeHomes';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FAKE_ZIP_BYTES, FakeServer } from '../fake-server/fakeServer';
 import {
-  CLAIM_MS, clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim, windowTitled,
+  chosenLevel, CLAIM_MS, clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim, windowTitled,
 } from './app';
 import { bridge, BridgePage, clickTray, heard, listen, trayMenu, updateKind, updates } from './updates';
 
@@ -236,7 +236,7 @@ test.describe('Updates, CI mode', () => {
     repo = gitRepo();
     server.publishRelease({ currentRelease: NEXT });
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_update_wait', prompt: `update-wait-${Date.now()}`, preferences: SAVED_FOR_CHAT }, SETTINGS));
-    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_UPDATER, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo } });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_UPDATER, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo }, profileFiles: chosenLevel(repo) });
     const { app } = launched;
     // The context line comes first: recall is on by default (UA-477).
     await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['message:undefined', 'command:started']);
@@ -350,7 +350,7 @@ test.describe('Updates, CI mode', () => {
     server.publishRelease({ currentRelease: NEXT });
     const marker = `update-required-${Date.now()}`;
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_update_required', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
-    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo } });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo }, profileFiles: chosenLevel(repo) });
     const { app } = launched;
     // The context line comes first: recall is on by default (UA-477).
     await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['message:undefined', 'command:started']);

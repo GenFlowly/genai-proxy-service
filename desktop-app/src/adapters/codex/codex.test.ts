@@ -212,6 +212,14 @@ describe('Codex: the permission mapping', () => {
     expect(LEVEL_FLAGS.edit_and_run).toEqual(['-c', 'features.network_proxy=true']);
   });
 
+  it("connects commands only to the deployment's domains when it names them (UA-689)", () => {
+    expect(permissionProfile('edit_and_run', home, folder, undefined, false, ['pypi.org']).network).toEqual({ enabled: true, domains: { 'pypi.org': 'allow' } });
+    const args = createCodexAdapter({ isPackaged: true, commandDomains: [] }).args({ prompt: 'p', folder, level: 'edit_and_run' });
+    const profile = args[args.findIndex((arg) => arg.startsWith(`permissions.${PROFILE}=`))];
+    expect(profile).not.toContain('github.com');
+    expect(profile).not.toContain('registry.npmjs.org');
+  });
+
   it.each(['read', 'edit', 'edit_and_run'] as const)('%s: a workspace inside ~/Documents stays usable, and the rest of Documents stays denied', (level) => {
     const inDocuments = '/Users/someone/Documents/projects/site';
     const filesystem = permissionProfile(level, home, inDocuments).filesystem as Record<string, string>;

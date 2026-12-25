@@ -31,6 +31,7 @@ import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
+import { LOCAL_LEVELS_FILE, LocalLevels } from '../runner/localLevels';
 import { serverCall, serverGet } from '../facade/forward';
 import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
@@ -77,7 +78,7 @@ import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
 import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
-import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
+import { readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
@@ -669,6 +670,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     adapters,
     workspaces,
     dialogs,
+    localLevels: new LocalLevels(path.join(app.getPath('userData'), LOCAL_LEVELS_FILE)),
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {
@@ -1320,10 +1322,12 @@ async function start(): Promise<void> {
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
+  // Where a coding agent's commands may connect: the deployment's list, else the default (UA-689).
+  const commandDomains = readCommandDomains(path.join(__dirname, '..'), app.isPackaged);
   const adapters = new AdapterRegistry([
-    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
-    createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
-    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
+    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
+    createCodexAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
+    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
   ]);
   // The step's Model lists (UA-561), read once now so the first editor open has them at hand.
   void adapters.models();
