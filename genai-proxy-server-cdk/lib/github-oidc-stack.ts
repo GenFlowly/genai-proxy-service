@@ -8,8 +8,25 @@ import { flyioSecretNames } from './flyio-iam-stack';
 const GITHUB_OIDC_ISSUER = 'token.actions.githubusercontent.com';
 const STS_AUDIENCE = 'sts.amazonaws.com';
 
-// The GitHub environment the read-only security scan (Prowler) runs in.
-export const SECURITY_SCAN_ENVIRONMENT = 'security-scan';
+// The branches whose jobs may assume each stage's deploy role. Production deploys only from
+// main; development deploys, and the Mac publishes that target development, run from any
+// branch, never from a pull request or a tag.
+export const DEPLOY_BRANCHES: Record<STAGES, string> = {
+    [STAGES.BETA]: '*',
+    [STAGES.GAMMA]: '*',
+    [STAGES.PROD]: 'main',
+};
+
+// The roles trust the branch, not a GitHub environment: on a private repository on GitHub
+// Free, environments and their branch rules are ignored. The repository's OIDC subject is
+// set once, before the first OIDC run, to carry the branch:
+//   gh api -X PUT repos/<owner>/<name>/actions/oidc/customization/sub \
+//     -F use_default=false -f 'include_claim_keys[]=repo' -f 'include_claim_keys[]=ref'
+// so every job's subject is repo:<owner>/<name>:ref:<ref>, whatever environment it names.
+export const oidcSubject = (repository: string, branch: string) => `repo:${repository}:ref:refs/heads/${branch}`;
+
+// The repository variable each stage's workflows read the deploy role's ARN from.
+export const deployRoleVariable = (stage: STAGES) => `AWS_DEPLOY_ROLE_ARN_${stage.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
 
 export interface GitHubOidcStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -24,8 +41,8 @@ export interface GitHubOidcStackProps extends cdk.StackProps {
 }
 
 // Roles GitHub Actions assumes through OIDC instead of the GitHubActions user's static key
-// (UA-694). Each role trusts one repository and one GitHub environment, so a job outside that
-// environment (another branch's job without it, a fork, another repository) cannot assume it.
+// (UA-694). Each role trusts one repository and its stage's branches, so a job on another
+// branch, from a pull request, a tag, a fork or another repository cannot assume it.
 export class GitHubOidcStack extends cdk.Stack {
     public readonly deployRole: iam.Role;
     public readonly securityAuditRole: iam.Role;
@@ -40,13 +57,16 @@ export class GitHubOidcStack extends cdk.Stack {
                   clientIds: [STS_AUDIENCE],
               });
 
-        const githubEnvironment = (environment: string) =>
-            new iam.OpenIdConnectPrincipal(provider, {
+        const githubBranch = (branch: string) => {
+            const subject = { [`${GITHUB_OIDC_ISSUER}:sub`]: oidcSubject(props.repository, branch) };
+            return new iam.OpenIdConnectPrincipal(provider, {
                 StringEquals: {
                     [`${GITHUB_OIDC_ISSUER}:aud`]: STS_AUDIENCE,
-                    [`${GITHUB_OIDC_ISSUER}:sub`]: `repo:${props.repository}:environment:${environment}`,
+                    ...(branch.includes('*') ? {} : subject),
                 },
+                ...(branch.includes('*') ? { StringLike: subject } : {}),
             });
+        };
 
         const partition = cdk.Aws.PARTITION;
         const region = cdk.Aws.REGION;
@@ -63,7 +83,7 @@ export class GitHubOidcStack extends cdk.Stack {
         this.deployRole = new iam.Role(this, 'GitHubDeployRole', {
             roleName: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-github-deploy`,
             description: `GitHub Actions deploys from the ${props.stage} environment of ${props.repository}`,
-            assumedBy: githubEnvironment(props.stage),
+            assumedBy: githubBranch(DEPLOY_BRANCHES[props.stage]),
             maxSessionDuration: cdk.Duration.hours(2),
         });
 
@@ -132,8 +152,8 @@ export class GitHubOidcStack extends cdk.Stack {
         // Read-only account inventory for a scheduled security scan; reads no data or secret values.
         this.securityAuditRole = new iam.Role(this, 'GitHubSecurityAuditRole', {
             roleName: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-github-security-audit`,
-            description: `Read-only security scan from the ${SECURITY_SCAN_ENVIRONMENT} environment of ${props.repository}`,
-            assumedBy: githubEnvironment(SECURITY_SCAN_ENVIRONMENT),
+            description: `Read-only security scan from the main branch of ${props.repository}`,
+            assumedBy: githubBranch('main'),
             managedPolicies: [
                 iam.ManagedPolicy.fromAwsManagedPolicyName('SecurityAudit'),
                 iam.ManagedPolicy.fromAwsManagedPolicyName('job-function/ViewOnlyAccess'),
@@ -142,12 +162,12 @@ export class GitHubOidcStack extends cdk.Stack {
 
         new cdk.CfnOutput(this, 'GitHubDeployRoleArn', {
             value: this.deployRole.roleArn,
-            description: `Set as AWS_DEPLOY_ROLE_ARN in the GitHub ${props.stage} environment`,
+            description: `Set as the repository variable ${deployRoleVariable(props.stage)}`,
         });
 
         new cdk.CfnOutput(this, 'GitHubSecurityAuditRoleArn', {
             value: this.securityAuditRole.roleArn,
-            description: `Role for the security scan in the GitHub ${SECURITY_SCAN_ENVIRONMENT} environment`,
+            description: 'Role for the read-only security scan, which runs from main',
         });
 
         new cdk.CfnOutput(this, 'GitHubOidcProviderArn', {

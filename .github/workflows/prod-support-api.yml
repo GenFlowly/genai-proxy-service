@@ -73,17 +73,18 @@ jobs:
       - name: Install CDK
         run: npm install -g aws-cdk@2.1152.0
 
-      # OIDC once the AWS_DEPLOY_ROLE_ARN variable names the deploy role; the
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
       # environment's static keys until then (UA-694).
       - name: Configure AWS credentials (OIDC role)
-        if: vars.AWS_DEPLOY_ROLE_ARN != ''
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION != ''
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION }}
+          role-duration-seconds: 7200
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Configure AWS credentials
-        if: vars.AWS_DEPLOY_ROLE_ARN == ''
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION == ''
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}

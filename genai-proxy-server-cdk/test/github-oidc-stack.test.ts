@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
 import { flyioSecretNames } from '../lib/flyio-iam-stack';
-import { GitHubOidcStack, SECURITY_SCAN_ENVIRONMENT } from '../lib/github-oidc-stack';
+import { DEPLOY_BRANCHES, deployRoleVariable, GitHubOidcStack, oidcSubject } from '../lib/github-oidc-stack';
 import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
 const REPOSITORY = 'ExampleOrg/example-repo';
@@ -21,27 +21,49 @@ for (const stage of STAGES_UNDER_TEST) {
       .filter((s) => s.statement.Effect === 'Allow' && list<string>(s.statement.Action).includes(action))
       .flatMap((s) => list<string>(s.statement.Resource));
 
-  test(`${stage}: the deploy role trusts only this repository's ${stage} environment, for STS (UA-694)`, () => {
-    assert.deepEqual(trust('GitHubDeployRole'), [
-      {
-        Action: 'sts:AssumeRoleWithWebIdentity',
-        Effect: 'Allow',
-        Principal: { Federated: { Ref: providerId } },
-        Condition: {
-          StringEquals: {
-            [`${ISSUER}:aud`]: 'sts.amazonaws.com',
-            [`${ISSUER}:sub`]: `repo:${REPOSITORY}:environment:${stage}`,
-          },
-        },
-      },
-    ]);
+  // IAM StringEquals/StringLike on the subject, as AWS evaluates them for this trust.
+  const admits = (condition: any, subject: string) => {
+    const exact = condition.StringEquals?.[`${ISSUER}:sub`];
+    const like = condition.StringLike?.[`${ISSUER}:sub`];
+    if (condition.StringEquals?.[`${ISSUER}:aud`] !== 'sts.amazonaws.com') return false;
+    if (exact !== undefined) return exact === subject;
+    const escaped = String(like).split('*').map((part) => part.replace(/[.+?^$|()[\]{}\\]/g, '\\$&'));
+    const pattern = new RegExp('^' + escaped.join('.*') + '$');
+    return like !== undefined && pattern.test(subject);
+  };
+  const subject = (ref: string) => `repo:${REPOSITORY}:ref:${ref}`;
+
+  test(`${stage}: the deploy role trusts only this repository's ${stage} deploy branches, for STS (UA-694)`, () => {
+    const statementList = trust('GitHubDeployRole');
+    assert.equal(statementList.length, 1);
+    const [statement] = statementList;
+    assert.equal(statement.Action, 'sts:AssumeRoleWithWebIdentity');
+    assert.deepEqual(statement.Principal, { Federated: { Ref: providerId } });
+    assert.equal(admits(statement.Condition, oidcSubject(REPOSITORY, DEPLOY_BRANCHES[stage].replace('*', 'main'))), true);
+    assert.equal(admits(statement.Condition, subject('refs/pull/7/merge')), false, 'a pull request');
+    assert.equal(admits(statement.Condition, subject('refs/tags/v1')), false, 'a tag');
+    assert.equal(admits(statement.Condition, `repo:${REPOSITORY}:environment:${stage}`), false, 'an environment subject without the branch');
+    assert.equal(admits(statement.Condition, `repo:someone/fork:ref:refs/heads/main`), false, 'another repository');
+    assert.equal(admits(statement.Condition, `repo:${REPOSITORY}x:ref:refs/heads/main`), false, 'a repository named like this one');
+    if (stage === 'production') {
+      assert.equal(DEPLOY_BRANCHES[stage], 'main');
+      assert.equal(admits(statement.Condition, subject('refs/heads/development')), false, 'another branch');
+      assert.equal(admits(statement.Condition, subject('refs/heads/main-x')), false, 'a branch named like main');
+    }
   });
 
-  test(`${stage}: the security-audit role trusts only the ${SECURITY_SCAN_ENVIRONMENT} environment and is read-only (UA-694)`, () => {
+  test(`${stage}: the deploy role's ARN output names the stage's repository variable`, () => {
+    const output = Object.values<any>(template.Outputs ?? {}).find((o) => o.Value?.['Fn::GetAtt']?.[0] === roleId('GitHubDeployRole'));
+    assert.ok(output);
+    assert.match(output.Description, new RegExp(deployRoleVariable(stage)));
+    assert.match(deployRoleVariable(stage), /^AWS_DEPLOY_ROLE_ARN_[A-Z0-9_]+$/);
+  });
+
+  test(`${stage}: the security-audit role trusts only main and is read-only (UA-694)`, () => {
     const [statement] = trust('GitHubSecurityAuditRole');
     assert.deepEqual(statement.Condition.StringEquals, {
       [`${ISSUER}:aud`]: 'sts.amazonaws.com',
-      [`${ISSUER}:sub`]: `repo:${REPOSITORY}:environment:${SECURITY_SCAN_ENVIRONMENT}`,
+      [`${ISSUER}:sub`]: subject('refs/heads/main'),
     });
     const role = template.Resources[roleId('GitHubSecurityAuditRole')].Properties;
     assert.deepEqual(role.ManagedPolicyArns.sort(), [
