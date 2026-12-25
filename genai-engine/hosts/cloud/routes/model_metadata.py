@@ -24,10 +24,11 @@ from typing import Optional
 
 import httpx
 from encoding_library.utils.retry import is_transient_http_error, retry
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from graph.credentials import resolve_api_key
+import service_auth
 from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
@@ -334,9 +335,10 @@ async def _fetch_for_vendor(
 
 
 @router.post("/models/metadata")
-async def model_metadata(req: ModelMetadataRequest) -> ModelMetadataResponse:
+async def model_metadata(req: ModelMetadataRequest, request: Request) -> ModelMetadataResponse:
     for vendor in req.vendors:
         refuse_body_key(vendor.api_key, source="model_metadata", vendor=vendor.provider)
+        vendor.customer_id = service_auth.claimed_customer(request, vendor.customer_id)
     async with httpx.AsyncClient(timeout=_VENDOR_TIMEOUT_S) as client:
         price_map = await _get_price_map(client)
         results = await asyncio.gather(

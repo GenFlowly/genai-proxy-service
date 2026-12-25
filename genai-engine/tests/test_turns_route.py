@@ -5,17 +5,14 @@ for its owner. Run with `python -m unittest tests.test_turns_route`."""
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from routes import turns as route
+from tests.service_auth_support import guarded_app, signed_client
 from turn_semantics import turn as turns
 
 
 def client():
-    app = FastAPI()
-    app.include_router(route.router)
-    return TestClient(app)
+    return signed_client(guarded_app(route.router))
 
 
 BODY = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-5.4-nano"}, "prompt": {"prompt": "hi"},

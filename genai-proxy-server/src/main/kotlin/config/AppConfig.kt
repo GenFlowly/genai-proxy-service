@@ -85,6 +85,8 @@ data class AppConfig(
     val deviceRegistrationsPerHour: Int = DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
     /** DEVELOPER_API_KEY_TTL_DAYS: how long a developer API key works after it is made. */
     val developerApiKeyTtlDays: Long = DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
+    /** ENGINE_SERVICE_KEY: the key every call to the engine is signed with (UA-679); null sends them unsigned. */
+    val engineServiceKey: SecretValue? = null,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -149,6 +151,7 @@ data class AppConfig(
             deviceMaxActive = positiveInt("DEVICE_MAX_ACTIVE") ?: DEFAULT_DEVICE_MAX_ACTIVE,
             deviceRegistrationsPerHour = positiveInt("DEVICE_REGISTRATIONS_PER_HOUR") ?: DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
             developerApiKeyTtlDays = positiveInt("DEVELOPER_API_KEY_TTL_DAYS")?.toLong() ?: DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
+            engineServiceKey = System.getenv("ENGINE_SERVICE_KEY")?.trim()?.takeIf { it.isNotEmpty() }?.let(::SecretValue),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
@@ -169,6 +172,13 @@ data class AppConfig(
                 ?.toSet()
                 ?: emptySet()
     }
+}
+
+/** A secret from the environment; it never prints, so a logged config can't carry it. */
+class SecretValue(val value: String) {
+    override fun toString(): String = "SecretValue(***)"
+    override fun equals(other: Any?): Boolean = other is SecretValue && other.value == value
+    override fun hashCode(): Int = value.hashCode()
 }
 
 /**

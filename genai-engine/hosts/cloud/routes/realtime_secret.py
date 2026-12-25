@@ -10,10 +10,11 @@ genflowly's credential store.
 """
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from graph.credentials import resolve_api_key
+import service_auth
 from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
@@ -64,9 +65,11 @@ def _session_payload(req: RealtimeClientSecretRequest, with_transcription: bool)
 @router.post("/voice/client-secret")
 async def create_realtime_client_secret(
     req: RealtimeClientSecretRequest,
+    request: Request,
 ) -> RealtimeClientSecretResponse:
     import httpx
 
+    req.customer_id = service_auth.claimed_customer(request, req.customer_id)
     refuse_body_key(req.api_key, source="voice_secret", vendor="openai")
     api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)
     if not api_key:

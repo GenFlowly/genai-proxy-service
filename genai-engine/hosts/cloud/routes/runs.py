@@ -8,6 +8,10 @@ Durable agent-run API (see DURABLE_AGENTS_DBOS_PLAN §5.7). Separate from
   POST /runs/{id}/cancel     cancel the workflow + drop its event channel
   GET  /runs/{id}            status / result (polling / rediscovery)
 
+Every route acts for the signed customer (service_auth): a run is theirs when
+its workflow input names them, and anyone else's answers 404 as an unknown
+one does.
+
 The stream tails run_events by polling (the Supabase pooler has no NOTIFY, P0),
 so a reconnecting client passes ?from_seq=<last seq it saw> and we replay from
 there, then keep tailing. Events are the SAME dict payloads /retrieve emits, so
@@ -16,7 +20,9 @@ the proxy's existing SSE→client mapping is unchanged.
 import asyncio
 import json
 import logging
+import threading
 import uuid
+from collections import OrderedDict
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -25,8 +31,10 @@ import coding_jobs
 import durable_runtime
 import run_events
 import runs as runs_module
+import service_auth
 from encoding_library.observability import redact
 from models import RunRequest
+from routes import attachment_keys
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +62,52 @@ _TERMINAL_STATES = {
 }
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
+# A run's owner never changes, so it is looked up once per run and machine.
+_OWNER_CACHE_SIZE = 10_000
+_owners: OrderedDict[str, str] = OrderedDict()
+_owners_lock = threading.Lock()
+# The only run id a caller may choose (the proxy's TestRuns); the engine names every other run.
+_CALLER_RUN_PREFIX = "test_"
 
 
 def _require_ready() -> None:
     if not durable_runtime.is_ready():
         raise HTTPException(status_code=503, detail="durable runs are not available on this server")
+
+
+async def _owner(run_id: str):
+    """The customer a run was started for, from its workflow input; None when
+    the run is unknown or its input names nobody."""
+    with _owners_lock:
+        if run_id in _owners:
+            _owners.move_to_end(run_id)
+            return _owners[run_id]
+    from dbos import DBOS
+
+    try:
+        found = await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=True, load_output=False)
+    except Exception:
+        logger.warning("Run %s: could not read its owner", run_id, exc_info=True)
+        return None
+    inputs = (found[0].input if found else None) or {}
+    args, kwargs = inputs.get("args") or (), inputs.get("kwargs") or {}
+    run_input = args[1] if len(args) > 1 else kwargs.get("run_input")
+    owner = run_input.get("customer_id") if isinstance(run_input, dict) else None
+    if not isinstance(owner, str) or not owner:
+        return None
+    with _owners_lock:
+        _owners[run_id] = owner
+        while len(_owners) > _OWNER_CACHE_SIZE:
+            _owners.popitem(last=False)
+    return owner
+
+
+async def _require_owner(run_id: str, request: Request) -> None:
+    if service_auth.unsigned_without_customer(request):
+        return
+    customer = service_auth.require_customer(request)
+    if await _owner(run_id) != customer:
+        raise HTTPException(status_code=404, detail="run not found")
 
 
 async def _status(run_id: str):
@@ -73,9 +122,13 @@ async def _status(run_id: str):
 
 
 @router.post("/runs")
-async def start_run(req: RunRequest):
+async def start_run(req: RunRequest, request: Request):
     """Start a durable run and return its id immediately; the run executes in
     the background (surviving crashes/redeploys) and is consumed via /stream."""
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
+    attachment_keys.refuse_unowned(req.customer_id, *attachment_keys.request_keys(req))
+    if req.run_id and not req.run_id.startswith(f"{_CALLER_RUN_PREFIX}{req.customer_id}_"):
+        raise HTTPException(status_code=400, detail={"code": "RUN_ID_NOT_ALLOWED"})
     _require_ready()
     run_id = req.run_id or f"run_{uuid.uuid4().hex}"
     run_input = req.model_dump(exclude={"run_id"})
@@ -93,6 +146,7 @@ async def stream_run(run_id: str, request: Request, from_seq: int = 0):
     """Tail a run's events as SSE, replaying from `from_seq` (or the
     Last-Event-ID header) so a reconnect resumes exactly where it left off."""
     _require_ready()
+    await _require_owner(run_id, request)
 
     # A browser EventSource auto-sends Last-Event-ID on reconnect; honor it.
     header_id = request.headers.get("last-event-id")
@@ -162,11 +216,12 @@ async def stream_run(run_id: str, request: Request, from_seq: int = 0):
 
 
 @router.post("/runs/{run_id}/resume")
-async def resume_run(run_id: str, body: dict):
+async def resume_run(run_id: str, body: dict, request: Request):
     """Deliver client-tool results / human input to a waiting run. The in-graph
     interrupt()/recv side lands in P2; this endpoint wires the durable delivery
     channel (DBOS.send) now so the proxy contract is stable."""
     _require_ready()
+    await _require_owner(run_id, request)
     from dbos import DBOS
 
     st = await _status(run_id)
@@ -188,9 +243,10 @@ async def resume_run(run_id: str, body: dict):
 
 
 @router.post("/runs/{run_id}/cancel")
-async def cancel_run(run_id: str):
+async def cancel_run(run_id: str, request: Request):
     """Cancel the workflow and drop its event channel."""
     _require_ready()
+    await _require_owner(run_id, request)
     from dbos import DBOS
 
     st = await _status(run_id)
@@ -216,43 +272,11 @@ async def cancel_run(run_id: str):
     return {"run_id": run_id, "status": "cancelled"}
 
 
-@router.get("/runs")
-async def list_runs(status: str | None = None, limit: int = 50):
-    """List recent durable runs (ops/inspection). Optional ?status= filter
-    (SUCCESS / ERROR / PENDING / ENQUEUED / CANCELLED), newest first."""
-    _require_ready()
-    from dbos import DBOS
-
-    try:
-        wfs = await DBOS.list_workflows_async(
-            name="agent_run",
-            status=[status] if status else None,
-            limit=max(1, min(limit, 200)),
-            sort_desc=True,
-            load_input=False,
-            load_output=False,
-        )
-    except Exception:
-        logger.exception("list_runs failed")
-        raise HTTPException(status_code=500, detail="could not list runs")
-    return {"runs": [
-        {"run_id": w.workflow_id, "status": w.status, "created_at": w.created_at, "updated_at": w.updated_at}
-        for w in wfs
-    ]}
-
-
-@router.get("/runs/{run_id}/events")
-async def get_run_events(run_id: str, from_seq: int = 0, limit: int = 500):
-    """Raw ordered events for a run (debug/inspection)."""
-    _require_ready()
-    rows = await run_events.read_since(run_id, from_seq, limit=max(1, min(limit, 2000)))
-    return {"run_id": run_id, "events": rows}
-
-
 @router.get("/runs/{run_id}")
-async def get_run(run_id: str):
+async def get_run(run_id: str, request: Request):
     """Status/result for polling or rediscovery after a page reload."""
     _require_ready()
+    await _require_owner(run_id, request)
     st = await _status(run_id)
     if st is None:
         raise HTTPException(status_code=404, detail="run not found")

@@ -10,13 +10,12 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import openai
-from fastapi import FastAPI
 from fastapi.encoders import jsonable_encoder
-from fastapi.testclient import TestClient
 
 import run_events
 import runs
 from routes import runs as runs_routes
+from tests.service_auth_support import guarded_app, signed_client
 
 KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"  # joined at run time: no key-shaped literal in the source
 TPM = "Rate limit reached for gpt-6-sol on tokens per min (TPM): Limit 50000, Used 45677, Requested 13304."
@@ -47,13 +46,13 @@ class ErrorTextTest(unittest.TestCase):
 
 class GetRunRouteTest(unittest.TestCase):
     def test_get_run_returns_the_error_as_text(self):
-        app = FastAPI()
-        app.include_router(runs_routes.router)
+        app = guarded_app(runs_routes.router)
         status = SimpleNamespace(status="ERROR", created_at=1, updated_at=2, error=_vendor_error())
         with patch.object(runs_routes, "_require_ready"), \
+                patch.object(runs_routes, "_owner", AsyncMock(return_value="CU1")), \
                 patch.object(runs_routes, "_status", AsyncMock(return_value=status)), \
                 patch.object(run_events, "latest_seq", AsyncMock(return_value=7)):
-            response = TestClient(app).get("/runs/run_x")
+            response = signed_client(app).get("/runs/run_x", headers={"X-Customer-Id": "CU1"})
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(KEY, response.text)
         self.assertEqual(response.json()["error"], f"APIError: {TPM}")
