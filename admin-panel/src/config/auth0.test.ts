@@ -59,6 +59,15 @@ describe("the admin panel's Auth0 session", () => {
         expect(props.cacheLocation).toBe('memory')
         expect(props.useRefreshTokensFallback).toBe(true)
         expect(props.authorizationParams).toEqual({ redirect_uri: ORIGIN, audience: 'https://api.test.invalid' })
+        // The "signed in here" hint a reload needs lasts as long as the tenant's session, not the SDK's one day
+        expect(props.sessionCheckExpiryDays).toBe(30)
+    })
+
+    test('the session hint lasts the whole number of days a build names, else 30', async () => {
+        expect((await options({ VITE_AUTH0_SESSION_CHECK_DAYS: '7' })).sessionCheckExpiryDays).toBe(7)
+        for (const value of ['', '0', '-3', '1.5', 'thirty']) {
+            expect((await options({ VITE_AUTH0_SESSION_CHECK_DAYS: value })).sessionCheckExpiryDays).toBe(30)
+        }
     })
 
     test('no access, ID or refresh token reaches localStorage after a sign-in', async () => {
