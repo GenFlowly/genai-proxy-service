@@ -866,9 +866,9 @@ final class AgentEditorLiveUITests: XCTestCase {
     func test31CreateANewAgent() throws {
         let theme = env["EDITOR_THEME"] ?? "light"
         let app = XCUIApplication()
-        app.launchArguments = ["-debugAccessToken", token, "--ui-testing", "--no-autofocus", "-theme", theme]
+        // Signed in, the app launches on a new chat rather than the L1 Menu.
+        app.launchArguments = ["-debugAccessToken", token, "--ui-testing", "--no-autofocus", "-theme", theme, "-route", "agentsmenu"]
         app.launch()
-        tap(app, "l1-menu-item-agents")
         tap(app, "menu-create-agent-button")
         XCTAssertTrue(app.otherElements["agent-steps"].waitForExistence(timeout: 30))
         sleep(2)

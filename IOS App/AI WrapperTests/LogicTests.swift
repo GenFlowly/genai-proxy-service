@@ -2531,11 +2531,21 @@ struct TapOutsideEndsEditingTests {
 
 @MainActor
 struct MenuFlowTests {
-    @Test func launchesOnTheL1Menu() {
-        let router = AppRouter()
+    @Test func launchesSignedOutOnTheL1Menu() {
+        let router = AppRouter(signedIn: false)
         #expect(router.isAppMenuOpen)
         #expect(!router.isMobileMenuOpen)
         #expect(!router.hasEnteredPage)
+    }
+
+    @Test func launchesSignedInOnANewChat() {
+        let router = AppRouter(signedIn: true)
+        #expect(router.route == .chat)
+        #expect(!router.isAppMenuOpen)
+        #expect(!router.isMobileMenuOpen)
+        #expect(router.activeNavItem == "Chat")
+        // The L1 Menu marks Chat as the page you're on when it opens.
+        #expect(router.hasEnteredPage)
     }
 
     @Test func pickingAPageOpensItsL2Menu() {
