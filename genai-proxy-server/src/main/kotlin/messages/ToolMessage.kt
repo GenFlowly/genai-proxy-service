@@ -136,6 +136,21 @@ enum class ToolMessage(
             "values and body values may be templated."
     ),
     TOOL_URL_NO_HOST("Tool request url '{url}' has no host."),
+    TOOL_URL_HOST_REFUSED(
+        "Tool request url '{url}' must name a public host ({reason}). IP addresses, local names and hosts " +
+            "inside a private network aren't allowed."
+    ),
+    TOOL_MCP_URL_HOST_REFUSED(
+        "The MCP server url must name a public host ({reason}). IP addresses, local names and hosts inside a " +
+            "private network aren't allowed."
+    ),
+    TOOL_HEADER_ARGS_PLACEHOLDER(
+        "Header '{header}' uses '{placeholder}'. Header values may hold only {credentialPattern}: a value the model " +
+            "chooses can't go into a header.",
+        mapOf("credentialPattern" to "{{credential.*}}"),
+    ),
+    TOOL_HEADER_NAME_NOT_ALLOWED("Header '{header}' can't be set by a tool: the connection or the platform sets it."),
+    TOOL_HEADER_INVALID("Header '{header}' has a name or value that can't be sent (for example a line break)."),
     TOOL_PLACEHOLDER_INVALID(
         "Placeholder '{placeholder}' is not valid. Placeholders are spelled " +
             "{argsExample} or {credentialExample}.",

@@ -96,8 +96,11 @@ inventory lists them.
   and `redactedForLog()`; `LogValueMasker` scrubs every line as a last resort. Prove it with a
   `ListAppender` test (`utils/SecretRedactionTest.kt`).
 - The proxy never fetches a customer-supplied URL itself: previews and discovery go to the
-  engine's `safe_client`. Customer endpoints are validated on write (`VectorDbEndpoints.normalize`
-  is the strict pattern: https, no IPs or localhost, host allowlist).
+  engine's `safe_client`. Customer endpoints are validated on write with `utils/PublicUrls.check`
+  (https, a public DNS name, no IP literals or internal names, every resolved address public):
+  vector-DB endpoints, custom tool and MCP URLs, voice webhooks. `VectorDbEndpoints.normalize`
+  adds a host allowlist for platform clusters. Tool headers never carry `{{args.*}}` or a header
+  the connection or the platform owns (`CustomerToolValidator`).
 - Calls to the engine (`providers/Engine*Client.kt`, `RunsClient`, `CodingJobsClient`,
   `RetrievalServerClient`) must carry the signed service identity the engine verifies (F-02);
   never rely on the private network, and never send a customer id the engine trusts without it.
