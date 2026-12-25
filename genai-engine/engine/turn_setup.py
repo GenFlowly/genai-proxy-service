@@ -180,13 +180,14 @@ def _direct_graph() -> tuple:
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, _DEFAULT_MAX_ITERATIONS
 
 
-def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
+def _build_node_configs(nodes: list[dict], customer_id: str | None = None) -> tuple[dict, dict, set[str]]:
     """
     Per-request node config dicts keyed by nodeId (plus a nodeType-keyed alias
     for the first node of each type), with centralized system prompts
     resolved: an instruction reference beats the node's inline system_prompt,
     which beats the hardcoded defaults in the node implementations.
-    Unresolvable refs degrade gracefully.
+    Unresolvable refs, and refs the run's customer may not use
+    (instruction_loader), degrade gracefully.
     Returns (node_type_map, node_configs, streaming_node_ids).
     """
     node_type_map = {n["nodeId"]: n["nodeType"] for n in nodes}
@@ -197,7 +198,7 @@ def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
         instruction_id = config.get("instruction_id")
         if instruction_id:
             version = config.get("instruction_version")
-            text = get_instruction_text(instruction_id, int(version) if version is not None else None)
+            text = get_instruction_text(instruction_id, int(version) if version is not None else None, customer_id)
             if text is not None:
                 config["system_prompt"] = text
             else:
@@ -212,7 +213,7 @@ def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
         harness_ref = config.get("harness_instruction_id")
         if harness_ref:
             version = config.get("harness_instruction_version")
-            text = get_instruction_text(harness_ref, int(version) if version is not None else None)
+            text = get_instruction_text(harness_ref, int(version) if version is not None else None, customer_id)
             if text is not None:
                 config["harness_prompt"] = text
             else:
@@ -268,7 +269,7 @@ def _resolve_graph(customer_id: str, graph_id: str | None = None) -> tuple:
     # agents between requests doesn't thrash the per-customer entry.
     cache_key = f"graph#{graph_id}" if graph_id else customer_id
     graph, max_iterations = get_or_build_graph(cache_key, graph_record, nodes)
-    node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+    node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes, customer_id)
     attach_helpers(customer_id, node_type_map, node_configs)
     attach_routes(graph_record, node_configs)
     attach_step_order(graph_record, node_configs)
@@ -309,7 +310,8 @@ def _render_agent_variables(node_configs: dict, variables: dict) -> None:
             config[key] = template
 
 
-def _prepare_agent_node_configs(nodes: list[dict], variables: dict) -> tuple[dict, str | None]:
+def _prepare_agent_node_configs(nodes: list[dict], variables: dict,
+                                customer_id: str | None = None) -> tuple[dict, str | None]:
     """
     Shared by the plain and durable request-agent paths: build node configs
     (instruction refs resolved), adapt GENERATION nodes to the llm_node
@@ -318,7 +320,7 @@ def _prepare_agent_node_configs(nodes: list[dict], variables: dict) -> tuple[dic
     to the account's other vendors, so that step keeps the run's model here.
     Returns (node_configs, response_prompt).
     """
-    _, node_configs, _ = _build_node_configs(nodes)
+    _, node_configs, _ = _build_node_configs(nodes, customer_id)
 
     # GENERATION nodes store executor-style config keys; adapt each one to the
     # llm_node contract (_build_node_configs already gave them the answer).
