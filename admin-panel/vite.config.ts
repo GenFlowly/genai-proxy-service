@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { securityHeaders } from './src/config/securityHeaders.ts'
 
 /**
  * SVGs are never inlined: the library's Icon puts its src into an unquoted
@@ -9,8 +10,23 @@ import react from '@vitejs/plugin-react'
 export const assetsInlineLimit = (filePath: string): boolean | undefined =>
     filePath.endsWith('.svg') ? false : undefined
 
+/** Emits the build's `_headers` for Cloudflare Pages, from the VITE_ settings the build read. */
+export function securityHeadersPlugin(): Plugin {
+    let env: Record<string, string | undefined> = {}
+    return {
+        name: 'security-headers',
+        apply: 'build',
+        configResolved(config) {
+            env = config.env
+        },
+        generateBundle() {
+            this.emitFile({ type: 'asset', fileName: '_headers', source: securityHeaders(env) })
+        },
+    }
+}
+
 export default defineConfig({
-    plugins: [react()],
+    plugins: [react(), securityHeadersPlugin()],
     build: {
         assetsInlineLimit,
     },

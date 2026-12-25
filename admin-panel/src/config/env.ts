@@ -1,3 +1,5 @@
+import { DEFAULT_BACKEND_URL } from './backend'
+
 export const config = {
     auth0: {
         domain: import.meta.env.VITE_AUTH0_DOMAIN ?? '',
@@ -15,7 +17,7 @@ export const config = {
         cacheLocation: (import.meta.env.VITE_AUTH0_CACHE_LOCATION === 'localstorage' ? 'localstorage' : 'memory') as 'memory' | 'localstorage',
     },
     backend: {
-        baseUrl: import.meta.env.VITE_BACKEND_URL ?? 'https://api-development.genflowly.com',
+        baseUrl: import.meta.env.VITE_BACKEND_URL ?? DEFAULT_BACKEND_URL,
     },
     /** The stage this build talks to ("Development", "Production"), shown in the navbar; set per deploy workflow. */
     envLabel: import.meta.env.VITE_ENV_LABEL?.trim() ?? '',
