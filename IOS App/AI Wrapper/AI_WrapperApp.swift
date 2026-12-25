@@ -21,7 +21,8 @@ struct AI_WrapperApp: App {
     init() {
         // `AsyncImage` and the app's other `URLSession.shared` loads (attachment thumbnails among
         // them) keep responses in memory only. First, before anything creates the shared session.
-        URLCache.shared.removeAllCachedResponses()
+        LegacyURLCache.removeFiles()
+        AttachmentFiles.removeAll()
         URLCache.shared = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 0)
         LegacyDefaults.removeStaleValues()
         KeychainVault().migrateLegacyItems()
@@ -33,7 +34,9 @@ struct AI_WrapperApp: App {
         let auth = AuthStore()
         _auth = StateObject(wrappedValue: auth)
         _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
-        _appLock = StateObject(wrappedValue: AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated }))
+        let appLock = AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated })
+        _appLock = StateObject(wrappedValue: appLock)
+        PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
     }
 
     var body: some Scene {
@@ -46,11 +49,10 @@ struct AI_WrapperApp: App {
                 .environmentObject(router)
                 .environmentObject(history)
                 .environmentObject(memories)
-                .environment(\.openURL, OpenURLAction { url in ContentLinks.allows(url) ? .systemAction : .discarded })
+                .environment(\.openURL, OpenURLAction { url in ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded })
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
                 .onAppear {
-                    PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
                     AppObservability.start()
                     conversation.configure(auth: auth, ai: ai, toasts: toasts, history: history)
                     history.configure(auth: auth, toasts: toasts)

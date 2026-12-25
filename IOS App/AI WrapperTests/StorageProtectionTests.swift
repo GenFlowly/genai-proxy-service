@@ -147,6 +147,46 @@ struct StorageProtectionTests {
         #expect(store.isStandIn)
     }
 
+    /// Core Data creates the database, -wal and -shm at its own class: each is set once the store
+    /// has opened and written, and again after logout's fresh store.
+    @Test func everyStoreFileIsSetCompleteAfterTheStoreOpensAndAfterReset() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = RecordingFileManager()
+        let store = CacheStore(directory: folder, fileManager: files)
+        #expect(!store.isStandIn)
+        store.writeString("draft", key: "c1_prompt_editor_content_conv-1")
+        let name = ProtectedStorage.storeName
+        let created = Set(ProtectedStorage.storeFiles(in: folder).map(\.lastPathComponent))
+        #expect(created.isSuperset(of: [name, "\(name)-wal", "\(name)-shm"]))
+        for file in created { #expect(files.protections[file] == .complete, "\(file)") }
+
+        files.protections = [:]
+        store.reset()
+        store.writeString("after", key: "k")
+        let recreated = Set(ProtectedStorage.storeFiles(in: folder).map(\.lastPathComponent))
+        #expect(recreated.contains(name))
+        for file in recreated { #expect(files.protections[file] == .complete, "\(file) after reset") }
+    }
+
+    @Test func theOldURLCachesFilesAreDeleted() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["Cache.db", "Cache.db-wal", "Cache.db-shm", "keep.txt"] {
+            try Data("cached".utf8).write(to: folder.appendingPathComponent(name))
+        }
+        let blobs = folder.appendingPathComponent("fsCachedData", isDirectory: true)
+        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+        try Data("thumbnail".utf8).write(to: blobs.appendingPathComponent("A1B2"))
+        LegacyURLCache.removeFiles(in: folder)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["keep.txt"])
+    }
+
+    @Test func theAppsOldURLCacheHoldsNothing() throws {
+        let folder = try #require(LegacyURLCache.defaultDirectory)
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("fsCachedData").path))
+    }
+
     @Test func urlLoadsAreCachedInMemoryOnly() {
         #expect(URLCache.shared.diskCapacity == 0)
     }

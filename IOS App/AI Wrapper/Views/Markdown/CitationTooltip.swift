@@ -126,7 +126,7 @@ private struct CitationCard: View {
         }
         .environment(\.openURL, OpenURLAction { url in
             onOpen()
-            return ContentLinks.allows(url) ? .systemAction : .discarded
+            return ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded
         })
     }
 }

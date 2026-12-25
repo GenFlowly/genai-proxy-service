@@ -13,16 +13,25 @@ nonisolated enum PrivacyCover: Equatable {
     case lock
 }
 
+/// Seconds on a clock that keeps counting while the device sleeps and that nobody can set. Whoever
+/// holds an unlocked phone can set the device's clock in Settings, so time away is never measured
+/// with it.
+nonisolated enum MonotonicClock {
+    static func now() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+}
+
 /// When the content needs the device owner again: at launch, and on coming back after being in the
 /// background for `timeout` or longer (0: every time). Never for a signed-out app, or on a device
-/// without a passcode, which has no owner to ask for.
+/// without a passcode, which has no owner to ask for. Times are `MonotonicClock` seconds.
 nonisolated struct AppLockGate: Equatable {
     static let defaultTimeout: TimeInterval = 300
 
     let timeout: TimeInterval
     private(set) var isLocked: Bool
     /// When the app went to the background; nil while it has a window in front.
-    private(set) var awaySince: Date?
+    private(set) var awaySince: TimeInterval?
 
     init(timeout: TimeInterval, lockedAtLaunch: Bool) {
         self.timeout = max(0, timeout)
@@ -38,21 +47,21 @@ nonisolated struct AppLockGate: Equatable {
     }
 
     /// The app has no window in front. The first call of a stay away counts.
-    mutating func enteredBackground(at now: Date) {
+    mutating func enteredBackground(at now: TimeInterval) {
         if awaySince == nil { awaySince = now }
     }
 
     /// A window is in front again. `canLock`: signed in, on a device that can ask for its owner.
-    /// Returns true when this return locks the app. A clock set back since leaving locks it too.
+    /// Returns true when this return locks the app. A clock that went back since leaving locks it too.
     @discardableResult
-    mutating func becameActive(at now: Date, canLock: Bool) -> Bool {
+    mutating func becameActive(at now: TimeInterval, canLock: Bool) -> Bool {
         defer { awaySince = nil }
         guard canLock else {
             isLocked = false
             return false
         }
         guard !isLocked, let awaySince else { return false }
-        let away = now.timeIntervalSince(awaySince)
+        let away = now - awaySince
         guard away < 0 || away >= timeout else { return false }
         isLocked = true
         return true
@@ -96,7 +105,7 @@ final class AppLock: ObservableObject {
     private let enabled: Bool
     private let owner: DeviceOwnerCheck
     private let isSignedIn: () -> Bool
-    private let now: () -> Date
+    private let now: () -> TimeInterval
     /// The lock has just come on: the next activation asks without waiting for a tap.
     private var asksOnActive: Bool
 
@@ -105,7 +114,7 @@ final class AppLock: ObservableObject {
         enabled: Bool = true,
         owner: DeviceOwnerCheck? = nil,
         isSignedIn: @escaping () -> Bool,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> TimeInterval = MonotonicClock.now
     ) {
         self.enabled = enabled
         self.owner = owner ?? DeviceOwnerAuthentication()
