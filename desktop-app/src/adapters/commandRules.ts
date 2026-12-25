@@ -118,7 +118,7 @@ export const APP_PROFILES = 'Library/Application Support/Unbiase Code';
 export const APP_PROFILE_GUARDED = [
   '*.json', '*.json.tmp', 'agent-data/*.json', 'agent-data/*.sqlite*', 'engine-data', 'engine', 'updates', 'opened', 'models',
   'Cookies*', 'Local Storage', 'Local State', 'Session Storage', 'IndexedDB', 'WebStorage', 'Network Persistent State', 'Preferences',
-  'Partitions', 'Service Worker', 'blob_storage', 'Trust Tokens*', 'TransportSecurity',
+  'Partitions', 'Service Worker', 'blob_storage', 'Trust Tokens*', 'TransportSecurity', '*.log', '*.log.*',
 ];
 
 /** The start of the app's profile folders' paths in this home folder. */

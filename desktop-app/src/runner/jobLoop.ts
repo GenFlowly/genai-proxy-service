@@ -8,7 +8,7 @@ import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import type { LocalLevelRecord } from './localLevels';
-import { judgePaths, PathScope } from './pathPolicy';
+import { holdsGuarded, judgePaths, PathScope } from './pathPolicy';
 import { LogFields } from './log';
 import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
 import { McpServerOption, serverKey } from './mcpServers';
@@ -94,6 +94,9 @@ export const APPROVAL_ASK_MS = 5 * 60_000;
  * there (UA-689): no level from the cloud is carried in for them, so they open the run once here.
  */
 export const APPROVAL_NEEDED_CODE = 'CODING_AGENT_APPROVAL_NEEDED';
+
+/** What a job ends with when its folder holds the app's own data or saved credentials (the home folder, Library): no run works there. */
+export const WORKSPACE_REFUSED_CODE = 'CODING_AGENT_WORKSPACE_REFUSED';
 
 /** What the coding agent hears when a path request is refused; never the cloud's to answer. */
 export const PATH_REFUSALS = {
@@ -386,6 +389,10 @@ export class JobLoop {
     const folder = await this.folderFor(job, current.ended.signal);
     if (current.ending) return;
     if (!folder) return this.fail(job, 'CODING_AGENT_WORKSPACE_MISSING', { workspace: settings.workspace });
+    if (this.guardedFolder(folder)) {
+      this.options.log('workspace refused', { jobId: job.jobId, why: this.guardedFolder(folder)! });
+      return this.fail(job, WORKSPACE_REFUSED_CODE, { workspace: settings.workspace });
+    }
 
     const approved = await this.levelFor(job, adapter, folder, current.ended.signal);
     if (current.ending) return;
@@ -537,6 +544,8 @@ export class JobLoop {
     if (known) return folderExists(known) ? known : null;
     const chosen = await untilAborted(this.options.dialogs.chooseFolder({ workspace, agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null }, signal), signal);
     if (!chosen || !folderExists(chosen)) return null;
+    // A folder that holds the app's data or saved credentials is never kept as a workspace: the run refuses it.
+    if (this.guardedFolder(chosen)) return chosen;
     this.options.workspaces.set(workspace, chosen);
     this.options.log('workspace folder chosen', { workspace });
     return chosen;
@@ -767,6 +776,11 @@ export class JobLoop {
       if (answer.reply.trim().toLowerCase() === 'allow') return { behavior: 'allow' };
       return { behavior: 'deny', message: answer.reply.trim().toLowerCase() === 'deny' ? 'The person said no.' : answer.reply };
     };
+  }
+
+  /** Why a folder can't be a run's: it holds the app's own data or saved credentials; null when it holds neither. */
+  private guardedFolder(folder: string): 'app' | 'credentials' | null {
+    return holdsGuarded(folder, { folder, extra: [], home: this.options.home ?? os.homedir(), appDirs: this.options.appDirs });
   }
 
   /** Asks on this Mac about one path outside the folder; no answer within PATH_ASK_MS, or the job ending, is a refusal. */

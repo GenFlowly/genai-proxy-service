@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { judgePaths, realTarget } from './pathPolicy';
+import { globBase, holdsGuarded, judgePaths, realTarget } from './pathPolicy';
 
 describe("the path policy for a coding agent's file requests (UA-681)", () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paths-')));
@@ -24,5 +24,29 @@ describe("the path policy for a coding agent's file requests (UA-681)", () => {
     fs.symlinkSync(root, path.join(folder, 'up'));
     expect(judgePaths({ toolName: 'Read', input: { file_path: 'up/elsewhere.txt' } }, scope)).toEqual({ kind: 'outside', path: path.join(root, 'elsewhere.txt'), access: 'read' });
     expect(realTarget(path.join(folder, 'up', 'not', 'yet'))).toBe(path.join(root, 'not', 'yet'));
+  });
+
+  it("reads a glob pattern's fixed start as where it reads: an absolute pattern, or one that climbs out of the search folder (round 3)", () => {
+    expect(globBase('**/*.ts')).toBe('.');
+    expect(globBase('/Users/u/Documents/**/*')).toBe('/Users/u/Documents');
+    expect(globBase('../../*')).toBe('../..');
+    expect(globBase('src/index.ts')).toBe('src');
+    const elsewhere = path.join(root, 'elsewhere');
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: `${elsewhere}/**/*` } }, scope)).toEqual({ kind: 'outside', path: elsewhere, access: 'read' });
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: '../elsewhere/*.md' } }, scope)).toEqual({ kind: 'outside', path: elsewhere, access: 'read' });
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: '../../**', path: 'src' } }, scope)).toMatchObject({ kind: 'refused' });
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: '~/.ssh/*' } }, scope)).toMatchObject({ kind: 'refused', why: 'credentials' });
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: 'src/**/*.ts' } }, scope)).toEqual({ kind: 'inside' });
+  });
+
+  it("refuses a folder that holds the app's data or saved credentials, such as the home folder or Library, whatever reads it", () => {
+    expect(judgePaths({ toolName: 'Grep', input: { pattern: 'BEGIN', path: home } }, scope)).toMatchObject({ kind: 'refused' });
+    expect(judgePaths({ toolName: 'Glob', input: { pattern: `${home}/**/*` } }, scope)).toMatchObject({ kind: 'refused' });
+    expect(judgePaths({ toolName: 'LS', input: { path: path.join(home, 'Library') } }, scope)).toMatchObject({ kind: 'refused', why: 'app' });
+    expect(judgePaths({ toolName: 'Grep', input: { pattern: 'x', path: root } }, scope)).toMatchObject({ kind: 'refused' });
+    expect(holdsGuarded(home, scope)).toBe('app');
+    expect(holdsGuarded(path.join(home, '.ssh', '..'), scope)).not.toBeNull();
+    expect(holdsGuarded(folder, scope)).toBeNull();
+    expect(holdsGuarded(path.join(root, 'profile', '..'), scope)).toBe('app');
   });
 });

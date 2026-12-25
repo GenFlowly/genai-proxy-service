@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, APPROVAL_NEEDED_CODE, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
+import { allowedLevels, Approval, APPROVAL_NEEDED_CODE, WORKSPACE_REFUSED_CODE, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { LOCAL_LEVELS_FILE, LocalLevels } from './localLevels';
 import { Workspaces } from './workspaces';
@@ -1370,6 +1370,24 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
     expect(t.failed[0]).toEqual({ jobId: 'job_1', code: APPROVAL_NEEDED_CODE, params: {} });
     expect(t.approvals).toEqual([]);
     expect(t.starts).toHaveLength(1);
+  });
+
+  it("refuses a workspace folder that holds the app's data or saved credentials, such as the home folder, and never keeps one chosen (round 3)", async () => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'home-')));
+    fs.mkdirSync(path.join(home, '.ssh'));
+    try {
+      const t = withRecord([synced('read'), synced('read', { jobId: 'job_2', settings: { ...job().settings, workspace: 'new-one' } })], {}, { home, appDirs: [path.join(home, 'profile')] });
+      cleanup = () => t.cleanup();
+      t.workspaces.set('website', home);
+      t.dialogs.chooseFolder.mockResolvedValueOnce(home);
+      t.loop.start();
+      await until(() => t.failed.length === 2);
+      expect(t.failed.map((f) => [f.jobId, f.code, f.params.workspace])).toEqual([['job_1', WORKSPACE_REFUSED_CODE, 'website'], ['job_2', WORKSPACE_REFUSED_CODE, 'new-one']]);
+      expect(t.starts).toEqual([]);
+      expect(t.workspaces.folder('new-one')).toBeUndefined();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('a level capped by the step is still a saved level: the dialog asks for what it would run at', async () => {
