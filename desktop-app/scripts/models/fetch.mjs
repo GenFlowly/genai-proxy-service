@@ -32,6 +32,8 @@ export const GRANITE = {
   name: 'Granite Embedding small English r2',
   /** The package's version: raise it when the revision or the files change. */
   version: '1',
+  /** Whether a merge to main publishes this version to production's feed (Mac Model Publish); a run by hand publishes it either way. */
+  ship: false,
   repo: 'onnx-community/granite-embedding-small-english-r2-ONNX',
   revision: '1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8',
   upstream: 'ibm-granite/granite-embedding-small-english-r2',
@@ -62,6 +64,7 @@ export const QWEN3 = {
   id: 'qwen3-embedding-0.6b',
   name: 'Qwen3 Embedding 0.6B',
   version: '1',
+  ship: false,
   repo: 'onnx-community/Qwen3-Embedding-0.6B-ONNX',
   revision: 'c25a394dd583836952667c12f008335071b3f43d',
   upstream: 'Qwen/Qwen3-Embedding-0.6B',

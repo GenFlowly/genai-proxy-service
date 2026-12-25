@@ -1,17 +1,27 @@
 name: Mac Engine Publish
 
-# Publishes an engine package to a stage's feed, by hand only (UA-600, UA-601, UA-604): the signed
-# CPython tree scripts/engine/build.js assembles on Apple silicon, notarized on its own (loose files
-# can't be stapled: the app checks the tree against its pin), started once as the app starts it, then
-# uploaded to the stage's desktop releases bucket under engines/<version>/engine.zip with its entry in
+# Publishes an engine package to a stage's feed (UA-600, UA-601, UA-604): the signed CPython tree
+# scripts/engine/build.js assembles on Apple silicon, notarized on its own (loose files can't be
+# stapled: the app checks the tree against its pin), started once as the app starts it, then uploaded
+# to the stage's desktop releases bucket under engines/<version>/engine.zip with its entry in
 # releases.json's `engines` (scripts/manifest.js add-engine), the package first and the manifest
 # last. The run's summary gives the pin to commit as desktop-app/resources/engine/engine.json: the
 # next Mac App Release is then paired with that engine (its `engine` in releases.json), and its app
 # downloads the engine at first launch, and before installing an update that pairs with a newer one.
+# Committing the pin is what ships an engine to people; an engine no release pairs with is never
+# downloaded.
 #
-# Development stays a choice here although the app no longer releases there (UA-662): a local build
-# against the dev API reads the dev feed.
+# A push to main that changes genai-engine/hosts/mac/VERSION publishes that version to production,
+# unless production's feed lists it already (UA-662): every build signs with a fresh timestamp, so
+# publishing a version again would replace the package apps paired with it are pinned to. The check
+# runs on Linux, so an engine already published takes no Mac. A run by hand publishes the version it
+# names to the stage it names, replacing an entry of that version. Development stays a choice for a
+# local build against the dev API, which reads the dev feed.
 on:
+  push:
+    branches: [main]
+    paths:
+      - genai-engine/hosts/mac/VERSION
   workflow_dispatch:
     inputs:
       version:
@@ -29,24 +39,80 @@ permissions:
 
 # One writer of the stage's releases.json at a time, with Mac App Release and Mac Model Publish.
 concurrency:
-  group: mac-releases-${{ inputs.target }}
+  group: mac-releases-${{ inputs.target || 'production' }}
   cancel-in-progress: false
 
 env:
   AWS_REGION: us-east-1
-  TARGET: ${{ inputs.target }}
+  TARGET: ${{ inputs.target || 'production' }}
 
 jobs:
+  check:
+    name: Is this engine version new?
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.target || 'production' }}
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        if: github.event_name == 'push'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check production's feed
+        id: check
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=$VERSION_INPUT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          VERSION="$(tr -d '[:space:]' < genai-engine/hosts/mac/VERSION)"
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
+            exit 1
+          fi
+          LISTED=false
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+            LISTED="$(FEED="$RUNNER_TEMP/releases.json" VERSION="$VERSION" node -p \
+              "(require(process.env.FEED).engines || []).some((e) => e.version === process.env.VERSION)")"
+          fi
+          if [ "$LISTED" = "true" ]; then
+            echo "Engine $VERSION is in $TARGET's feed already; nothing to publish." >> "$GITHUB_STEP_SUMMARY"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
   engine:
     name: Build, notarize and publish the engine package
+    needs: check
+    if: needs.check.outputs.publish == 'true'
     runs-on: macos-15
     timeout-minutes: 60
-    environment: ${{ inputs.target }}
+    environment: ${{ inputs.target || 'production' }}
     defaults:
       run:
         working-directory: desktop-app
     env:
-      ENGINE: ${{ inputs.version }}
+      ENGINE: ${{ needs.check.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
