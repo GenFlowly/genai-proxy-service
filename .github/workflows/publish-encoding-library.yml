@@ -2,14 +2,15 @@ name: Encoding Library Publish
 
 # Single publisher for genflowly-encoding-library (one PyPI account, no
 # per-environment split). Every push touching the library builds and tests it;
-# only a push to main publishes, in the production environment. skip-existing
-# makes a push of an already-published version a no-op instead of a
-# duplicate-upload error.
+# only a push to main or development publishes, in the pypi environment: the
+# development deploys install the version the same push pins.
+# skip-existing makes a push of an already-published version (e.g. the
+# fast-forward to main) a no-op instead of a duplicate-upload error.
 #
 # Upload credential: PyPI Trusted Publishing (the job's OIDC token) once PyPI
-# trusts this repository, this workflow file and the production environment
-# and the PYPI_API_TOKEN secret is deleted; while that secret exists it is
-# used instead (UA-714).
+# trusts this repository, this workflow file and the pypi environment and the
+# PYPI_API_TOKEN secret is deleted; while that secret exists it is used
+# instead (UA-714).
 on:
   push:
     paths:
@@ -59,10 +60,10 @@ jobs:
   publish:
     name: PyPI
     needs: build
-    # Any other branch would publish a version main doesn't have.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # No other branch publishes.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
     runs-on: ubuntu-latest
-    environment: production
+    environment: pypi
     permissions:
       contents: read
       # PyPI Trusted Publishing.
