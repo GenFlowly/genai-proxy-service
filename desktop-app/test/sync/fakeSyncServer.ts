@@ -46,10 +46,9 @@ export interface FakeJob { record: Record<string, unknown>; events: Record<strin
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 /**
- * Any RFC 4122 UUID: the engine's turns name their messages by content (`turn_semantics/ids.py`,
- * version 3), as the proxy's own turns always did. The proxy's sync (BuildSyncService.validateIds)
- * still takes v4 alone for messages and refuses them with SYNC_BAD_ID (found by the live script,
- * UA-646); this fake takes what the Mac makes, so the rest of the sync can be checked meanwhile.
+ * Any RFC 4122 UUID, for messages alone (BuildSyncService.UUID): the engine's turns name their
+ * messages by content (`turn_semantics/ids.py`, version 3), as the proxy's own turns always did.
+ * Every other table is v4, which is also how the id-mapped kinds tell a client id from a server one.
  */
 const UUID_ANY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CLOCK_AHEAD_MS = 5 * 60_000;

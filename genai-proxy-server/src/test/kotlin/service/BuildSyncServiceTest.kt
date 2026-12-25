@@ -462,6 +462,36 @@ class BuildSyncServiceTest {
     }
 
     @Test
+    fun `a message named by content, a v3 id with a v3 parent, is applied and pulled back`() = runBlocking {
+        val prompt = MessageIds.userMessageId(c1, "fix it", null, emptyList(), emptyList())
+        val reply = MessageIds.responseMessageId(prompt, AIVendor.CLAUDE)
+        assertEquals('3', prompt[14])
+        assertEquals('3', reply[14])
+        val result = service.push(cid, body(
+            "conversations" to listOf(conversation(c1, "Fix the build", at(2))),
+            "messages" to listOf(message(prompt, c1, null, text = "fix it"), message(reply, c1, prompt, role = "assistant", text = "done")),
+        ))
+        assertEquals(emptyList(), result.rejected)
+        assertEquals(mapOf(prompt to 1, reply to 2), sequences(c1))
+        assertEquals(listOf(prompt, reply), service.pull(cid, null, 50).ids("messages"))
+    }
+
+    @Test
+    fun `a v3 id is refused everywhere but messages, since v4 is how a client id is told from a server one`() = runBlocking {
+        val v3 = MessageIds.userMessageId(c1, "fix it", null, emptyList(), emptyList())
+        for ((table, rows) in listOf(
+            "agents" to listOf(agent(v3, at(1))),
+            "parts" to listOf("""{"id":"$v3","updatedAt":"${at(1)}"}"""),
+            "instructions" to listOf("""{"id":"$v3","updatedAt":"${at(1)}"}"""),
+            "conversations" to listOf(conversation(v3, "Ok", at(1))),
+        )) {
+            val e = assertFailsWith<InvalidInputException>(table) { service.push(cid, body(table to rows)) }
+            assertEquals(SyncMessage.SYNC_BAD_ID, e.serverMessage, table)
+            assertEquals(mapOf("id" to v3, "table" to table), e.params, table)
+        }
+    }
+
+    @Test
     fun `the pull answers the history page by page, then the changes in sequence order without repeats`() = runBlocking {
         service.push(cid, body(
             "conversations" to listOf(conversation(c1, "One", at(1)), conversation(c2, "Two", at(2)), conversation(c3, "Three", at(3))),

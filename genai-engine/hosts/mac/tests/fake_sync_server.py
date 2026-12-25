@@ -30,6 +30,9 @@ from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
 UUID_V4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
+# Any RFC 4122 UUID, for messages alone (BuildSyncService.UUID): the engine names a turn's messages by
+# content (turn_semantics/ids.py, version 3), as the Kotlin turn path always did; every other table is v4.
+UUID_ANY = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 SERVER_ITEM = re.compile(r"^(PRT|INS)-[0-9a-f-]{36}$", re.I)
 RUNNER_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 LOCAL_SERVER_ID = re.compile(r"^lms_[0-9a-f]{32}$")
@@ -549,8 +552,9 @@ class FakeSyncServer:
                 if table == "tombstones" and row.get("table") in SETTINGS_TABLES:
                     continue
                 item_id = row.get("id")
+                shape = UUID_ANY if table == "messages" else UUID_V4
                 server_form = table == "tombstones" and isinstance(item_id, str) and bool(SERVER_ITEM.match(item_id))
-                if not isinstance(item_id, str) or not (UUID_V4.match(item_id) or server_form):
+                if not isinstance(item_id, str) or not (shape.match(item_id) or server_form):
                     return {"code": "SYNC_BAD_ID", "params": {"table": table, "id": str(item_id)}}
         return None
 
