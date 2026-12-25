@@ -57,6 +57,7 @@ class ContentDeletionServiceTest {
     init {
         every { s3.isConfigured } returns true
         coEvery { s3.deleteObjects(any()) } returns emptyList()
+        coEvery { s3.deleteAllVersions(any(), any()) } returns 0
         coEvery { s3.listKeys(any()) } returns emptyList()
         every { documents.isConfigured } returns true
         coEvery { documents.purgeNote(any(), any()) } returns 1
@@ -145,6 +146,29 @@ class ContentDeletionServiceTest {
         now = now.plus(FINAL_SWEEP_DELAY)
         service.run(conversation(stage = STAGE_VECTORS, requestedAt = now.minus(FINAL_SWEEP_DELAY)))
         coVerify(exactly = 2) { purge.scrubReportsOn("C1") }
+    }
+
+    @Test
+    fun `a deleted file's noncurrent versions go with it, and another owner's never (F-25)`() = runTest {
+        service.run(conversation(stage = STAGE_HIDDEN))
+
+        coVerifyOrder {
+            s3.deleteObjects(match { it.toSet() == setOf(upload, generated) })
+            s3.deleteAllVersions(upload, any())
+        }
+        coVerify { s3.deleteAllVersions(generated, any()) }
+        coVerify(exactly = 0) { s3.deleteAllVersions(foreign, any()) }
+    }
+
+    @Test
+    fun `without the version permissions the job says so and the conversation's deletion goes on (F-25)`() = runTest {
+        coEvery { s3.deleteAllVersions(any(), any()) } throws
+            software.amazon.awssdk.services.s3.model.S3Exception.builder().statusCode(403).message("Access Denied").build()
+
+        service.run(conversation(stage = STAGE_HIDDEN))
+
+        coVerify { jobs.addWarning(conversationJob(), match { it.startsWith("file_versions_kept") }) }
+        coVerify { purge.deleteMessages("C1") }
     }
 
     @Test

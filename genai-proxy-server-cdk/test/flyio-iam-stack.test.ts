@@ -146,6 +146,29 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.deepEqual(all.filter((s) => s.Effect === 'Allow' && list(s.Resource).includes('*')), []);
   });
 
+  // Where each user may list or delete attachment versions: an erasure takes a deleted file's
+  // noncurrent versions too, under the customers/ prefix only (UA-704).
+  const versionGrants = (prefix: string) =>
+    statementsOf(prefix)
+      .map((s) => flat(s.statement))
+      .filter((s) => s.Effect === 'Allow')
+      .flatMap((s) =>
+        list<string>(s.Action)
+          .filter((a) => a === 's3:ListBucketVersions' || a === 's3:DeleteObjectVersion')
+          .flatMap((a) => list(s.Resource).map((r) => `${a} ${JSON.stringify(r)}`))
+      );
+
+  test(`${stage}: only the proxy deletes attachment versions, only under customers/, and lists them on the bucket (UA-704)`, () => {
+    const proxy = versionGrants('FlyioServiceUser').filter((g) => !g.includes('customer-documents'));
+    const deletes = proxy.filter((g) => g.startsWith('s3:DeleteObjectVersion'));
+    const lists = proxy.filter((g) => g.startsWith('s3:ListBucketVersions'));
+    assert.equal(deletes.length, 1, deletes.join('\n'));
+    assert.ok(deletes[0].endsWith('/customers/*"'), deletes[0]);
+    assert.equal(lists.length, 1, lists.join('\n'));
+    assert.ok(!lists[0].includes('/*'), lists[0]);
+    assert.deepEqual(versionGrants('RetrievalServerUser'), []);
+  });
+
   // Write actions each user is explicitly denied on the admin audit log.
   const auditLogDenies = (prefix: string) =>
     statementsOf(prefix)

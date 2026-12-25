@@ -32,6 +32,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
+import software.amazon.awssdk.services.s3.model.S3Exception
 
 /** The account can't be deleted this way (e.g. an admin-panel account). */
 class AccountDeletionRefusedException(
@@ -94,12 +95,14 @@ class AccountDeletionService(
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Starts deleting the account and returns once it is unreachable.
+     * Starts deleting the account and returns once it is unreachable, with
+     * what the deletion can't do for the customer to know (the login when
+     * Auth0 management isn't configured; the job records it too).
      * Idempotent: asking again repeats the disconnect and leaves the rest to
      * the job already running. Throws when the disconnect fails; the job
      * stays, and the sweep retries it.
      */
-    suspend fun requestDeletion(customerId: String) {
+    suspend fun requestDeletion(customerId: String): List<ServerMessage> {
         require(isDeletableCustomerId(customerId)) { "Not a deletable customer id" }
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(customerId)
         val client = profile?.get(DynamoDBConstants.CLIENT_SORT_KEY)?.s()
@@ -132,9 +135,16 @@ class AccountDeletionService(
             purgeJobs.reschedule(job, clock())
             throw e
         }
+        val notices = buildList {
+            if (!auth0.isConfigured) {
+                warn(job, AUTH0_NOT_CONFIGURED)
+                add(AccountMessage.ACCOUNT_LOGIN_NOT_DELETED)
+            }
+        }
         if (created) {
             appScope.launch { runner.execute(job.copy(stage = STAGE_DISCONNECTED), this@AccountDeletionService) }
         }
+        return notices
     }
 
     /** One attempt from the job's recorded stage. Throws on failure, and the caller backs off. */
@@ -208,6 +218,13 @@ class AccountDeletionService(
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
     }
 
+    /**
+     * The customer's vectors, before the credentials that reach them: a
+     * failure fails the attempt, so the job stays open and retries with
+     * backoff (every 6 h at most) until they are gone. The customer's own
+     * cluster may be gone or its credentials revoked; from [VECTOR_ATTEMPTS]
+     * on the job says so for a person to resolve.
+     */
     private suspend fun deleteVectors(job: PurgeJob) {
         try {
             val deleted = retrievalServerClient.deleteCustomerVectors(job.customerId)
@@ -215,11 +232,10 @@ class AccountDeletionService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // The customer's own cluster may be gone or its credentials
-            // revoked (a platform cluster is the platform's to keep up).
-            // After enough attempts, finish without it.
-            if (job.attempts < VECTOR_ATTEMPTS) throw e
-            warn(job, "vectors_not_deleted: the customer's vector DB could not be reached")
+            if (job.attempts >= VECTOR_ATTEMPTS) {
+                warn(job, "vectors_pending: the customer's vector DB could not be reached; the job keeps retrying and keeps the credentials")
+            }
+            throw e
         }
     }
 
@@ -232,10 +248,12 @@ class AccountDeletionService(
 
     private suspend fun deleteFiles(job: PurgeJob) {
         if (s3Provider.isConfigured) {
-            val keys = s3Provider.listKeys("customers/${job.customerId}/")
+            val prefix = "customers/${job.customerId}/"
+            val keys = s3Provider.listKeys(prefix)
             val failed = s3Provider.deleteObjects(keys)
             check(failed.isEmpty()) { "${failed.size} file(s) could not be deleted" }
             if (keys.isNotEmpty()) logger.info("Deleted {} file(s) of customer {}", keys.size, job.customerId)
+            deleteFileVersions(job, prefix)
         } else {
             warn(job, "attachments_not_configured: ATTACHMENTS_BUCKET is not set")
         }
@@ -244,6 +262,21 @@ class AccountDeletionService(
             if (versions > 0) logger.info("Deleted {} note document version(s) of customer {}", versions, job.customerId)
         } else {
             warn(job, "customer_documents_not_configured: CUSTOMER_DOCUMENTS_BUCKET is not set")
+        }
+    }
+
+    /**
+     * The noncurrent versions the versioned bucket keeps of the customer's
+     * files. Without s3:ListBucketVersions and s3:DeleteObjectVersion (403)
+     * the job says so and goes on: the bucket's lifecycle rule expires them.
+     */
+    private suspend fun deleteFileVersions(job: PurgeJob, prefix: String) {
+        try {
+            val versions = s3Provider.deleteAllVersions(prefix)
+            if (versions > 0) logger.info("Deleted {} file version(s) of customer {}", versions, job.customerId)
+        } catch (e: S3Exception) {
+            if (e.statusCode() != 403) throw e
+            warn(job, VERSIONS_NOT_PERMITTED)
         }
     }
 
@@ -257,8 +290,7 @@ class AccountDeletionService(
                 logger.info("Removed the Auth0 user of customer {}", job.customerId)
             Auth0ManagementClient.DeleteResult.NOT_FOUND ->
                 logger.info("The Auth0 user of customer {} was already gone", job.customerId)
-            Auth0ManagementClient.DeleteResult.NOT_CONFIGURED ->
-                warn(job, "auth0_not_configured: AUTH0_MGMT_* is not set, so the Auth0 user was kept")
+            Auth0ManagementClient.DeleteResult.NOT_CONFIGURED -> warn(job, AUTH0_NOT_CONFIGURED)
         }
     }
 
@@ -306,6 +338,9 @@ class AccountDeletionService(
         val FINAL_SWEEP_DELAY: Duration = Duration.ofMinutes(15)
         private const val LEASE_RENEW_EVERY = 100
         const val VECTOR_ATTEMPTS = 6
+        const val AUTH0_NOT_CONFIGURED = "auth0_not_configured: AUTH0_MGMT_* is not set, so the Auth0 user is kept"
+        const val VERSIONS_NOT_PERMITTED =
+            "file_versions_kept: s3:ListBucketVersions/s3:DeleteObjectVersion not granted; the bucket's lifecycle rule expires them"
 
         private val CUSTOMER_ID = Regex("^[A-Za-z0-9-]{1,64}$")
         private val RESERVED_IDS = setOf("system", "public")

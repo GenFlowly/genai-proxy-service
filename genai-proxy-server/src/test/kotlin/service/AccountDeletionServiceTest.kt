@@ -10,10 +10,12 @@ import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobRepository
+import com.genflowly.messages.AccountMessage
 import com.genflowly.repository.PurgeJobType
 import com.genflowly.service.AccountDeletionService.Companion.FINAL_SWEEP_DELAY
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_CONTENT
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_DISCONNECTED
+import com.genflowly.service.AccountDeletionService.Companion.STAGE_FILES
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_LOGIN
 import com.genflowly.service.AccountDeletionService.Companion.STAGE_VECTORS
 import com.genflowly.service.AccountDeletionService.Companion.VECTOR_ATTEMPTS
@@ -68,6 +70,8 @@ class AccountDeletionServiceTest {
         every { s3.isConfigured } returns true
         coEvery { s3.listKeys("customers/CU1/") } returns listOf("customers/CU1/a.png")
         coEvery { s3.deleteObjects(any()) } returns emptyList()
+        coEvery { s3.deleteAllVersions(any(), any()) } returns 0
+        every { auth0.isConfigured } returns true
         every { documents.isConfigured } returns true
         coEvery { documents.purgeCustomer("CU1") } returns 2
         coEvery { auth0.deleteUser("auth0|u1") } returns Auth0ManagementClient.DeleteResult.DELETED
@@ -217,15 +221,51 @@ class AccountDeletionServiceTest {
     }
 
     @Test
-    fun `an unreachable vector DB fails the attempt until the last one, then is skipped with a warning`() = runTest {
+    fun `an unreachable vector DB fails every attempt and keeps the credentials, flagged for a person after the sixth (F-25)`() = runTest {
         coEvery { retrieval.deleteCustomerVectors("CU1") } throws IllegalStateException("Vector purge failed: 500")
 
         assertFailsWith<IllegalStateException> { service.run(job(stage = STAGE_CONTENT, attempts = 1)) }
-        coVerify(exactly = 0) { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
+        coVerify(exactly = 0) { jobs.addWarning(account(), match { it.startsWith("vectors_pending") }) }
 
-        service.run(job(stage = STAGE_CONTENT, attempts = VECTOR_ATTEMPTS))
-        coVerify { jobs.addWarning(account(), match { it.startsWith("vectors_not_deleted") }) }
-        coVerify { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
+        for (attempts in listOf(VECTOR_ATTEMPTS, VECTOR_ATTEMPTS + 10)) {
+            assertFailsWith<IllegalStateException> { service.run(job(stage = STAGE_CONTENT, attempts = attempts)) }
+        }
+        coVerify { jobs.addWarning(account(), match { it.startsWith("vectors_pending") }) }
+        coVerify(exactly = 0) { purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null) }
+        coVerify(exactly = 0) { jobs.recordStage(account(), STAGE_VECTORS, any()) }
+    }
+
+    @Test
+    fun `the files' noncurrent versions go with them (F-25)`() = runTest {
+        service.run(job(stage = STAGE_VECTORS + 1))
+        coVerifyOrder {
+            s3.deleteObjects(listOf("customers/CU1/a.png"))
+            s3.deleteAllVersions("customers/CU1/", any())
+        }
+    }
+
+    @Test
+    fun `without the version permissions the job says so and the files stage still completes (F-25)`() = runTest {
+        coEvery { s3.deleteAllVersions(any(), any()) } throws
+            software.amazon.awssdk.services.s3.model.S3Exception.builder().statusCode(403).message("Access Denied").build()
+
+        service.run(job(stage = STAGE_VECTORS + 1))
+
+        coVerify { jobs.addWarning(account(), match { it.startsWith("file_versions_kept") }) }
+        coVerify { jobs.recordStage(account(), STAGE_FILES, any()) }
+    }
+
+    @Test
+    fun `a request answers that the login stays when Auth0 management isn't configured, and the job records it (F-25)`() = runTest {
+        every { auth0.isConfigured } returns false
+        coEvery { jobs.createIfAbsent(any(), any()) } returns false
+        coEvery { jobs.get(PurgeJobType.ACCOUNT, "CU1") } returns job(stage = STAGE_DISCONNECTED)
+
+        assertEquals<Any>(listOf(AccountMessage.ACCOUNT_LOGIN_NOT_DELETED), service.requestDeletion("CU1"))
+        coVerify { jobs.addWarning(account(), match { it.startsWith("auth0_not_configured") }) }
+
+        every { auth0.isConfigured } returns true
+        assertEquals<Any>(emptyList<AccountMessage>(), service.requestDeletion("CU1"))
     }
 
     @Test
