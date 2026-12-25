@@ -98,5 +98,73 @@ class RealtimeSecretFailureTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(_KEY, response.error)
 
 
+class VoiceAdapterErrorTests(unittest.IsolatedAsyncioTestCase):
+    """A live voice session's error reaches the browser as a code, never the
+    vendor exception's own words."""
+
+    async def _events(self, adapter_cls, attach):
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        adapter = adapter_cls(api_key="unused", emit=emit, tool_executor=None)
+        attach(adapter)
+        await adapter.run()
+        return events
+
+    async def test_the_openai_reader_failure_is_coded(self):
+        from voice.adapters.openai_realtime import OpenAIRealtimeAdapter
+
+        class _Broken:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise RuntimeError(f"Incorrect API key provided: {_KEY}")
+
+        def attach(adapter):
+            adapter._ws = _Broken()
+
+        events = await self._events(OpenAIRealtimeAdapter, attach)
+        self.assertEqual(events[-1]["code"], "VOICE_SESSION_FAILED")
+        self.assertNotIn(_KEY, json.dumps(events))
+
+    async def test_an_openai_error_event_is_redacted(self):
+        from voice.adapters.openai_realtime import OpenAIRealtimeAdapter
+
+        frames = [json.dumps({"type": "error", "error": {"message": f"Incorrect API key provided: {_KEY}"}})]
+
+        class _Frames:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if frames:
+                    return frames.pop(0)
+                raise StopAsyncIteration
+
+        def attach(adapter):
+            adapter._ws = _Frames()
+
+        events = await self._events(OpenAIRealtimeAdapter, attach)
+        self.assertNotIn(_KEY, json.dumps(events))
+        self.assertIn("Incorrect API key provided", events[-1]["message"])
+
+    async def test_the_gemini_reader_failure_is_coded(self):
+        from voice.adapters.gemini_live import GeminiLiveAdapter
+
+        class _Session:
+            def receive(self):
+                raise RuntimeError(f"API key not valid: {_KEY}")
+
+        def attach(adapter):
+            adapter._session = _Session()
+
+        events = await self._events(GeminiLiveAdapter, attach)
+        self.assertEqual(events[-1]["code"], "VOICE_SESSION_FAILED")
+        self.assertNotIn(_KEY, json.dumps(events))
+
+
 if __name__ == "__main__":
     unittest.main()

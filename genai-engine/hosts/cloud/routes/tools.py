@@ -95,6 +95,11 @@ def _masked_credentials(credentials: dict) -> dict:
     return {key: _MASK for key in (credentials or {})}
 
 
+def _secret_values(credentials: dict) -> list[str]:
+    """The stored secret values, for redacting them out of an upstream's words."""
+    return [value for value in (credentials or {}).values() if isinstance(value, str)]
+
+
 @router.post("/tools/dry-run")
 async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
     req.customer_id = service_auth.require_customer(request, req.customer_id)
@@ -166,7 +171,8 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
         return DryRunResponse(
             ok=False,
             request=echoed,
-            **messages.payload("DRY_RUN_UNREACHABLE", {"origin": tool.origin}, detail=str(e)),
+            **messages.payload("DRY_RUN_UNREACHABLE", {"origin": tool.origin},
+                               detail=messages.vendor_reason(e, *_secret_values(credentials))),
         )
 
     body = response.text[:_MAX_ECHOED_BODY_CHARS]

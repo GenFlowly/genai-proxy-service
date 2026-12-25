@@ -90,7 +90,7 @@ class InternalNameTests(unittest.TestCase):
         with patch.object(socket, "getaddrinfo", side_effect=AssertionError("should not resolve")):
             for host in ["metadata.google.internal", "_api.internal", "printer.local", "x.localhost",
                          "retrieval-server.flycast", "genai-retrieval-server-production.flycast",
-                         "my-app.fly.dev", "router.home.arpa", "box.localdomain", "METADATA.GOOGLE.INTERNAL.",
+                         "router.home.arpa", "box.localdomain", "METADATA.GOOGLE.INTERNAL.",
                          "localhost", "metadata", "retrieval-server"]:
                 with self.assertRaises(UnsafeRequestError, msg=host) as ctx:
                     resolve_public_addresses(host, 443)
@@ -100,6 +100,13 @@ class InternalNameTests(unittest.TestCase):
         with patch.object(socket, "getaddrinfo", side_effect=AssertionError("should not resolve")):
             with self.assertRaises(UnsafeRequestError):
                 validate_url("https://genai-retrieval-server-production.flycast/runs/x/cancel")
+
+    def test_a_public_name_on_fly_dev_is_judged_by_its_addresses(self):
+        with _resolves_to("66.241.124.10"):
+            self.assertEqual(resolve_public_addresses("customer-mcp.fly.dev", 443), ["66.241.124.10"])
+        with _resolves_to("fdaa::3"):
+            with self.assertRaises(UnsafeRequestError):
+                resolve_public_addresses("customer-mcp.fly.dev", 443)
 
     def test_more_suffixes_can_be_added_but_none_removed(self):
         with patch.dict("os.environ", {"SAFE_CLIENT_DENIED_HOST_SUFFIXES": "corp, .lan"}):
@@ -172,6 +179,25 @@ class PinnedConnectionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(UnsafeRequestError):
                 await client.get("https://api.example.com/x")
         self.assertEqual(recorder.connected, [])
+
+    async def test_an_internationalized_name_connects_to_its_approved_address(self):
+        import httpx
+
+        destination = safe_client.Destination("bücher.example", 443, ("93.184.216.34",))
+        transport = safe_client.pinned_transport(httpx, destination)
+        recorder = _RecordingBackend()
+        transport._pool._network_backend._inner = recorder
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+            with self.assertRaises(OSError):
+                await client.get("https://bücher.example/x")
+            with self.assertRaises(UnsafeRequestError):
+                await client.get("https://bucher.example/x")
+        self.assertEqual(recorder.connected, [("93.184.216.34", 443)])
+
+    def test_ascii_host_normalizes_both_spellings(self):
+        self.assertEqual(safe_client.ascii_host("Bücher.Example."), "xn--bcher-kva.example")
+        self.assertEqual(safe_client.ascii_host("xn--bcher-kva.example"), "xn--bcher-kva.example")
+        self.assertEqual(safe_client.ascii_host("[2606:4700::1111]"), "2606:4700::1111")
 
     async def test_the_mcp_sdk_client_is_pinned_too(self):
         import httpx2

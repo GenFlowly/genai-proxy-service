@@ -43,6 +43,17 @@ def _fetches(text, status=200, truncated=False):
 
 
 class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_failed_fetch_redacts_the_error_it_reports(self):
+        token = "q" * 8 + "Zx9" * 8
+        with patch.object(connectors.safe_client, "request",
+                          AsyncMock(side_effect=RuntimeError(f"failed https://x/spec.json?api_key={token}"))):
+            out = await signed_call(preview_openapi, OpenApiPreviewRequest(
+                customer_id="c1", spec_url="https://x/spec.json"))
+
+        self.assertFalse(out.ok)
+        self.assertEqual(out.code, "CONNECTOR_PREVIEW_FETCH_FAILED")
+        self.assertNotIn(token, json.dumps(out.model_dump()))
+
     async def test_a_valid_spec_returns_proposed_operations(self):
         with _fetches(json.dumps(SPEC)):
             out = await signed_call(preview_openapi,

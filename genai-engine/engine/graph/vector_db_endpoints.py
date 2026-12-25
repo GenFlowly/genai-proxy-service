@@ -7,13 +7,13 @@ TLS only for an https URL. install() wraps the library's one connect path for
 a customer's own cluster (vector_db._own_client, used by get_milvus_client and
 get_milvus_clients_for_delete), so every caller gets the check: https only,
 port 443 or 19530, and a host safe_client accepts (no internal name such as
-.internal/.flycast/.fly.dev/.local, every resolved address public). A refused
-endpoint raises VectorDbEndpointRefused before any connection. Platform
-clusters come from our own configuration and are not wrapped.
+.internal/.flycast/.local, every resolved address public). A refused endpoint
+raises VectorDbEndpointRefused before any connection. Platform clusters come
+from our own configuration and are not wrapped.
 
-gRPC resolves the name again when it connects, so a DNS answer that changes
-after this check is not pinned; the check runs on every client request, and
-the library caches a connection per endpoint.
+clients_for_delete() is get_milvus_clients_for_delete for purges: a refused
+own endpoint is left out instead of failing the purge, so the customer's
+vectors on the platform cluster are still deleted.
 """
 import logging
 from urllib.parse import urlsplit
@@ -33,7 +33,7 @@ class VectorDbEndpointRefused(CodedMessage, ValueError):
 
 def check_endpoint(endpoint) -> None:
     """Raise VectorDbEndpointRefused unless `endpoint` is an https URL on an
-    allowed port whose host safe_client accepts."""
+    allowed port whose host safe_client accepts, resolving the name now."""
     try:
         parts = urlsplit(str(endpoint or "").strip())
         port = parts.port or 443
@@ -59,6 +59,10 @@ def install() -> None:
 
     def checked_own_client(customer_id, endpoint, token, *args, **kwargs):
         try:
+            # Resolved here, the step before pymilvus opens its channel. Not
+            # pinned: gRPC resolves the name again when it connects (and when a
+            # cached channel reconnects), so a DNS answer that changes in that
+            # window is not caught; the check repeats on every client request.
             check_endpoint(endpoint)
         except VectorDbEndpointRefused:
             logger.warning("Refused the vector DB endpoint of customer=%s (%s)", customer_id, REFUSED_CODE)
@@ -67,3 +71,32 @@ def install() -> None:
 
     checked_own_client._endpoint_checked = True
     vector_db._own_client = checked_own_client
+
+
+def clients_for_delete(customer_id: str) -> list:
+    """Every cluster that may hold the customer's vectors, for deleting them:
+    their own when its endpoint passes check_endpoint, and the platform cluster
+    their row is assigned to. Raises the refusal when the own endpoint is
+    refused and there is no platform cluster (a purge then fails rather than
+    report vectors it couldn't reach as gone), VectorDBNotConfigured when there
+    is neither."""
+    from encoding_library.utils import platform_vector_db, vector_db
+
+    install()
+    item = vector_db._config_item(customer_id)
+    clients = []
+    refused = None
+    if item.get("endpoint") and item.get("token"):
+        endpoint, token = vector_db._own_credentials(customer_id, item)
+        try:
+            clients.append(vector_db._own_client(customer_id, endpoint, token, record_usage=True))
+        except VectorDbEndpointRefused as e:
+            refused = e
+    cluster = platform_vector_db.deletable_cluster(customer_id, item.get(vector_db.PLATFORM_CLUSTER_ATTRIBUTE))
+    if cluster is not None:
+        clients.append(vector_db._platform_client(customer_id, cluster, record_usage=True))
+    if not clients:
+        if refused is not None:
+            raise refused
+        raise vector_db.VectorDBNotConfigured(customer_id)
+    return clients

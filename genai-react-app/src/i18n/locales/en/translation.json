@@ -3856,6 +3856,7 @@
         "VOICE_NO_OPENAI_KEY": "No OpenAI API key stored for this account — store one before minting voice client secrets.",
         "VOICE_CLIENT_SECRET_FAILED": "Failed to mint client secret",
         "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
+        "VOICE_SESSION_FAILED": "The voice session stopped with an error. Try again.",
         "VOICE_WEBHOOK_UNSUPPORTED": "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.",
         "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
         "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",

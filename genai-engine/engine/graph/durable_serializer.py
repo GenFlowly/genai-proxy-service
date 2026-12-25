@@ -264,3 +264,15 @@ def install() -> StrictJsonSerializer:
 
     _serialization.DBOSDefaultSerializer = _RefusedPickle()
     return StrictJsonSerializer()
+
+
+def checkpoint_serde():
+    """LangGraph's checkpoint serializer, strict: a checkpoint blob rebuilds only
+    the types on LangGraph's safe list (messages, Send/Interrupt/Command, datetime,
+    UUID, ...) and the ones the compiled graph's own state schema declares. Left
+    at its default, its msgpack hook imports and calls whatever module and name a
+    row holds, so one planted checkpoint_blobs or checkpoint_writes row would run
+    code when a run resumes. No pickle fallback, no JSON constructors."""
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    return JsonPlusSerializer(pickle_fallback=False, allowed_json_modules=None, allowed_msgpack_modules=None)

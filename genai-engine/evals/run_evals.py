@@ -2,6 +2,7 @@
 """Harness eval runner — drives /retrieve and checks tasks.yaml assertions.
 
 Usage:
+    ENGINE_SERVICE_KEY=<the server's key> \
     EVAL_BASE_URL=http://localhost:8000 \
     EVAL_CUSTOMER_ID=<test customer> \
     EVAL_GRAPH_ID=<agent-loop graph id> \
@@ -64,6 +65,25 @@ def _request_body(task: dict) -> dict:
     return body
 
 
+def _signed_headers(method: str, target: str, body: bytes, customer_id: str) -> dict:
+    """The engine's service-identity headers (hosts/cloud/service_auth.py) for one
+    request, signed with ENGINE_SERVICE_KEY; none without the key (a local server
+    run with ENGINE_SERVICE_AUTH=off)."""
+    key = os.getenv("ENGINE_SERVICE_KEY")
+    if not key:
+        return {}
+    import secrets
+
+    sys.path.insert(0, str(EVALS_DIR.parent / "hosts" / "cloud"))
+    import service_auth
+
+    timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    message = service_auth.canonical(method, target, timestamp, nonce, customer_id, "", "",
+                                     service_auth.body_digest(body))
+    return {"X-Service-Timestamp": timestamp, "X-Service-Nonce": nonce, "X-Customer-Id": customer_id,
+            "X-Service-Signature": service_auth.signature(key.encode("utf-8"), message)}
+
+
 def _run_task(task: dict, base_url: str) -> dict:
     """Stream one /retrieve call; fold the SSE events into an observation."""
     observed = {
@@ -80,8 +100,11 @@ def _run_task(task: dict, base_url: str) -> dict:
     if variant:
         body["graph_id"] = variant
 
+    content = json.dumps(body).encode("utf-8")
+    headers = {"Content-Type": "application/json",
+               **_signed_headers("POST", "/retrieve", content, body["customer_id"])}
     with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-        with client.stream("POST", f"{base_url}/retrieve", json=body) as response:
+        with client.stream("POST", f"{base_url}/retrieve", content=content, headers=headers) as response:
             response.raise_for_status()
             content_parts: list[str] = []
             for line in response.iter_lines():

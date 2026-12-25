@@ -16,7 +16,8 @@ module says no to each of them:
       documentation ranges), spelled out because Python 3.11's ipaddress
       predates the 2024 IANA table. Names under _INTERNAL_SUFFIXES (.internal,
       .local, .flycast, ...) and single-label names are refused before they
-      are resolved. This is what stops a tool from reaching cloud instance
+      are resolved; a public name on a shared host such as *.fly.dev is
+      judged by its addresses like any other. This is what stops a tool from reaching cloud instance
       metadata (169.254.169.254), a sidecar, or anything else on the private
       network this process can see.
 
@@ -97,7 +98,6 @@ _INTERNAL_SUFFIXES = (
     ".localdomain",
     ".home.arpa",
     ".flycast",
-    ".fly.dev",
 )
 
 
@@ -211,6 +211,26 @@ def resolve_public_addresses(host: str, port: int) -> list[str]:
     return candidates
 
 
+def ascii_host(host) -> str:
+    """`host` as it goes on the wire: lower-case, no brackets or trailing dot, an
+    internationalized name in its IDNA (punycode) form, which is what httpx hands
+    the network backend while urlsplit gives the Unicode one."""
+    name = str(host or "").strip().strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(name)
+        return name
+    except ValueError:
+        pass
+    if name.isascii():
+        return name
+    import idna
+
+    try:
+        return idna.encode(name, uts46=True).decode("ascii")
+    except idna.IDNAError:
+        return name.encode("idna").decode("ascii")
+
+
 @dataclass(frozen=True)
 class Destination:
     """A URL's host and port, and the public addresses it was approved at."""
@@ -252,8 +272,7 @@ class _PinnedBackend:
         self._destination = destination
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        expected = self._destination.host.lower().rstrip(".")
-        if str(host).strip("[]").lower().rstrip(".") != expected.strip("[]") or int(port) != self._destination.port:
+        if ascii_host(host) != ascii_host(self._destination.host) or int(port) != self._destination.port:
             raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host=host)
         last_error: Exception | None = None
         for address in self._destination.addresses:

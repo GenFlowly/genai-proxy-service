@@ -17,10 +17,11 @@ from encoding_library.utils.vector_db import (
     customer_filter,
     ensure_collection,
     get_milvus_client,
-    get_milvus_clients_for_delete,
     is_platform_client,
     shared_collection_name,
 )
+
+from graph.vector_db_endpoints import clients_for_delete as get_milvus_clients_for_delete
 
 import service_auth
 from routes.paygo_refusals import refusal_response

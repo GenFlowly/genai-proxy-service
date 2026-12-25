@@ -326,6 +326,8 @@ async def startup() -> None:
     try:
         from dbos import DBOS
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        from graph import durable_serializer
         from psycopg.rows import dict_row
         from psycopg_pool import AsyncConnectionPool
 
@@ -340,7 +342,7 @@ async def startup() -> None:
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         )
         await _pool.open(wait=True, timeout=_CONNECT_TIMEOUT_SEC)
-        _checkpointer = AsyncPostgresSaver(_pool)
+        _checkpointer = AsyncPostgresSaver(_pool, serde=durable_serializer.checkpoint_serde())
         await _checkpointer.setup()
 
         # Reattach events table (poll-based stream channel) shares this pool.

@@ -89,7 +89,7 @@ jobs:
       - name: Wait for the pinned encoding-library on PyPI
         working-directory: genai-engine
         run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\(.*\)$/\1/p' requirements.lock.txt | head -1)
+          VERSION=$(sed -n 's/^genflowly-encoding-library==\([^ \\]*\).*$/\1/p' requirements.lock.txt | head -1)
           if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
           for i in $(seq 1 60); do
             if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
