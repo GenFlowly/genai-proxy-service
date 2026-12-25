@@ -83,6 +83,8 @@ data class AppConfig(
     val deviceMaxActive: Int = DEFAULT_DEVICE_MAX_ACTIVE,
     /** DEVICE_REGISTRATIONS_PER_HOUR: the most new Macs an account may register in any hour. */
     val deviceRegistrationsPerHour: Int = DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
+    /** DEVELOPER_API_KEY_TTL_DAYS: how long a developer API key works after it is made. */
+    val developerApiKeyTtlDays: Long = DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -107,6 +109,7 @@ data class AppConfig(
         const val DEFAULT_SYNC_VECTORS_MAX_ROWS = 200
         const val DEFAULT_DEVICE_MAX_ACTIVE = 10
         const val DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR = 5
+        const val DEFAULT_DEVELOPER_API_KEY_TTL_DAYS = 90L
 
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
@@ -145,6 +148,7 @@ data class AppConfig(
             }.toMap(),
             deviceMaxActive = positiveInt("DEVICE_MAX_ACTIVE") ?: DEFAULT_DEVICE_MAX_ACTIVE,
             deviceRegistrationsPerHour = positiveInt("DEVICE_REGISTRATIONS_PER_HOUR") ?: DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
+            developerApiKeyTtlDays = positiveInt("DEVELOPER_API_KEY_TTL_DAYS")?.toLong() ?: DEFAULT_DEVELOPER_API_KEY_TTL_DAYS,
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }

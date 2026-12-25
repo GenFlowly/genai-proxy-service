@@ -8,6 +8,7 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.errorResponse
@@ -17,6 +18,7 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.service.AdminAuditService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DEVELOPER_API_KEY_EXPIRED
 import com.genflowly.utils.LogSanitize
 import com.genflowly.utils.redactedForLog
 import io.ktor.http.HttpHeaders
@@ -211,11 +213,16 @@ val AdminGuardPlugin = createRouteScopedPlugin("AdminGuard", ::AdminGuardConfig)
 /**
  * The auth0 provider's answer to a missing or invalid token: Ktor's 401 with
  * its WWW-Authenticate challenge, and on an admin route the NOT_SIGNED_IN
- * code in the body, as every admin error carries one.
+ * code in the body, as every admin error carries one. A developer API key
+ * past its expiry ([DEVELOPER_API_KEY_EXPIRED], on a route that takes keys)
+ * gets KEY_DEVELOPER_EXPIRED in the body.
  */
 suspend fun ApplicationCall.respondJwtChallenge(scheme: String, realm: String) {
     val challenge = HttpAuthHeader.Parameterized(scheme, mapOf(HttpAuthHeader.Parameters.Realm to realm))
-    if (isAdminPath(request.path())) {
+    if (DEVELOPER_API_KEY_EXPIRED in attributes) {
+        response.header(HttpHeaders.WWWAuthenticate, challenge.render())
+        respondMessage(HttpStatusCode.Unauthorized, KeyMessage.KEY_DEVELOPER_EXPIRED)
+    } else if (isAdminPath(request.path())) {
         response.header(HttpHeaders.WWWAuthenticate, challenge.render())
         respondMessage(HttpStatusCode.Unauthorized, GeneralMessage.NOT_SIGNED_IN)
     } else {

@@ -84,7 +84,7 @@ If you only need to check if a user is authenticated without forcing an error re
 
 ### Developer API keys (second auth method)
 
-Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...`), created in the web app under Settings → Developer and sent the same way (`Authorization: Bearer gfy_...`). The `"apiKey"` bearer provider in `Application.kt` resolves them via `DeveloperApiKeyService` (SHA-256 hash lookup in the `CustomerDeveloperApiKeys` table; the key itself is stored KMS-encrypted).
+Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...`), created in the web app under Settings → Developer and sent the same way (`Authorization: Bearer gfy_...`). The `"apiKey"` bearer provider in `Application.kt` resolves them via `DeveloperApiKeyService` (SHA-256 hash lookup in the `CustomerDeveloperApiKeys` table; the key itself is never stored, in any form). A key works until its `expiresAt`, `DEVELOPER_API_KEY_TTL_DAYS` (default 90) after it was made; past it every route answers 401 `KEY_DEVELOPER_EXPIRED`. A key made before expiry existed gets an `expiresAt` the first time it is used (one WARN per key and process). Older rows still hold an `encryptedKey` attribute nothing reads.
 
 - **Data-plane routes** should accept both methods: `authenticate("auth0", "apiKey") { ... }`. `requireAuthenticatedCustomerId` / `getAuthenticatedCustomerId` handle both principal types transparently.
 - **Web-app-only routes** (onboarding, profile, user search, notes, and the key-management endpoints themselves) stay `authenticate("auth0")` and should say "Web-app only" in their OpenAPI description.

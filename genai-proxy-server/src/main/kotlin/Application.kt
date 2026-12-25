@@ -44,6 +44,7 @@ import com.genflowly.service.InstructionService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.DeveloperApiKeyService
+import com.genflowly.service.developerApiKeyPrincipal
 import com.genflowly.service.GraphService
 import com.genflowly.service.NotesService
 import io.ktor.server.auth.bearer
@@ -364,7 +365,7 @@ fun Application.module() {
         // authenticate("auth0", "apiKey") so both JWTs and API keys are accepted
         bearer("apiKey") {
             authenticate { credential ->
-                developerApiKeyService.authenticate(credential.token)
+                developerApiKeyPrincipal(developerApiKeyService, credential.token)
             }
         }
     }

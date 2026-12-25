@@ -2865,6 +2865,7 @@
 "serverMessages.KEY_PLAINTEXT_REFUSED" = "This version of the app can't save keys any more. Update the app, then save the key again.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
+"serverMessages.KEY_DEVELOPER_EXPIRED" = "This API key has expired. Create a new one in Settings → Developer.";
 "serverMessages.KEY_REJECTED" = "The provider rejected this key. Check the key and your account with the provider, then try again.";
 "serverMessages.KEY_VALIDATION_UNAVAILABLE" = "The key couldn't be checked with the provider right now. Try again shortly.";
 "serverMessages.MEMORY_MESSAGE_NOT_FOUND" = "Message not found";
