@@ -219,7 +219,12 @@ jobs:
           for i in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
           kill -KILL "$PID" 2>/dev/null || true
           grep '"event":"engine' "$LOG" | tail -20 || true
-          if [ "${READY:-0}" != "1" ]; then echo "::error::The notarized app's engine didn't come up."; exit 1; fi
+          if [ "${READY:-0}" != "1" ]; then
+            # The sidecar's own last words name the cause (exit 70 is "startup failed (<reason>)" on its stderr).
+            echo "--- engine.log"; tail -40 "$HOME/Library/Logs/$NAME/engine.log" 2>/dev/null || true
+            echo "--- app.out"; tail -20 "$RUNNER_TEMP/app.out" 2>/dev/null || true
+            echo "::error::The notarized app's engine didn't come up."; exit 1
+          fi
           echo "The notarized app started engine $ENGINE and it answered health." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the DMG and the ZIP
