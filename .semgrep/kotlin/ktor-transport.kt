@@ -5,7 +5,6 @@ fun Application.configureCors(origins: List<String>) {
         // ruleid: cors-anyhost
         anyHost()
         // ruleid: cors-anyhost
-        allowHeaders { true }
         allowCredentials = true
     }
 }
@@ -15,6 +14,10 @@ fun Application.configurePinnedCors(origins: List<String>) {
         // ok: cors-anyhost
         origins.forEach { allowHost(it, schemes = listOf("https")) }
         allowHeader(HttpHeaders.Authorization)
+        // ok: cors-anyhost
+        allowHeaders { true }
+        // ok: cors-anyhost
+        allowCredentials = false
     }
 }
 
