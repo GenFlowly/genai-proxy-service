@@ -3,7 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { cliEnv, startCli } from '../cliProcess';
-import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths, protectedWorkspacePaths } from '../commandRules';
+import {
+  appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, HISTORY_GLOB, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES,
+  protectedWorkspacePaths,
+} from '../commandRules';
 import { codexModelsFile, readCodexModels } from '../models';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
@@ -46,14 +49,43 @@ export function toml(value: unknown): string {
  * (probed).
  */
 const deniedReads = (home: string, appDirs: readonly string[] = []) => Object.fromEntries([
-  ...credentialPaths(home),
-  `${appProfilesPrefix(home)}*`, `${appProfilesPrefix(home)}*/**`,
+  ...credentialPaths(home), `${globLiteral(home)}/${HISTORY_GLOB}`,
+  `${globLiteral(appProfilesPrefix(home))}*`, `${globLiteral(appProfilesPrefix(home))}*/**`,
   ...appDirs.flatMap((dir) => [dir, realPath(dir)]).flatMap((dir) => [dir, `${dir}/**`]),
   ...personalPaths(home),
 ].map((target) => [target, 'deny']));
 
-/** The folder's protected folders and files (PROTECTED_WORKSPACE_DIRS and _FILES at its top), read only inside the writable folder: the more specific entry wins. */
-const protectedEntries = (folder: string): Record<string, string> => Object.fromEntries(protectedWorkspacePaths(folder).map((target) => [target, 'read']));
+/**
+ * A literal path for a Codex glob: each glob character in a class of its own (probed: a folder
+ * named "w{a,b}" otherwise reads as a choice of two, and its nested entries cover neither). Codex
+ * refuses a run whose folder's own path holds `*`, `?` or `[` (it reads the exact entry as a glob
+ * and allows a glob only a deny), so those never reach a glob here.
+ */
+export const globLiteral = (literal: string) => literal.replace(/[*?[\]{}]/g, (c) => `[${c}]`);
+
+/**
+ * The folder's protected folders and files (PROTECTED_WORKSPACE_DIRS and _FILES): at its top read
+ * only inside the writable folder (the more specific entry wins), and below its top (`*` + `/**`:
+ * one folder down or more) denied, as Codex takes a glob for a deny only. Codex matches them in any
+ * case and on paths made during the run (probed).
+ */
+const protectedEntries = (folder: string): Record<string, string> => Object.fromEntries([
+  ...protectedWorkspacePaths(folder).map((target) => [target, 'read']),
+  ...[...new Set([folder, realPath(folder)])].map(globLiteral).flatMap((root) => [
+    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [`${root}/*/**/${dir}`, `${root}/*/**/${dir}/**`]),
+    ...PROTECTED_WORKSPACE_FILES.map((file) => `${root}/*/**/${file}`),
+  ]).map((target) => [target, 'deny']),
+]);
+
+/**
+ * At Read only and in a review, commands read nothing in the home folder but the run's folder (and
+ * the learned notes folder, when it has one): its entry, more specific, wins. git reads the
+ * person's ~/.gitconfig, which this denies, so READ_ONLY_ENV points it at none.
+ */
+const homeDenied = (home: string) => Object.fromEntries([...new Set([home, realPath(home)])].map((target) => [target, 'deny']));
+
+/** The environment of a run at Read only or a review: git starts without the person's global config, which it can't read there. */
+export const READ_ONLY_ENV = { GIT_CONFIG_GLOBAL: '/dev/null' };
 
 function realPath(target: string): string {
   try {
@@ -87,8 +119,8 @@ export function permissionProfile(
 ): Record<string, unknown> {
   const denied = deniedReads(home, appDirs);
   // A review pass (UA-404): read-only everywhere, except the learned notes folder, which it may write.
-  if (review && learnedDir) return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read'), ...folderEntries(learnedDir, 'write') } };
-  if (level === 'read') return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read') } };
+  if (review && learnedDir) return { extends: ':read-only', filesystem: { ...homeDenied(home), ...denied, ...folderEntries(folder, 'read'), ...folderEntries(learnedDir, 'write') } };
+  if (level === 'read') return { extends: ':read-only', filesystem: { ...homeDenied(home), ...denied, ...folderEntries(folder, 'read') } };
   // The learned notes folder is inside the app's profile, which is denied; its own entry, more specific, wins.
   const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write'), ...protectedEntries(folder), ...(learnedDir && folderEntries(learnedDir, 'write')) };
   if (level === 'edit') return { extends: ':workspace', filesystem: { ...filesystem, ':tmpdir': 'read' } };
@@ -113,7 +145,7 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 
 /** Each level in words, for the agent, so it answers within it instead of trying what it won't get. */
 export const LEVEL_NOTES: Record<PermissionLevel, string> = {
-  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read personal folders (such as Documents and Desktop, other than this folder) or saved credentials. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If the task needs an edit, say what you would change instead of trying.",
+  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read anything in the home folder other than this folder (so no personal folders, saved credentials or git's global config). Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If the task needs an edit, say what you would change instead of trying.",
   edit: "In this run you can edit files with apply_patch, but you can't run commands, so you can't list, read or test files with them. If the task needs a command, say which one instead of trying.",
   edit_and_run: "In this run you can edit files and run commands. Commands run in a sandbox: they can change files only in this folder (not its .git folder) and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If a command is blocked, say so instead of looking for a way around it.",
 };
@@ -123,7 +155,7 @@ export const LEVEL_NOTES: Record<PermissionLevel, string> = {
  * happens through commands, so at Edit files, with no commands, Codex edits without reading first.
  */
 export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
-  read: "It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
+  read: "It reads files in the folder, and nothing else in your home folder, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
   edit: 'It edits files in the folder with patches. It runs no commands, so it can\'t read or test files first.',
   edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
 };
@@ -290,6 +322,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
       if (!file) return failedRun('CODING_AGENT_CLI_MISSING', {});
       const home = os.homedir();
       const env = cliEnv(searchPath, passEnv);
+      if (start.level === 'read' || start.review) Object.assign(env, READ_ONLY_ENV);
       // Commands write temporary files only in this run's own folder, which goes with the run.
       let runTmp: string | null = null;
       if (start.level === 'edit_and_run') {

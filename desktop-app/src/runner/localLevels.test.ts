@@ -32,14 +32,16 @@ describe('the levels chosen on this Mac (UA-689)', () => {
     // The servers ticked here, for the chat and its project; none elsewhere.
     expect(levels.servers('/code/site', { conversationId: 'C1', projectId: 'P1' })).toEqual(['connector:github', 'local:lms_1']);
     expect(levels.servers('/code/site', { conversationId: 'C1' })).toEqual(['connector:github']);
-    expect(levels.servers('/code/other', { conversationId: 'C1', projectId: 'P1' })).toEqual([]);
+    expect(levels.servers('/code/other', { conversationId: 'C1', projectId: 'P1' })).toBeNull();
   });
 
-  it('reads a level kept on its own, without servers, as a choice of no server', () => {
-    fs.writeFileSync(file, JSON.stringify({ version: 1, folders: { '/a': { 'chat:C1': 'edit' } } }));
+  it('reads a level kept on its own, without servers, as a choice that covers no servers: none was chosen (round 3)', () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, folders: { '/a': { 'chat:C1': 'edit', 'chat:C2': { level: 'edit', servers: [] } } } }));
     const levels = new LocalLevels(file);
     expect(levels.allows('/a', { conversationId: 'C1' }, 'edit')).toBe(true);
-    expect(levels.servers('/a', { conversationId: 'C1' })).toEqual([]);
+    expect(levels.servers('/a', { conversationId: 'C1' })).toBeNull();
+    // Servers chosen as none is a choice.
+    expect(levels.servers('/a', { conversationId: 'C2' })).toEqual([]);
   });
 
   it('reads a file it cannot make sense of, or a level it does not know, as nothing chosen', () => {

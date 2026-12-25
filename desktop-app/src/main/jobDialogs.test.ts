@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
+import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, RUN_BUTTON, RUN_HOLD_MS, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -25,6 +25,15 @@ describe('the run dialog', () => {
     expect(page).toMatch(/value="chat" checked/);
     expect(page).not.toContain('value="project"');
     expect(page).toContain('content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; form-action https://approve.unbiase.invalid/"');
+  });
+
+  it('has the focus on Cancel and starts with Run disabled, for the app to enable once the page has shown a moment (round 3)', () => {
+    const page = html(approvalPage(REQUEST));
+    expect(page).toMatch(/href="https:\/\/approve\.unbiase\.invalid\/cancel" autofocus>Cancel</);
+    expect(page).toContain(`<button class="primary" type="submit" data-run disabled>Run</button>`);
+    expect(RUN_BUTTON).toBe('button[data-run]');
+    expect(RUN_HOLD_MS).toBeGreaterThanOrEqual(1000);
+    expect((page.match(/autofocus/g) ?? []).length).toBe(1);
   });
 
   it("says what each level lets the coding agent do, in the CLI's own words where it gives them", () => {

@@ -154,7 +154,7 @@ describe('Claude Code: the command line', () => {
     expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
     expect(settings.sandbox.network.allowedDomains).toEqual(COMMAND_DOMAINS);
     expect(settings.sandbox.network.allowedDomains).not.toContain('*');
-    expect(settings.sandbox.filesystem.denyRead).toEqual([...credentialPaths(os.homedir()), `${appProfilesPrefix(os.homedir())}*`, ...personalPaths(os.homedir())]);
+    expect(settings.sandbox.filesystem.denyRead).toEqual([...credentialPaths(os.homedir()), path.join(os.homedir(), '.*_history'), `${appProfilesPrefix(os.homedir())}*`, ...personalPaths(os.homedir())]);
     // A folder outside the personal folders reopens nothing but Claude Code's shell snapshots.
     expect(settings.sandbox.filesystem.allowRead).toEqual([shellSnapshots(os.homedir())]);
     // The only place outside the folder it may write is its own cache folder.
@@ -162,6 +162,18 @@ describe('Claude Code: the command line', () => {
     // It comes after the level's own flags, and the person's settings files stay unread.
     expect(args.indexOf('--settings')).toBeGreaterThan(args.indexOf('--allowedTools'));
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
+  });
+
+  it("denies cloud CLIs' sign-ins, shells' histories and the app's own data folders (its logs among them) to its file tools and its commands, at every level (round 3)", () => {
+    const home = '/Users/someone';
+    const rules = guardedPathRules(home, ['/Users/someone/Library/Logs/Unbiase Code'], {});
+    for (const name of ['.config/gcloud', '.azure', '.fly', '.pypirc', '.cargo/credentials.toml', '.terraform.d', '.kube', '.docker', '.netrc', '.zsh_history', '.local/share/fish/fish_history']) {
+      expect([name, rules.includes(`Read(//Users/someone/${name})`)]).toEqual([name, true]);
+    }
+    expect(rules).toContain('Read(//Users/someone/.*_history)');
+    expect(rules).toContain('Read(//Users/someone/Library/Logs/Unbiase Code/*.log)');
+    const { denyRead } = (commandSandbox(home, '/Users/someone/code/site', {}, undefined, COMMAND_DOMAINS, ['/Users/someone/Library/Logs/Unbiase Code']).sandbox as { filesystem: Record<string, string[]> }).filesystem;
+    expect(denyRead).toEqual(expect.arrayContaining(['/Users/someone/.*_history', '/Users/someone/.config/gcloud', '/Users/someone/.azure', '/Users/someone/.bash_history', '/Users/someone/Library/Logs/Unbiase Code']));
   });
 
   it("denies commands our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", () => {
@@ -264,7 +276,7 @@ describe('Claude Code: the command line', () => {
 
   it('escapes the glob characters of the folder\'s path, and adds each rule in any case, as macOS finds files', () => {
     const rules = protectedFileRules('/Users/someone/my [repo] (v2)*?{x}');
-    expect(rules).toContain('Edit(//Users/someone/my \\[repo\\] \\(v2\\)\\*\\?\\{x\\}/.git)');
+    expect(rules).toContain('Edit(//Users/someone/my \\[repo\\] (v2)\\*?{x}/.git)');
     expect(rules.some((rule) => rule.includes('/my [repo]'))).toBe(false);
     const anyCase = protectedFileRules('/Users/a/b');
     expect(anyCase).toContain('Write(//[uU][sS][eE][rR][sS]/[aA]/[bB]/.[cC][lL][aA][uU][dD][eE]/**)');

@@ -39,15 +39,19 @@ function levelOf(choice: Choice | undefined): PermissionLevel | null {
   return level && PERMISSION_LEVELS.includes(level) ? level : null;
 }
 
-function serversOf(choice: Choice | undefined): string[] {
-  return choice && typeof choice === 'object' && Array.isArray(choice.servers) ? choice.servers.filter((key): key is string => typeof key === 'string') : [];
+/** The servers a choice ticked; null for a bare level, which was kept before servers were and so chose none of them. */
+function serversOf(choice: Choice | undefined): string[] | null {
+  return choice && typeof choice === 'object' && Array.isArray(choice.servers) ? choice.servers.filter((key): key is string => typeof key === 'string') : null;
 }
 
 /** What the person chose here for this folder: whether it covers a level, and which servers it ticked. */
 export interface LocalLevelRecord {
   allows(folder: string, preference: PreferenceScope | null | undefined, level: PermissionLevel): boolean;
-  /** The servers (`kind:id`) the person ticked here for the job's chat or its project, in this folder. */
-  servers(folder: string, preference: PreferenceScope | null | undefined): string[];
+  /**
+   * The servers (`kind:id`) the person ticked here for the job's chat or its project, in this
+   * folder; null when no choice here covers servers (none kept, or only a bare level).
+   */
+  servers(folder: string, preference: PreferenceScope | null | undefined): string[] | null;
   remember(folder: string, scope: RememberedScope, id: string, level: PermissionLevel, servers: readonly string[]): void;
 }
 
@@ -80,8 +84,9 @@ export class LocalLevels implements LocalLevelRecord {
     });
   }
 
-  servers(folder: string, preference: PreferenceScope | null | undefined): string[] {
-    return [...new Set(this.choices(folder, preference).flatMap(serversOf))];
+  servers(folder: string, preference: PreferenceScope | null | undefined): string[] | null {
+    const lists = this.choices(folder, preference).map(serversOf).filter((list): list is string[] => list !== null);
+    return lists.length ? [...new Set(lists.flat())] : null;
   }
 
   remember(folder: string, scope: RememberedScope, id: string, level: PermissionLevel, servers: readonly string[]): void {

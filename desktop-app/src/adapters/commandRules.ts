@@ -48,8 +48,13 @@ export function parseCommandDomains(value: unknown): string[] | null {
  * what is in it, so a command can't rename it, delete it or put a link in its place. Paths are
  * relative to the folder.
  */
-export const PROTECTED_WORKSPACE_DIRS = ['.git', '.claude', '.vscode', '.github/workflows', '.husky', '.githooks', '.codex', '.cursor'];
-export const PROTECTED_WORKSPACE_FILES = ['.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.yarnrc.yaml', '.pre-commit-config.yaml'];
+export const PROTECTED_WORKSPACE_DIRS = [
+  '.git', '.claude', '.vscode', '.github/workflows', '.github/actions', '.husky', '.githooks', '.codex', '.cursor', '.opencode', '.idea',
+  '.devcontainer', '.zed',
+];
+export const PROTECTED_WORKSPACE_FILES = [
+  '.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.yarnrc.yaml', '.pre-commit-config.yaml', 'opencode.json', 'mise.toml', '.mise.toml',
+];
 
 /** Every protected path of a folder, for the sandboxes that take paths: its folders and its files at the top. */
 export function protectedWorkspacePaths(folder: string): string[] {
@@ -67,19 +72,21 @@ export function isProtectedWorkspacePath(relative: string): boolean {
 }
 
 /** Characters a gitignore-style pattern reads as syntax; a path's own are escaped so they match only themselves. */
-const GLOB_SYNTAX = /[\\[\]*?(){}!#]/g;
+const GLOB_SYNTAX = /[\\[\]*]/g;
 
-/** A literal path as a gitignore-style pattern: its glob characters escaped. */
+/**
+ * A literal path as a gitignore-style pattern. `\\`, `[`, `]` and `*` are escaped; a `?` stays the
+ * one-character wildcard, which matches a `?` too: neither `\\?` nor `[?]` matches one in every
+ * version of node-ignore (the matcher Claude Code's rules use), and a deny rule that also covers a
+ * neighbour one letter apart is still safe.
+ */
 export function globEscape(literal: string): string {
   return literal.replace(GLOB_SYNTAX, (c) => `\\${c}`);
 }
 
 /** A literal path as a gitignore-style pattern that matches it in any case, as macOS's file system does: each letter a class of both cases. */
 export function globAnyCase(literal: string): string {
-  return [...literal].map((c) => {
-    if (/[a-z]/i.test(c)) return `[${c.toLowerCase()}${c.toUpperCase()}]`;
-    return c.replace(GLOB_SYNTAX, (m) => `\\${m}`);
-  }).join('');
+  return [...literal].map((c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : globEscape(c))).join('');
 }
 
 /** The folder by its path and by its real path, the one a tool's check may see. */
@@ -96,10 +103,17 @@ export function folderPaths(folder: string): string[] {
  */
 export const CREDENTIAL_PATHS = [
   '.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube',
+  '.config/gcloud', '.azure', '.fly', '.pypirc', '.cargo/credentials', '.cargo/credentials.toml', '.terraform.d',
   'Library/Keychains',
   '.npmrc', '.npmrcs', '.git-credentials',
   '.claude', '.codex', '.local/share/opencode', '.local/state/opencode', '.config/opencode',
+  // Shells' and REPLs' histories: commands typed with a token in them.
+  '.bash_history', '.zsh_history', '.sh_history', '.zsh_sessions', '.bash_sessions', '.python_history', '.node_repl_history',
+  '.psql_history', '.mysql_history', '.sqlite_history', '.irb_history', '.lesshst', '.local/share/fish/fish_history',
 ];
+
+/** Every other history file at the top of the home folder (`.<name>_history`), as a glob, for the sandboxes that take one. */
+export const HISTORY_GLOB = '.*_history';
 
 /**
  * Our app's own profiles (UA-234), by the start of their folder's name: "Unbiase Code", "Unbiase
@@ -118,7 +132,7 @@ export const APP_PROFILES = 'Library/Application Support/Unbiase Code';
 export const APP_PROFILE_GUARDED = [
   '*.json', '*.json.tmp', 'agent-data/*.json', 'agent-data/*.sqlite*', 'engine-data', 'engine', 'updates', 'opened', 'models',
   'Cookies*', 'Local Storage', 'Local State', 'Session Storage', 'IndexedDB', 'WebStorage', 'Network Persistent State', 'Preferences',
-  'Partitions', 'Service Worker', 'blob_storage', 'Trust Tokens*', 'TransportSecurity',
+  'Partitions', 'Service Worker', 'blob_storage', 'Trust Tokens*', 'TransportSecurity', '*.log', '*.log.*',
 ];
 
 /** The start of the app's profile folders' paths in this home folder. */

@@ -90,9 +90,15 @@ test.describe('Coding jobs, CI mode', () => {
     await expect(dialog.getByText('Fix the build')).toBeVisible();
     await expect(dialog.getByText(repo)).toBeVisible();
     await expect(dialog.getByText('Add a line to README.md.')).toBeVisible();
-    await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
+    // Round 3: the lowest level is chosen, Cancel has the focus, and Run takes a moment to enable.
+    await expect(dialog.locator('input[name=level][value=read]')).toBeChecked();
+    await expect(dialog.getByRole('link', { name: 'Cancel' })).toBeFocused();
+    await expect(dialog.getByRole('button', { name: 'Run' })).toBeDisabled();
     await expect(dialog.locator('input[name=remember][value=chat]')).toBeChecked();
     await expect(dialog.locator('input[name=level]')).toHaveCount(3);
+    await keepScreenshot(dialog, 'run-dialog-held');
+    await expect(dialog.getByRole('button', { name: 'Run' })).toBeEnabled({ timeout: 5_000 });
+    await dialog.locator('input[name=level][value=edit]').check();
     await keepScreenshot(dialog, 'run-dialog');
     await dialog.getByRole('button', { name: 'Run' }).click();
 
@@ -132,7 +138,7 @@ test.describe('Coding jobs, CI mode', () => {
     // read a ticked local server's secrets at both, so the run leaves it out there; at Edit files it runs none.
     const exposed = dialog.locator('label:has(input[value="local:lms_fake"]) [data-testid="secrets-exposed"]');
     await dialog.locator('input[name=server][value="local:lms_fake"]').check();
-    await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
+    await dialog.locator('input[name=level][value=edit]').check();
     await expect(exposed).toBeHidden();
     await dialog.locator('input[name=level][value=read]').check();
     await expect(exposed).toBeVisible();
@@ -175,7 +181,9 @@ test.describe('Coding jobs, CI mode', () => {
     launched = await launch('edit-files');
     const dialog = await runDialog(launched.app, job, 'Run Claude Code?');
     await expect(dialog.getByTestId('saved-elsewhere')).toHaveText('"Edit files and run commands" is saved for this chat in your Unbiase AI account, but wasn\'t chosen on this Mac for this folder. Check it before it runs.');
-    await expect(dialog.locator('input[name=level][value=edit_and_run]')).toBeChecked();
+    // Round 3: the saved level is said, never chosen: the lowest is.
+    await expect(dialog.locator('input[name=level][value=read]')).toBeChecked();
+    await expect(dialog.locator('input[name=level][value=edit_and_run]')).not.toBeChecked();
     await keepScreenshot(dialog, 'ua689-1-synced-level-dialog');
     await dialog.getByRole('link', { name: 'Cancel' }).click();
     await jobEnded(job, 'failed', Date.now());

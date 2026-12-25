@@ -684,7 +684,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     workspaces,
     dialogs,
     localLevels: new LocalLevels(path.join(app.getPath('userData'), LOCAL_LEVELS_FILE)),
-    appDirs: [app.getPath('userData')],
+    appDirs: [app.getPath('userData'), app.getPath('logs')],
     attended,
     ...(dialogMs && { approvalAskMs: dialogMs, pathAskMs: dialogMs }),
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
@@ -1356,7 +1356,7 @@ async function start(): Promise<void> {
   // Where a coding agent's commands may connect: the deployment's list, else the default (UA-689).
   const commandDomains = readCommandDomains(path.join(__dirname, '..'), app.isPackaged);
   // No run reads or changes the app's own data, its trust records among it (UA-681).
-  const appDirs = [app.getPath('userData')];
+  const appDirs = [app.getPath('userData'), app.getPath('logs')];
   const adapters = new AdapterRegistry([
     createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),

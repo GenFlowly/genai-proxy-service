@@ -3,9 +3,9 @@ import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
-import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths, protectedWorkspacePaths } from '../commandRules';
+import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, protectedWorkspacePaths } from '../commandRules';
 import type { AgentEvent } from '../types';
-import { ASK_TOOL_TIMEOUT_SEC, codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
+import { ASK_TOOL_TIMEOUT_SEC, codexArgs, createCodexAdapter, DISABLED_FEATURES, globLiteral, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, READ_ONLY_ENV, toml } from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
 
 /** Codex's settings that turn its sandbox or approvals off, or trust what a repo brings: never ours. */
@@ -91,7 +91,7 @@ describe('Codex: the command line', () => {
       expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level, context: { dir: '/run', file: '/run/context.md', text: '# Notes\n\nPort 3500.' } }, home), 'developer_instructions'))
         .toBe(JSON.stringify(`${LEVEL_NOTES[level]}\n\n# Notes\n\nPort 3500.`));
     }
-    expect(LEVEL_NOTES.read).toMatch(/can't change any file, connect anywhere, or read personal folders.*or saved credentials/);
+    expect(LEVEL_NOTES.read).toMatch(/can't change any file, connect anywhere, or read anything in the home folder other than this folder.*personal folders, saved credentials/);
     expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);
     expect(LEVEL_NOTES.edit_and_run).toMatch(/only in this folder.*package registries and GitHub.*personal folders.*saved credentials/);
   });
@@ -175,9 +175,13 @@ describe('Codex: the permission mapping', () => {
   // A folder that doesn't exist resolves to itself; the folder's own entry follows the denials.
   const folder = '/Users/someone/code/site';
   const profiles = appProfilesPrefix(home);
-  const denied = Object.fromEntries([...credentialPaths(home), `${profiles}*`, `${profiles}*/**`, ...personalPaths(home)].map((target) => [target, 'deny']));
-  /** The folder's protected folders and files, read only inside it (UA-689). */
-  const guarded = Object.fromEntries(protectedWorkspacePaths(folder).map((target) => [target, 'read']));
+  const denied = Object.fromEntries([...credentialPaths(home), `${home}/.*_history`, `${profiles}*`, `${profiles}*/**`, ...personalPaths(home)].map((target) => [target, 'deny']));
+  /** The folder's protected folders and files: read only at its top, denied below it, at any depth (UA-689, round 3). */
+  const guarded = Object.fromEntries([
+    ...protectedWorkspacePaths(folder).map((target) => [target, 'read']),
+    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [[`${folder}/*/**/${dir}`, 'deny'], [`${folder}/*/**/${dir}/**`, 'deny']]),
+    ...PROTECTED_WORKSPACE_FILES.map((file) => [`${folder}/*/**/${file}`, 'deny']),
+  ]);
 
   it.each(['read', 'edit', 'edit_and_run'] as const)("%s: denies our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", (level) => {
     const filesystem = permissionProfile(level, home, folder).filesystem as Record<string, string>;
@@ -192,8 +196,19 @@ describe('Codex: the permission mapping', () => {
     expect(filesystem[path.join(home, '.gitconfig')]).toBeUndefined();
   });
 
-  it('Read only: the read-only sandbox, no network, no saved credentials or personal folders; the folder readable', () => {
-    expect(permissionProfile('read', home, folder)).toEqual({ extends: ':read-only', filesystem: { ...denied, [folder]: 'read' } });
+  it('Read only: the read-only sandbox, no network, nothing in the home folder but the folder itself (no saved credentials or personal folders); git without the global config (round 3)', () => {
+    expect(permissionProfile('read', home, folder)).toEqual({ extends: ':read-only', filesystem: { [home]: 'deny', ...denied, [folder]: 'read' } });
+    expect(READ_ONLY_ENV).toEqual({ GIT_CONFIG_GLOBAL: '/dev/null' });
+    for (const name of ['.config/gcloud', '.azure', '.fly', '.pypirc', '.cargo/credentials', '.cargo/credentials.toml', '.terraform.d', '.kube', '.docker', '.netrc', '.zsh_history', '.local/share/fish/fish_history']) {
+      expect([name, denied[path.join(home, name)]]).toEqual([name, 'deny']);
+    }
+  });
+
+  it('escapes the glob characters of a folder in its nested entries: braces would read as a choice (round 3, probed)', () => {
+    expect(globLiteral('/Users/a/w{a,b}')).toBe('/Users/a/w[{]a,b[}]');
+    const filesystem = permissionProfile('edit', home, '/Users/someone/w{a,b}').filesystem as Record<string, string>;
+    expect(filesystem['/Users/someone/w[{]a,b[}]/*/**/.git/**']).toBe('deny');
+    expect(filesystem['/Users/someone/w{a,b}/.git']).toBe('read');
   });
 
   it('Edit files: no command tools at all, and patches only in the folder', () => {
@@ -260,7 +275,7 @@ describe('Codex: the permission mapping', () => {
 
   it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
     expect(createCodexAdapter({ isPackaged: true }).levelDetails).toBe(LEVEL_DETAILS);
-    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
+    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder, and nothing else in your home folder, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
     expect(LEVEL_DETAILS.edit).toMatch(/with patches.*runs no commands, so it can't read or test files first/);
     expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
   });

@@ -12,6 +12,7 @@ export const TURN_MESSAGES: Record<string, string> = {
   CODING_AGENT_NOT_APPROVED: "The coding agent's run wasn't approved on the Mac.",
   CODING_AGENT_APPROVAL_NEEDED: 'Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.',
   CODING_AGENT_WORKSPACE_MISSING: "This Mac has no folder for the workspace '{workspace}'.",
+  CODING_AGENT_WORKSPACE_REFUSED: "The folder for the workspace '{workspace}' holds the app's own data or saved credentials, so no coding agent runs there. Choose the project's own folder in Settings.",
   CODING_AGENT_FAILED: 'The coding agent stopped with an error.',
   CODING_AGENT_MODEL_UNKNOWN: "{agent} doesn't know the model '{model}'. Choose another model in the step.",
   CODING_AGENT_UNSUPPORTED_VERSION: "This version of {agent} isn't supported yet. Update Unbiase Code, or use a version it supports.",
@@ -26,7 +27,7 @@ export const TURN_MESSAGES: Record<string, string> = {
 
 /** The codes the Mac app's runner fails a job with (coding_agent.RUNNER_CODES); any other becomes CODING_AGENT_FAILED. */
 export const RUNNER_CODES = new Set([
-  'CODING_AGENT_CLI_MISSING', 'CODING_AGENT_CLI_SIGNED_OUT', 'CODING_AGENT_NOT_APPROVED', 'CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_WORKSPACE_MISSING',
+  'CODING_AGENT_CLI_MISSING', 'CODING_AGENT_CLI_SIGNED_OUT', 'CODING_AGENT_NOT_APPROVED', 'CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_WORKSPACE_MISSING', 'CODING_AGENT_WORKSPACE_REFUSED',
   'CODING_AGENT_DISCONNECTED', 'CODING_AGENT_FAILED', 'CODING_AGENT_MODEL_UNKNOWN', 'CODING_AGENT_UNSUPPORTED_VERSION', 'CODING_AGENT_STOPPED',
 ]);
 

@@ -24,7 +24,8 @@ describe("OpenCode's sandbox: the profile", () => {
   });
 
   it("denies reading saved credentials, the app's list for every CLI (OpenCode's own sign-ins and server password included) plus PyPI's token, and the app's own profiles", () => {
-    expect(credentialPaths(HOME)).toEqual([...savedCredentials(HOME), path.join(HOME, '.pypirc')]);
+    expect(credentialPaths(HOME)).toEqual([...new Set([...savedCredentials(HOME), path.join(HOME, '.pypirc')])]);
+    expect(profile).toContain('(regex #"^/Users/someone/\\.[^/]*_history$")');
     expect(CREDENTIAL_PATHS).toEqual(expect.arrayContaining(['Library/Keychains', '.npmrc', '.git-credentials', '.local/share/opencode', '.local/state/opencode', '.config/opencode']));
     for (const target of credentialPaths(HOME)) expect(profile).toContain(`(subpath "${target}")`);
     expect(profile).toContain('(regex #"^/Users/someone/Library/Application Support/Unbiase ")');
@@ -257,6 +258,8 @@ describe('links out of the folder', () => {
       "mkdirSync('.claude')", "mkdirSync('.Claude')", "writeFileSync('.mcp.json', '{}')", "writeFileSync('.NPMRC', '')", "mkdirSync('sub/.husky', { recursive: true })",
       "mkdirSync('.github/workflows', { recursive: true })", "writeFileSync('.envrc', 'export X=1')", "writeFileSync('.yarnrc.yml', '')", "writeFileSync('.pre-commit-config.yaml', '')",
       "mkdirSync('.vscode')", "mkdirSync('.codex')", "mkdirSync('.cursor')", "mkdirSync('.githooks')",
+      "mkdirSync('.github/actions', { recursive: true })", "writeFileSync('opencode.json', '{}')", "mkdirSync('pkg/.opencode', { recursive: true })", "mkdirSync('.idea')",
+      "writeFileSync('mise.toml', '')", "mkdirSync('web', { recursive: true }); require('fs').writeFileSync('web/.mise.toml', '')", "mkdirSync('.devcontainer')", "mkdirSync('.Zed')",
     ]) {
       const result = fsCall(call);
       expect({ call, status: result.status, error: /EPERM|operation not permitted/i.test(result.stderr) }).toEqual({ call, status: 1, error: true });
@@ -270,6 +273,18 @@ describe('links out of the folder', () => {
     const read = spawnSync(SANDBOX_EXEC, ['-f', guarded, process.execPath, '-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(appData, 'coding-levels.json'))}, 'utf8'))`], { cwd: folder, encoding: 'utf8' });
     expect(read.status).not.toBe(0);
     expect(read.stdout).toBe('');
+  });
+
+  it("reads no shell or REPL history in the home folder, nor a cloud CLI's sign-in (round 3)", () => {
+    fs.mkdirSync(path.join(home, '.config', 'gcloud'), { recursive: true });
+    for (const file of ['.zsh_history', '.some_tool_history', '.config/gcloud/credentials.db', '.pypirc']) fs.writeFileSync(path.join(home, file), `decoy ${file}\n`);
+    fs.writeFileSync(path.join(home, 'history-notes.md'), 'readable\n');
+    fs.writeFileSync(profile, openCodeProfile({ folder, runDir, home, ...base }));
+    for (const file of ['.zsh_history', '.some_tool_history', '.config/gcloud/credentials.db', '.pypirc']) {
+      const read = inSandbox(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(home, file))}, 'utf8'))`);
+      expect({ file, out: read.stdout, failed: read.status !== 0 }).toEqual({ file, out: '', failed: true });
+    }
+    expect(inSandbox(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(home, 'history-notes.md'))}, 'utf8'))`).stdout).toBe('readable\n');
   });
 
   it('connects only to our proxy: not to another service on this Mac, nor a local socket outside the run (UA-215)', async () => {

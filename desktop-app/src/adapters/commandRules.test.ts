@@ -101,15 +101,31 @@ describe("a deployment's command domains (UA-689)", () => {
   });
 
   it('protects the folders and files that run code outside a run, the same list for every coding agent', () => {
-    expect(PROTECTED_WORKSPACE_DIRS).toEqual(['.git', '.claude', '.vscode', '.github/workflows', '.husky', '.githooks', '.codex', '.cursor']);
-    expect(PROTECTED_WORKSPACE_FILES).toEqual(expect.arrayContaining(['.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pre-commit-config.yaml']));
+    expect(PROTECTED_WORKSPACE_DIRS).toEqual([
+      '.git', '.claude', '.vscode', '.github/workflows', '.github/actions', '.husky', '.githooks', '.codex', '.cursor', '.opencode', '.idea', '.devcontainer', '.zed',
+    ]);
+    expect(PROTECTED_WORKSPACE_FILES).toEqual(expect.arrayContaining(['.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pre-commit-config.yaml', 'opencode.json', 'mise.toml', '.mise.toml']));
     expect(protectedWorkspacePaths('/Users/a/site')).toEqual(expect.arrayContaining(['/Users/a/site/.git', '/Users/a/site/.github/workflows', '/Users/a/site/.npmrc']));
     for (const yes of ['.git', '.git/config', '.GIT/hooks/x', 'sub/.claude/settings.json', '.github/workflows/ci.yml', '.Husky/pre-commit', 'pkg/.npmrc', '.yarnrc.yml', './.envrc']) expect(isProtectedWorkspacePath(yes)).toBe(true);
+    for (const yes of ['.github/actions/setup/action.yml', 'opencode.json', 'web/.opencode/plugin/x.ts', '.idea/workspace.xml', 'mise.toml', 'sub/.mise.toml', '.devcontainer/devcontainer.json', '.zed/settings.json']) expect(isProtectedWorkspacePath(yes)).toBe(true);
     for (const no of ['README.md', '.github/CODEOWNERS', '.gitignore', 'src/git.ts', 'notes/.envrc.md']) expect(isProtectedWorkspacePath(no)).toBe(false);
   });
 
   it('turns a literal path into a gitignore-style pattern: its glob characters escaped, or every letter in both cases', () => {
-    expect(globEscape('/a/[b] (c)*?{d}!#e')).toBe('/a/\\[b\\] \\(c\\)\\*\\?\\{d\\}\\!\\#e');
+    expect(globEscape('/a/[b] (c)*?{d}!#e')).toBe('/a/\\[b\\] (c)\\*?{d}!#e');
     expect(globAnyCase('.Git/[x]')).toBe('.[gG][iI][tT]/\\[[xX]\\]');
+  });
+
+  it("matches a folder whose name holds the matcher's syntax (`?`, `*`, `[`, `]`, `\\`, braces, `!`, `#`), in node-ignore as Claude Code reads its rules (round 3)", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ignore = require('ignore') as (options?: object) => { add(pattern: string): { ignores(path: string): boolean } };
+    for (const name of ['what?', 'a*b', '[draft]', 'back\\slash', 'x{1,2}', 'Q? (copy) #2 !', 'plain']) {
+      const folder = `/Users/u/${name}`;
+      const target = `${folder}/.git/config`.slice(1);
+      for (const pattern of [globEscape(folder), globAnyCase(folder)]) {
+        expect([name, ignore().add(`${pattern}/.git/**`.slice(1)).ignores(target)]).toEqual([name, true]);
+        expect([name, ignore().add(`${pattern}/**`.slice(1)).ignores('Users/other/.git/config')]).toEqual([name, false]);
+      }
+    }
   });
 });

@@ -3514,6 +3514,7 @@
         "CODING_AGENT_NOT_APPROVED": "The coding agent's run wasn't approved on the Mac.",
         "CODING_AGENT_APPROVAL_NEEDED": "Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.",
         "CODING_AGENT_WORKSPACE_MISSING": "This Mac has no folder for the workspace '{{workspace}}'.",
+        "CODING_AGENT_WORKSPACE_REFUSED": "The folder for the workspace '{{workspace}}' holds the app's own data or saved credentials, so no coding agent runs there. Choose the project's own folder in Settings.",
         "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
         "CODING_AGENT_STOPPED": "The coding agent was stopped on the Mac.",
         "CODING_AGENT_ONE_MODEL": "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",

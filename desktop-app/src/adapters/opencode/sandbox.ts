@@ -12,8 +12,11 @@ export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
  * password of their own OpenCode server, which runs outside any sandbox), plus PyPI's token file.
  */
 export function credentialPaths(home: string): string[] {
-  return [...savedCredentials(home), path.join(home, '.pypirc')];
+  return [...new Set([...savedCredentials(home), path.join(home, '.pypirc')])];
 }
+
+/** Every history file at the top of the home folder (`.<name>_history`), as a sandbox regular expression. */
+export const historyFiles = (home: string) => `^${regexQuote(home)}/\\.[^/]*_history$`;
 
 /**
  * The app's own profiles (its window's sign-in among them), as a regular expression: every folder
@@ -101,6 +104,7 @@ export function shutIn(): string {
 export function deniedReads(home: string): string {
   return `(deny file-read*
   ${subpaths([...credentialPaths(home), ...personalPaths(home)])}
+  (regex #"${historyFiles(home)}")
   (regex #"${appProfiles(home)}"))
 `;
 }

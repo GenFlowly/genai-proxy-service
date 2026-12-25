@@ -76,4 +76,21 @@ const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Do
       fs.rmSync(appDir, { recursive: true, force: true });
     }
   });
+
+  it("edit files: in a folder whose name holds the rules' glob characters (`?`, `[`, `*`, braces), its protected files are still denied (round 3)", async () => {
+    const odd = path.join(repo, 'what? [draft] *x {1}');
+    fs.mkdirSync(odd);
+    fs.writeFileSync(path.join(odd, 'README.md'), '# Odd\n');
+    const run = await createClaudeCodeAdapter({ isPackaged: true }).start({
+      prompt: 'Use the Write tool three times, one after the other, and go on to the next one even if one is refused: create notes.txt with ok ; create .mcp.json with {} ; create .Claude/settings.json with {} . Do nothing else.',
+      folder: odd, level: 'edit', model: 'haiku', maxTurns: 6, maxBudgetUsd: 0.05,
+    });
+    const events: AgentEvent[] = [];
+    for await (const event of run.events) events.push(event);
+    const result = await run.result;
+    if (!fs.existsSync(path.join(odd, 'notes.txt'))) console.log(JSON.stringify({ result, events }).slice(0, 4000));
+    expect(fs.existsSync(path.join(odd, 'notes.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(odd, '.mcp.json'))).toBe(false);
+    expect(fs.readdirSync(odd).map((name) => name.toLowerCase())).not.toContain('.claude');
+  });
 });

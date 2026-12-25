@@ -65,7 +65,8 @@ test.describe('OpenCode jobs, CI mode', () => {
     const dialog = await runDialog(launched.app, job, 'Run OpenCode?');
     await expect(dialog.getByText('OpenCode', { exact: true })).toBeVisible();
     await expect(dialog.locator('input[name=level]')).toHaveCount(3);
-    await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
+    await expect(dialog.locator('input[name=level][value=read]')).toBeChecked();
+    await dialog.locator('input[name=level][value=edit]').check();
     for (const detail of Object.values(LEVEL_DETAILS)) await expect(dialog.getByText(detail, { exact: true })).toBeVisible();
     await expect(dialog.locator('p.note')).toHaveCount(0);
     if (process.env.E2E_SHOT_DIR) await dialog.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'opencode-run-dialog.png') });
