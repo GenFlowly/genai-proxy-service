@@ -49,10 +49,9 @@ class GenerationRequestValidator(
         )
         val pdfCount = attachments.count { attachmentKind(it.mediaType) == AttachmentKind.PDF }
         requireInput(pdfCount <= MAX_PDFS_PER_MESSAGE, GenerationMessage.GENERATION_TOO_MANY_PDFS, "max" to MAX_PDFS_PER_MESSAGE)
-        val ownedPrefix = "customers/$customerId/"
         for (attachment in attachments) {
             requireInput(
-                attachment.s3Key.startsWith(ownedPrefix),
+                owns(customerId, attachment.s3Key),
                 GenerationMessage.GENERATION_ATTACHMENT_NOT_OWNED,
                 "attachmentId" to attachment.attachmentId
             )
@@ -107,14 +106,17 @@ class GenerationRequestValidator(
                 "types" to nativeTypes
             )
         }
-        val ownedPrefix = "customers/$customerId/"
         for (result in toolResults) {
             for (img in result.images) {
                 requireInput(img.data != null || img.s3Key != null, GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_EMPTY)
                 img.s3Key?.let {
-                    requireInput(it.startsWith(ownedPrefix), GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED)
+                    requireInput(owns(customerId, it), GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED)
                 }
             }
         }
     }
+
+    /** Whether [key] is one of [customerId]'s own objects: under their prefix, with no segment that could leave it. */
+    private fun owns(customerId: String, key: String): Boolean =
+        key.startsWith("customers/$customerId/") && key.split('/').none { it.isEmpty() || it == "." || it == ".." }
 }

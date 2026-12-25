@@ -127,4 +127,12 @@ class GenerationRequestValidatorAttachmentsTest {
         stubUploaded(sizeBytes = MAX_ATTACHMENT_SIZE_BYTES + 1)
         rejects(listOf(ref("big")), "exceeds the 50 MB limit")
     }
+
+    @Test
+    fun `rejects a key that climbs out of the caller's prefix`() = runTest {
+        stubUploaded(sizeBytes = 1)
+        val climbing = AttachmentRef(attachmentId = "a", s3Key = "customers/$customerId/../victim/attachments/a", mediaType = "image/png")
+        rejects(listOf(climbing), "does not belong")
+        coVerify(exactly = 0) { s3Provider.head(any()) }
+    }
 }
