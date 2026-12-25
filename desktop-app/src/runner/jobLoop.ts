@@ -7,9 +7,10 @@ import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
+import type { LocalLevelRecord } from './localLevels';
 import { LogFields } from './log';
 import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
-import { McpServerOption } from './mcpServers';
+import { McpServerOption, serverKey } from './mcpServers';
 import { REVIEW_MAX_TURNS, reviewPrompt } from './reviewRun';
 import { folderExists, Workspaces } from './workspaces';
 
@@ -45,8 +46,13 @@ export interface ApprovalRequest {
   note?: string;
   suggested: PermissionLevel;
   remember: Remember[];
-  /** The account's MCP servers the agent may be allowed; none ticked. */
+  /** The account's MCP servers the agent may be allowed; none ticked, but for the saved ones of a level the dialog confirms. */
   servers: McpServerOption[];
+  /**
+   * The level came saved in the account (a chat's or project's preference, synced from the cloud)
+   * but wasn't chosen on this Mac for this folder (UA-689): the dialog is filled in with it and asks.
+   */
+  saved?: { level: PermissionLevel; source: string };
 }
 
 export interface Approval {
@@ -115,6 +121,8 @@ export interface JobLoopOptions {
   adapters: { get(id: string): Adapter | undefined; check(id: string, fresh?: boolean): Promise<CheckResult> };
   workspaces: Workspaces;
   dialogs: JobDialogs;
+  /** The levels the person chose in the run dialog on this Mac; a saved level above Read only runs without asking only when it is one of them (UA-689). */
+  localLevels: LocalLevelRecord;
   /** Where the running job's id is kept, so the next launch can report a job a crash cut off. */
   currentJobPath: string;
   log: (event: string, fields?: LogFields) => void;
@@ -481,8 +489,11 @@ export class JobLoop {
   }
 
   /**
-   * The level our app resolved, kept within the step's most; with none, the person picks one, and
-   * a remembered answer is saved in our app.
+   * The level our app resolved, kept within the step's most. It runs without asking at Read only,
+   * or when the person chose at least that level for the chat or project in this folder on this
+   * Mac (UA-689): a level saved in the account is synced from the cloud and never widens a run on
+   * its own. Otherwise the person picks one, the dialog filled in with the saved level and its
+   * servers when there is one; a remembered answer is kept on this Mac and saved in our app.
    */
   private async levelFor(job: Job, adapter: Adapter, folder: string, signal: AbortSignal):
     Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | null> {
@@ -490,16 +501,25 @@ export class JobLoop {
     const levels = allowedLevels(job.settings.maxLevel, adapter.levels);
     if (!levels.length) return null;
     const resolved = job.preferences?.level;
+    let saved: { level: PermissionLevel; source: string } | null = null;
     if (resolved && PERMISSION_LEVELS.includes(resolved)) {
       const level = levels.includes(resolved) ? resolved : levels[levels.length - 1];
-      return { level, approval: { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) } };
+      if (level === 'read' || this.options.localLevels.allows(folder, job.preferences, level)) {
+        return { level, approval: { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) } };
+      }
+      saved = { level, source: job.preferences?.source ?? 'saved' };
+      this.options.log('saved level not chosen on this Mac', { jobId: job.jobId, level, source: saved.source });
     }
     const remember: Remember[] = [
       ...(job.preferences?.conversationId ? (['chat'] as const) : []),
       ...(job.preferences?.projectId ? (['project'] as const) : []),
       'run',
     ];
-    const servers = await untilAborted((this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []), signal) ?? [];
+    // A saved level's servers are the preference's own, offered ticked: the answer can only narrow them.
+    const carried = saved ? (job.preferences?.mcpServers ?? []) : [];
+    const servers = saved
+      ? carried.map((server): McpServerOption => ({ kind: server.kind, id: server.id, name: server.name, ticked: true, ...(server.kind === 'local' && server.secretNames.length > 0 && { hasSecrets: true }) }))
+      : await untilAborted((this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []), signal) ?? [];
     if (signal.aborted) return null;
     const answer = await untilAborted(this.options.dialogs.approve({
       agentName: job.settings.agentName ?? null,
@@ -511,19 +531,30 @@ export class JobLoop {
       ...(adapter.levelDetails && { levelDetails: adapter.levelDetails }),
       ...(adapter.serverSecretsReadableAt && { serverSecretsReadableAt: adapter.serverSecretsReadableAt }),
       ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
-      suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
+      suggested: saved?.level ?? (levels.includes('edit') ? 'edit' : levels[levels.length - 1]),
       remember,
       servers,
+      ...(saved && { saved }),
     }, signal), signal);
     if (!answer || !levels.includes(answer.level)) return null;
     const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
     if (id && answer.remember !== 'run') {
+      try {
+        this.options.localLevels.remember(folder, answer.remember, id, answer.level);
+      } catch (error) {
+        this.options.log('level not kept on this Mac', { scope: answer.remember, message: (error as Error).message });
+      }
       try {
         const saved = await this.options.api.savePreference(answer.remember, id, answer.level, answer.servers);
         this.options.log('preference saved', { scope: answer.remember, status: saved.status });
       } catch {
         this.options.log('preference not saved', { scope: answer.remember });
       }
+    }
+    if (saved) {
+      const kept = new Set(answer.servers.map(serverKey));
+      job.preferences = { ...job.preferences!, mcpServers: carried.filter((server) => kept.has(serverKey(server))) };
+      return { level: answer.level, approval: { source: 'dialog', remember: answer.remember } };
     }
     return { level: answer.level, approval: { source: 'dialog', remember: answer.remember }, servers: answer.servers };
   }

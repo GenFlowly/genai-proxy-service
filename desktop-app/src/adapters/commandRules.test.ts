@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, PERSONAL_PATHS, personalPaths, workspaceInPersonalFolder } from './commandRules';
+import { APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, parseCommandDomains, PERSONAL_PATHS, personalPaths, PROTECTED_WORKSPACE_FILES, workspaceInPersonalFolder } from './commandRules';
 
 describe('the command rules', () => {
   it("names the person's own folders, which no command may read", () => {
@@ -73,5 +73,34 @@ describe('the command rules', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a deployment's command domains (UA-689)", () => {
+  it('reads a comma-separated list or an array of hosts, lowercased and without repeats', () => {
+    expect(parseCommandDomains('registry.npmjs.org, *.PyPI.org,registry.npmjs.org')).toEqual(['registry.npmjs.org', '*.pypi.org']);
+    expect(parseCommandDomains(['pypi.org', 'files.pythonhosted.org'])).toEqual(['pypi.org', 'files.pythonhosted.org']);
+  });
+
+  it('an empty list names no domain at all; none given keeps the default', () => {
+    expect(parseCommandDomains('')).toEqual([]);
+    expect(parseCommandDomains(' ')).toEqual([]);
+    expect(parseCommandDomains([])).toEqual([]);
+    expect(parseCommandDomains(undefined)).toBeNull();
+    expect(parseCommandDomains(null)).toBeNull();
+  });
+
+  it('refuses a wildcard for everything, a port, a scheme, a path or a bare name', () => {
+    for (const bad of ['*', '*,pypi.org', 'pypi.org:443', 'https://pypi.org', 'pypi.org/simple', 'localhost', 'pypi..org', '-pypi.org', 'a b.org']) {
+      expect(parseCommandDomains(bad)).toBeNull();
+    }
+    expect(parseCommandDomains([1, 'pypi.org'])).toBeNull();
+    expect(parseCommandDomains({ domains: 'pypi.org' })).toBeNull();
+    // The default list is one the parser takes.
+    expect(parseCommandDomains([...COMMAND_DOMAINS])).toEqual([...COMMAND_DOMAINS]);
+  });
+
+  it('protects the files that run code outside a run, the ones Codex and OpenCode protect among them', () => {
+    expect(PROTECTED_WORKSPACE_FILES).toEqual(expect.arrayContaining(['.git', '.git/**', '.claude/**', '.mcp.json', '.vscode/**', '.envrc', '.github/workflows/**']));
   });
 });
