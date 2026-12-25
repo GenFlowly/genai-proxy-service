@@ -55,6 +55,10 @@ fun appModule(): Module = module {
     single { AppScope() }
 
     single {
+        val config = get<AppConfig>()
+        val engineSigner = com.genflowly.providers.EngineRequestSigner.fromConfig(
+            config.engineServiceKey?.value, config.retrievalServerUrl, config.isProduction,
+        )
         val client = HttpClient(CIO) {
             engine {
                 // Disabled at the engine level so long-lived WebSocket voice
@@ -66,6 +70,8 @@ fun appModule(): Module = module {
                 retryOnServerErrors(maxRetries = 3)
                 exponentialDelay()
             }
+            // After HttpRequestRetry, so every attempt is signed with its own nonce.
+            install(com.genflowly.providers.EngineSigning) { signer = engineSigner }
             install(HttpTimeout) {
                 requestTimeoutMillis = 60_000L
                 connectTimeoutMillis = 30_000L

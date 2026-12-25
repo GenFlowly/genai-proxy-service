@@ -30,6 +30,7 @@ import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.utils.CredentialHeaders
 import io.ktor.client.HttpClient
+import com.genflowly.providers.engineCustomer
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -120,6 +121,7 @@ class ConnectorsService(
         )
         return forward(
             path = "/connectors/openapi/preview",
+            customerId = customerId,
             payload = payload,
             onFailure = { failure ->
                 PreviewOpenApiConnectorResponse(
@@ -232,6 +234,7 @@ class ConnectorsService(
         )
         return forward(
             path = "/connectors/mcp/discover",
+            customerId = customerId,
             payload = payload,
             onFailure = { failure ->
                 DiscoverMcpConnectorResponse(
@@ -674,10 +677,12 @@ class ConnectorsService(
 
     private suspend inline fun <reified T> forward(
         path: String,
+        customerId: String,
         payload: String,
         onFailure: (ErrorResponse) -> T,
     ): T = try {
         val response: HttpResponse = httpClient.post("$retrievalServerUrl$path") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(payload)
         }

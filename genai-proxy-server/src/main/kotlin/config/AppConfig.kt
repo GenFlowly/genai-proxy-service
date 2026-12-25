@@ -79,6 +79,8 @@ data class AppConfig(
      * provider ("voyage=voyage-4-large,openai=text-embedding-3-small"); EmbeddingConstants fills what is unset.
      */
     val embeddingDefaultModels: Map<String, String> = emptyMap(),
+    /** ENGINE_SERVICE_KEY: the key every call to the engine is signed with (UA-679); null sends them unsigned. */
+    val engineServiceKey: SecretValue? = null,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -137,6 +139,7 @@ data class AppConfig(
             embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
                 entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }
             }.toMap(),
+            engineServiceKey = System.getenv("ENGINE_SERVICE_KEY")?.trim()?.takeIf { it.isNotEmpty() }?.let(::SecretValue),
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {
@@ -155,6 +158,13 @@ data class AppConfig(
                 ?.toSet()
                 ?: emptySet()
     }
+}
+
+/** A secret from the environment; it never prints, so a logged config can't carry it. */
+class SecretValue(val value: String) {
+    override fun toString(): String = "SecretValue(***)"
+    override fun equals(other: Any?): Boolean = other is SecretValue && other.value == value
+    override fun hashCode(): Int = value.hashCode()
 }
 
 /**

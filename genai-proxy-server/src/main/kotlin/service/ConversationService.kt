@@ -102,13 +102,13 @@ class ConversationService(
         conversationId: String,
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
-    ): Set<String> {
+    ): PendingRunIds {
         val conversation = conversationRepository.getConversationById(conversationId)
         if (conversation == null || roleOn(conversationId, conversation, callerCustomerId) == null) {
             throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         }
         conversation.requireContentReadable(withholdBuildContent)
-        return conversationRepository.getPendingRuns(conversation.customerId, conversationId).map { it.runId }.toSet()
+        return PendingRunIds(conversation.customerId, conversationRepository.getPendingRuns(conversation.customerId, conversationId).map { it.runId }.toSet())
     }
 
     /**
@@ -124,7 +124,7 @@ class ConversationService(
         conversationId: String,
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
-    ): Set<String> {
+    ): PendingRunIds {
         val conversation = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val owner = conversation.customerId
@@ -137,7 +137,7 @@ class ConversationService(
             throw RunAnswerForbiddenException()
         }
         conversation.requireContentReadable(withholdBuildContent)
-        return conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet()
+        return PendingRunIds(owner, conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet())
     }
 
     /**
@@ -684,3 +684,10 @@ class ConversationService(
         }
     }
 }
+
+/**
+ * A conversation's pending run ids and its [owner], the account they run as:
+ * only the owner's turns are kept as pending runs (addPendingRun writes the
+ * owner's row), and the engine serves a run only to the account it ran as.
+ */
+data class PendingRunIds(val owner: String, val runIds: Set<String>)
