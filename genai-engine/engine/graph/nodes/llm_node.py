@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -12,7 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
 from encoding_library.utils.paygo import PaygoRefusal
-from encoding_library.utils.platform_keys import report_failure
+from encoding_library.utils.platform_keys import RATE_LIMITED, classify_exception, report_failure
 from graph.credentials import (
     credentials_for,
     platform_key_credentials,
@@ -127,6 +128,10 @@ async def _invoke_llm(llm, structured_llm, messages):
 _LLM_STEP_MAX_ATTEMPTS = int(os.getenv("LLM_STEP_MAX_ATTEMPTS", "3"))
 _LLM_STEP_INTERVAL_SEC = float(os.getenv("LLM_STEP_INTERVAL_SEC", "1.0"))
 _LLM_STEP_BACKOFF_RATE = float(os.getenv("LLM_STEP_BACKOFF_RATE", "2.0"))
+# A rate-limited call waits as long as the vendor asks before its next attempt,
+# up to this; a longer ask fails the call at once, since an earlier attempt
+# would only be refused again. The attempt limit above still holds.
+_LLM_STEP_RATE_LIMIT_MAX_WAIT_SEC = float(os.getenv("LLM_STEP_RATE_LIMIT_MAX_WAIT_SEC", "15"))
 
 # Fail-fast markers: retrying these wastes time (the proxy has no failover mid-run).
 _LLM_NONRETRIABLE_MARKERS = (
@@ -144,20 +149,95 @@ _LLM_TRANSIENT_MARKERS = (
 )
 
 
-def _is_transient_llm_error(e: BaseException) -> bool:
-    """should_retry predicate for the durable LLM step. Non-retriable markers win
-    (checked first) so a hard quota/auth/context error never burns retries;
-    unknown errors are treated as non-transient (conservative). A PAYGO
-    refusal (a FREE cap, no platform key) is never retried."""
-    if isinstance(e, PaygoRefusal):
+# Set on a rate-limited error whose vendor asked for longer than the cap.
+_WAIT_OVER_CAP = "vendor_wait_over_cap"
+
+
+def _retriable(e: BaseException) -> bool:
+    if isinstance(e, PaygoRefusal) or getattr(e, _WAIT_OVER_CAP, False):
         return False
     low = f"{type(e).__name__}: {e}".lower()
     if any(m in low for m in _LLM_NONRETRIABLE_MARKERS):
         return False
-    transient = any(m in low for m in _LLM_TRANSIENT_MARKERS)
+    return any(m in low for m in _LLM_TRANSIENT_MARKERS)
+
+
+def _is_transient_llm_error(e: BaseException) -> bool:
+    """should_retry predicate for the durable LLM step. Non-retriable markers win
+    (checked first) so a hard quota/auth/context error never burns retries;
+    unknown errors are treated as non-transient (conservative). A PAYGO
+    refusal (a FREE cap, no platform key) is never retried, nor a rate limit
+    whose vendor asked for longer than the cap."""
+    transient = _retriable(e)
     if transient:
         logger.warning("Durable LLM step: transient error, will retry — %s", str(e)[:200])
     return transient
+
+
+_RETRY_IN = re.compile(r"(?:try again|retry) in ((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", re.IGNORECASE)
+_RETRY_DELAY = re.compile(r"retryDelay['\"]?\s*:\s*['\"](\d+(?:\.\d+)?)s", re.IGNORECASE)
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def _vendor_wait_seconds(e: BaseException) -> float | None:
+    """How long a rate-limited vendor asked to wait: its retry-after-ms or
+    retry-after header, else the "try again in 10.777s" its message gives (all
+    a Responses stream's error event carries), else Gemini's retryDelay. None
+    when it asked nothing. Read before _drop_http_objects takes the response."""
+    headers = getattr(getattr(e, "response", None), "headers", None)
+    if headers is not None:
+        for name, seconds_per_unit in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+            try:
+                value = float(headers.get(name))
+            except (TypeError, ValueError):
+                continue
+            if value >= 0:
+                return value * seconds_per_unit
+    text = str(e)
+    if match := _RETRY_IN.search(text):
+        return sum(float(n) * _UNIT_SECONDS[unit] for n, unit in _DURATION_PART.findall(match.group(1)))
+    if match := _RETRY_DELAY.search(text):
+        return float(match.group(1))
+    return None
+
+
+def _step_attempt() -> tuple[int, int] | None:
+    """(this attempt, out of) of the DBOS step running now, zero-based; None
+    outside a step."""
+    from dbos import DBOS
+
+    status = DBOS.step_status
+    if status is None or status.current_attempt is None or status.max_attempts is None:
+        return None
+    return status.current_attempt, status.max_attempts
+
+
+async def _wait_as_the_vendor_asks(e: Exception, wait: float | None, provider: str) -> None:
+    """Before DBOS retries a rate-limited call, waits out what the vendor asked
+    for beyond DBOS's own backoff, so the next attempt isn't refused for being
+    early. An ask above the cap fails the call now instead. A call that won't
+    be retried (the last attempt, an error that isn't transient) waits for
+    nothing. A Stop during the wait ends it: DBOS cancels the step."""
+    attempt = _step_attempt()
+    if wait is None or attempt is None or not _retriable(e) or classify_exception(e) != RATE_LIMITED:
+        return
+    current, attempts = attempt
+    if current + 1 >= attempts:
+        return
+    if wait > _LLM_STEP_RATE_LIMIT_MAX_WAIT_SEC:
+        setattr(e, _WAIT_OVER_CAP, True)
+        count("llm_step_rate_limit_total", outcome="over_cap", vendor=provider)
+        logger.info("Durable LLM step: %s asked to wait %.1fs, over the %.0fs cap; not retried",
+                    provider, wait, _LLM_STEP_RATE_LIMIT_MAX_WAIT_SEC)
+        return
+    count("llm_step_rate_limit_total", outcome="waited", vendor=provider)
+    observe("llm_step_rate_limit_wait_seconds", wait, vendor=provider)
+    backoff = _LLM_STEP_INTERVAL_SEC * _LLM_STEP_BACKOFF_RATE ** current
+    logger.info("Durable LLM step: %s asked to wait %.1fs; attempt %d of %d follows it",
+                provider, wait, current + 2, attempts)
+    if wait > backoff:
+        await asyncio.sleep(wait - backoff)
 
 
 # Exactly-once LLM step for the durable /runs path (P2). Registered only when DBOS
@@ -203,7 +283,9 @@ async def _llm_invoke_step(
         response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
     except Exception as e:
         _pooled_call_failed(credentials, e)
+        wait = _vendor_wait_seconds(e)
         _drop_http_objects(e)
+        await _wait_as_the_vendor_asks(e, wait, provider)
         raise
     _record_pooled_call(credentials, provider, model, response)
     out = {"response": response, "parsed": parsed, "parsing_error": parsing_error}
