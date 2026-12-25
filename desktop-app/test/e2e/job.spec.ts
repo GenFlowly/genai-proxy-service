@@ -185,6 +185,22 @@ test.describe('Coding jobs, CI mode', () => {
     expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe('# Demo\n');
   });
 
+  test("a request for a path outside the folder is asked on this Mac with the exact path, never in the chat; saved credentials are refused outright (UA-681)", async () => {
+    test.setTimeout(JOB_TEST_MS);
+    const job = server.queueJob(contractJob({ jobId: 'job_e2e_outside', preferences: { ...SAVED_FOR_CHAT, level: 'read' } }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'outside-folder'), GENFLOWLY_TEST_FOLDER: repo } });
+    const dialog = await windowTitled(launched.app, 'Let Claude Code read a file outside the folder?', await sinceClaim(job, DIALOG_MS));
+    await expect(dialog.getByTestId('path')).toHaveText('/private/etc/hosts');
+    await keepScreenshot(dialog, 'ua681-3-outside-folder-path-dialog');
+    await dialog.getByRole('link', { name: 'Deny' }).click();
+    await jobEnded(job, 'finished', Date.now());
+    // Nothing went to the chat: the cloud never answers for a path on this Mac.
+    expect(job.questions).toEqual([]);
+    const log = fs.readFileSync(path.join((await runnerState(launched.app)).logs, 'runner.log'), 'utf8');
+    expect(log).toMatch(/"event":"path outside the folder".*"answer":"deny"/);
+    expect(log).toMatch(/"event":"permission refused by path".*"why":"credentials"/);
+  });
+
   test('Stop from the server ends the CLI within about 2 s, and the job reads stopped', async () => {
     test.setTimeout(JOB_TEST_MS);
     const marker = `stop-marker-${Date.now()}`;

@@ -8,6 +8,7 @@ import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import type { LocalLevelRecord } from './localLevels';
+import { judgePaths, PathScope } from './pathPolicy';
 import { LogFields } from './log';
 import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
 import { McpServerOption, serverKey } from './mcpServers';
@@ -69,7 +70,29 @@ export interface Approval {
 export interface JobDialogs {
   chooseFolder(request: { workspace: string; agentName: string | null; stepName: string | null }, signal?: AbortSignal): Promise<string | null>;
   approve(request: ApprovalRequest, signal?: AbortSignal): Promise<Approval | null>;
+  /** Whether the coding agent may read or change this one path outside the job's folder (UA-681); null when nobody answers. */
+  allowPath(request: PathRequest, signal: AbortSignal): Promise<'allow' | 'deny' | null>;
 }
+
+/** A coding agent's request for one path outside the job's folder, as this Mac's dialog shows it. */
+export interface PathRequest {
+  cli: string;
+  tool: string;
+  access: 'read' | 'write';
+  path: string;
+  folder: string;
+}
+
+/** How long this Mac's dialog for a path outside the folder waits before the request is refused. */
+export const PATH_ASK_MS = 5 * 60_000;
+
+/** What the coding agent hears when a path request is refused; never the cloud's to answer. */
+export const PATH_REFUSALS = {
+  app: 'This run may not read or change the Unbiase Code app\'s own data.',
+  credentials: 'This run may not read or change saved credentials.',
+  workspace: "This run may not change the folder's git data, tool settings, hooks or CI workflows.",
+  outside: 'The person on this Mac did not allow this path outside the folder.',
+} as const;
 
 /** The context pack a run gets from the agent data folder (UA-391), with the line its record starts with. */
 export interface ContextForRun {
@@ -123,6 +146,11 @@ export interface JobLoopOptions {
   dialogs: JobDialogs;
   /** The levels the person chose in the run dialog on this Mac; a saved level above Read only runs without asking only when it is one of them (UA-689). */
   localLevels: LocalLevelRecord;
+  /** The app's own data folders (its profile): no run may read or change them, and no answer from the cloud lets it. */
+  appDirs: readonly string[];
+  /** The home folder the credential paths are in; the person's by default. */
+  home?: string;
+  pathAskMs?: number;
   /** Where the running job's id is kept, so the next launch can report a job a crash cut off. */
   currentJobPath: string;
   log: (event: string, fields?: LogFields) => void;
@@ -369,12 +397,13 @@ export class JobLoop {
       this.end(current, 'server');
     };
     const recallOn = this.recallFor(job, folder);
-    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn, level, secretsReadableAt: adapter.serverSecretsReadableAt ?? [] });
+    const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
+    const scope: PathScope = { folder, extra: learnedDir ? [learnedDir] : [], home: this.options.home ?? os.homedir(), appDirs: this.options.appDirs };
+    const mcp = await this.mcpFor(job, current.ended.signal, adapter, { folder, recallOn, level, secretsReadableAt: adapter.serverSecretsReadableAt ?? [] }, scope);
     if (current.ending) {
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
       return;
     }
-    const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
     const context = await this.contextFor(job, folder, adapter, learnedDir, runDir, job.prompt, recallOn);
     const skills = this.skillsInto(job, folder, runDir);
@@ -634,10 +663,10 @@ export class JobLoop {
   }
 
   /** The job's MCP servers and the ask tool for its run, or null when they couldn't be set up. */
-  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext): Promise<McpRun | null> {
+  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter, run: McpRunContext, scope: PathScope): Promise<McpRun | null> {
     if (!this.options.mcp) return null;
     try {
-      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name, run.level), run);
+      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name, run.level, scope), run);
     } catch (error) {
       this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
       return null;
@@ -649,7 +678,7 @@ export class JobLoop {
    * question at a time, in the chat; the replies go back as the tool's answers. Any other tool is
    * asked about with Allow / Deny. No answer, because the job ended, is a refusal.
    */
-  private asker(job: Job, signal: AbortSignal, cli: string, level: PermissionLevel): (request: AskRequest) => Promise<AskReply> {
+  private asker(job: Job, signal: AbortSignal, cli: string, level: PermissionLevel, scope: PathScope): (request: AskRequest) => Promise<AskReply> {
     const unanswered: AskReply = { behavior: 'deny', message: "The person didn't answer." };
     return async (request) => {
       const id = request.toolUseId || `ask_${Date.now()}`;
@@ -659,6 +688,13 @@ export class JobLoop {
         this.options.log('permission refused by level', { jobId: job.jobId, tool: request.toolName, level });
         return { behavior: 'deny', message: outside };
       }
+      // A file outside the folder is this Mac's to allow, never the cloud's; the app's data and credentials no one's (UA-681).
+      const paths = judgePaths(request, scope);
+      if (paths?.kind === 'refused') {
+        this.options.log('permission refused by path', { jobId: job.jobId, tool: request.toolName, why: paths.why });
+        return { behavior: 'deny', message: PATH_REFUSALS[paths.why] };
+      }
+      if (paths?.kind === 'outside') return this.askPathHere(job, signal, { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder });
       if (request.toolName === 'AskUserQuestion') {
         const questions = (Array.isArray(request.input.questions) ? request.input.questions : []) as Record<string, unknown>[];
         const answers: Record<string, string> = {};
@@ -685,6 +721,22 @@ export class JobLoop {
       if (answer.reply.trim().toLowerCase() === 'allow') return { behavior: 'allow' };
       return { behavior: 'deny', message: answer.reply.trim().toLowerCase() === 'deny' ? 'The person said no.' : answer.reply };
     };
+  }
+
+  /** Asks on this Mac about one path outside the folder; no answer within PATH_ASK_MS, or the job ending, is a refusal. */
+  private async askPathHere(job: Job, signal: AbortSignal, request: PathRequest): Promise<AskReply> {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), this.options.pathAskMs ?? PATH_ASK_MS);
+    try {
+      const answer = await untilAborted(this.options.dialogs.allowPath(request, controller.signal).catch(() => null), controller.signal);
+      this.options.log('path outside the folder', { jobId: job.jobId, tool: request.tool, access: request.access, answer: answer ?? 'none' });
+      return answer === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: PATH_REFUSALS.outside };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /** Puts one question to the person through the server and waits for the reply; null when the job ends first, or the server won't take it. */

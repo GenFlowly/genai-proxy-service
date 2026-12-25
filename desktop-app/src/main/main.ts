@@ -673,6 +673,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     workspaces,
     dialogs,
     localLevels: new LocalLevels(path.join(app.getPath('userData'), LOCAL_LEVELS_FILE)),
+    appDirs: [app.getPath('userData')],
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {
@@ -1328,10 +1329,12 @@ async function start(): Promise<void> {
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
   // Where a coding agent's commands may connect: the deployment's list, else the default (UA-689).
   const commandDomains = readCommandDomains(path.join(__dirname, '..'), app.isPackaged);
+  // No run reads or changes the app's own data, its trust records among it (UA-681).
+  const appDirs = [app.getPath('userData')];
   const adapters = new AdapterRegistry([
-    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
-    createCodexAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
-    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains }),
+    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
+    createCodexAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
+    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
   ]);
   // The step's Model lists (UA-561), read once now so the first editor open has them at hand.
   void adapters.models();

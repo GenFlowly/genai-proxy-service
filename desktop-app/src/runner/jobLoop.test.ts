@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext } from './jobLoop';
+import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { LOCAL_LEVELS_FILE, LocalLevels } from './localLevels';
 import { Workspaces } from './workspaces';
@@ -165,7 +165,7 @@ function fakeApi(jobs: Job[]) {
   return { api, events, finished, failed, saved, started, taken, ended, faults, queue, questions, answerQuestion };
 }
 
-function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {},
+function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null; path?: 'allow' | 'deny' | null | 'hang' } = {},
   extra: Partial<JobLoopOptions> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-'));
   const repo = gitRepo();
@@ -174,6 +174,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
   const folderAsks: unknown[] = [];
   const approvals: ApprovalRequest[] = [];
+  const pathAsks: PathRequest[] = [];
   const dialogs = {
     chooseFolder: jest.fn(async (request: unknown) => {
       folderAsks.push(request);
@@ -182,6 +183,10 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     approve: jest.fn(async (request: ApprovalRequest) => {
       approvals.push(request);
       return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const, servers: [] } : answers.approval;
+    }),
+    allowPath: jest.fn((request: PathRequest, _signal: AbortSignal): Promise<'allow' | 'deny' | null> => {
+      pathAsks.push(request);
+      return answers.path === 'hang' ? new Promise(() => undefined) : Promise.resolve(answers.path === undefined ? 'deny' : answers.path);
     }),
   };
   const onJob = jest.fn();
@@ -192,6 +197,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, sleep: (ms) => wait(Math.min(ms, 5)),
     localLevels: { allows: () => true, remember: () => undefined },
+    appDirs: [],
     ...extra,
   });
   const cleanup = () => {
@@ -199,7 +205,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
   };
-  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
+  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, pathAsks, onJob, repo, dir, currentJobPath, cleanup };
 }
 
 describe('the recall switch (UA-477)', () => {
@@ -972,6 +978,122 @@ describe('JobLoop', () => {
       t.answerQuestion('cq_3', 'Deny', ['Deny']);
       expect(await third).toEqual({ behavior: 'deny', message: 'The person said no.' });
       t.loop.stopJobs(['job_1']);
+    });
+
+    describe('a path outside the folder is never the cloud\'s to allow (UA-681)', () => {
+      function pathSetup(answers: { path?: 'allow' | 'deny' | null | 'hang' } = {}, level: 'read' | 'edit' = 'edit', extra: Partial<JobLoopOptions> = {}) {
+        const mcp = askingMcp();
+        const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'home-')));
+        const profile = path.join(home, 'Library', 'Application Support', 'Unbiase Code');
+        fs.mkdirSync(path.join(profile, 'agent-data', 'workspaces', 'w1', 'memory', 'learned'), { recursive: true });
+        fs.mkdirSync(path.join(home, '.ssh'));
+        fs.writeFileSync(path.join(home, '.ssh', 'id_ed25519'), 'key');
+        const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'elsewhere-')));
+        const t = setup([job({ preferences: { level, source: 'chat', conversationId: 'C1', projectId: 'P1', agentId: null } })], { hold: true }, answers, {
+          mcp: mcp.make, home, appDirs: [profile], pathAskMs: 200, ...extra,
+        });
+        const done = t.cleanup;
+        return { ...t, mcp, home, profile, elsewhere, cleanup: () => { done(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); } };
+      }
+      const ask = (toolName: string, input: Record<string, unknown>) => ({ toolName, input, toolUseId: `toolu_${toolName}` });
+
+      it("refuses the app's own data and saved credentials outright, at every level, however the path is spelled", async () => {
+        for (const level of ['read', 'edit'] as const) {
+          const t = pathSetup({ path: 'allow' }, level);
+          cleanup = t.cleanup;
+          t.loop.start();
+          await until(() => t.starts.length === 1);
+          const handle = t.mcp.handlers[0];
+          // At Read only a write is refused by the level first; either way no one is asked.
+          const app = { behavior: 'deny', message: PATH_REFUSALS.app };
+          const appWrite = level === 'read' ? { behavior: 'deny', message: "This run is read only: it doesn't allow edits." } : app;
+          const saved = { behavior: 'deny', message: PATH_REFUSALS.credentials };
+          expect(await handle(ask('Read', { file_path: path.join(t.home, '.ssh', 'id_ed25519') }))).toEqual(saved);
+          expect(await handle(ask('Read', { file_path: '~/.ssh/id_ed25519' }))).toEqual(saved);
+          expect(await handle(ask('Grep', { pattern: 'BEGIN', path: path.join(t.home, '.aws') }))).toEqual(saved);
+          expect(await handle(ask('Write', { file_path: path.join(t.profile, 'mcp-server-approvals.json'), content: '{}' }))).toEqual(appWrite);
+          expect(await handle(ask('Edit', { file_path: path.join(t.profile, 'coding-levels.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Write', { file_path: path.join(t.repo, '..', path.relative(path.dirname(t.repo), t.profile), 'workspaces.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Write', { file_path: path.join(t.profile.toUpperCase(), 'coding-levels.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Read', { file_path: path.join(t.profile, 'coding-levels.json') }))).toEqual(app);
+          expect(await handle(ask('Read', { file_path: path.join(t.profile.toUpperCase(), 'MCP-SERVER-APPROVALS.JSON') }))).toEqual(app);
+          expect(await handle(ask('Read', { file_path: path.join(t.home, 'Library', 'Application Support', 'Unbiase Code E2E', 'secrets.json') }))).toEqual(app);
+          // Through a link in the folder that points at the app's data, too.
+          fs.symlinkSync(t.profile, path.join(t.repo, 'profile-link'));
+          expect(await handle(ask('Write', { file_path: path.join(t.repo, 'profile-link', 'coding-levels.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Read', { file_path: path.join(t.repo, 'profile-link', 'coding-levels.json') }))).toEqual(app);
+          expect(t.questions).toEqual([]);
+          expect(t.pathAsks).toEqual([]);
+          t.loop.stopJobs(['job_1']);
+          await until(() => t.loop.running === null);
+          t.cleanup();
+        }
+        cleanup = () => undefined;
+      });
+
+      it("asks on this Mac, with the exact path, for any other path outside the folder; the person's answer decides, nothing goes to the cloud", async () => {
+        const t = pathSetup({ path: 'deny' }, 'read');
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const target = path.join(t.elsewhere, 'notes.txt');
+        expect(await t.mcp.handlers[0](ask('Read', { file_path: target }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Read', access: 'read', path: target, folder: t.repo }]);
+        t.dialogs.allowPath.mockResolvedValueOnce('allow');
+        expect(await t.mcp.handlers[0](ask('Glob', { pattern: '*.md', path: t.elsewhere }))).toEqual({ behavior: 'allow' });
+        expect(t.dialogs.allowPath.mock.calls[1][0]).toMatchObject({ tool: 'Glob', access: 'read', path: t.elsewhere });
+        expect(t.questions).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it('no answer on this Mac in time is a refusal, and so is the job ending while it waits', async () => {
+        const t = pathSetup({ path: 'hang' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        expect(await t.mcp.handlers[0](ask('Write', { file_path: path.join(t.elsewhere, 'x.txt') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect((t.dialogs.allowPath.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+        const waiting = t.mcp.handlers[0](ask('Write', { file_path: path.join(t.elsewhere, 'y.txt') }));
+        t.loop.stopJobs(['job_1']);
+        expect(await waiting).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.questions).toEqual([]);
+      });
+
+      it("refuses writes to the folder's git data, tool settings, hooks and CI workflows in any case; other files in the folder are asked as before", async () => {
+        const t = pathSetup({ path: 'allow' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const workspace = { behavior: 'deny', message: PATH_REFUSALS.workspace };
+        for (const file of ['.git/hooks/pre-commit', '.GIT/config', '.claude/settings.json', '.Claude', 'sub/.husky/pre-push', '.github/workflows/ci.yml', '.mcp.json', 'pkg/.npmrc', '.yarnrc.yml', '.pre-commit-config.yaml', '.vscode/tasks.json', '.envrc', '.codex/config.toml', '.cursor/rules']) {
+          expect(await t.mcp.handlers[0](ask('Write', { file_path: path.join(t.repo, file) }))).toEqual(workspace);
+        }
+        // Reading them is no write.
+        const reading = t.mcp.handlers[0](ask('Read', { file_path: path.join(t.repo, '.git', 'config') }));
+        await until(() => t.questions.length === 1);
+        t.answerQuestion('cq_1', 'Allow', ['Allow']);
+        expect(await reading).toEqual({ behavior: 'allow' });
+        expect(t.pathAsks).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it("the run's learned notes folder, inside the app's data, is the run's own", async () => {
+        const learnedDir = (t: { profile: string }) => path.join(t.profile, 'agent-data', 'workspaces', 'w1', 'memory', 'learned');
+        let profileOf = '';
+        const t = pathSetup({ path: 'deny' }, 'edit', {
+          learned: { dir: () => learnedDir({ profile: profileOf }), instruction: () => 'Keep notes.', snapshot: () => null, check: () => null },
+        });
+        profileOf = t.profile;
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const writing = t.mcp.handlers[0](ask('Write', { file_path: path.join(learnedDir(t), 'note.md') }));
+        await until(() => t.questions.length === 1);
+        t.answerQuestion('cq_1', 'Allow', ['Allow']);
+        expect(await writing).toEqual({ behavior: 'allow' });
+        expect(await t.mcp.handlers[0](ask('Write', { file_path: path.join(t.profile, 'agent-data', 'index.sqlite') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.app });
+        t.loop.stopJobs(['job_1']);
+      });
     });
 
     it("a tool the level doesn't give is refused without a question, so no Allow can widen the run (UA-465)", async () => {

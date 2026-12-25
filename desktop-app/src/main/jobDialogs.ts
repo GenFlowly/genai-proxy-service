@@ -1,7 +1,7 @@
 import { leftOutText } from '../runner/mcp-bridge/host';
 import { parseServerKey } from '../runner/mcpServers';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
-import { Approval, ApprovalRequest, Remember } from '../runner/jobLoop';
+import { Approval, ApprovalRequest, PathRequest, Remember } from '../runner/jobLoop';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
 import { dataPage, escapeAttribute, escapeText } from './page';
 
@@ -209,4 +209,34 @@ ${block}
 /** Whether the confirmation page's answer was yes. */
 export function parseConfirm(rawUrl: string): boolean {
   return rawUrl === `${CONFIRM_URL}yes` || rawUrl.startsWith(`${CONFIRM_URL}yes?`);
+}
+
+/** Where the path dialog's answers go; the window catches them. */
+export const PATH_URL = 'https://path.unbiase.invalid/';
+
+export function pathTitle(request: Pick<PathRequest, 'cli' | 'access'>): string {
+  return `Let ${request.cli} ${request.access === 'read' ? 'read' : 'change'} a file outside the folder?`;
+}
+
+/**
+ * Asks on this Mac before a coding agent reads or changes a path outside the job's folder (UA-681):
+ * the exact path in a monospace block, hidden characters spelled out. A question from the run would
+ * otherwise go to the cloud, whose answer must never open a path here. Deny has the focus.
+ */
+export function pathPage(request: PathRequest): string {
+  const title = pathTitle(request);
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+<p>${escapeText(request.cli)} wants to ${request.access === 'read' ? 'read' : 'change'} this path, which is outside the folder it works in. Allow it only if the task needs it.</p>
+<h2>Path</h2><pre class="command" data-testid="path">${escapeText(shellWord(request.path))}</pre>
+<dl style="margin-top:10px"><dt>Tool</dt><dd>${escapeText(request.tool)}</dd><dt>Folder</dt><dd>${escapeText(request.folder)}</dd></dl>
+<form method="get" action="${PATH_URL}allow">
+<footer><a class="button" href="${PATH_URL}deny" autofocus>Deny</a><button type="submit">Allow</button></footer>
+</form>`, PATH_URL));
+}
+
+/** The path dialog's answer: null for anything it didn't offer. */
+export function parsePathAnswer(rawUrl: string): 'allow' | 'deny' | null {
+  if (rawUrl === `${PATH_URL}deny`) return 'deny';
+  if (rawUrl === `${PATH_URL}allow` || rawUrl.startsWith(`${PATH_URL}allow?`)) return 'allow';
+  return null;
 }
