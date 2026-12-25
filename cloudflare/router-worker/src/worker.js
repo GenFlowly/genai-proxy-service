@@ -12,10 +12,32 @@
  * index.html title. The title comes from the unauthenticated /chat/meta
  * endpoint, which only answers for publicly shared conversations — private
  * ones 403 and keep the generic title.
+ *
+ * The API answers its own CORS, preflights included: the worker passes /api
+ * requests and responses through untouched. A conversation page is never
+ * indexed, and the log names the path only (a query string can carry search
+ * terms).
  */
 
 const CHAT_PATH_RE =
   /^\/chat\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+const NOT_INDEXED_RE = /^\/(chat|build)(\/|$)/;
+
+/**
+ * The path as the app's router reads it: escapes decoded, repeated slashes
+ * collapsed, letters lowercased, so /CHAT/<id>, /%63hat/<id> and //chat/<id>
+ * are all a share page to every check below.
+ */
+function routePath(pathname) {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape: the path as written
+  }
+  return path.replace(/\/{2,}/g, "/").toLowerCase();
+}
 
 /**
  * Title of a publicly shared conversation, or null for anything else
@@ -71,34 +93,19 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    // Handle CORS preflight at the edge
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, Authorization",
-          "Access-Control-Max-Age": "86400",
-        },
-      });
-    }
-
     const isApi = url.pathname.startsWith("/api");
+    const route = routePath(url.pathname);
     const targetUrl = new URL(request.url);
     targetUrl.hostname = isApi ? env.API_HOST : env.STATIC_HOST;
     targetUrl.protocol = "https:";
 
-    console.log({
-      incoming: url.pathname,
-      outgoing: targetUrl.toString(),
-    });
+    console.log({ path: url.pathname, upstream: targetUrl.hostname });
 
     // Kick off the title lookup before fetching the page so the two run in
     // parallel and the rewrite adds no extra latency.
     const chatMatch =
       !isApi && env.CONVERSATION_PREVIEWS === "true" && request.method === "GET"
-        ? url.pathname.match(CHAT_PATH_RE)
+        ? route.match(CHAT_PATH_RE)
         : null;
     const titlePromise = chatMatch
       ? fetchPublicConversationTitle(chatMatch[1], env)
@@ -113,26 +120,20 @@ export default {
       })
     );
 
-    // Add CORS headers to API responses
-    if (isApi) {
-      const newHeaders = new Headers(response.headers);
-      newHeaders.set("Access-Control-Allow-Origin", "*");
+    if (isApi) return response;
 
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: newHeaders,
-      });
-    }
-
+    let page = response;
     if (titlePromise) {
       const title = await titlePromise;
       const contentType = response.headers.get("content-type") || "";
       if (title && contentType.includes("text/html")) {
-        return withConversationTitle(response, title, url);
+        page = withConversationTitle(response, title, url);
       }
     }
 
-    return response;
+    if (!NOT_INDEXED_RE.test(route)) return page;
+    const notIndexed = new Response(page.body, page);
+    notIndexed.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return notIndexed;
   },
 };

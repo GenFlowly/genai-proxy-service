@@ -65,6 +65,7 @@ class InstructionListTest {
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
+        coEvery { it.mayShareWith(any(), any()) } returns true
     }
     private val blocks = mockk<BlockService>(relaxed = true).also {
         coEvery { it.isBlockedEitherWay(any(), any()) } returns false

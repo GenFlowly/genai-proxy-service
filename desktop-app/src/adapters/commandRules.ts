@@ -6,8 +6,11 @@ import path from 'path';
  * adapter turns these into its own CLI's sandbox settings.
  */
 
-/** Where a command may connect: package registries and GitHub. */
-export const COMMAND_DOMAINS = [
+/**
+ * Where a command may connect by default: package registries and GitHub. A deployment may name its
+ * own list instead (readCommandDomains in main/buildTarget.ts); each adapter takes the list it runs with.
+ */
+export const COMMAND_DOMAINS: readonly string[] = [
   'registry.npmjs.org', 'registry.yarnpkg.com',
   'pypi.org', 'files.pythonhosted.org',
   'crates.io', 'index.crates.io', 'static.crates.io',
@@ -15,6 +18,39 @@ export const COMMAND_DOMAINS = [
   'rubygems.org',
   'github.com', '*.github.com', '*.githubusercontent.com',
 ];
+
+/** A host a command may reach, as the sandboxes take it: a lowercase name with a dot, or `*.` and one; never `*` alone, a port or a scheme. */
+const DOMAIN = /^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * A deployment's command domains, a list or a comma-separated string: null when there is none or
+ * any entry isn't a host (so the default stays), an empty list when it names none (commands reach
+ * nothing).
+ */
+export function parseCommandDomains(value: unknown): string[] | null {
+  if (value === undefined || value === null) return null;
+  const entries = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : null;
+  if (!entries) return null;
+  const domains = entries.map((entry) => (typeof entry === 'string' ? entry.trim().toLowerCase() : null));
+  if (domains.some((domain) => domain === null)) return null;
+  const named = (domains as string[]).filter(Boolean);
+  if (typeof value === 'string' && !value.trim()) return [];
+  return named.every((domain) => DOMAIN.test(domain)) ? [...new Set(named)] : null;
+}
+
+/**
+ * Files in a workspace folder that configure or run code outside a run (UA-689, UA-711): git's own
+ * data and hooks, Claude Code's settings and hooks, the folder's MCP setup, the editor's tasks,
+ * direnv's file and the CI workflows. What a run wrote there would run at the person's next git,
+ * claude or editor session in the folder, outside every sandbox, so no run may write them. Paths
+ * are relative to the folder, in gitignore style.
+ */
+export const PROTECTED_WORKSPACE_FILES = ['.git', '.git/**', '.claude/**', '.mcp.json', '.vscode/**', '.envrc', '.github/workflows/**'];
+
+/** The folder by its path and by its real path, the one a tool's check may see. */
+export function folderPaths(folder: string): string[] {
+  return [...new Set([folder, realPath(folder)])];
+}
 
 /**
  * Saved credentials in the home folder that a command may not read (UA-234): keys and tokens; the

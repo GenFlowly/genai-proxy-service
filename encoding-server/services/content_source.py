@@ -4,8 +4,9 @@ SQS bodies, Step Functions inputs and outputs, and dead-letter messages carry
 only the keys of the item being indexed (to_pointer_state). The lambdas that
 need the text read it from the table that owns it (load_raw_data) and keep it
 in memory, so queues, workflow history and execution logs never hold chat,
-note, instruction, part or memory text. EMAIL has no source table, so its payload
-still travels whole.
+note, instruction, part or memory text. A type without a source table (EMAIL)
+would travel whole, so ingest refuses it and the pipeline never starts or
+plans it (is_source_backed).
 
 The keys in a message come from the authenticated caller's request, so every
 lookup is scoped to that customer: notes and memories by their partition key,

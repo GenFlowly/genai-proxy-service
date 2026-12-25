@@ -1879,8 +1879,9 @@ describe('ConversationHistoryComponent', () => {
 
             await waitFor(() => expect(loadHistoryCache('cust-1', 'build')?.items.map(c => c.conversationId)).toEqual(['conv-1', 'conv-2']))
             expect(loadHistoryCache('cust-1', 'chat')?.items.map(c => c.conversationId)).toEqual(['conv-chat'])
-            expect(localStorage.getItem('cust-1_conversation_history_cache_v1_build')).not.toBeNull()
-            expect(localStorage.getItem('cust-1_conversation_history_cache_v1_chat')).not.toBeNull()
+            expect(sessionStorage.getItem('cust-1_conversation_history_cache_v1_build')).not.toBeNull()
+            expect(sessionStorage.getItem('cust-1_conversation_history_cache_v1_chat')).not.toBeNull()
+            expect(localStorage.getItem('cust-1_conversation_history_cache_v1_build')).toBeNull()
         })
 
         test("refreshes for its own space's changes and for unscoped ones, not for Chat's", async () => {

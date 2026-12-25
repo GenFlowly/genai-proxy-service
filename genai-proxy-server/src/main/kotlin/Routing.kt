@@ -153,6 +153,7 @@ object Routes {
     const val DEVICE_REVOKE = "$API_V1/devices/{deviceId}/revoke"
     const val DEVICE_AUDIT = "$API_V1/devices/{deviceId}/audit"
     const val DEVICE_KEYS = "$API_V1/devices/{deviceId}/keys"
+    const val DEVICE_CHALLENGE = "$API_V1/devices/{deviceId}/challenge"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
@@ -437,7 +438,7 @@ fun Application.configureRouting(
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
-        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys) }
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null) {
             registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, appConfig.syncVectorsMaxRows, desktopReleases)
         }
@@ -447,7 +448,7 @@ fun Application.configureRouting(
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)
-        registerOnboardCustomerRoutes(customerProfileService, appConfig)
+        registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain))
         registerGetTextGenerationModelsRoutes(aiModelsService, customerProfileService, vendorAllowlistService)
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService)
@@ -486,7 +487,7 @@ fun Application.configureRouting(
         registerGetAgentRoutes(graphService, customerProfileService)
         registerAgentSpecRoutes(agentSpecService, customerProfileService)
         registerProviderStatsRoutes(providerStatsService, customerProfileService)
-        registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
+        registerUpdateAgentRoutes(graphService, customerProfileService, adminGuard)
         registerVersioningRoutes(versioningService, customerProfileService)
         registerAgentTestRunRoutes(agentTestRuns, customerProfileService)
         registerForkAgentRoutes(graphService, customerProfileService)

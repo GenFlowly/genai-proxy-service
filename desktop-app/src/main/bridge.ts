@@ -1,6 +1,7 @@
 import type { WebPreferences } from 'electron';
 import type { CliModels } from '../adapters/models';
-import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../agent-data/model';
+import path from 'path';
+import { ConversationVendor, isConversationVendor, isVendor, Vendor, VENDOR_NAMES } from '../agent-data/model';
 import type { Device } from '../connectors/device';
 import type { EngineState } from '../engine/supervisor';
 import type { HostIdentity } from '../facade/types';
@@ -15,6 +16,7 @@ import type { PauseReason, SearchStatus } from '../engine/search';
 import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader';
 import type { InstalledModel } from '../models/types';
 import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
+import type { ConfirmRequest } from './jobDialogs';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
@@ -143,9 +145,12 @@ export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 export type BridgeCall = keyof typeof BRIDGE_CHANNELS;
 
-/** The main window's page: sandboxed like every other, plus the preload that gives our site the bridge. */
-export function mainWindowPreferences(preload: string, appOrigins: readonly string[]): WebPreferences {
-  return { ...WEB_PREFERENCES, preload, additionalArguments: [`${APP_ORIGINS_SWITCH}${appOrigins.join(',')}`] };
+/**
+ * The main window's page: sandboxed like every other, plus the preload that gives our site the
+ * bridge. DevTools only with `devTools` (an unpackaged app, UA-711).
+ */
+export function mainWindowPreferences(preload: string, appOrigins: readonly string[], devTools = false): WebPreferences {
+  return { ...WEB_PREFERENCES, devTools, preload, additionalArguments: [`${APP_ORIGINS_SWITCH}${appOrigins.join(',')}`] };
 }
 
 /** The sync as the page's bridge calls it. */
@@ -165,6 +170,11 @@ export interface SettingsBridgeDeps {
   secrets: SecretNames;
   /** The Mac app's own window for typing a secret; null when the person cancels. */
   askSecret(request: { server: string; name: string }): Promise<string | null>;
+  /**
+   * The Mac app's own window that asks before a destructive call goes ahead (UA-719): it says what
+   * will happen; true only when the person pressed its button.
+   */
+  confirm(request: ConfirmRequest): Promise<boolean>;
   test(server: LocalServer): Promise<TestOutcome>;
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
@@ -260,6 +270,16 @@ function modelArg(value: unknown): string {
   return value;
 }
 
+/** What a destructive call throws when the person said no on this Mac (UA-719). */
+export const NOT_CONFIRMED = 'Not done: it was cancelled on this Mac.';
+
+function bytesText(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} bytes`;
+}
+
 function countArg(value: unknown, fallback: number, max: number): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) throw new Error('Not a count.');
@@ -295,6 +315,12 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     if (!deps.search) throw new Error('Search is not available in this Mac app.');
     return deps.search;
   };
+  // A destructive call goes ahead only once the person said yes in the Mac app's own window.
+  const confirmed = async (request: ConfirmRequest, event: string, fields: LogFields): Promise<void> => {
+    const yes = await deps.confirm(request).catch(() => false);
+    deps.log(yes ? `${event} confirmed` : `${event} not confirmed`, fields);
+    if (!yes) throw new Error(NOT_CONFIRMED);
+  };
 
   return {
     localSecrets: async () => {
@@ -321,6 +347,11 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     },
     forgetLocalSecret: async (serverId, secretName) => {
       const { server, name } = await secretOf(serverId, secretName);
+      await confirmed({
+        title: `Remove ${name} from this Mac?`,
+        message: `${name}, a secret of the local MCP server ${server.name}, is deleted from this Mac's Keychain. The server won't start until it is set again.`,
+        action: 'Remove',
+      }, 'mcp secret removal', { server: server.id, name });
       await deps.secrets.delete(server.id, name);
       deps.log('mcp secret removed', { server: server.id, name });
     },
@@ -393,15 +424,62 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     revealAgentData: async () => deps.agentData.reveal(),
     removeImported: async (vendor) => deps.agentData.removeImported(vendorArg(vendor)),
     planRemoveOriginals: async (vendor) => deps.agentData.planRemoveOriginals(vendorArg(vendor)),
-    removeOriginals: async (vendor, planId) => deps.agentData.removeOriginals(vendorArg(vendor), idArg(planId, 'a plan')),
-    adoptProposalSecrets: async (proposalId, serverId) => deps.agentData.adoptProposalSecrets(idArg(proposalId, 'a proposal'), idArg(serverId, 'a server')),
+    removeOriginals: async (vendor, planId) => {
+      const tool = vendorArg(vendor);
+      const id = idArg(planId, 'a plan');
+      const plan = deps.agentData.removalPlan(id);
+      // A plan that is gone, or another tool's, is refused by removeOriginals itself, as before.
+      if (plan && plan.vendor === tool) {
+        await confirmed({
+          title: `Move ${VENDOR_NAMES[tool]}'s originals to the Trash?`,
+          message: `${plan.goes.length} ${plan.goes.length === 1 ? 'file' : 'files'} (${bytesText(plan.bytes)}) that ${VENDOR_NAMES[tool]} keeps on this Mac go to the Trash. Unbiase Code keeps its own copy in the agent data folder.`,
+          details: plan.goes.map((file) => file.path),
+          action: 'Move to Trash',
+        }, 'originals removal', { vendor: tool, files: plan.goes.length });
+      }
+      return deps.agentData.removeOriginals(tool, id);
+    },
+    adoptProposalSecrets: async (proposalId, serverId) => {
+      const proposalArg = idArg(proposalId, 'a proposal');
+      const serverArg = idArg(serverId, 'a server');
+      const proposal = (await deps.agentData.proposals()).find((p) => p.id === proposalArg);
+      // A proposal that is gone is refused by adoptProposalSecrets itself, as before.
+      if (proposal) {
+        const server = (await deps.localServers()).find((s) => s.id === serverArg);
+        await confirmed({
+          title: `Keep ${proposal.name}'s values as secrets on this Mac?`,
+          message: `The values of these variables in ${proposal.sourcePath} are copied into this Mac's Keychain as secrets of the local MCP server ${server?.name ?? serverArg}, and are given to it when it starts. They never leave this Mac.`,
+          details: proposal.envKeys,
+          action: 'Keep them',
+        }, 'proposal secrets adoption', { proposal: proposalArg, server: serverArg, secrets: proposal.envKeys.length });
+      }
+      return deps.agentData.adoptProposalSecrets(proposalArg, serverArg);
+    },
     terminalSwitch: async () => deps.agentData.terminalSwitch(),
     setTerminalSwitch: async (on) => {
       if (typeof on !== 'boolean') throw new Error('Not a switch position.');
       return deps.agentData.setTerminalSwitch(on);
     },
-    addTerminalSwitchToShell: async () => deps.agentData.addTerminalSwitchToShell(),
-    removeTerminalSwitchFromShell: async () => deps.agentData.removeTerminalSwitchFromShell(),
+    addTerminalSwitchToShell: async () => {
+      const state = deps.agentData.terminalSwitch();
+      await confirmed({
+        title: `Add the Terminal switch to ${path.basename(state.shellFile)}?`,
+        message: `These lines go into ${state.shellFile}, in a marked block, so claude and codex in a new Terminal window use Unbiase Code's copies of their folders.`,
+        details: state.lines,
+        action: 'Add',
+      }, 'terminal switch shell edit', { add: true });
+      return deps.agentData.addTerminalSwitchToShell();
+    },
+    removeTerminalSwitchFromShell: async () => {
+      const state = deps.agentData.terminalSwitch();
+      await confirmed({
+        title: `Remove the Terminal switch from ${path.basename(state.shellFile)}?`,
+        message: `Unbiase Code's marked block is taken out of ${state.shellFile}, so claude and codex in a new Terminal window use their own folders again.`,
+        details: state.lines,
+        action: 'Remove',
+      }, 'terminal switch shell edit', { add: false });
+      return deps.agentData.removeTerminalSwitchFromShell();
+    },
     agentDataVersion: async () => deps.agentData.version(),
     reviewRuns: async () => deps.agentData.reviewRuns(),
     setReviewRuns: async (on) => {
@@ -467,6 +545,16 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     removeAccountData: async (accountId) => {
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
+      const partition = (await deps.sync.partitions()).find((p) => p.id === id);
+      // An account that isn't on this Mac is refused by removeAccountData itself, as before.
+      if (partition) {
+        const { counts } = partition;
+        await confirmed({
+          title: `Remove ${partition.displayName ?? 'this account'}'s data from this Mac?`,
+          message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
+          action: 'Remove',
+        }, 'account data removal', { account: id });
+      }
       await deps.sync.removeAccountData(id);
     },
     partitions: async () => deps.sync.partitions(),
@@ -605,19 +693,77 @@ export function fromSettingsPage(event: BridgeEvent, mainContents: unknown, appO
   return !!mainContents && event.sender === mainContents && !!frame && frame.parent === null && isAllowedUrl(frame.url, appOrigins);
 }
 
+/** The web app's Settings pages (genai-react-app's /settings/*), where the Mac app's settings live. */
+export const SETTINGS_ROUTE = '/settings';
+/** The agent editor (/agents/new, /agents/<id>), where a Code agent's step gets its folder. */
+export const AGENT_EDITOR_ROUTE = '/agents';
+
+/**
+ * The calls that read the imported conversations and notes, change a secret, delete or trash files,
+ * edit a shell file, remove an account's data, start a program or point a workspace at a folder,
+ * each with the web app's routes that make them (UA-719). From any other page of our origin they
+ * are refused, so a script that got into, say, a chat's page doesn't reach them; the destructive
+ * ones also ask in the Mac app's own window. Every other call is open to every page of our origin.
+ */
+export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
+  setLocalSecret: [SETTINGS_ROUTE],
+  forgetLocalSecret: [SETTINGS_ROUTE],
+  testLocalServer: [SETTINGS_ROUTE],
+  changeFolder: [SETTINGS_ROUTE],
+  forgetFolder: [SETTINGS_ROUTE],
+  chooseFolder: [AGENT_EDITOR_ROUTE],
+  agentDataSources: [SETTINGS_ROUTE],
+  importAgentData: [SETTINGS_ROUTE],
+  agentDataSummary: [SETTINGS_ROUTE],
+  importedConversations: [SETTINGS_ROUTE],
+  importedConversation: [SETTINGS_ROUTE],
+  mcpProposals: [SETTINGS_ROUTE],
+  folderNotes: [SETTINGS_ROUTE],
+  deleteNote: [SETTINGS_ROUTE],
+  revealAgentData: [SETTINGS_ROUTE],
+  removeImported: [SETTINGS_ROUTE],
+  planRemoveOriginals: [SETTINGS_ROUTE],
+  removeOriginals: [SETTINGS_ROUTE],
+  adoptProposalSecrets: [SETTINGS_ROUTE],
+  setTerminalSwitch: [SETTINGS_ROUTE],
+  addTerminalSwitchToShell: [SETTINGS_ROUTE],
+  removeTerminalSwitchFromShell: [SETTINGS_ROUTE],
+  continueInBuild: [SETTINGS_ROUTE],
+  attachLocalData: [SETTINGS_ROUTE],
+  removeAccountData: [SETTINGS_ROUTE],
+};
+
+/** Whether the page at `frameUrl` may make `call`: its path is one of the call's routes, or a page under one. */
+export function onCallRoute(call: BridgeCall, frameUrl: string): boolean {
+  const routes = CALL_ROUTES[call];
+  if (!routes) return true;
+  let pathname: string;
+  try {
+    pathname = new URL(frameUrl).pathname;
+  } catch {
+    return false;
+  }
+  return routes.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+}
+
+/** Whether a call may be answered: from the main window's top frame on our site, on a route that makes it. */
+export function bridgeCallAllowed(event: BridgeEvent, call: BridgeCall, mainContents: unknown, appOrigins: readonly string[]): boolean {
+  return fromSettingsPage(event, mainContents, appOrigins) && onCallRoute(call, event.senderFrame!.url);
+}
+
 export interface BridgeIpc {
   handle(channel: string, listener: (event: BridgeEvent, ...args: unknown[]) => unknown): void;
 }
 
-/** Answers the bridge's calls, refusing any that didn't come from our Settings page. */
+/** Answers the bridge's calls, refusing any that didn't come from our own page on a route that makes the call. */
 export function registerSettingsBridge(
   ipc: BridgeIpc,
   handlers: Record<BridgeCall, (...args: unknown[]) => Promise<unknown>>,
-  allowed: (event: BridgeEvent) => boolean,
+  allowed: (event: BridgeEvent, call: BridgeCall) => boolean,
 ): void {
   for (const call of Object.keys(BRIDGE_CHANNELS) as BridgeCall[]) {
     ipc.handle(BRIDGE_CHANNELS[call], (event, ...args) => {
-      if (!allowed(event)) throw new Error('Refused: only our own pages in the window may ask.');
+      if (!allowed(event, call)) throw new Error('Refused: only our own pages in the window may ask.');
       return handlers[call](...args);
     });
   }

@@ -10,6 +10,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import { RESOURCE_NAMES } from "./constants";
 
 export interface LambdaStackProps extends cdk.StackProps {
@@ -48,8 +49,6 @@ export interface LambdaStackProps extends cdk.StackProps {
     // (voyage/openai) run on the customer's own key, or for a PAYGO customer
     // without one on a platform key (SystemApiKeys, below).
     customerApiKeyTableName: string;
-    /** Auth0 client ids allowed to call POST /purge-vectors (comma-separated; empty refuses all). */
-    purgeAllowedClientIds?: string;
     // Cost and Usage settings pages: per-customer usage/cost rollup (write) and
     // embedding model pricing (read) — see genai-proxy-server's
     // UsageRollupRepository/ModelCatalogService for the owning side.
@@ -64,16 +63,37 @@ export interface LambdaStackProps extends cdk.StackProps {
     // versions item (SYSTEM#CACHE_VERSIONS, bumped when a vendor rejects a
     // platform key). Grants are limited to those two items.
     customerPreferencesTableName: string;
+    // Auth0 client ids (comma-separated) whose tokens belong to the web app
+    // and to the admin panel: a token's azp picks the caller's profile.
+    reactAppAuth0ClientIds: string;
+    adminPanelAuth0ClientIds: string;
+    /** Retention of every lambda's log group. */
+    logRetention: logs.RetentionDays;
 }
+
+// The ingest-email and purge-vectors functions are gone (UA-695, UA-725), but the deployed
+// ApiGatewayStack still imports their ARNs until its own update in the same deploy drops the
+// routes, and CloudFormation refuses to delete an export that is in use. These outputs keep each
+// export under its original logical id and name with the same ARN, written out instead of read
+// from the deleted function, so the LambdaStack update goes through. Remove them once every
+// stage has deployed the ApiGatewayStack without those routes.
+const RETIRED_FUNCTION_EXPORTS: Partial<Record<STAGES, Record<string, string>>> = {
+    [STAGES.BETA]: {
+        'ingest-email': 'ExportsOutputFnGetAttencodingservicedevelopmentingestemaillambda86FACD7DArn76A20F19',
+        'purge-vectors': 'ExportsOutputFnGetAttencodingservicedevelopmentpurgevectorslambda9079C45AArn0BD5AFE4',
+    },
+    [STAGES.PROD]: {
+        'ingest-email': 'ExportsOutputFnGetAttencodingserviceproductioningestemaillambda41210CD4Arn381CADF0',
+        'purge-vectors': 'ExportsOutputFnGetAttencodingserviceproductionpurgevectorslambda7D633798Arn70944BF1',
+    },
+};
 
 export class LambdaStack extends cdk.Stack {
 
-    public readonly ingestEmailLambda: lambda.Function;
     public readonly ingestNotesLambda: lambda.Function;
     public readonly parseAndChunkLambda: DockerImageFunction;
     public readonly createAndStoreLambda: DockerImageFunction;
     public readonly createCollectionsLambda: DockerImageFunction;
-    public readonly purgeVectorsLambda: DockerImageFunction;
     public readonly zillizHeartbeatLambda: DockerImageFunction;
     public readonly pollVoyageBatchesLambda: DockerImageFunction;
     public readonly accumulateVoyageNotesLambda: DockerImageFunction;
@@ -120,6 +140,14 @@ export class LambdaStack extends cdk.Stack {
             grantIndexPermissions: true,
         });
         const systemApiKeyUsageTable = dynamodb.Table.fromTableName(this, 'SystemApiKeyUsageTable', props.systemApiKeyUsageTableName);
+        // Platform keys and clusters are read through this index only
+        // (encoding_library.utils.platform_keys, SYSTEM_API_KEYS_KIND_INDEX default).
+        const grantSystemApiKeysQuery = (fn: lambda.IFunction) => {
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['dynamodb:Query'],
+                resources: [`${systemApiKeysTable.tableArn}/index/kindIndex`],
+            }));
+        };
         const customerPreferencesTable = dynamodb.Table.fromTableName(this, 'CustomerPreferencesTable', props.customerPreferencesTableName);
         // Stored vendor keys are KMS-encrypted by the proxy with one key
         // (genai-proxy-server-cdk KmsStack, export KMSKeyArn): the lambdas may
@@ -140,7 +168,7 @@ export class LambdaStack extends cdk.Stack {
         // rejects INVALID and writes lastUsedAt (UpdateItem), and per-key
         // usage is kept with ADD.
         const grantSystemApiKeys = (fn: lambda.IFunction) => {
-            systemApiKeysTable.grantReadData(fn);
+            grantSystemApiKeysQuery(fn);
             systemApiKeysTable.grant(fn, 'dynamodb:UpdateItem');
             systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
             fn.addToRolePolicy(new iam.PolicyStatement({
@@ -187,7 +215,7 @@ export class LambdaStack extends cdk.Stack {
             SYSTEM_API_KEY_USAGE_TABLE: props.systemApiKeyUsageTableName,
         };
         const grantPlatformVectorDb = (fn: lambda.IFunction, assigns: boolean) => {
-            systemApiKeysTable.grantReadData(fn);
+            grantSystemApiKeysQuery(fn);
             systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
             fn.addToRolePolicy(new iam.PolicyStatement({
                 actions: ['dynamodb:Query'],
@@ -202,39 +230,26 @@ export class LambdaStack extends cdk.Stack {
         // Each Milvus call a lambda makes for a customer is counted in their
         // CustomerAIUsage rollup (encoding_library.utils.usage_tracking
         // record_vector_db_op): one UpdateItem ADDing to the op's opCount.
-        // create-and-store and the batch poller have it through their
-        // read-write grant for embedding usage.
+        // create-and-store and the batch poller record embedding usage the same way.
         const vectorDbUsageEnv = { CUSTOMER_API_USAGE_TABLE: props.customerApiUsageTableName };
         const grantVectorDbUsage = (fn: lambda.IFunction) => {
             customerApiUsageTable.grant(fn, 'dynamodb:UpdateItem');
         };
 
+        // The /aws/lambda/<name> groups already exist in the accounts, so the
+        // retention is set on them (Custom::LogRetention), not by a new LogGroup.
+        const functionLogs = { logRetention: props.logRetention };
+
         // Drives each lambda's log level and user-content gating — see
         // genai-proxy-server/development.md "Logging policy".
         const appEnv = { APP_ENV: props.stage === STAGES.PROD ? 'production' : 'development' };
-
-        /**
-         * Ingest Email Lambda
-         * Validates payloads and pushes to SQS
-         */
-        this.ingestEmailLambda = new DockerImageFunction(this, `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-ingest-email-lambda`, {
-            functionName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-ingest-email-lambda`,
-            code: DockerImageCode.fromEcr(props.ingestionRepo, {
-                tagOrDigest: props.ingestionImageTag || 'ingestion-latest',
-                cmd: ['handlers.ingest_email_lambda.handler'],
-            }),
-            memorySize: 512,
-            timeout: cdk.Duration.seconds(900),
-            architecture: lambda.Architecture.X86_64,
-            environment: {
-                ...appEnv,
-                QUEUE_URL: props.ingestionQueue.queueUrl,
-                CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
-            },
-        });
-
-        props.ingestionQueue.grantSendMessages(this.ingestEmailLambda);
-        customerProfileTable.grantReadData(this.ingestEmailLambda);
+        // The lambdas that resolve the caller's profile from the token
+        // (encoding-server services/authorization_service.py).
+        const callerProfileEnv = {
+            CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
+            AUTH0_REACT_APP_CLIENT_IDS: props.reactAppAuth0ClientIds,
+            AUTH0_ADMIN_PANEL_CLIENT_IDS: props.adminPanelAuth0ClientIds,
+        };
 
         /**
          * Ingest Notes Lambda
@@ -249,15 +264,17 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 QUEUE_URL: props.ingestionQueue.queueUrl,
-                CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
+                ...callerProfileEnv,
             },
         });
 
         props.ingestionQueue.grantSendMessages(this.ingestNotesLambda);
-        customerProfileTable.grantReadData(this.ingestNotesLambda);
+        // The caller's profile: GetItem on (sub, client), Query on sub.
+        customerProfileTable.grant(this.ingestNotesLambda, 'dynamodb:GetItem', 'dynamodb:Query');
 
         /**
          * Processing Workflow
@@ -288,6 +305,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 3008,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 JOBLIB_TEMP_FOLDER: '/tmp',
@@ -301,7 +319,7 @@ export class LambdaStack extends cdk.Stack {
         contentSourceTables.forEach((table) => table.grant(this.parseAndChunkLambda, 'dynamodb:GetItem'));
         // Semantic chunking (only) embeds, on the customer's own hosted-provider
         // key or a platform key; the FREE cap check and a key's lock run here.
-        customerApiKeyTable.grantReadData(this.parseAndChunkLambda);
+        customerApiKeyTable.grant(this.parseAndChunkLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.parseAndChunkLambda);
         grantPaygo(this.parseAndChunkLambda);
         grantVendorKeyDecrypt(this.parseAndChunkLambda);
@@ -322,6 +340,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 3008,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 JOBLIB_TEMP_FOLDER: '/tmp',
@@ -334,22 +353,24 @@ export class LambdaStack extends cdk.Stack {
             },
         });
         contentSourceTables.forEach((table) => table.grant(this.createAndStoreLambda, 'dynamodb:GetItem'));
-        customerVectorDBConfigTable.grantReadData(this.createAndStoreLambda);
+        customerVectorDBConfigTable.grant(this.createAndStoreLambda, 'dynamodb:GetItem');
         grantPlatformVectorDb(this.createAndStoreLambda, true);
         // Embeds on the customer's own hosted-provider key (voyage/openai), or
         // a platform key for PAYGO customers.
-        customerApiKeyTable.grantReadData(this.createAndStoreLambda);
+        customerApiKeyTable.grant(this.createAndStoreLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.createAndStoreLambda);
         grantPaygo(this.createAndStoreLambda);
         // Store step marks NOTE rows synced and stamps INSTRUCTION and PART
-        // rows with their milvus_ids after insertion.
-        customerNotesTable.grantReadWriteData(this.createAndStoreLambda);
-        instructionsTable.grantReadWriteData(this.createAndStoreLambda);
-        partsTable.grantReadWriteData(this.createAndStoreLambda);
+        // rows with their milvus_ids after insertion: a conditional
+        // UpdateItem on the row it read (GetItem, above).
+        [customerNotesTable, instructionsTable, partsTable].forEach(
+            (table) => table.grant(this.createAndStoreLambda, 'dynamodb:UpdateItem')
+        );
         vectorSyncPendingTable.grant(this.createAndStoreLambda, 'dynamodb:DeleteItem');
-        // Cost and Usage: writes per-customer embedding usage after each
-        // embed call, reads AIModelCatalog to price it.
-        customerApiUsageTable.grantReadWriteData(this.createAndStoreLambda);
+        // Cost and Usage: adds per-customer embedding usage after each embed call (UpdateItem; the
+        // PAYGO cap read is grantPaygo's BatchGetItem), reads AIModelCatalog to price it. No Scan:
+        // CustomerAIUsage is keyed by customer, so a Scan would list every customer (UA-708).
+        grantVectorDbUsage(this.createAndStoreLambda);
         aiModelCatalogTable.grantReadData(this.createAndStoreLambda);
         grantVendorKeyDecrypt(this.createAndStoreLambda);
 
@@ -405,6 +426,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
@@ -418,19 +440,20 @@ export class LambdaStack extends cdk.Stack {
         });
         props.customerDocumentsBucket.grantReadWrite(this.pollVoyageBatchesLambda);
         this.voyageBatchJobsTable.grantReadWriteData(this.pollVoyageBatchesLambda);
-        customerVectorDBConfigTable.grantReadData(this.pollVoyageBatchesLambda);
+        customerVectorDBConfigTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:GetItem');
         grantPlatformVectorDb(this.pollVoyageBatchesLambda, true);
-        // Poller marks notes synced (store step) and resets them on failure
-        customerNotesTable.grantReadWriteData(this.pollVoyageBatchesLambda);
+        // Poller checks a note still exists (GetItem), marks it synced (store
+        // step) and resets it on failure (UpdateItem).
+        customerNotesTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:GetItem', 'dynamodb:UpdateItem');
         vectorSyncPendingTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:DeleteItem');
         // Polls/downloads a batch on the key it ran on: the job's customer's own
         // Voyage key, or the platform key the job names.
-        customerApiKeyTable.grantReadData(this.pollVoyageBatchesLambda);
+        customerApiKeyTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.pollVoyageBatchesLambda);
         // Cost and Usage: records the completed batch job's embedding usage
         // (job row already carries customer_id/model_name) against the
-        // catalog's batch-discounted rate.
-        customerApiUsageTable.grantReadWriteData(this.pollVoyageBatchesLambda);
+        // catalog's batch-discounted rate (UpdateItem only, UA-708).
+        grantVectorDbUsage(this.pollVoyageBatchesLambda);
         aiModelCatalogTable.grantReadData(this.pollVoyageBatchesLambda);
         grantVendorKeyDecrypt(this.pollVoyageBatchesLambda);
 
@@ -446,6 +469,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 1024,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_NOTES_TABLE: props.customerNotesTableName,
@@ -459,10 +483,16 @@ export class LambdaStack extends cdk.Stack {
         embeddingModelRegistryTable.grantReadData(this.accumulateVoyageNotesLambda);
         props.customerDocumentsBucket.grantReadWrite(this.accumulateVoyageNotesLambda);
         this.voyageBatchJobsTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
-        customerNotesTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
+        // Finds pending notes through the sparse status index and claims,
+        // stamps or resets each one (UpdateItem).
+        this.accumulateVoyageNotesLambda.addToRolePolicy(new iam.PolicyStatement({
+            actions: ['dynamodb:Query'],
+            resources: [`${customerNotesTable.tableArn}/index/${NOTES_EMBEDDING_STATUS_INDEX}`],
+        }));
+        customerNotesTable.grant(this.accumulateVoyageNotesLambda, 'dynamodb:UpdateItem');
         // Resolves each pending note's Voyage key (the customer's own, or a
         // platform key for PAYGO) before grouping notes per key.
-        customerApiKeyTable.grantReadData(this.accumulateVoyageNotesLambda);
+        customerApiKeyTable.grant(this.accumulateVoyageNotesLambda, 'dynamodb:GetItem');
         grantSystemApiKeys(this.accumulateVoyageNotesLambda);
         grantPaygo(this.accumulateVoyageNotesLambda);
         grantVendorKeyDecrypt(this.accumulateVoyageNotesLambda);
@@ -495,52 +525,21 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
                 ...platformVectorDbEnv,
                 ...vectorDbUsageEnv,
+                ...callerProfileEnv,
             },
         });
 
-        customerProfileTable.grantReadData(this.createCollectionsLambda);
-        customerVectorDBConfigTable.grantReadData(this.createCollectionsLambda);
+        customerProfileTable.grant(this.createCollectionsLambda, 'dynamodb:GetItem', 'dynamodb:Query');
+        customerVectorDBConfigTable.grant(this.createCollectionsLambda, 'dynamodb:GetItem');
         grantPlatformVectorDb(this.createCollectionsLambda, false);
         grantVectorDbUsage(this.createCollectionsLambda);
         grantVendorKeyDecrypt(this.createCollectionsLambda);
-
-        /**
-         * Purge Vectors Lambda (PDF plan 3.9)
-         * Deletes a customer's conversation vectors, or drops all their
-         * collections, when genai-proxy-server purges a conversation or a
-         * customer. Same image as create-collections with its own handler;
-         * service-only: the handler accepts just the Auth0 client-credentials
-         * tokens of the clients in PURGE_ALLOWED_CLIENT_IDS.
-         */
-        this.purgeVectorsLambda = new DockerImageFunction(this, `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-purge-vectors-lambda`, {
-            functionName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-purge-vectors-lambda`,
-            code: DockerImageCode.fromEcr(props.createCollectionsRepo, {
-                tagOrDigest: props.createCollectionsImageTag || 'create-collections-latest',
-                cmd: ['handlers.purge_vectors_lambda.handler'],
-            }),
-            memorySize: 512,
-            // API Gateway answers after 30 s anyway; the purge is idempotent and re-run by the proxy
-            timeout: cdk.Duration.seconds(60),
-            architecture: lambda.Architecture.X86_64,
-            environment: {
-                ...appEnv,
-                CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
-                PURGE_ALLOWED_CLIENT_IDS: props.purgeAllowedClientIds || '',
-                ...platformVectorDbEnv,
-                ...vectorDbUsageEnv,
-            },
-        });
-
-        customerProfileTable.grantReadData(this.purgeVectorsLambda);
-        customerVectorDBConfigTable.grantReadData(this.purgeVectorsLambda);
-        grantPlatformVectorDb(this.purgeVectorsLambda, false);
-        grantVectorDbUsage(this.purgeVectorsLambda);
-        grantVendorKeyDecrypt(this.purgeVectorsLambda);
 
         /**
          * Zilliz Heartbeat Lambda
@@ -559,6 +558,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
@@ -566,10 +566,12 @@ export class LambdaStack extends cdk.Stack {
             },
         });
 
-        customerVectorDBConfigTable.grantReadData(this.zillizHeartbeatLambda);
+        // Lists the customers with a cluster of their own (one Scan a day,
+        // projected to customerId), then reads each one's credentials.
+        customerVectorDBConfigTable.grant(this.zillizHeartbeatLambda, 'dynamodb:Scan', 'dynamodb:GetItem');
         // Platform clusters: read from the kindIndex, capacity written back
         // to each cluster's row.
-        systemApiKeysTable.grantReadData(this.zillizHeartbeatLambda);
+        grantSystemApiKeysQuery(this.zillizHeartbeatLambda);
         systemApiKeysTable.grant(this.zillizHeartbeatLambda, 'dynamodb:UpdateItem');
         grantVendorKeyDecrypt(this.zillizHeartbeatLambda);
 
@@ -578,5 +580,14 @@ export class LambdaStack extends cdk.Stack {
             schedule: events.Schedule.rate(cdk.Duration.days(1)),
             targets: [new targets.LambdaFunction(this.zillizHeartbeatLambda)],
         });
+
+        for (const [name, outputId] of Object.entries(RETIRED_FUNCTION_EXPORTS[props.stage] ?? {})) {
+            const functionName = `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-${name}-lambda`;
+            const output = new cdk.CfnOutput(this, `Retired-${name}-export`, {
+                value: cdk.Fn.sub(`arn:\${AWS::Partition}:lambda:\${AWS::Region}:\${AWS::AccountId}:function:${functionName}`),
+                exportName: `${this.stackName}:${outputId}`,
+            });
+            output.overrideLogicalId(outputId);
+        }
     }
 }

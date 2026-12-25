@@ -34,6 +34,7 @@ class ProfileClassRoutesTest {
     private fun profileWith(paygoEnabled: Boolean): CustomerProfileResponse {
         val profiles = mockk<CustomerProfileService>()
         every { profiles.paygoEnabled } returns paygoEnabled
+        every { profiles.isAdminPanelToken(any()) } returns false
         coEvery { profiles.getProfile(sub, "REACT_APP") } returns mapOf(
             "customerId" to s("CU-ada"), "username" to s("ada"), "accountClass" to s("PAYGO"), "tier" to s("FREE"),
         )

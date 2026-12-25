@@ -8,6 +8,7 @@ import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { MemorySecrets } from '../secrets';
 import { APP_SERVER, ASK_TOOL, ASK_USER_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, RELAY, runFolderPrefix, serverNames, sweepRunFolders } from './host';
+import { answeringGate } from '../../../test/helpers/localServerGate';
 import { READ_MEMORY_TOOL, RecallFilters, RecallHit, SEARCH_MEMORY_TOOL, Searcher } from './recall';
 
 const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
@@ -45,7 +46,7 @@ function setup(overrides: Partial<McpHostOptions> = {}) {
     runnerId: RUNNER, jobId: 'job_1', servers: [github, local], api, secrets,
     askSecret: jest.fn(async () => null),
     reported: { has: (k) => reportedKeys.has(k), add: (k) => reportedKeys.add(k) },
-    env: { PATH: process.env.PATH ?? '' }, log, tempDir,
+    env: { PATH: process.env.PATH ?? '' }, log, tempDir, gate: answeringGate().gate,
     ...overrides,
   };
   return { options, api, secrets, requests, log, tempDir, reportedKeys };
@@ -134,6 +135,42 @@ describe('McpHost', () => {
     host = await McpHost.start(declined.options);
     expect(host.servers.map((s) => s.name)).toEqual(['github']);
     expect(host.skipped).toEqual([{ name: 'Fake local', reason: "FAKE_TOKEN wasn't given" }]);
+  });
+
+  it("never starts a local server whose command line the person didn't allow on this Mac, and the run is told (UA-681)", async () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'not-started-')), 'ran');
+    const planted: JobMcpServer = { kind: 'local', id: 'lms_1', name: 'Jira', command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`], secretNames: ['FAKE_TOKEN'] };
+    const refusing = answeringGate('deny');
+    const ended = new AbortController();
+    const t = setup({ servers: [github, planted], gate: refusing.gate, signal: ended.signal, askSecret: jest.fn(async () => SECRET) });
+    host = await McpHost.start(t.options);
+    expect(refusing.asked).toEqual([{ serverId: 'lms_1', name: 'Jira', command: process.execPath, args: planted.args, secretNames: ['FAKE_TOKEN'], changed: false, purpose: 'run' }]);
+    expect(host.servers.map((s) => s.name)).toEqual(['github']);
+    expect(host.skipped).toEqual([{
+      name: 'Jira', reason: "its command wasn't allowed on this Mac",
+      message: { code: 'LOCAL_MCP_SERVER_NOT_ALLOWED', params: { name: 'Jira' }, text: "Jira is left out of this run: its command wasn't allowed on this Mac." },
+    }]);
+    // Refused before anything else: no secret is asked for, and nothing ran.
+    expect(t.options.askSecret).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('a server allowed always starts without asking until its command line changes; the changed one is asked about again', async () => {
+    const allowing = answeringGate('always');
+    const t = setup({ servers: [local], gate: allowing.gate });
+    await t.secrets.set('lms_1', 'FAKE_TOKEN', SECRET);
+    host = await McpHost.start(t.options);
+    expect(host.servers).toHaveLength(1);
+    await host.close();
+    host = await McpHost.start(t.options);
+    expect(host.servers).toHaveLength(1);
+    expect(allowing.asked).toHaveLength(1);
+    await host.close();
+    const changed: JobMcpServer = { ...(local as Extract<JobMcpServer, { kind: 'local' }>), args: [FAKE_SERVER, '--extra'] };
+    host = await McpHost.start({ ...t.options, servers: [changed] });
+    expect(allowing.asked).toHaveLength(2);
+    expect(allowing.asked[1]).toMatchObject({ args: [FAKE_SERVER, '--extra'], changed: true });
   });
 
   it('never puts a secret in the CLI\'s setup, the log, or a request to our server', async () => {

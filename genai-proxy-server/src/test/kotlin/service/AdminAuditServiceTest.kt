@@ -51,6 +51,13 @@ class AdminAuditServiceTest {
     }
 
     @Test
+    fun `a row is kept six calendar years, leap days included (HIPAA 164 316(b)(2)(i))`() {
+        val written = Instant.parse("2027-01-01T00:00:00Z")
+        val sixYearsLater = written.atZone(java.time.ZoneOffset.UTC).plusYears(6).toInstant()
+        assertTrue(!written.plus(AdminAuditService.RETENTION).isBefore(sixYearsLater))
+    }
+
+    @Test
     fun `timestamps are UTC with millis`() {
         assertEquals("2026-12-16T08:30:00.000Z", AdminAuditService.timestamp(Instant.parse("2026-12-16T08:30:00Z")))
     }

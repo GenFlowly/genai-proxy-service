@@ -1,8 +1,10 @@
 /**
- * Single builder for every per-customer localStorage key: all user data
- * persisted on this machine must be keyed `${customerId}_<suffix>` and built
- * through customerKey(), so per-customer data is greppable and attributable.
- * Logout wipes ALL of localStorage regardless (AuthContext.logout) — this
+ * Single builder for every per-customer storage key: all user data kept in
+ * the browser must be keyed `${customerId}_<suffix>` and built through
+ * customerKey(), so per-customer data is greppable and attributable. The
+ * account's content (utils/contentStorage.ts CONTENT_SUFFIXES) is kept only
+ * in the tab's sessionStorage; localStorage holds preferences and ids.
+ * Logout wipes ALL of both regardless (AuthContext.logout) — this
  * convention is defense-in-depth, not the cleanup mechanism.
  *
  * NEVER persist credentials or credential-adjacent data to localStorage:
