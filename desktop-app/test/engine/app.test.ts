@@ -11,9 +11,15 @@ describe('the engine in the app', () => {
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-app-')); });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('runs no engine in a build without a pin, which is every build until the first engine is published', () => {
+  it('runs no engine in a build without a pin', () => {
     expect(enginePin({ isPackaged: true, env: {}, appDir: dir })).toBeNull();
-    expect(fs.existsSync(path.join(__dirname, '..', '..', PIN_FILE))).toBe(false);
+  });
+
+  it('this build is paired with a published engine: the pin in the repo reads', () => {
+    const pinned = enginePin({ isPackaged: true, env: {}, appDir: path.join(__dirname, '..', '..') });
+    expect(pinned?.testDir).toBeNull();
+    expect(pinned?.pin.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(pinned?.pin.manifestSha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("runs the pinned engine, and in an unpackaged app under test a tree of its own; a packaged app ignores the test's", () => {
