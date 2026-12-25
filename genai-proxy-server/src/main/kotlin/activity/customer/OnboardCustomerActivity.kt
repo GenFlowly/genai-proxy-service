@@ -86,7 +86,6 @@ fun Route.registerOnboardCustomerRoutes(
                     sub = tokenSub,
                     client = client,
                     displayName = request.name,
-                    displayPicture = request.picture,
                     authHeader = authHeader,
                     userInfo = { userInfo.userInfo(accessToken) },
                 )

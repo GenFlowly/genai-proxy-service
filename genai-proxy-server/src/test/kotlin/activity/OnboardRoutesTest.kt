@@ -115,7 +115,7 @@ class OnboardRoutesTest {
         val response = onboard()
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), "attacker@example.com", "Mallory", "https://cdn.example.com/b.png", any(), any()) }
+        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), "attacker@example.com", "Mallory", null, any(), any()) }
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), adminEmail, any(), any(), any(), any()) }
         assertEquals("Bearer web-token", userInfoRequests.single().headers[HttpHeaders.Authorization])
         assertEquals("https://tenant.example.com/userinfo", userInfoRequests.single().url.toString())
@@ -141,6 +141,17 @@ class OnboardRoutesTest {
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("ADMIN_ACCOUNT_REQUIRED", Json.parseToJsonElement(response.bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content)
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `when Auth0 doesn't answer, the body's picture is not stored`() = testApplication {
+        userInfoBody = "{}"
+        setUp()
+
+        assertEquals(HttpStatusCode.OK, onboard().status)
+
+        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), null, "Boss", null, any(), any()) }
+        coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), "https://cdn.example.com/b.png", any(), any()) }
     }
 
     @Test

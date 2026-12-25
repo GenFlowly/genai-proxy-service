@@ -192,8 +192,10 @@ class CustomerProfileService(
      * and is asked for a new profile, for one whose email isn't yet a verified
      * one, and at every admin-panel sign-in (it then replaces the row's email,
      * name and picture with Auth0's, so an address changed or removed in Auth0
-     * stops being admin). [displayName] and [displayPicture] are the request's
-     * display fields, used for a new profile only when Auth0 gives none. An
+     * stops being admin). [displayName] is the request's display name, used
+     * for a new profile only when Auth0 gives none; the picture comes from
+     * Auth0 alone, so a request can't put a URL of its choosing in front of
+     * other people (a token without `openid` gets no /userinfo answer). An
      * admin-panel account needs Auth0 to answer with a verified email on the
      * admin domain, else [ForbiddenException] ADMIN_ACCOUNT_REQUIRED: a new
      * one is not written, an existing one keeps what Auth0 said.
@@ -202,7 +204,6 @@ class CustomerProfileService(
         sub: String,
         client: String,
         displayName: String?,
-        displayPicture: String?,
         authHeader: String? = null,
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): com.genflowly.models.CustomerProfile {
@@ -244,7 +245,7 @@ class CustomerProfileService(
             client,
             verifiedEmail = info?.verifiedEmail,
             name = profileName(info?.name) ?: profileName(displayName),
-            picture = profilePictureUrl(info?.picture) ?: profilePictureUrl(displayPicture),
+            picture = profilePictureUrl(info?.picture),
             authHeader = authHeader
         )
     }
@@ -357,11 +358,10 @@ class CustomerProfileService(
         sub: String,
         client: String,
         displayName: String?,
-        displayPicture: String?,
         authHeader: String? = null,
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): OnboardCustomerResponse {
-        val customerProfile = onboardCustomer(sub, client, displayName, displayPicture, authHeader, userInfo)
+        val customerProfile = onboardCustomer(sub, client, displayName, authHeader, userInfo)
 
         // Fetch additional details — independent reads keyed only by
         // customerId, so run them concurrently

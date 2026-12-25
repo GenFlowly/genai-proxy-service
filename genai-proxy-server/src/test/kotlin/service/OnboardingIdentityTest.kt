@@ -220,14 +220,15 @@ class OnboardingIdentityTest {
     }
 
     @Test
-    fun `a picture is kept only as an https URL, from Auth0 first and the request second`() = runTest {
+    fun `a picture comes from Auth0 alone and only as an https URL`() = runTest {
         newProfile()
 
-        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada", "https://cdn.example.com/body.png") { info(null, picture = "http://tracker.example/p.gif") }
-        coVerify { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), null, "Ada", "https://cdn.example.com/body.png", any(), any()) }
+        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { info(null, picture = "https://cdn.example.com/a.png") }
+        coVerify { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), null, "Ada", "https://cdn.example.com/a.png", any(), any()) }
 
-        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada", "javascript:alert(1)") { null }
-        coVerify { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), null, "Ada", null, any(), any()) }
+        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { info(null, picture = "http://tracker.example/p.gif") }
+        service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { null }
+        coVerify(exactly = 2) { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), null, "Ada", null, any(), any()) }
     }
 
     @Test
