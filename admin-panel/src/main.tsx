@@ -8,8 +8,11 @@ import { BrowserRouter } from 'react-router-dom'
 import './i18n'
 import App from './App'
 import { auth0ProviderOptions } from './config/auth0'
+import { forgetStoredTokens } from './config/auth0Storage'
+import { config } from './config/env'
 import { ThemeProvider, applyStoredTheme } from './shell/ThemeContext'
 
+forgetStoredTokens(config.auth0.cacheLocation)
 applyStoredTheme()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

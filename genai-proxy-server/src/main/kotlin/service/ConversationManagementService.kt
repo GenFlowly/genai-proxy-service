@@ -19,6 +19,7 @@ import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.SharedMessageView
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -208,22 +209,19 @@ class ConversationManagementService(
         conversationId: String,
         customerId: String
     ): DeleteResult {
-        return when (conversationService.getConversationRole(conversationId, customerId)) {
-            ShareRole.OWNER -> {
-                val attributes = conversationRepository.getConversationAttributes(conversationId, customerId)
-                // A build conversation's row stays as its tombstone, so every Mac's next pull drops it too.
-                if (attributes?.space == Space.BUILD) {
-                    conversationRepository.tombstoneBuildConversation(customerId, conversationId, Instant.now().toString())
-                }
-                contentDeletionService.requestConversationDeletion(customerId, conversationId, attributes?.parentConversationId)
-                DeleteResult.DELETED
+        if (isOwner(conversationId, customerId)) {
+            val attributes = conversationRepository.getConversationAttributes(conversationId, customerId)
+            // A build conversation's row stays as its tombstone, so every Mac's next pull drops it too.
+            if (attributes?.space == Space.BUILD) {
+                conversationRepository.tombstoneBuildConversation(customerId, conversationId, Instant.now().toString())
             }
-            ShareRole.EDIT, ShareRole.VIEW -> {
-                shareRepository.unshareConversationWithCustomer(conversationId, customerId)
-                DeleteResult.LEFT_SHARE
-            }
-            null -> throw forbidden(ConversationMessage.CONVERSATION_DELETE_FORBIDDEN, customerId, conversationId)
+            contentDeletionService.requestConversationDeletion(customerId, conversationId, attributes?.parentConversationId)
+            return DeleteResult.DELETED
         }
+        conversationService.getConversationRole(conversationId, customerId)
+            ?: throw forbidden(ConversationMessage.CONVERSATION_DELETE_FORBIDDEN, customerId, conversationId)
+        shareRepository.unshareConversationWithCustomer(conversationId, customerId)
+        return DeleteResult.LEFT_SHARE
     }
 
     /**
@@ -287,8 +285,10 @@ class ConversationManagementService(
      *
      * Any read access (owner, direct share, PUBLIC) suffices — a fork only
      * duplicates content the caller can already see, into the caller's own
-     * account. Pin state and project grouping are per-customer, so they are
-     * inherited only when the caller owns the source.
+     * account: a message the caller wrote is copied whole, anyone else's as
+     * the shared view shows it ([SharedMessageView.forkCopy]). Pin state and
+     * project grouping are per-customer, so they are inherited only when the
+     * caller owns the source.
      */
     suspend fun forkConversation(
         conversationId: String,
@@ -341,8 +341,9 @@ class ConversationManagementService(
         // when the exchange is already in the prompt.
         val newIdByOldId = toCopy.associate { it.messageId to UUID.randomUUID().toString() }
         for (message in toCopy) {
+            val visible = if (message.customerId == callerCustomerId) message else SharedMessageView.forkCopy(message)
             conversationRepository.createMessage(
-                message.copy(
+                visible.copy(
                     messageId = newIdByOldId.getValue(message.messageId),
                     conversationId = fork.conversationId,
                     previousMessageId = message.previousMessageId
@@ -461,21 +462,40 @@ class ConversationManagementService(
 
     // ─── Sharing ──────────────────────────────────────────────────────────────
 
+    /**
+     * Shares [conversationId] with [targetCustomerId] (a person, or PUBLIC for
+     * the link) as [role], as [SharePolicy] allows [sharedByCustomerId]: the
+     * owner, or a collaborator adding people as VIEW. A person not shared
+     * with yet must be one the sharer may name ([SharedUsersResolver.mayShareWith]);
+     * anyone else is refused as a block is (UserBlockedException), so the
+     * answer doesn't tell an unknown id, a hidden profile and a block apart.
+     */
     suspend fun shareConversation(
         conversationId: String,
         targetCustomerId: String,
         sharedByCustomerId: String,
         role: ShareRole
     ) {
-        requireEditOrOwner(conversationId, sharedByCustomerId, ConversationMessage.CONVERSATION_SHARE_FORBIDDEN)
+        SharePolicy.requireGrantable(role)
         val owner = conversationRepository.getConversationById(conversationId)
-            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
+            ?: throw forbidden(ConversationMessage.CONVERSATION_SHARE_FORBIDDEN, sharedByCustomerId, conversationId)
+        val isOwner = owner.customerId == sharedByCustomerId
+        if (!isOwner && !isCollaborator(conversationId, sharedByCustomerId)) {
+            throw forbidden(ConversationMessage.CONVERSATION_SHARE_FORBIDDEN, sharedByCustomerId, conversationId)
+        }
         if (conversationRepository.isConversationArchived(conversationId, owner.customerId)) {
             throw ConversationArchivedException()
         }
         blockService.ensureNotBlocked(sharedByCustomerId, targetCustomerId)
         blockService.ensureNotBlocked(owner.customerId, targetCustomerId)
-        if (shareRepository.getConversationShare(conversationId, targetCustomerId) == null) {
+        val existing = shareRepository.getConversationShareRow(conversationId, targetCustomerId)
+        when (SharePolicy.grant(sharedByCustomerId, isOwner, targetCustomerId, role, existing)) {
+            SharePolicy.Grant.UNCHANGED -> return
+            SharePolicy.Grant.REFUSED -> throw forbidden(ConversationMessage.CONVERSATION_SHARE_FORBIDDEN, sharedByCustomerId, conversationId)
+            SharePolicy.Grant.WRITE -> Unit
+        }
+        if (existing == null) {
+            if (!sharedUsersResolver.mayShareWith(sharedByCustomerId, targetCustomerId)) throw UserBlockedException()
             ensureConversationIsShareable(conversationId, owner.customerId)
         }
         shareRepository.shareConversationWithCustomer(conversationId, targetCustomerId, sharedByCustomerId, role)
@@ -490,29 +510,44 @@ class ConversationManagementService(
         }
     }
 
+    /** Takes [targetCustomerId] off [conversationId], as [SharePolicy.mayRevoke] allows [sharedByCustomerId]. */
     suspend fun unshareConversation(
         conversationId: String,
         targetCustomerId: String,
         sharedByCustomerId: String
     ) {
-        requireEditOrOwner(conversationId, sharedByCustomerId, ConversationMessage.CONVERSATION_UNSHARE_FORBIDDEN)
+        val isOwner = isOwner(conversationId, sharedByCustomerId)
+        val isCollaborator = !isOwner && isCollaborator(conversationId, sharedByCustomerId)
+        val existing = if (isCollaborator) shareRepository.getConversationShareRow(conversationId, targetCustomerId) else null
+        if (!SharePolicy.mayRevoke(sharedByCustomerId, isOwner, isCollaborator, targetCustomerId, existing)) {
+            throw forbidden(ConversationMessage.CONVERSATION_UNSHARE_FORBIDDEN, sharedByCustomerId, conversationId)
+        }
         shareRepository.unshareConversationWithCustomer(conversationId, targetCustomerId)
     }
 
+    /** Who [conversationId] is shared with: everyone for its owner, for an editor the people [SharedUsersResolver] lets them see. */
     suspend fun getSharedUsersForConversation(
         conversationId: String,
         callerCustomerId: String
     ): List<com.genflowly.models.CustomerProfile> {
         requireEditOrOwner(conversationId, callerCustomerId, ConversationMessage.CONVERSATION_LIST_SHARES_FORBIDDEN)
-        return sharedUsersResolver.getUsersWithSharedConversation(conversationId)
+        return if (isOwner(conversationId, callerCustomerId)) sharedUsersResolver.getUsersWithSharedConversation(conversationId)
+        else sharedUsersResolver.getUsersWithSharedConversationFor(callerCustomerId, conversationId)
     }
 
     private suspend fun requireOwner(conversationId: String, callerCustomerId: String, refusal: ConversationMessage) {
-        val role = conversationService.getConversationRole(conversationId, callerCustomerId)
-        if (role != ShareRole.OWNER) {
+        if (!isOwner(conversationId, callerCustomerId)) {
             throw forbidden(refusal, callerCustomerId, conversationId)
         }
     }
+
+    /** Whether [customerId] owns [conversationId]: its own row says so, never a share. */
+    private suspend fun isOwner(conversationId: String, customerId: String): Boolean =
+        conversationRepository.getConversationById(conversationId)?.customerId == customerId
+
+    /** Whether [conversationId] is shared with [customerId] directly to edit: a public link makes no collaborator. */
+    private suspend fun isCollaborator(conversationId: String, customerId: String): Boolean =
+        shareRepository.getConversationShareRow(conversationId, customerId)?.role == ShareRole.EDIT
 
     private suspend fun requireEditOrOwner(conversationId: String, callerCustomerId: String, refusal: ConversationMessage) {
         val role = conversationService.getConversationRole(conversationId, callerCustomerId)

@@ -164,6 +164,20 @@ class DesktopReleaseServiceTest {
     }
 
     @Test
+    fun `a release's zip sha256 rides on its entry and in updateTo as the manifest has it, and a release without one has no key`() = runBlocking {
+        val digest = "c".repeat(64)
+        bucket = { manifest(paired = "\"sha256\":\"$digest\",") }
+        val releases = service.feed()!!["releases"]!!.jsonArray
+        val current = releases[0].jsonObject
+        assertEquals(digest, current["sha256"]!!.jsonPrimitive.content)
+        assertEquals(digest, current["updateTo"]!!.jsonObject["sha256"]!!.jsonPrimitive.content)
+        val older = releases.last().jsonObject
+        assertEquals("0.1.0", older["version"]!!.jsonPrimitive.content)
+        assertNull(older["sha256"])
+        assertNull(older["updateTo"]!!.jsonObject["sha256"])
+    }
+
+    @Test
     fun `a release's minimumMacOS and paired engine ride on its entry and in updateTo, and the engines are listed with their download path`() = runBlocking {
         bucket = { manifest(engines = "[${engine()}]", paired = "\"minimumMacOS\":\"14.0\",\"engine\":\"1.0.0\",") }
         val feed = service.feed()!!

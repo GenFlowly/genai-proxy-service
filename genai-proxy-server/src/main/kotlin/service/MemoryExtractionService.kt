@@ -103,12 +103,12 @@ class MemoryExtractionService(
     private val appScope: AppScope,
     private val costCalculationService: CostCalculationService,
     /**
-     * When true (development and lower environments), log lines may include
-     * conversation/memory content; in production only ids and counts are
-     * logged.
+     * When true, and LOG_CONTENT=true outside production (ServingConfig.contentLoggingFromEnv),
+     * log lines may include conversation/memory content; otherwise only ids and counts are logged.
      */
-    private val logContent: Boolean
+    logContent: Boolean
 ) {
+    private val logContent = logContent && com.genflowly.config.ServingConfig.contentLoggingFromEnv
     private val logger = LoggerFactory.getLogger(MemoryExtractionService::class.java)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 

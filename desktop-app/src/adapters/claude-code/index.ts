@@ -3,7 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
-import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths, workspaceInPersonalFolder } from '../commandRules';
+import {
+  APP_PROFILE_GUARDED, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, folderPaths, globAnyCase, globEscape, personalPaths,
+  PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, workspaceInPersonalFolder,
+} from '../commandRules';
 import { claudeCodeCatalogDir, readClaudeCodeModels } from '../models';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
@@ -64,7 +67,7 @@ const writesLearned = (start: StartOptions): boolean => Boolean(start.learnedDir
  * commands unsandboxed. Claude Code itself runs outside it, so its sign-in folder stays its own;
  * commands read only its shell snapshots there (shellSnapshots).
  */
-export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env, learnedDir?: string): { sandbox: Record<string, unknown> } {
+export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env, learnedDir?: string, domains: readonly string[] = COMMAND_DOMAINS): { sandbox: Record<string, unknown> } {
   // The learned notes folder sits inside the app's profile, which is denied, so it is read again and written.
   const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env), ...(learnedDir ? [learnedDir] : [])];
   return {
@@ -73,7 +76,7 @@ export function commandSandbox(home: string, folder: string, env: NodeJS.Process
       failIfUnavailable: true,
       autoAllowBashIfSandboxed: true,
       allowUnsandboxedCommands: false,
-      network: { allowedDomains: COMMAND_DOMAINS },
+      network: { allowedDomains: [...domains] },
       filesystem: {
         allowWrite: [commandCacheFolder(home), ...(learnedDir ? [learnedDir] : [])],
         denyRead: [...credentialPaths(home, env), `${appProfilesPrefix(home)}*`, ...personalPaths(home)],
@@ -129,16 +132,58 @@ export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['edit_and_run'];
  */
 const ISOLATED = ['--setting-sources', '', '--strict-mcp-config', '--no-session-persistence'];
 
+/** An absolute path as Claude Code's rule pattern (`//` is the file system's root): its glob characters escaped, as written and in any case. */
+function absolutePatterns(literal: string): string[] {
+  const trimmed = literal.replace(/^\/+/, '').replace(/\/+$/, '');
+  return [...new Set([`//${globEscape(trimmed)}`, `//${globAnyCase(trimmed)}`])];
+}
+
+const rules = (tools: readonly string[], targets: readonly string[]) => tools.flatMap((tool) => targets.map((target) => `${tool}(${target})`));
+
+/**
+ * Permission rules that refuse every edit of the folder's protected folders (themselves and what is
+ * in them) and files, at its top and below, by its path and its real path, in any case. A deny rule
+ * wins over acceptEdits, an allow rule and the prompt tool's answer, and the sandbox keeps commands
+ * from writing what an Edit rule denies.
+ */
+export function protectedFileRules(folder: string): string[] {
+  const targets = folderPaths(folder).flatMap(absolutePatterns).flatMap((base) => [
+    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [globEscape(dir), globAnyCase(dir)]).flatMap((dir) => [`${base}/${dir}`, `${base}/${dir}/**`, `${base}/**/${dir}`, `${base}/**/${dir}/**`]),
+    ...PROTECTED_WORKSPACE_FILES.flatMap((file) => [globEscape(file), globAnyCase(file)]).flatMap((file) => [`${base}/${file}`, `${base}/**/${file}`]),
+  ]);
+  return rules(['Edit', 'Write'], [...new Set(targets)]);
+}
+
+/**
+ * Permission rules that refuse reading or changing saved credentials and the app's own data
+ * (APP_PROFILE_GUARDED in every app profile and in `appDirs`), at every level (UA-681): Claude Code's
+ * file tools run outside the OS sandbox, and its question for a path outside its folders would
+ * otherwise reach the cloud.
+ */
+export function guardedPathRules(home: string, appDirs: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): string[] {
+  const below = (patterns: string[]) => patterns.flatMap((pattern) => [pattern, `${pattern}/**`]);
+  const saved = below(credentialPaths(home, env).flatMap(absolutePatterns));
+  const prefix = appProfilesPrefix(home).replace(/^\/+/, '');
+  const profiles = [`//${globEscape(prefix)}*`, `//${globAnyCase(prefix)}*`, ...appDirs.flatMap(absolutePatterns)];
+  const guarded = below(profiles.flatMap((profile) => APP_PROFILE_GUARDED.map((entry) => `${profile}/${entry}`)));
+  return rules(['Read', 'Edit', 'Write'], [...new Set([...saved, ...guarded])]);
+}
+
 /**
  * The run's settings, as one --settings object (UA-392): the command sandbox at the run-commands
- * level, and Claude Code's own auto memory pointed at the run's learned notes folder, or switched
- * off when there is none, so no run of ours writes under ~/.claude/projects. --setting-sources ""
- * leaves auto memory on, and its default folder is the person's.
+ * level, the deny rules for the folder's protected files at every level that edits (UA-689), and
+ * Claude Code's own auto memory pointed at the run's learned notes folder, or switched off when
+ * there is none, so no run of ours writes under ~/.claude/projects. --setting-sources "" leaves auto
+ * memory on, and its default folder is the person's.
  */
-export function runSettings(start: StartOptions, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
-  const sandbox = start.level === 'edit_and_run' ? commandSandbox(home, start.folder, env, start.learnedDir) : {};
+export function runSettings(
+  start: StartOptions, home = os.homedir(), env: NodeJS.ProcessEnv = process.env, domains: readonly string[] = COMMAND_DOMAINS, appDirs: readonly string[] = [],
+): Record<string, unknown> {
+  const sandbox = start.level === 'edit_and_run' ? commandSandbox(home, start.folder, env, start.learnedDir, domains) : {};
+  const edits = start.level !== 'read' || start.review ? protectedFileRules(start.folder) : [];
+  const denied = { permissions: { deny: [...guardedPathRules(home, appDirs, env), ...edits] } };
   const memory = writesLearned(start) ? { autoMemoryDirectory: start.learnedDir } : { autoMemoryEnabled: false };
-  return { ...sandbox, ...memory };
+  return { ...sandbox, ...denied, ...memory };
 }
 
 /**
@@ -219,8 +264,11 @@ export function systemPromptArgs(start: StartOptions): string[] {
   return ['--append-system-prompt-file', file];
 }
 
-/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
-export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
+/**
+ * `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture); `commandDomains`: where
+ * commands may connect, COMMAND_DOMAINS by default; `appDirs`: the app's own data folders, never a run's.
+ */
+export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; commandDomains?: readonly string[]; appDirs?: readonly string[] }): Adapter {
   const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
   const args = (start: StartOptions): string[] => {
     const servers = start.mcp?.servers ?? [];
@@ -238,7 +286,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     ...skills.args,
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
-    '--settings', JSON.stringify(runSettings(start)),
+    '--settings', JSON.stringify(runSettings(start, os.homedir(), process.env, options.commandDomains ?? COMMAND_DOMAINS, options.appDirs ?? [])),
     '--add-dir', start.folder, ...(writesLearned(start) ? [start.learnedDir!] : []),
     ...systemPromptArgs(start),
     ...(start.model ? ['--model', start.model] : []),

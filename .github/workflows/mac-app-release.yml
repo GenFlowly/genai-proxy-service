@@ -270,7 +270,7 @@ jobs:
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --zip-file "out/release/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
             --engine "$ENGINE"
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors

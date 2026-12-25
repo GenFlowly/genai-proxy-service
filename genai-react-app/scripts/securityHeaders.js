@@ -46,6 +46,26 @@ function listSources(name, value) {
     return (value || '').split(/\s+/).filter(Boolean).map((item) => urlSource(name, item));
 }
 
+const S3_GLOBAL_HOST = /^https:\/\/(\*|(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.s3\.amazonaws\.com$/;
+const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d$/;
+
+/**
+ * Where the browser PUTs attachments: ATTACHMENT_UPLOAD_ORIGINS, and for each bucket named by S3's
+ * global host its host in ATTACHMENT_UPLOAD_REGION as well. The proxy's presigner (region only, no
+ * endpoint override) names the global host in us-east-1 and the regional one in any other region, or
+ * when the AWS SDK is set to use regional endpoints in us-east-1.
+ */
+function attachmentSources(env) {
+    const sources = listSources('ATTACHMENT_UPLOAD_ORIGINS', env.ATTACHMENT_UPLOAD_ORIGINS);
+    const region = (env.ATTACHMENT_UPLOAD_REGION || '').trim().toLowerCase();
+    if (!region) return sources;
+    if (!AWS_REGION.test(region)) throw new Error('ATTACHMENT_UPLOAD_REGION is not an AWS region');
+    return sources.flatMap((source) => {
+        const bucket = S3_GLOBAL_HOST.exec(source);
+        return bucket ? [source, `https://${bucket[1]}.s3.${region}.amazonaws.com`] : [source];
+    });
+}
+
 function contentSecurityPolicy(env) {
     if (env.REACT_APP_BACKEND_URL === undefined) {
         throw new Error('REACT_APP_BACKEND_URL must be set: the policy names the API the build calls');
@@ -57,7 +77,7 @@ function contentSecurityPolicy(env) {
         auth0,
         dsnSource(env.REACT_APP_SENTRY_DSN),
         urlSource('REACT_APP_SUPPORT_API_URL', env.REACT_APP_SUPPORT_API_URL),
-        ...listSources('ATTACHMENT_UPLOAD_ORIGINS', env.ATTACHMENT_UPLOAD_ORIGINS),
+        ...attachmentSources(env),
     ];
     const directives = [
         ['default-src', "'self'"],

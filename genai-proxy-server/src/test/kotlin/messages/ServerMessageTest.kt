@@ -54,11 +54,13 @@ class ServerMessageTest {
     }
 
     @Test
-    fun `an exception without a code answers with the fallback and its text as the detail`() {
-        val body = errorResponseOf(IllegalStateException("boom"), GeneralMessage.INTERNAL_ERROR)
-        assertEquals("INTERNAL_ERROR", body.code)
-        assertEquals("Internal server error: boom", body.error)
-        assertEquals("boom", body.detail)
+    fun `an exception without a code answers with the fallback and none of its text (UA-715)`() {
+        val leaky = IllegalArgumentException("Table CustomerCredentials, row of jane@example.com: key ending 4f2a")
+        val body = errorResponseOf(leaky, GeneralMessage.INVALID_REQUEST)
+        assertEquals("INVALID_REQUEST", body.code)
+        assertEquals("Invalid request", body.error)
+        assertEquals(null, body.detail)
+        assertEquals(null, body.params)
     }
 
     @Test

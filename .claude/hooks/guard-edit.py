@@ -12,13 +12,13 @@ import subprocess
 import sys
 
 GUARDRAILS = re.compile(
-    r"^(\.semgrep/|\.semgrepignore$|\.pre-commit-config\.yaml$|\.husky/|\.claude/settings\.json$|"
-    r"\.claude/hooks/|tools/security/|\.gitleaks\.toml$|\.gitleaksignore$|\.github/CODEOWNERS$|"
+    r"^(\.semgrep/|\.semgrepignore$|\.pre-commit-config\.yaml$|\.husky/|\.claude/|"
+    r"tools/security/|\.gitleaks\.toml$|\.gitleaksignore$|\.github/CODEOWNERS$|\.github/scripts/|"
     r"\.github/actionlint\.yaml$|\.github/dependabot\.yml$|"
     r"\.github/workflows/(security-checks|codeql|dependency-review|scorecard|gitleaks)\.yml$|"
-    r"AGENTS\.md$|.*/AGENTS\.md$|SECURITY\.md$|genai-proxy-server/src/main/kotlin/config/PublicRoute\.kt$)"
+    r"AGENTS\.md$|.*/AGENTS\.md$|CLAUDE\.md$|.*/CLAUDE\.md$|SECURITY\.md$|genai-proxy-server/src/main/kotlin/config/PublicRoute\.kt$)"
 )
-SUPPRESSION = re.compile(r"(#|//|/\*|<!--)\s*(nosemgrep\b|nosec\b|zizmor:\s*ignore|gitleaks:allow)", re.I)
+SUPPRESSION = re.compile(r"(#|//|/\*|<!--)\s*(nosem(?:grep)?\b|nosec\b|zizmor:\s*ignore|gitleaks:allow)", re.I)
 
 
 def relative_to_repo(path):
@@ -70,7 +70,7 @@ def main():
     if GUARDRAILS.match(rel):
         reasons.append(f"{rel} is part of the repo's security guardrails (AGENTS.md section 3)")
     if added_suppressions(tool, tool_input, path):
-        reasons.append("the edit adds a suppression comment (nosemgrep / nosec / zizmor: ignore / gitleaks:allow);"
+        reasons.append("the edit adds a suppression comment (nosem / nosemgrep / nosec / zizmor: ignore / gitleaks:allow);"
                        " only a person accepts an exception, with the reason next to it")
     if not reasons:
         return 0

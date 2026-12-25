@@ -27,7 +27,7 @@ describe('Sentry on the website', () => {
             tracesSampleRate: 0,
             integrations: [
                 Sentry.captureConsoleIntegration({ levels: ['error'] }),
-                Sentry.breadcrumbsIntegration({ console: true, dom: false, fetch: false, history: false, xhr: false }),
+                Sentry.breadcrumbsIntegration({ console: true, dom: true, fetch: false, history: false, xhr: false }),
             ],
             transport: transportOptions => Sentry.createTransport(transportOptions, async request => {
                 sent.push(typeof request.body === 'string' ? request.body : new TextDecoder().decode(request.body))
@@ -84,6 +84,50 @@ describe('Sentry on the website', () => {
             'HTTP 409',
         ])
         for (const envelope of sent) for (const leak of [PHI, KEY]) expect(envelope).not.toContain(leak)
+    })
+
+    test("a click is named by the element's tag, test id and role, never its title, label or alt text", async () => {
+        document.body.innerHTML = `
+            <div class="memories">
+                <button data-testid="memory-card" role="link" title="${PHI}" aria-label="${PHI}">${PHI}</button>
+                <img alt="${PHI}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" />
+            </div>`
+        ;(document.querySelector('button') as HTMLButtonElement).click()
+        ;(document.querySelector('img') as HTMLImageElement).click()
+        console.error('Opened a memory')
+        await Sentry.flush(2_000)
+
+        const clicks = events()[0].breadcrumbs.filter((b: { category: string }) => b.category === 'ui.click')
+        expect(clicks.map((b: { message: string }) => b.message)).toEqual(['button[data-testid="memory-card"][role="link"]', 'img'])
+        expect(sent.join('\n')).not.toContain('Jane')
+        document.body.innerHTML = ''
+    })
+
+    test('an error passed to console.warn is named by its class and code in the breadcrumb', async () => {
+        console.warn('Retrying the save:', new ServerMessageError(`Memory "${PHI}" changed`, 409, 'MEMORY_CHANGED'), { text: PHI })
+        console.error('Gave up')
+        await Sentry.flush(2_000)
+
+        const warnings = events()[0].breadcrumbs.filter((b: { level: string }) => b.level === 'warning')
+        expect(warnings[warnings.length - 1].message).toBe('Retrying the save: ServerMessageError: MEMORY_CHANGED')
+        expect(sent.join('\n')).not.toContain('Jane')
+    })
+
+    test("an error caused by a server's refusal reports the refusal by its code, and a JSON parse error without its text", async () => {
+        Sentry.captureException(new Error('The share failed', { cause: new ServerMessageError(`Can't share "${PHI}"`, 403, 'CONTENT_BLOCKED') }))
+        let parseError: unknown
+        try {
+            JSON.parse(`${PHI} is not JSON`)
+        } catch (e) {
+            parseError = e
+        }
+        console.error('Could not read the saved draft', parseError)
+        await Sentry.flush(2_000)
+
+        const [caused, parsed] = events()
+        expect(caused.exception.values.map((v: { value: string }) => v.value).sort()).toEqual(['CONTENT_BLOCKED', 'The share failed'])
+        expect(parsed.exception.values[0]).toMatchObject({ type: 'SyntaxError', value: '' })
+        expect(sent.join('\n')).not.toContain('Jane')
     })
 
     test("the app's own errors keep their text", async () => {

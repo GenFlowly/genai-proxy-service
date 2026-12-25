@@ -86,7 +86,11 @@ class OnboardRoutesTest {
         install(Authentication) {
             bearer("auth0") {
                 authenticate { credential ->
-                    val azp = if (credential.token == "panel-token") "panel-azp" else "web-azp"
+                    val azp = when (credential.token) {
+                        "panel-token" -> "panel-azp"
+                        "ios-token" -> "ios-azp"
+                        else -> "web-azp"
+                    }
                     JWTPrincipal(JWT.decode(JWT.create().withSubject(sub).withClaim("sub", sub).withClaim("azp", azp).sign(Algorithm.none())))
                 }
             }
@@ -115,7 +119,7 @@ class OnboardRoutesTest {
         val response = onboard()
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), "attacker@example.com", "Mallory", "https://cdn.example.com/b.png", any(), any()) }
+        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), "attacker@example.com", "Mallory", null, any(), any()) }
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), adminEmail, any(), any(), any(), any()) }
         assertEquals("Bearer web-token", userInfoRequests.single().headers[HttpHeaders.Authorization])
         assertEquals("https://tenant.example.com/userinfo", userInfoRequests.single().url.toString())
@@ -141,6 +145,44 @@ class OnboardRoutesTest {
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("ADMIN_ACCOUNT_REQUIRED", Json.parseToJsonElement(response.bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content)
         coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `when Auth0 doesn't answer, the body's picture is not stored`() = testApplication {
+        userInfoBody = "{}"
+        setUp()
+
+        assertEquals(HttpStatusCode.OK, onboard().status)
+
+        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), null, "Boss", null, any(), any()) }
+        coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), "https://cdn.example.com/b.png", any(), any()) }
+    }
+
+    @Test
+    fun `a token of an app no list names gets the web-app account whatever client the body names, and extra fields are ignored`() = testApplication {
+        setUp()
+
+        val response = client.post("/api/v1/onboard") {
+            bearerAuth("ios-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"sub":"$sub","client":"ADMIN_PANEL","email":"$adminEmail","email_verified":true,"given_name":"Boss","name":"Boss"}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        coVerify { profileRepo.onboardCustomer(sub, "REACT_APP", any(), "attacker@example.com", "Mallory", null, any(), any()) }
+        coVerify(exactly = 0) { profileRepo.onboardCustomer(any(), "ADMIN_PANEL", any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `an unreadable body is a 400 with a code`() = testApplication {
+        setUp()
+        val response = client.post("/api/v1/onboard") {
+            bearerAuth("web-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"no sub"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertEquals("INVALID_REQUEST_FORMAT", Json.parseToJsonElement(response.bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content)
     }
 
     @Test

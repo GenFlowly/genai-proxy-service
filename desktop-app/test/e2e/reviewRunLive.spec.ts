@@ -171,7 +171,8 @@ routes:
     await expect(page()).toHaveURL(new RegExp(`^${WEB}/build/[^/?#]+$`), { timeout: 300_000 });
     made.conversationId = decodeURIComponent(new URL(page().url()).pathname.split('/')[2]);
 
-    // The review runs after the reply; the Mac's record of it appears when it ends.
+    // The review runs after the reply; the Mac's record of it appears when it ends. It is read from Settings, as the page reads it (UA-719).
+    await page().goto(`${WEB}/settings/mac-app/conversations`);
     const runs = async () => page().evaluate(async (workspace) => {
       const bridge = (window as unknown as { unbiaseCode: { agentDataSummary(): Promise<{ workspaces: { id: string; names: string[] }[] }>; importedConversations(q: object): Promise<{ items: { id: string; title: string; vendor: string }[] }> } }).unbiaseCode;
       const summary = await bridge.agentDataSummary();

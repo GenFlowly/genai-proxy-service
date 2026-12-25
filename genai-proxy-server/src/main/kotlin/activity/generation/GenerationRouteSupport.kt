@@ -13,14 +13,19 @@ import io.ktor.server.response.header
 import kotlinx.serialization.SerializationException
 import org.slf4j.Logger
 
+/** How long a caller waits after the FREE caps couldn't be checked. */
+const val PAYGO_CHECK_RETRY_SECONDS = 30
+
 /**
  * Shared error handling for the generation routes: malformed request bodies and
  * request-validation failures (IllegalArgumentException from the generation
  * validator — too many/oversize PDFs, wrong type, unowned/unuploaded
  * attachment, mutually-exclusive options) become 400s; a conversation the
  * caller can't write to 403 with its code (CONVERSATION_WRITE_FORBIDDEN); a
- * FREE customer at a cap 429 LIMIT_REACHED with Retry-After until the reset;
- * a PAYGO turn with no platform key 503 NO_PLATFORM_KEY; anything else a 500.
+ * FREE customer at a cap 429 LIMIT_REACHED with Retry-After until the reset,
+ * and one whose caps can't be checked 503 PAYGO_CAP_CHECK_UNAVAILABLE with
+ * Retry-After; a PAYGO turn with no platform key 503 NO_PLATFORM_KEY; anything
+ * else a 500.
  * Inline so a non-local `return@post` inside [block] still exits the route
  * handler.
  */
@@ -44,6 +49,9 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         val wait = java.time.Duration.between(java.time.Instant.now(), e.resetsAt).seconds.coerceAtLeast(1)
         response.header(HttpHeaders.RetryAfter, wait.toString())
         respondError(HttpStatusCode.TooManyRequests, e, GeneralMessage.INVALID_REQUEST)
+    } catch (e: com.genflowly.service.PaygoCapCheckUnavailableException) {
+        response.header(HttpHeaders.RetryAfter, PAYGO_CHECK_RETRY_SECONDS.toString())
+        respondError(HttpStatusCode.ServiceUnavailable, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: com.genflowly.service.NoPlatformKeyException) {
         respondError(HttpStatusCode.ServiceUnavailable, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: IllegalArgumentException) {

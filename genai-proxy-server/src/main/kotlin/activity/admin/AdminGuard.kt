@@ -21,6 +21,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DEVELOPER_API_KEY_EXPIRED
 import com.genflowly.utils.LogSanitize
 import com.genflowly.utils.redactedForLog
+import com.genflowly.utils.routeTemplateOf
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -284,20 +285,7 @@ private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): Admi
 }
 
 /** The path the request matched, with its parameters as `{name}`, e.g. /api/v1/admin/system-api-keys/{aiVendor}. */
-private fun routeTemplate(call: ApplicationCall): String {
-    val node = (call as? RoutingPipelineCall)?.route ?: (call as? RoutingCall)?.route ?: return call.request.path()
-    val segments = generateSequence<RoutingNode>(node) { it.parent }
-        .mapNotNull { route ->
-            when (val selector = route.selector) {
-                is PathSegmentConstantRouteSelector -> selector.value
-                is PathSegmentParameterRouteSelector -> "{${selector.name}}"
-                else -> null
-            }
-        }
-        .toList()
-        .asReversed()
-    return "/" + segments.joinToString("/")
-}
+private fun routeTemplate(call: ApplicationCall): String = routeTemplateOf(call)
 
 /** The transparent route [adminRoutes] installs the guard on. */
 internal class AdminRouteSelector : RouteSelector() {

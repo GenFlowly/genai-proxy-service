@@ -111,7 +111,7 @@ class PaygoChatTurnTest {
                 runnerId = any(), codingPreference = any(), platformKeyId = captureNullable(startedKeys),
             )
         } answers { "run_${startedKeys.size}" }
-        every { runsClient.streamRun(any(), any()) } answers { runStreams.getValue(firstArg()) }
+        every { runsClient.streamRun(any(), any(), any()) } answers { runStreams.getValue(secondArg()) }
         every {
             retrieval.retrieveAndGenerateStream(
                 customerId = any(), client = any(), query = any(),

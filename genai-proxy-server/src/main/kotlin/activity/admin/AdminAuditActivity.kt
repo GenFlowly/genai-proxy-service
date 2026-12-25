@@ -25,11 +25,18 @@ fun Route.registerAdminAuditRoutes(
         get(Routes.ADMIN_AUDIT, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to read the admin audit log") {
                 val query = call.request.queryParameters
+                val admin = query["admin"]?.trim()?.takeIf { it.isNotEmpty() }
+                val target = query["target"]?.trim()?.takeIf { it.isNotEmpty() }
+                call.auditRead(
+                    listOfNotNull("audit log", admin?.let { "admin=$it" }, query["from"]?.let { "from=$it" }, query["to"]?.let { "to=$it" })
+                        .joinToString(" "),
+                    target ?: admin,
+                )
                 call.respond(
                     adminAuditService.list(
                         caller = call.adminCustomerId,
-                        admin = query["admin"]?.trim()?.takeIf { it.isNotEmpty() },
-                        target = query["target"]?.trim()?.takeIf { it.isNotEmpty() },
+                        admin = admin,
+                        target = target,
                         from = query["from"]?.takeIf { it.isNotBlank() },
                         to = query["to"]?.takeIf { it.isNotBlank() },
                         limit = PageCursor.limit(query["limit"]),

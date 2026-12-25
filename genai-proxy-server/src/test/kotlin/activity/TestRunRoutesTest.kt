@@ -93,14 +93,14 @@ class TestRunRoutesTest {
                 entitlements = any(), turnId = any(), testRun = any()
             )
         } answers { (arg<String?>(19) ?: "run_plain").also { startedRunId = it } }
-        every { runsClient.streamRun(any(), any()) } answers {
+        every { runsClient.streamRun(any(), any(), any()) } answers {
             flowOf(
-                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.RunStarted(secondArg(), 0, null),
                 StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
                 StreamChunk.Content("Paris."),
             )
         }
-        coEvery { runsClient.resumeRun(any(), any()) } returns true
+        coEvery { runsClient.resumeRun(any(), any(), any()) } returns true
     }
 
     private fun Application.module() {
@@ -221,7 +221,7 @@ class TestRunRoutesTest {
             setBody("""{"reply":"yes"}""")
         }
         assertEquals(HttpStatusCode.OK, resume.status)
-        coVerify(exactly = 1) { runsClient.resumeRun(runId, """{"reply":"yes"}""") }
+        coVerify(exactly = 1) { runsClient.resumeRun(cust, runId, """{"reply":"yes"}""") }
         coVerify(exactly = 0) { conversationService.pendingRunIdsIfAccessible(any(), any(), any()) }
     }
 
@@ -236,8 +236,8 @@ class TestRunRoutesTest {
         assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/runs/test_CU12_abc/stream") { bearerAuth("gfy_test") }.status)
         assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/runs/run_plain/stream") { bearerAuth("gfy_test") }.status)
         assertEquals(HttpStatusCode.BadRequest, client.post("/api/v1/runs/run_plain/resume") { bearerAuth("gfy_test") }.status)
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
-        verify(exactly = 0) { runsClient.streamRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
+        verify(exactly = 0) { runsClient.streamRun(any(), any(), any()) }
     }
 
     @Test

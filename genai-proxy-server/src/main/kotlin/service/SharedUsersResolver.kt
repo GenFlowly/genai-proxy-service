@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.repository.ShareRow
 
 /**
  * Resolves share rows into user-facing profile lists: synthesizes the PUBLIC
@@ -21,11 +22,43 @@ class SharedUsersResolver(
     suspend fun getUsersWithSharedConversation(conversationId: String): List<com.genflowly.models.CustomerProfile> =
         resolve(shareRepository.getSharesForConversation(conversationId))
 
+    /** [getUsersWithSharedEntity] as [viewer], who doesn't own the entity, may see it ([visibleTo]). */
+    suspend fun getUsersWithSharedEntityFor(viewer: String, entityId: String): List<com.genflowly.models.CustomerProfile> =
+        visibleTo(viewer, shareRepository.getShareRowsForEntity(entityId))
+
+    /** [getUsersWithSharedConversation] as [viewer], who doesn't own the conversation, may see it ([visibleTo]). */
+    suspend fun getUsersWithSharedConversationFor(viewer: String, conversationId: String): List<com.genflowly.models.CustomerProfile> =
+        visibleTo(viewer, shareRepository.getShareRowsForConversation(conversationId))
+
+    /**
+     * Whether [sharer] may name [target] in a new share: the public link,
+     * someone who can be found by username (discoverable), or someone who has
+     * shared something with [sharer] before. Anyone else, an id with no
+     * profile included, is refused alike, so sharing can't look people up.
+     */
+    suspend fun mayShareWith(sharer: String, target: String): Boolean {
+        if (target == PUBLIC) return true
+        val profile = customerProfileRepository.getCustomerProfileByCustomerId(target) ?: return false
+        if (profile["isDiscoverable"]?.bool() == true) return true
+        return (shareRepository.conversationSharesWith(sharer) + shareRepository.entitySharesWith(sharer)).any { it.sharedBy == target }
+    }
+
+    /**
+     * The people of [rows] a viewer who isn't the owner sees: the public
+     * link, themselves, whom they added, and whoever is discoverable. The
+     * owner's list ([resolve] of every row) names everyone with access.
+     */
+    private suspend fun visibleTo(viewer: String, rows: List<ShareRow>): List<com.genflowly.models.CustomerProfile> {
+        val addedByViewer = rows.filter { it.sharedBy == viewer }.map { it.sharedWith }.toSet()
+        return resolve(rows.map { it.sharedWith to it.role })
+            .filter { it.customerId == PUBLIC || it.customerId == viewer || it.customerId in addedByViewer || it.isDiscoverable }
+    }
+
     private suspend fun resolve(shares: List<Pair<String, ShareRole>>): List<com.genflowly.models.CustomerProfile> =
         shares.mapNotNull { (customerId, role) ->
-            if (customerId == "PUBLIC") {
+            if (customerId == PUBLIC) {
                 return@mapNotNull com.genflowly.models.CustomerProfile(
-                    customerId = "PUBLIC",
+                    customerId = PUBLIC,
                     sub = "",
                     client = "",
                     email = null,
@@ -52,4 +85,8 @@ class SharedUsersResolver(
                 )
             } else null
         }
+
+    private companion object {
+        const val PUBLIC = "PUBLIC"
+    }
 }

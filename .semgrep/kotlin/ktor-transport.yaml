@@ -4,9 +4,11 @@ rules:
     languages: [kotlin]
     severity: ERROR
     message: >-
-      CORS anyHost() lets every website call the API from a user's browser.
-      Allow-list the web, admin and Mac app origins from config (AppConfig),
-      and never combine a wildcard origin with allowCredentials.
+      CORS anyHost() lets every website call the API from a user's browser,
+      and allowCredentials lets it ride on a user's cookies. Allow-list the
+      web, admin and Mac app origins from config (AppConfig) and keep
+      credentials off: the API authenticates with bearer tokens. Any request
+      header may stay allowed (an extension's header once emptied the web app).
     metadata:
       finding: F-37
       category: security
@@ -16,7 +18,7 @@ rules:
         - "genai-proxy-server/src/main/**/*.kt"
     pattern-either:
       - pattern: anyHost()
-      - pattern: allowHeaders { true }
+      - pattern: allowCredentials = true
 
   # F-28: tokens in URLs land in edge logs, proxies and browser history.
   - id: access-token-query-param

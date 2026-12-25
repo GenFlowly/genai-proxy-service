@@ -343,7 +343,7 @@ class CustomerToolsValidationTest {
                 requestTemplate = """{"method":"GET","url":"https://api.example.com/v1/x",
                     "headers":{"X-Who":"{{args.unknown}}"}}"""
             ),
-            "not declared"
+            "Header values may hold only"
         )
         rejects(
             request(

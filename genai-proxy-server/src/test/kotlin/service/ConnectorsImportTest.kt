@@ -40,6 +40,7 @@ class ConnectorsImportTest {
 
     private val requestPaths = mutableListOf<String>()
     private val requestBodies = mutableListOf<String>()
+    private val requestCustomers = mutableListOf<String?>()
 
     private fun serviceReturning(
         responseBody: String,
@@ -47,6 +48,7 @@ class ConnectorsImportTest {
     ): ConnectorsService {
         val engine = MockEngine { request ->
             requestPaths += request.url.encodedPath
+            requestCustomers += request.headers["X-Customer-Id"]
             requestBodies += String((request.body as io.ktor.http.content.OutgoingContent.ByteArrayContent).bytes())
             respond(
                 content = responseBody,
@@ -127,6 +129,7 @@ class ConnectorsImportTest {
         assertEquals(listOf("/connectors/openapi/preview"), requestPaths)
         val forwarded = requestBodies.single()
         assertTrue(forwarded.contains(""""customer_id":"cust-1""""), "customerId comes from the caller")
+        assertEquals(listOf<String?>("cust-1"), requestCustomers, "the engine acts for the signed X-Customer-Id")
         assertTrue(forwarded.contains(specUrl))
         assertTrue(forwarded.contains(""""credential_ref":"EXAMPLE""""))
 
@@ -155,6 +158,7 @@ class ConnectorsImportTest {
         assertEquals(listOf("/connectors/mcp/discover"), requestPaths)
         val forwarded = requestBodies.single()
         assertTrue(forwarded.contains(""""customer_id":"cust-1""""))
+        assertEquals(listOf<String?>("cust-1"), requestCustomers)
         assertTrue(forwarded.contains(""""server_url":"https://mcp.notion.com/mcp""""))
         // The placeholder travels; a key never does.
         assertTrue(forwarded.contains("{{credential.token}}"))

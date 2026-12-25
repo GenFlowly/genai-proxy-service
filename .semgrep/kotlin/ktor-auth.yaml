@@ -21,12 +21,12 @@ rules:
       finding: F-02, F-38
       category: security
       cwe: "CWE-306: Missing Authentication for Critical Function"
-    # Routes are registered in activity/ and the top-level Routing.kt/Application.kt
-    # (genai-proxy-server/AGENTS.md); services and repositories never route.
+    # Every Kotlin file the proxy ships: a route can be declared anywhere a
+    # Route or Routing receiver is in scope (any extension function, any
+    # routing {} or route(...) {} block), not only in activity/.
     paths:
       include:
-        - "genai-proxy-server/src/main/kotlin/*.kt"
-        - "genai-proxy-server/src/main/kotlin/activity/**/*.kt"
+        - "genai-proxy-server/src/main/**/*.kt"
     patterns:
       - pattern-either:
           - pattern: get(...) { ... }
@@ -38,7 +38,13 @@ rules:
           - pattern: options(...) { ... }
           - pattern: webSocket(...) { ... }
           - pattern: sse(...) { ... }
+          - pattern: method(...) { ... }
+      # semgrep's Kotlin patterns ignore a function's receiver type, so the
+      # body of a Route/Routing extension function is found by its text: from
+      # its `fun` line to the closing brace at the same indentation.
       - pattern-either:
+          - pattern-regex: '(?ms)^([ \t]*)(?:(?:private|internal|public|suspend|inline)[ \t]+)*fun[ \t]+(?:Route|Routing)\.\w+.*?^\1\}'
+          - pattern-regex: '(?m)^[ \t]*(?:(?:private|internal|public|suspend|inline)[ \t]+)*fun[ \t]+(?:Route|Routing)\.\w+\([^)]*\)[ \t]*=.*'
           - patterns:
               - pattern-inside: |
                   fun $REGISTER(...) { ... }
@@ -47,6 +53,8 @@ rules:
                   regex: ^register
           - pattern-inside: |
               routing { ... }
+          - pattern-inside: |
+              $APP.routing { ... }
           - pattern-inside: |
               route(...) { ... }
       - pattern-not-inside: |

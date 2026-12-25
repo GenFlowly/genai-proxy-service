@@ -1,3 +1,4 @@
+import { sessionCheckDays } from './auth0Storage'
 import { DEFAULT_BACKEND_URL } from './backend'
 
 export const config = {
@@ -15,6 +16,11 @@ export const config = {
          * keeps them on the device.
          */
         cacheLocation: (import.meta.env.VITE_AUTH0_CACHE_LOCATION === 'localstorage' ? 'localstorage' : 'memory') as 'memory' | 'localstorage',
+        /**
+         * How long the SDK's "signed in here" hint cookie lasts. With tokens in memory, a reload signs in again only
+         * while it exists, so it should match the Auth0 tenant's session lifetime.
+         */
+        sessionCheckExpiryDays: sessionCheckDays(import.meta.env.VITE_AUTH0_SESSION_CHECK_DAYS),
     },
     backend: {
         baseUrl: import.meta.env.VITE_BACKEND_URL ?? DEFAULT_BACKEND_URL,

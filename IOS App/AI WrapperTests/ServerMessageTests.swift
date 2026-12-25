@@ -13,6 +13,17 @@ struct ServerMessageTests {
         #expect(serverMessageText(message) == "Rate limit or quota exceeded (openai): slow down")
     }
 
+    /// F-25: the account deletion's notices reach the person in the app's words.
+    @Test func anAccountDeletionsNoticesAreReadAndTranslated() {
+        let body = Data(#"{"status":"deletion_started","notices":[{"error":"English","code":"ACCOUNT_LOGIN_NOT_DELETED","params":{}}]}"#.utf8)
+        let notices = AccountService.notices(from: body)
+        #expect(notices.map { serverMessageText($0) } == [
+            "Your data is being deleted, but your sign-in can't be removed automatically. Contact support to have it removed.",
+        ])
+        #expect(AccountService.notices(from: Data(#"{"status":"deletion_started"}"#.utf8)).isEmpty)
+        #expect(AccountService.notices(from: Data()).isEmpty)
+    }
+
     @Test func anUnknownCodeFallsBackToTheServersEnglish() {
         #expect(serverMessageText(ServerMessage(error: "Something new", code: "NOT_A_CODE_YET")) == "Something new")
         #expect(serverMessageText(nil, fallback: "Save failed") == "Save failed")

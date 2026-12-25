@@ -107,7 +107,7 @@ class GenerationActivityDetailTest {
                 entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
             )
         } returns "run_1"
-        every { runsClient.streamRun(any(), any()) } answers { stream() }
+        every { runsClient.streamRun(any(), any(), any()) } answers { stream() }
     }
 
     private suspend fun chatTurn() =

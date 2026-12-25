@@ -7,6 +7,7 @@ import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
 import { BUNDLED_PREFIX, type AgentCatalog } from '../facade/handlers/agents';
 import type { LocalJobApi } from '../runner/localJobApi';
+import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
@@ -69,6 +70,8 @@ export interface EngineAppDeps {
   connectors: HeldConnectors;
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
+  /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
+  localServerGate: Pick<LocalServerGate, 'allow'>;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
   online?(): boolean;
@@ -231,6 +234,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       items,
       secrets: deps.mcpSecrets,
       env: deps.serverEnv,
+      gate: deps.localServerGate,
       call: async (server, env, tool, args) => {
         const client = await connectLocal(server, env);
         try {

@@ -12,7 +12,8 @@ export type ReportReason = typeof REPORT_REASONS[number]
 export const REPORT_DETAILS_MAX_CHARS = 1000
 
 export interface SharedItemOwner {
-    ownerCustomerId: string
+    /** Only when the item is shared with the caller directly; a public-link reader blocks by the item. */
+    ownerCustomerId?: string | null
     ownerUsername?: string | null
     ownerName?: string | null
     canBlock: boolean
@@ -88,7 +89,17 @@ export async function blockUser(token: string, customerId: string): Promise<void
     const response = await fetchWithRetry(endpoints.blocks, {
         method: HttpMethod.POST,
         headers: authHeaders(token),
-        body: JSON.stringify({ customerId }),
+        body: JSON.stringify({ targetCustomerId: customerId }),
+    })
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Block failed')
+}
+
+/** Blocks the owner of an item the caller can see; the server finds who that is. */
+export async function blockSharedItemOwner(token: string, entityType: ReportedEntityType, entityId: string): Promise<void> {
+    const response = await fetchWithRetry(endpoints.blocks, {
+        method: HttpMethod.POST,
+        headers: authHeaders(token),
+        body: JSON.stringify({ entityType, entityId }),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Block failed')
 }

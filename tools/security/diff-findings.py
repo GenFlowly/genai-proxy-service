@@ -1,21 +1,31 @@
 #!/usr/bin/env python3
 """Fails on the security findings a change introduces, never on the ones already there.
 
-    diff-findings.py <semgrep|bandit|zizmor|actionlint> (--staged | --base <ref>) [options]
+    diff-findings.py <semgrep|bandit|zizmor|actionlint|suppressions> (--staged | --base <ref>) [options]
 
 --staged checks what `git commit` would record (the index) against HEAD, and against
 MERGE_HEAD too while a merge is being committed. --base checks HEAD against its merge
-base with <ref> (CI). Every version is exported from git into a temporary directory:
-the working tree and the index are never touched, so sessions sharing this checkout
-are safe (no stash, no checkout).
+base with <ref> (CI); a <ref> that is not in the clone (a new branch, a force push, an
+all-zero `before`) falls back to the merge base with --fallback-base. Every input is
+read from git: the changed files, the semgrep rules and .semgrepignore. The working
+tree and the index are never read through the filesystem or written, so edits other
+sessions make while this runs change nothing.
 
-A finding is new when its rule, file and matched source text (whitespace-insensitive)
-occur more often in the new version than in every old one, so a finding on a line the
-change only moved is not new. Suppression comments the change adds (nosemgrep, nosec,
-zizmor: ignore) are listed so a reviewer sees them.
+Rules and exemptions: the scan runs the old revision's rules together with the new
+revision's, and only the old revision's .semgrepignore skips paths (the new revision's
+only when the old one has none, i.e. once, when the guardrails arrive). A change to a rule
+or to .semgrepignore can add findings to its own commit or pull request, never hide one.
+
+A finding is new when its rule, file and the first line of its match (whitespace-
+insensitive) occur more often in the new version than in every old one. An edit inside
+an existing finding, or a moved finding, is not new; another copy of it is.
+
+`suppressions` lists the suppression comments the change adds (nosem, nosemgrep, nosec,
+zizmor: ignore, gitleaks:allow). With --strict, each one that does not carry a reason
+and a Linear id on the same line (`nosemgrep: <rule> -- <reason> (UA-123)`) blocks.
 
 Exit status: 0 nothing new; 1 new findings; 2 the tool failed or is missing and
---required was given (without --required that only warns).
+--required was given (without --required that only warns), or the base is unknown.
 """
 
 import argparse
@@ -35,9 +45,14 @@ SOURCE_EXTENSIONS = {
     ".kt", ".kts", ".java", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".swift", ".yml", ".yaml", ".json", ".sh", ".go", ".rb", ".tf", ".html",
 }
-SUPPRESSION = re.compile(r"(#|//|/\*|<!--)\s*(nosemgrep\b|nosec\b|zizmor:\s*ignore|gitleaks:allow)", re.IGNORECASE)
+DOC_EXTENSIONS = {".md", ".mdx", ".txt", ".rst", ".adoc"}
+SUPPRESSION = re.compile(
+    r"(?:#|//|/\*|<!--)\s*(nosem(?:grep)?\b|nosec\b|zizmor:\s*ignore|gitleaks:allow)", re.IGNORECASE)
+LINEAR_ID = re.compile(r"\b(?!(?:CWE|CVE|GHSA)-)[A-Z][A-Z0-9]{0,9}-\d+\b")
 MAX_FILE_BYTES = 2_000_000
 ZIZMOR_FINDING_EXITS = {0, 10, 11, 12, 13, 14}
+RULE_SET_DIR = "rules-{}"
+REGISTRY_CONFIG = re.compile(r"^(p|r|s)/|^https?://|^auto$")
 
 
 class ToolMissing(Exception):
@@ -45,6 +60,10 @@ class ToolMissing(Exception):
 
 
 class ToolFailed(Exception):
+    pass
+
+
+class UnknownBase(Exception):
     pass
 
 
@@ -67,6 +86,8 @@ def wanted(tool, path):
         return bool(re.match(r"^\.github/workflows/[^/]+\.ya?ml$", path))
     if tool == "zizmor":
         return bool(re.match(r"^\.github/(workflows/[^/]+|actions/.+/action)\.ya?ml$", path))
+    if tool == "suppressions":
+        return ext.lower() not in DOC_EXTENSIONS
     return ext in SOURCE_EXTENSIONS or name.startswith("Dockerfile") or name.endswith(".dockerfile")
 
 
@@ -85,13 +106,10 @@ def changed_files(diff_args):
     return entries
 
 
-def added_lines(diff_args, paths):
-    """{path: [(line_number, text)]} for the lines the change adds."""
-    if not paths:
-        return {}
-    out = git("diff", *diff_args, "-U0", "--no-color", "-M", "--", *paths).stdout.decode(errors="replace")
+def parse_added_lines(diff_text):
+    """{path: [(line_number, text)]} for the lines a unified diff (-U0) adds."""
     added, path, line = collections.defaultdict(list), None, 0
-    for raw in out.splitlines():
+    for raw in diff_text.splitlines():
         if raw.startswith("+++ "):
             path = raw[6:] if raw.startswith("+++ b/") else None
         elif raw.startswith("@@"):
@@ -103,8 +121,15 @@ def added_lines(diff_args, paths):
     return added
 
 
+def added_lines(diff_args, paths):
+    if not paths:
+        return {}
+    out = git("diff", *diff_args, "-U0", "--no-color", "--no-ext-diff", "-M", "--", *paths).stdout
+    return parse_added_lines(out.decode(errors="replace"))
+
+
 def read_blobs(specs):
-    """{'<rev>:<path>': bytes or None} through one `git cat-file --batch`."""
+    """{spec: bytes or None} for '<rev>:<path>' specs or blob ids, through one `git cat-file --batch`."""
     specs = list(dict.fromkeys(specs))
     if not specs:
         return {}
@@ -126,6 +151,27 @@ def read_blobs(specs):
     return blobs
 
 
+def tree_listing(rev, path):
+    """{repo path: blob id} for the files under path at rev ('' is the index)."""
+    if rev == "":
+        out = git("ls-files", "-s", "-z", "--", path, check=False).stdout.decode(errors="replace")
+        listing = {}
+        for entry in filter(None, out.split("\0")):
+            meta, _, name = entry.partition("\t")
+            mode, blob, stage = meta.split()
+            if stage == "0" and not mode.startswith("16"):
+                listing[name] = blob
+        return listing
+    out = git("ls-tree", "-r", "-z", rev, "--", path, check=False).stdout.decode(errors="replace")
+    listing = {}
+    for entry in filter(None, out.split("\0")):
+        meta, _, name = entry.partition("\t")
+        _, kind, blob = meta.split()
+        if kind == "blob":
+            listing[name] = blob
+    return listing
+
+
 def scannable(blob):
     return blob is not None and len(blob) <= MAX_FILE_BYTES and b"\0" not in blob[:8000]
 
@@ -138,15 +184,55 @@ def export(root, files):
             handle.write(content)
 
 
+def export_listing(root, listing):
+    blobs = read_blobs(listing.values())
+    export(root, {path: blobs[blob] for path, blob in listing.items() if blobs.get(blob) is not None})
+
+
 def context_files(tool, rev):
     """What a tool reads besides its targets: the composite actions that
-    `uses: ./.github/actions/...` resolves to."""
+    `uses: ./.github/actions/...` resolves to, and actionlint's config."""
     if tool not in ("zizmor", "actionlint"):
         return {}
-    listing = git("ls-tree", "-r", "-z", "--name-only", rev or "HEAD", "--", ".github/actions", check=False)
-    paths = [p for p in listing.stdout.decode().split("\0") if p]
-    blobs = read_blobs([f"{rev}:{p}" for p in paths])
-    return {p: blobs[f"{rev}:{p}"] for p in paths if blobs.get(f"{rev}:{p}") is not None}
+    listing = tree_listing(rev, ".github/actions")
+    if tool == "actionlint":
+        listing.update(tree_listing(rev, ".github/actionlint.yaml"))
+    blobs = read_blobs(listing.values())
+    return {path: blobs[blob] for path, blob in listing.items() if blobs.get(blob) is not None}
+
+
+def rule_sets(configs, revs):
+    """([[--config path relative to the work dir]], [registry configs]): one entry per distinct
+    version of the repo's rule paths across revs, so a rule changed in this change runs in both
+    its old and its new form."""
+    local = [c for c in configs if not REGISTRY_CONFIG.search(c)]
+    registry = [c for c in configs if REGISTRY_CONFIG.search(c)]
+    versions = []
+    for rev in revs:
+        if rev is None:
+            continue
+        listing = {}
+        for config in local:
+            listing.update(tree_listing(rev, os.path.normpath(config)))
+        if listing and listing not in versions:
+            versions.append(listing)
+    missing = [c for c in local if not any(path == os.path.normpath(c) or path.startswith(os.path.normpath(c) + "/")
+                                           for version in versions for path in version)]
+    if missing:
+        raise ToolFailed(f"semgrep config {', '.join(missing)} is not in git at {' or '.join(r or 'the index' for r in revs if r is not None)}")
+    return versions, local, registry
+
+
+def rule_key(check_id):
+    return re.sub(r"^rules-\d+\.", "", check_id)
+
+
+def semgrep_errors(out):
+    try:
+        errors = json.loads(out).get("errors", [])
+    except ValueError:
+        return ""
+    return "\n".join(" ".join(str(e.get("message") or e.get("type") or e).split())[:600] for e in errors[:5])
 
 
 def run_tool(tool, argv, cwd):
@@ -157,7 +243,7 @@ def run_tool(tool, argv, cwd):
     return proc.returncode, out, err
 
 
-def scan(tool, workdir, roots, options, repo):
+def scan(tool, workdir, roots, options, rules):
     """{root: [(rule, path, start_line, end_line, message)]} with paths relative to each root."""
     results = {root: [] for root in roots}
 
@@ -166,25 +252,32 @@ def scan(tool, workdir, roots, options, repo):
         return root, rel
 
     if tool == "semgrep":
+        versions, local, registry = rules
         argv = ["scan", "--metrics=off", "--disable-version-check", "--quiet", "--json",
                 "--no-git-ignore", "--timeout", "30"]
-        for config in options.config:
-            local = os.path.join(repo, config)
-            argv += ["--config", local if os.path.exists(local) else config]
+        for index, _ in enumerate(versions):
+            for config in local:
+                argv += ["--config", os.path.join(RULE_SET_DIR.format(index), os.path.normpath(config))]
+        for config in registry:
+            argv += ["--config", config]
         for severity in options.severity:
             argv += ["--severity", severity]
         code, out, err = run_tool("semgrep", argv + sorted(roots), workdir)
         if code not in (0, 1) or not out.strip():
-            raise ToolFailed(err.strip()[-2000:])
+            raise ToolFailed((semgrep_errors(out) or err.strip())[-2000:])
         report = json.loads(out)
         for error in report.get("errors", []):
             if error.get("type") in ("Timeout", "OutOfMemory") or error.get("level") == "error":
                 print(f"warning: semgrep {error.get('type')} {error.get('path') or ''} "
                       f"{error.get('rule_id') or ''}".rstrip(), file=sys.stderr)
+        seen = set()
         for r in report.get("results", []):
             root, rel = split(r["path"])
-            results[root].append((r["check_id"], rel, r["start"]["line"], r["end"]["line"],
-                                  r["extra"].get("message", "")))
+            finding = (rule_key(r["check_id"]), rel, r["start"]["line"], r["end"]["line"],
+                       r["extra"].get("message", ""))
+            if (root,) + finding[:4] not in seen:
+                seen.add((root,) + finding[:4])
+                results[root].append(finding)
         return results
 
     if tool == "bandit":
@@ -218,9 +311,8 @@ def scan(tool, workdir, roots, options, repo):
                                       f"{finding['desc']} ({finding['determinations']['severity']}); {finding['url']}"))
         else:
             argv = ["-format", "{{json .}}", "-shellcheck=", "-pyflakes="]
-            config = os.path.join(repo, ".github", "actionlint.yaml")
-            if os.path.exists(config):
-                argv += ["-config-file", config]
+            if os.path.exists(os.path.join(cwd, ".github", "actionlint.yaml")):
+                argv += ["-config-file", os.path.join(".github", "actionlint.yaml")]
             code, out, err = run_tool("actionlint", argv + targets, cwd)
             if code not in (0, 1):
                 raise ToolFailed(err.strip()[-2000:])
@@ -229,15 +321,92 @@ def scan(tool, workdir, roots, options, repo):
     return results
 
 
-def fingerprint(finding, root):
-    rule, path, start, end, _ = finding
-    try:
-        with open(os.path.join(root, path), "rb") as handle:
-            lines = handle.read().decode(errors="replace").splitlines()
-    except OSError:
-        lines = []
-    window = lines[max(start - 1, 0):min(end, start + 20)]
-    return rule, path, "\n".join(" ".join(line.split()) for line in window if line.strip())
+def fingerprint(finding, lines):
+    """(rule, path, first line of the match): stable under edits inside a multi-line match."""
+    rule, path, start, _, _ = finding
+    first = lines[start - 1] if 0 < start <= len(lines) else ""
+    return rule, path, " ".join(first.split())
+
+
+def introduced(new, olds, read_lines):
+    """The findings of `new` that no old version accounts for. `olds` is a list of finding lists,
+    one per old version; read_lines(version, path) returns that version's lines of path
+    (version None is the new one). Each key may occur as often as in the old version that has
+    it most often."""
+    cache = {}
+
+    def key(version, finding):
+        if (version, finding[1]) not in cache:
+            cache[(version, finding[1])] = read_lines(version, finding[1])
+        return fingerprint(finding, cache[(version, finding[1])])
+
+    baseline = collections.Counter()
+    for version, findings in enumerate(olds):
+        counts = collections.Counter(key(version, f) for f in findings)
+        for k, count in counts.items():
+            baseline[k] = max(baseline[k], count)
+    seen, fresh = collections.Counter(), []
+    for finding in sorted(new, key=lambda f: (f[1], f[2], f[0])):
+        k = key(None, finding)
+        seen[k] += 1
+        if seen[k] > baseline[k]:
+            fresh.append(finding)
+    return fresh
+
+
+def justified(text):
+    """A suppression carries ` -- <reason>` and a Linear id after its marker."""
+    match = SUPPRESSION.search(text)
+    rest = text[match.end():] if match else text
+    reason = rest.partition(" -- ")[2] if " -- " in rest else ""
+    return bool(LINEAR_ID.search(reason)) and bool(LINEAR_ID.sub("", reason).strip(" ()[]-:.,"))
+
+
+def report_suppressions(diff_args, entries, strict, label):
+    paths = sorted(new for new, _ in entries if wanted("suppressions", new))
+    unjustified = 0
+    in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+    for path, lines in sorted(added_lines(diff_args, paths).items()):
+        for line, text in lines:
+            if not SUPPRESSION.search(text):
+                continue
+            shown = text.strip()[:200]
+            if justified(text):
+                print(f"note: {path}:{line} adds a suppression: {shown}")
+                if in_ci:
+                    print(f"::notice file={path},line={line},title=suppression added::{shown}")
+                continue
+            unjustified += 1
+            print(f"{'error' if strict else 'warning'}: {path}:{line} adds a suppression without a reason "
+                  f"and a Linear id: {shown}")
+            if in_ci:
+                print(f"::{'error' if strict else 'warning'} file={path},line={line},"
+                      f"title=suppression without a reason::{shown}")
+    if not unjustified:
+        return 0
+    print(f"{label}: {unjustified} suppression(s) without `-- <reason> (<Linear id>)` on the same line. "
+          "Fix the finding instead; only a person accepts an exception, and says why on that line "
+          "(AGENTS.md section 5).")
+    return 1 if strict else 0
+
+
+def resolve_base(base, fallback, label):
+    def commit(ref):
+        return bool(ref) and not re.fullmatch(r"0+", ref) and \
+            git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}", check=False).returncode == 0
+
+    if commit(base):
+        merge_base = git("merge-base", base, "HEAD", check=False).stdout.decode().strip()
+        if merge_base:
+            return merge_base
+    if commit(fallback):
+        merge_base = git("merge-base", fallback, "HEAD", check=False).stdout.decode().strip()
+        if merge_base:
+            print(f"{label}: base {base or '(none)'} is not in this clone (a new branch or a force push); "
+                  f"comparing with the merge base with {fallback} instead.", file=sys.stderr)
+            return merge_base
+    raise UnknownBase(f"{label}: neither the base {base or '(none)'} nor {fallback} is in this clone; "
+                      f"fetch {fallback} (git fetch origin development) and run again.")
 
 
 def give_up(label, failure, required):
@@ -255,16 +424,19 @@ def give_up(label, failure, required):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("tool", choices=["semgrep", "bandit", "zizmor", "actionlint"])
+    parser.add_argument("tool", choices=["semgrep", "bandit", "zizmor", "actionlint", "suppressions"])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--staged", action="store_true")
     mode.add_argument("--base")
+    parser.add_argument("--fallback-base", default="origin/development",
+                        help="compared with when --base is not in the clone (default origin/development)")
     parser.add_argument("--config", action="append", default=[], help="semgrep config (repeatable)")
     parser.add_argument("--severity", action="append", default=[], help="semgrep severity to keep (repeatable)")
     parser.add_argument("--bandit-severity", default="medium")
     parser.add_argument("--bandit-confidence", default="medium")
     parser.add_argument("--zizmor-arg", dest="zizmor_args", action="append", default=[])
     parser.add_argument("--required", action="store_true", help="fail when the tool cannot run")
+    parser.add_argument("--strict", action="store_true", help="suppressions: block on unjustified ones")
     parser.add_argument("--label")
     options = parser.parse_args()
     if options.tool == "semgrep" and not options.config:
@@ -278,27 +450,30 @@ def main():
     if options.staged:
         diff_args = ["--cached"] + (["HEAD"] if has_head else [])
         new_rev, old_revs = "", (["HEAD"] if has_head else [])
+        exempt_rev = "HEAD" if has_head else None
         merge_head = git("rev-parse", "--git-path", "MERGE_HEAD").stdout.decode().strip()
         if os.path.exists(merge_head):
             with open(merge_head) as handle:
                 old_revs += [line.strip() for line in handle if line.strip()]
     else:
-        base = options.base
-        if git("rev-parse", "-q", "--verify", f"{base}^{{commit}}", check=False).returncode != 0:
-            print(f"{label}: base {base} is not in this clone (a new branch or a force push); "
-                  "comparing with HEAD's first parent instead.", file=sys.stderr)
-            base = "HEAD~1"
-        base = git("merge-base", base, "HEAD", check=False).stdout.decode().strip() or base
-        diff_args, new_rev, old_revs = [base, "HEAD"], "HEAD", [base]
+        try:
+            base = resolve_base(options.base, options.fallback_base, label)
+        except UnknownBase as failure:
+            print(failure, file=sys.stderr)
+            return 2
+        diff_args, new_rev, old_revs, exempt_rev = [base, "HEAD"], "HEAD", [base], base
 
     entries = [(new, old) for new, old in changed_files(diff_args) if wanted(options.tool, new)]
     if not entries:
         return 0
+    if options.tool == "suppressions":
+        return report_suppressions(diff_args, entries, options.strict, label)
 
     revs = {"new": new_rev, **{f"old{i}": rev for i, rev in enumerate(old_revs)}}
     specs = [f"{new_rev}:{new}" for new, _ in entries]
     specs += [f"{rev}:{path}" for rev in old_revs for pair in entries for path in pair]
-    specs.append(f"{new_rev}:.semgrepignore")
+    if exempt_rev is not None:
+        specs += [f"{exempt_rev}:.semgrepignore", f"{new_rev}:.semgrepignore"]
     blobs = read_blobs(specs)
 
     trees = {"new": {new: blobs[f"{new_rev}:{new}"] for new, _ in entries if scannable(blobs[f"{new_rev}:{new}"])}}
@@ -321,44 +496,38 @@ def main():
 
     workdir = tempfile.mkdtemp(prefix="gps-diff-findings-")
     try:
-        for name, tree in trees.items():
-            export(os.path.join(workdir, name), tree)
-            export(os.path.join(workdir, name), context_files(options.tool, revs[name]))
-        ignore = blobs.get(f"{new_rev}:.semgrepignore")
-        if ignore is not None and options.tool == "semgrep":
-            for root in [workdir] + [os.path.join(workdir, name) for name in trees]:
-                export(root, {".semgrepignore": ignore})
+        rules = None
         try:
-            results = scan(options.tool, workdir, {name: sorted(tree) for name, tree in trees.items()}, options, repo)
+            if options.tool == "semgrep":
+                rules = rule_sets(options.config, [new_rev, exempt_rev])
+                for index, listing in enumerate(rules[0]):
+                    export_listing(os.path.join(workdir, RULE_SET_DIR.format(index)), listing)
+            for name, tree in trees.items():
+                export(os.path.join(workdir, name), tree)
+                export(os.path.join(workdir, name), context_files(options.tool, revs[name]))
+            ignore = blobs.get(f"{exempt_rev}:.semgrepignore") if exempt_rev is not None else None
+            if ignore is None and exempt_rev is not None:
+                # A base from before the ignore file existed (the change that brings the guardrails
+                # in, rule fixtures included): the new revision's file applies, that one time.
+                ignore = blobs.get(f"{new_rev}:.semgrepignore")
+            if ignore is not None and options.tool == "semgrep":
+                for root in [workdir] + [os.path.join(workdir, name) for name in trees]:
+                    export(root, {".semgrepignore": ignore})
+            results = scan(options.tool, workdir, {name: sorted(tree) for name, tree in trees.items()}, options, rules)
         except (ToolMissing, ToolFailed) as failure:
             return give_up(label, failure, options.required)
 
-        baseline = collections.Counter()
-        for name in trees:
-            if name == "new":
-                continue
-            counts = collections.Counter(fingerprint(f, os.path.join(workdir, name)) for f in results[name])
-            for key, count in counts.items():
-                baseline[key] = max(baseline[key], count)
-        seen, introduced = collections.Counter(), []
-        for finding in sorted(results["new"], key=lambda f: (f[1], f[2], f[0])):
-            key = fingerprint(finding, os.path.join(workdir, "new"))
-            seen[key] += 1
-            if seen[key] > baseline[key]:
-                introduced.append(finding)
+        olds = [name for name in trees if name != "new"]
 
-        if options.tool != "actionlint":
-            for path, lines in added_lines(diff_args, sorted(trees["new"])).items():
-                for line, text in lines:
-                    if SUPPRESSION.search(text):
-                        print(f"note: {path}:{line} adds a suppression: {text.strip()[:160]}")
-                        if os.environ.get("GITHUB_ACTIONS") == "true":
-                            print(f"::warning file={path},line={line},title=suppression added::{text.strip()[:160]}")
+        def read_lines(version, path):
+            content = trees["new" if version is None else olds[version]].get(path, b"")
+            return content.decode(errors="replace").splitlines()
 
-        if not introduced:
+        fresh = introduced(results["new"], [results[name] for name in olds], read_lines)
+        if not fresh:
             return 0
-        print(f"\n{label}: {len(introduced)} new finding(s) in this change:")
-        for rule, path, line, _, message in introduced:
+        print(f"\n{label}: {len(fresh)} new finding(s) in this change:")
+        for rule, path, line, _, message in fresh:
             rule_id = rule.rsplit(".", 1)[-1]
             text = " ".join(message.split())[:700]
             print(f"  {path}:{line}  [{rule_id}]  {text}")

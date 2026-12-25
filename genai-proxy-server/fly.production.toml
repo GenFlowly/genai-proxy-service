@@ -10,7 +10,8 @@ primary_region = "iad"
   PORT = "8080"
   APP_ENV = "production"
   # Production logs problems only (logback: ${LOG_LEVEL:-INFO}); user content
-  # is additionally gated off by APP_ENV — see development.md "Logging policy"
+  # is never logged here: LOG_CONTENT is opt-in and refused when APP_ENV is
+  # production — see development.md "Logging policy"
   LOG_LEVEL = "WARN"
   # Batch-mode note documents, purged on account deletion (versioned bucket
   # owned by the encoding service's stacks)
@@ -18,6 +19,10 @@ primary_region = "iad"
   # Browser origins allowed to call /api/v1/admin (comma-separated). The
   # admin panel's domain; any other site's call to an admin route is 403.
   ADMIN_PANEL_ORIGINS = "https://admin.genflowly.com"
+  # Browser origins allowed to call the API at all (comma-separated, besides
+  # ADMIN_PANEL_ORIGINS): the web app. The Mac app's bundled page and the iOS
+  # app send no Origin. Any other site's browser call is refused.
+  CORS_ALLOWED_ORIGINS = "https://genflowly.com,https://www.genflowly.com"
   # Customer classes (PAYGO on platform keys, FREE caps): off, so every
   # customer runs on their own keys with no limits. "true" turns them on.
   PAYGO_ENABLED = "false"
@@ -34,6 +39,17 @@ primary_region = "iad"
   auto_start_machines = true
   min_machines_running = 1
   processes = ["app"]
+
+  # Per machine: past soft_limit fly-proxy prefers another machine, past
+  # hard_limit it holds the request back, so one JVM (-Xmx512m, Dockerfile)
+  # never works on more than hard_limit requests at once. Request bodies are
+  # capped at REQUEST_BODY_LIMIT_BYTES (8 MiB by default), all bodies in flight
+  # together at REQUEST_BODY_BUDGET_BYTES (64 MiB) and each client IP at
+  # RATE_LIMIT_PER_IP_PER_MINUTE (ServingConfig).
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 75
 
   # fly-proxy only routes to a machine once /health answers. Without a check it
   # sent requests to the JVM before Ktor was listening on 8080 ("instance

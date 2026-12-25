@@ -17,6 +17,7 @@ import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.forbidden
 import com.genflowly.providers.Auth0UserInfo
+import com.genflowly.utils.adminEmailOf
 import com.genflowly.utils.isAdminProfile
 import com.genflowly.utils.profileName
 import com.genflowly.utils.profilePictureUrl
@@ -123,7 +124,7 @@ class CustomerProfileService(
                 } else {
                     customerProfileRepository.queryCustomerProfileBySub(sub)
                 }
-                item?.let(::identityOf)?.also { identity ->
+                item?.let { identityOf(sub, it) }?.also { identity ->
                     val adminPanel = (client ?: item["client"]?.s()) == AppConfig.CLIENT_ADMIN_PANEL
                     accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier, adminPanel))
                 }
@@ -139,14 +140,14 @@ class CustomerProfileService(
         return identity
     }
 
-    private fun identityOf(item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): AuthIdentity? {
+    private fun identityOf(sub: String, item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): AuthIdentity? {
         val customerId = item["customerId"]?.s() ?: return null
         return AuthIdentity(
             customerId = customerId,
             accountClass = item["accountClass"]?.s()?.takeIf { paygoEnabled },
             tier = item["tier"]?.s()?.takeIf { paygoEnabled },
             isAdmin = isAdminProfile(
-                customerId, item["email"]?.s(), item[CustomerProfileRepository.EMAIL_VERIFIED]?.bool() == true, appConfig
+                customerId, sub, item["email"]?.s(), item[CustomerProfileRepository.EMAIL_VERIFIED]?.bool() == true, appConfig
             )
         )
     }
@@ -188,36 +189,39 @@ class CustomerProfileService(
     /**
      * The (sub, client) profile, created on first sign-in. The email and admin
      * status come from Auth0 alone: [userInfo] reads the caller's /userinfo,
-     * and is asked for a new profile and for one whose email isn't yet a
-     * verified one (it then replaces the row's email, name and picture with
-     * Auth0's). [displayName] and [displayPicture] are the request's display
-     * fields, used for a new profile only when Auth0 gives none. An admin-panel
-     * account needs a verified email on the admin domain, else
-     * [ForbiddenException] ADMIN_ACCOUNT_REQUIRED and nothing is written.
+     * and is asked for a new profile, for one whose email isn't yet a verified
+     * one, and at every admin-panel sign-in (it then replaces the row's email,
+     * name and picture with Auth0's, so an address changed or removed in Auth0
+     * stops being admin). [displayName] is the request's display name, used
+     * for a new profile only when Auth0 gives none; the picture comes from
+     * Auth0 alone, so a request can't put a URL of its choosing in front of
+     * other people (a token without `openid` gets no /userinfo answer), and a
+     * stored one Auth0 didn't give (an older app sent it) is removed. An
+     * admin-panel account needs Auth0 to answer with a verified email on the
+     * admin domain, else [ForbiddenException] ADMIN_ACCOUNT_REQUIRED: a new
+     * one is not written, an existing one keeps what Auth0 said.
      */
     suspend fun onboardCustomer(
         sub: String,
         client: String,
         displayName: String?,
-        displayPicture: String?,
         authHeader: String? = null,
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): com.genflowly.models.CustomerProfile {
         val existingCustomer = customerProfileRepository.getCustomerProfile(sub, client)
+        val adminPanel = client == AppConfig.CLIENT_ADMIN_PANEL
         val alreadyVerified = existingCustomer?.get(CustomerProfileRepository.EMAIL_VERIFIED)?.bool() == true
-        val info = if (alreadyVerified) null else userInfo()?.takeIf { it.sub == sub }
+        val info = if (alreadyVerified && !adminPanel) null else userInfo()?.takeIf { it.sub == sub }
+        val current = (if (existingCustomer != null && info != null) refreshedIdentity(sub, client, existingCustomer, info) else existingCustomer)
+            ?.let { withoutRequestPicture(sub, client, it) }
 
-        if (client == AppConfig.CLIENT_ADMIN_PANEL) {
-            val verifiedEmail = info?.verifiedEmail ?: existingCustomer?.get("email")?.s()?.takeIf { alreadyVerified }
-            requireAdminDomain(verifiedEmail)
-        }
+        if (adminPanel) requireAdminDomain(info?.verifiedEmail)
 
-        if (existingCustomer != null) {
+        if (existingCustomer != null && current != null) {
             val existingCustomerId = existingCustomer["customerId"]?.s()
                 ?: error("Customer profile exists but missing customerId field")
 
             logger.info { "User already onboarded with customerId=$existingCustomerId" }
-            val current = info?.let { refreshedIdentity(sub, client, existingCustomer, it) } ?: existingCustomer
 
             customerCredentialsService.ensureCollectionsExistAsync(existingCustomerId, authHeader)
 
@@ -243,13 +247,13 @@ class CustomerProfileService(
             client,
             verifiedEmail = info?.verifiedEmail,
             name = profileName(info?.name) ?: profileName(displayName),
-            picture = profilePictureUrl(info?.picture) ?: profilePictureUrl(displayPicture),
+            picture = profilePictureUrl(info?.picture),
             authHeader = authHeader
         )
     }
 
     private fun requireAdminDomain(verifiedEmail: String?) {
-        val domain = verifiedEmail?.trim()?.substringAfterLast('@', "")?.lowercase()
+        val domain = adminEmailOf(verifiedEmail)?.substringAfterLast('@', "")
         if (domain.isNullOrEmpty() || domain != appConfig.adminEmailDomain) {
             forbidden(GeneralMessage.ADMIN_ACCOUNT_REQUIRED, "domain" to appConfig.adminEmailDomain)
         }
@@ -273,10 +277,14 @@ class CustomerProfileService(
             forgetIdentity(sub, client)
             Metrics.count("profile_identity_refresh_total", 1.0, "status" to if (info.verifiedEmail != null) "verified" else "unverified")
             buildMap {
-                putAll(existing - listOf("email", CUSTOMER_PROFILE_EMAIL_LOWER_KEY, CustomerProfileRepository.EMAIL_VERIFIED, "picture"))
+                putAll(existing - listOf("email", CUSTOMER_PROFILE_EMAIL_LOWER_KEY, CustomerProfileRepository.EMAIL_VERIFIED, "picture",
+                    CustomerProfileRepository.PICTURE_FROM_USERINFO))
                 info.verifiedEmail?.let { put("email", AttributeValue.builder().s(it).build()) }
                 name?.let { put("name", AttributeValue.builder().s(it).build()) }
-                picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
+                picture?.let {
+                    put("picture", AttributeValue.builder().s(it).build())
+                    put(CustomerProfileRepository.PICTURE_FROM_USERINFO, AttributeValue.builder().bool(true).build())
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -285,6 +293,29 @@ class CustomerProfileService(
             logger.warn { "Profile identity not refreshed (${e.javaClass.simpleName})" }
             existing
         }
+    }
+
+    /**
+     * [row] without a picture Auth0 didn't give ([CustomerProfileRepository.PICTURE_FROM_USERINFO]),
+     * which is removed from the row too: one an older app sent in its sign-up request. A failed
+     * removal is tried again at the next sign-in.
+     */
+    private suspend fun withoutRequestPicture(
+        sub: String,
+        client: String,
+        row: Map<String, AttributeValue>,
+    ): Map<String, AttributeValue> {
+        if (row["picture"] == null || row[CustomerProfileRepository.PICTURE_FROM_USERINFO]?.bool() == true) return row
+        try {
+            if (customerProfileRepository.removePictureNotFromUserinfo(sub, client)) {
+                Metrics.count("profile_request_picture_removed_total", 1.0)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn { "Profile picture not removed (${e.javaClass.simpleName})" }
+        }
+        return row - "picture"
     }
 
     private suspend fun handleNewUserOnboarding(
@@ -356,11 +387,10 @@ class CustomerProfileService(
         sub: String,
         client: String,
         displayName: String?,
-        displayPicture: String?,
         authHeader: String? = null,
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): OnboardCustomerResponse {
-        val customerProfile = onboardCustomer(sub, client, displayName, displayPicture, authHeader, userInfo)
+        val customerProfile = onboardCustomer(sub, client, displayName, authHeader, userInfo)
 
         // Fetch additional details — independent reads keyed only by
         // customerId, so run them concurrently

@@ -43,17 +43,20 @@ class FakeHTMLRewriter {
 }
 
 let calls;
+let sentHeaders;
 let logs;
 let upstream;
 
 beforeEach(() => {
   calls = [];
+  sentHeaders = [];
   logs = [];
   upstream = () => new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
   globalThis.HTMLRewriter = FakeHTMLRewriter;
   globalThis.fetch = async (input) => {
     const request = input instanceof Request ? input : new Request(input);
     calls.push({ url: request.url, method: request.method });
+    sentHeaders.push(Object.fromEntries(request.headers));
     return upstream(request);
   };
   console.log = (entry) => logs.push(entry);
@@ -90,6 +93,28 @@ describe("the router worker", () => {
     assert.equal(response.headers.get("access-control-allow-origin"), "https://genflowly.test");
   });
 
+  test("an API request reaches the API without the client's own address headers", async () => {
+    await run("https://genflowly.test/api/v1/models", {
+      headers: {
+        authorization: "Bearer t",
+        "fly-client-ip": "203.0.113.9",
+        "Fly-Forwarded-Port": "443",
+        "x-forwarded-for": "198.51.100.1",
+        "X-Forwarded-Proto": "http",
+        "x-real-ip": "192.0.2.4",
+        forwarded: "for=192.0.2.5",
+        "x-request-id": "rid-1",
+      },
+    });
+    assert.equal(calls.length, 1);
+    const sent = sentHeaders[0];
+    for (const name of ["fly-client-ip", "fly-forwarded-port", "x-forwarded-for", "x-forwarded-proto", "x-real-ip", "forwarded"]) {
+      assert.ok(!(name in sent), `${name} was forwarded: ${JSON.stringify(sent)}`);
+    }
+    assert.equal(sent.authorization, "Bearer t");
+    assert.equal(sent["x-request-id"], "rid-1");
+  });
+
   test("adds no CORS header of its own to an API response", async () => {
     const response = await run("https://genflowly.test/api/v1/chat?conversationId=x");
     assert.equal(response.headers.get("access-control-allow-origin"), null);
@@ -114,6 +139,45 @@ describe("the router worker", () => {
     assert.deepEqual(calls.map((c) => c.url), [`https://pages.example.test/chat/${CHAT_ID}`]);
     assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
     assert.ok((await response.text()).includes("<title>App</title>"));
+  });
+
+  test("a share page spelled another way is still never indexed", async () => {
+    upstream = (request) =>
+      request.url.includes("/api/v1/chat/meta")
+        ? Response.json({ title: "Shared title" })
+        : new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+    const spellings = [
+      `/CHAT/${CHAT_ID.toUpperCase()}`,
+      `/Chat/${CHAT_ID}`,
+      `/%63hat/${CHAT_ID}`,
+      `/%43HAT/${CHAT_ID}`,
+      `//chat/${CHAT_ID}`,
+      `/chat/${CHAT_ID}/`,
+      "/BUILD/b-1",
+      "/chat/%E0%A4%A",
+    ];
+    for (const path of spellings) {
+      const response = await run(`https://genflowly.test${path}`);
+      assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow", path);
+    }
+  });
+
+  test("the preview title looks up the conversation however its path is spelled", async () => {
+    upstream = (request) =>
+      request.url.includes("/api/v1/chat/meta")
+        ? Response.json({ title: "Shared title" })
+        : new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+    const response = await run(`https://genflowly.test/%43HAT/${CHAT_ID.toUpperCase()}`);
+    assert.ok(calls.some((c) => c.url === `https://api.example.test/api/v1/chat/meta?conversationId=${CHAT_ID}`), JSON.stringify(calls));
+    assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
+  });
+
+  test("a path that only starts like a share page is indexed as usual", async () => {
+    upstream = () => new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+    for (const path of ["/chatroom", "/builder", "/privacy-policy"]) {
+      const response = await run(`https://genflowly.test${path}`);
+      assert.equal(response.headers.get("x-robots-tag"), null, path);
+    }
   });
 
   test("other pages pass through unchanged", async () => {

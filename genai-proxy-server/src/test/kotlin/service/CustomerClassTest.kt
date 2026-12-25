@@ -95,7 +95,7 @@ class CustomerClassTest {
         assertEquals(CustomerAccount.UNCLASSIFIED, off.accountOf("CU-free"))
         assertEquals(CustomerAccount(null, null, adminPanel = true), off.accountOf("CU-staff"))
         assertEquals(CustomerAccount.UNCLASSIFIED, off.accountOf("CU-other"))
-        val onboard = off.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val onboard = off.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null)
         assertEquals(Triple(null, null, null), Triple(onboard.accountClass, onboard.tier, onboard.usage))
         coVerify(exactly = 0) { caps.usageFor(any(), any()) }
     }
@@ -106,8 +106,8 @@ class CustomerClassTest {
         coEvery { profileRepo.getCustomerProfile("auth0|keyed", any()) } returns
             mapOf("customerId" to s("CU-keyed"), "accountClass" to s("BYOK"))
 
-        val old = service.onboardCustomer("auth0|old", AppConfig.CLIENT_REACT_APP, null, null, null)
-        val keyed = service.onboardCustomer("auth0|keyed", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val old = service.onboardCustomer("auth0|old", AppConfig.CLIENT_REACT_APP, null, null)
+        val keyed = service.onboardCustomer("auth0|keyed", AppConfig.CLIENT_REACT_APP, null, null)
 
         assertNull(old.accountClass)
         assertEquals("BYOK" to null, keyed.accountClass to keyed.tier)
@@ -172,8 +172,8 @@ class CustomerClassTest {
         coEvery { profileRepo.getCustomerProfile("auth0|byok", any()) } returns
             mapOf("customerId" to s("CU-byok"), "accountClass" to s("BYOK"))
 
-        val free = withCaps.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null, null)
-        val byok = withCaps.onboardAndBootstrap("auth0|byok", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val free = withCaps.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null)
+        val byok = withCaps.onboardAndBootstrap("auth0|byok", AppConfig.CLIENT_REACT_APP, null, null)
 
         assertEquals("PAYGO" to "FREE", free.accountClass to free.tier)
         assertEquals(usage, free.usage)

@@ -1,7 +1,8 @@
 import { leftOutText } from '../runner/mcp-bridge/host';
 import { parseServerKey } from '../runner/mcpServers';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
-import { Approval, ApprovalRequest, Remember } from '../runner/jobLoop';
+import { Approval, ApprovalRequest, PathRequest, Remember } from '../runner/jobLoop';
+import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
 import { dataPage, escapeAttribute, escapeText } from './page';
 
 /** Where our local pages send their answers; the window catches the navigation, nothing loads. */
@@ -16,6 +17,13 @@ export const LEVEL_LABELS: Record<PermissionLevel, { label: string; detail: stri
 /** Under a ticked local server with secrets, at a level whose commands could read them (UA-233): the run leaves it out, and says the same (UA-571). */
 export function secretsExposed(server: string): string {
   return leftOutText('LOCAL_MCP_SERVER_KEY_READABLE', { name: server });
+}
+
+const SAVED_FOR: Record<string, string> = { chat: 'this chat', project: 'this project', step: 'this step', agent: 'this agent' };
+
+/** Why the run dialog asks although a level was saved (UA-689): it was saved in the account, not chosen on this Mac. */
+export function savedElsewhere(saved: { level: PermissionLevel; source: string }): string {
+  return `"${LEVEL_LABELS[saved.level].label}" is saved for ${SAVED_FOR[saved.source] ?? 'this run'} in your Unbiase AI account, but wasn't chosen on this Mac for this folder. Check it before it runs.`;
 }
 
 const REMEMBER_LABELS: Record<Remember, string> = { chat: 'For this chat', project: 'For this project', run: 'For this run only' };
@@ -36,7 +44,9 @@ table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px soli
 td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}
 td ul{list-style:none;margin:6px 0 0;padding:0}td ul li{padding:2px 0}td ul a,td small+a{margin-left:8px;color:var(--accent);text-decoration:none}
 small.exposed{display:none;color:var(--warn)}form:has(input[name=level][data-exposes]:checked) label:has(input[name=server]:checked) small.exposed{display:block}
-label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}`;
+label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}
+pre.command{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+p.warn{color:var(--warn);font-weight:600;margin:0 0 10px}code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}`;
 
 /** A local page with the app's dialog styles and a CSP that lets its forms answer only to `formAction`. */
 export function page(title: string, body: string, formAction: string): string {
@@ -60,12 +70,13 @@ export function approvalPage(request: ApprovalRequest): string {
 <span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(request.levelDetails?.[level] ?? LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
   const remember = request.remember.map((choice) => `<label><input type="radio" name="remember" value="${choice}"${choice === request.remember[0] ? ' checked' : ''}>
 <span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
-  const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}">
+  const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}"${server.ticked ? ' checked' : ''}>
 <span>${escapeText(server.name)}<small>${server.kind === 'connector' ? 'Connector' : 'On this Mac'}</small>${server.kind === 'local' && server.hasSecrets && exposes.size
     ? `<small class="exposed" data-testid="secrets-exposed">${escapeText(secretsExposed(server.name))}</small>` : ''}</span></label>`).join('');
   const title = `Run ${request.cli}?`;
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
 <dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${escapeText(value)}</dd>`).join('')}</dl>
+${request.saved ? `<p class="warn" data-testid="saved-elsewhere">${escapeText(savedElsewhere(request.saved))}</p>` : ''}
 <h2>Prompt</h2><blockquote>${escapeText(request.prompt)}</blockquote>
 <form method="get" action="${APPROVE_URL}run">
 <h2>What it may do</h2><fieldset>${levels}</fieldset>${request.note ? `<p class="note">${escapeText(request.note)}</p>` : ''}
@@ -106,3 +117,126 @@ export function secretPage(request: { server: string; name: string }, cancelLabe
 </form>`, SECRET_URL));
 }
 
+
+/** Where the local server dialog's answers go; the window catches them. */
+export const LOCAL_SERVER_URL = 'https://local-server.unbiase.invalid/';
+
+/** Characters that change how text reads without being seen: controls, zero-width marks and direction overrides. */
+// eslint-disable-next-line no-control-regex -- control characters are what it finds.
+const HIDDEN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu;
+
+/** An argument as a shell would read it back: plain when it is safe, else single-quoted; hidden characters spelled out. */
+export function shellWord(arg: string): string {
+  const shown = arg.replace(HIDDEN_CHARACTERS, (c) => `\\u{${c.codePointAt(0)!.toString(16).padStart(4, '0')}}`);
+  if (shown !== '' && /^[A-Za-z0-9_/.,:=@%+-]+$/.test(shown)) return shown;
+  return `'${shown.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The program and its arguments as one command line, each word quoted as a shell would need it. */
+export function commandLine(command: string, args: readonly string[]): string {
+  return [command, ...args].map(shellWord).join(' ');
+}
+
+const PURPOSES: Record<LocalServerApprovalRequest['purpose'], string> = {
+  run: 'A coding run wants to start it as an MCP server.',
+  test: 'Test in Settings wants to start it.',
+  agent: 'An agent wants to call one of its tools, which starts it.',
+};
+
+export function localServerTitle(request: Pick<LocalServerApprovalRequest, 'name'>): string {
+  return `Allow "${request.name}" to run on this Mac?`;
+}
+
+/**
+ * Asks before a local MCP server's command line runs on this Mac (UA-681): the definition comes
+ * from the account, so the page shows exactly what will run, in a monospace block, every argument
+ * quoted and every hidden character spelled out, and the names of the secrets it gets. Deny has
+ * the focus.
+ */
+export function localServerPage(request: LocalServerApprovalRequest): string {
+  const title = localServerTitle(request);
+  const secrets = request.secretNames.length
+    ? `<dt>Secrets it gets</dt><dd>${request.secretNames.map((name) => `<code>${escapeText(name)}</code>`).join(', ')}</dd>` : '';
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+${request.changed ? '<p class="warn" data-testid="command-changed">Its command line changed since you allowed it.</p>' : ''}
+<p>${escapeText(PURPOSES[request.purpose])} It is defined in your Unbiase AI account. It runs as you, with access to your files and the network, so allow it only if you know this command.</p>
+<h2>Command line</h2><pre class="command" data-testid="command-line">${escapeText(commandLine(request.command, request.args))}</pre>
+<dl style="margin-top:10px"><dt>Server</dt><dd>${escapeText(request.name)}</dd><dt>Program</dt><dd><code>${escapeText(shellWord(request.command))}</code></dd><dt>Arguments</dt><dd>${request.args.length}</dd>${secrets}</dl>
+<form method="get" action="${LOCAL_SERVER_URL}answer">
+<footer><a class="button" href="${LOCAL_SERVER_URL}deny" autofocus>Deny</a><button type="submit" name="answer" value="once">Allow once</button><button type="submit" name="answer" value="always">Always allow</button></footer>
+</form>`, LOCAL_SERVER_URL));
+}
+
+/** The local server dialog's answer: null for anything it didn't offer. */
+export function parseLocalServerAnswer(rawUrl: string): LocalServerAnswer | null {
+  if (rawUrl === `${LOCAL_SERVER_URL}deny`) return 'deny';
+  if (!rawUrl.startsWith(`${LOCAL_SERVER_URL}answer?`)) return null;
+  const answer = new URL(rawUrl).searchParams.get('answer');
+  return answer === 'once' || answer === 'always' ? answer : null;
+}
+
+/** Where the confirmation page's answers go; the window catches them. */
+export const CONFIRM_URL = 'https://confirm.unbiase.invalid/';
+
+/** A destructive call from the page, said as it will happen (UA-719): what goes, from where, and the button that does it. */
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  /** Paths, lines or names it touches, shown as they are, in a monospace block. */
+  details?: string[];
+  /** The button that does it, such as "Move to Trash". */
+  action: string;
+}
+
+/** Details shown at most; the rest are counted. */
+export const CONFIRM_DETAILS = 12;
+
+/** The page that asks before a destructive call from the web page goes ahead; Cancel has the focus. */
+export function confirmPage(request: ConfirmRequest): string {
+  const details = request.details ?? [];
+  const shown = details.slice(0, CONFIRM_DETAILS);
+  const more = details.length - shown.length;
+  const block = shown.length
+    ? `<pre class="command" data-testid="confirm-details">${escapeText(shown.join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>` : '';
+  return dataPage(page(request.title, `<h1>${escapeText(request.title)}</h1>
+<p data-testid="confirm-message">${escapeText(request.message)}</p>
+${block}
+<form method="get" action="${CONFIRM_URL}yes">
+<footer><a class="button" href="${CONFIRM_URL}cancel" autofocus>Cancel</a><button class="primary" type="submit">${escapeText(request.action)}</button></footer>
+</form>`, CONFIRM_URL));
+}
+
+/** Whether the confirmation page's answer was yes. */
+export function parseConfirm(rawUrl: string): boolean {
+  return rawUrl === `${CONFIRM_URL}yes` || rawUrl.startsWith(`${CONFIRM_URL}yes?`);
+}
+
+/** Where the path dialog's answers go; the window catches them. */
+export const PATH_URL = 'https://path.unbiase.invalid/';
+
+export function pathTitle(request: Pick<PathRequest, 'cli' | 'access'>): string {
+  return `Let ${request.cli} ${request.access === 'read' ? 'read' : 'change'} a file outside the folder?`;
+}
+
+/**
+ * Asks on this Mac before a coding agent reads or changes a path outside the job's folder (UA-681):
+ * the exact path in a monospace block, hidden characters spelled out. A question from the run would
+ * otherwise go to the cloud, whose answer must never open a path here. Deny has the focus.
+ */
+export function pathPage(request: PathRequest): string {
+  const title = pathTitle(request);
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+<p>${escapeText(request.cli)} wants to ${request.access === 'read' ? 'read' : 'change'} this path, which is outside the folder it works in. Allow it only if the task needs it.</p>
+<h2>Path</h2><pre class="command" data-testid="path">${escapeText(shellWord(request.path))}</pre>
+<dl style="margin-top:10px"><dt>Tool</dt><dd>${escapeText(request.tool)}</dd><dt>Folder</dt><dd>${escapeText(request.folder)}</dd></dl>
+<form method="get" action="${PATH_URL}allow">
+<footer><a class="button" href="${PATH_URL}deny" autofocus>Deny</a><button type="submit">Allow</button></footer>
+</form>`, PATH_URL));
+}
+
+/** The path dialog's answer: null for anything it didn't offer. */
+export function parsePathAnswer(rawUrl: string): 'allow' | 'deny' | null {
+  if (rawUrl === `${PATH_URL}deny`) return 'deny';
+  if (rawUrl === `${PATH_URL}allow` || rawUrl.startsWith(`${PATH_URL}allow?`)) return 'allow';
+  return null;
+}

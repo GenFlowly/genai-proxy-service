@@ -75,6 +75,7 @@ class PartRenderCascadeTest {
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             instructionShares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
+        coEvery { it.mayShareWith(any(), any()) } returns true
     }
     private val instructionShareRepo = mockk<ShareRepository>(relaxed = true).also {
         coEvery { it.getSharesForEntity(any()) } answers { instructionShares[firstArg()].orEmpty() }

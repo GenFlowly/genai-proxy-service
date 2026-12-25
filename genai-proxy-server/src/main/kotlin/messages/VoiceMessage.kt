@@ -13,4 +13,7 @@ enum class VoiceMessage(override val english: String) : ServerMessage {
     VOICE_AGENT_NOT_FOUND("Agent '{agentId}' not found."),
     VOICE_NO_API_KEY("No API key stored for {vendor}"),
     VOICE_CONVERSATION_UNUSABLE("Cannot use conversation"),
+    VOICE_WEBHOOK_DISABLED("Voice call webhooks aren't available."),
+    VOICE_WEBHOOK_URL_REFUSED("The webhook URL must be https on a public host name ({reason})."),
+    VOICE_WEBHOOK_SECRET_INVALID("The webhook secret must be 1 to {max} printable characters without spaces."),
 }

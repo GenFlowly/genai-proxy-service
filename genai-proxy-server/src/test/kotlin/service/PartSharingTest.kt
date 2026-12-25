@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.PartMessage
 import com.genflowly.models.CustomerProfile
@@ -41,6 +42,7 @@ class PartSharingTest {
     private val editor = "CU2"
     private val viewer = "CU3"
     private val stranger = "CU4"
+    private val hidden = "CU5"
     private val prt = "PRT-1"
 
     private val parts = FakePartStore()
@@ -55,6 +57,7 @@ class PartSharingTest {
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
+        coEvery { it.mayShareWith(any(), any()) } answers { secondArg<String>() != hidden }
     }
     private val service = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(listOf("badword")), mockk<CustomerProfileRepository>(relaxed = true),
@@ -89,6 +92,60 @@ class PartSharingTest {
 
         assertNull(service.getPart(viewer, prt))
         assertNull(service.getPart(stranger, prt))
+    }
+
+    @Test
+    fun `an EDIT sharee can't publish it, grant EDIT or ask for OWNER, and nobody can grant OWNER (F-06)`() = runTest {
+        parts.share(prt, editor, ShareRole.EDIT, by = owner)
+
+        assertFailsWith<ForbiddenException> { service.sharePart(prt, "PUBLIC", editor, ShareRole.VIEW) }
+        assertFailsWith<ForbiddenException> { service.sharePart(prt, viewer, editor, ShareRole.EDIT) }
+        assertFailsWith<InvalidInputException> { service.sharePart(prt, viewer, editor, ShareRole.OWNER) }
+        assertFailsWith<InvalidInputException> { service.sharePart(prt, viewer, owner, ShareRole.OWNER) }
+
+        assertEquals<Map<String, ShareRole>?>(mapOf(editor to ShareRole.EDIT), parts.shares[prt])
+    }
+
+    @Test
+    fun `an EDIT sharee takes off only the people they added, never the Library (F-06)`() = runTest {
+        parts.share(prt, editor, ShareRole.EDIT, by = owner)
+        parts.share(prt, "PUBLIC", ShareRole.VIEW, by = owner)
+        parts.share(prt, stranger, ShareRole.VIEW, by = owner)
+        service.sharePart(prt, viewer, editor, ShareRole.VIEW)
+
+        assertFailsWith<ForbiddenException> { service.unsharePart(prt, "PUBLIC", editor) }
+        assertFailsWith<ForbiddenException> { service.unsharePart(prt, stranger, editor) }
+        service.unsharePart(prt, viewer, editor)
+
+        assertEquals(setOf(editor, "PUBLIC", stranger), parts.shares.getValue(prt).keys)
+    }
+
+    @Test
+    fun `a person the sharer may not name is refused as a block is, and no share is written (F-50)`() = runTest {
+        assertFailsWith<UserBlockedException> { service.sharePart(prt, hidden, owner, ShareRole.VIEW) }
+        assertTrue(hidden !in parts.shares[prt].orEmpty())
+        parts.share(prt, hidden, ShareRole.VIEW, by = owner)
+        service.sharePart(prt, hidden, owner, ShareRole.EDIT)
+        assertEquals(ShareRole.EDIT, parts.shares.getValue(prt)[hidden])
+    }
+
+    @Test
+    fun `the Library share is VIEW only, the creator's included, and one stored as EDIT reads as VIEW (F-06 follow-up)`() = runTest {
+        assertFailsWith<ForbiddenException> { service.sharePart(prt, "PUBLIC", owner, ShareRole.EDIT) }
+        assertTrue("PUBLIC" !in parts.shares[prt].orEmpty())
+        parts.share(prt, "PUBLIC", ShareRole.EDIT, by = owner)
+        assertEquals(ShareRole.VIEW, service.getPart(stranger, prt)!!.role)
+    }
+
+    @Test
+    fun `only its creator sees a part's creator id (F-10 follow-up)`() = runTest {
+        service.sharePart(prt, viewer, owner, ShareRole.VIEW)
+        service.sharePart(prt, "PUBLIC", owner, ShareRole.VIEW)
+
+        assertEquals(owner, service.getPart(owner, prt)!!.creatorId)
+        assertEquals("", service.getPart(viewer, prt)!!.creatorId)
+        assertEquals("", service.getPart(stranger, prt)!!.creatorId)
+        assertTrue(service.listParts(stranger, PartScope.LIBRARY, null, 50).parts.all { it.creatorId.isEmpty() })
     }
 
     @Test
@@ -157,7 +214,7 @@ class PartSharingTest {
             mockk(relaxed = true), purge, parts.shareRepo, mockk(relaxed = true), cache.service, parts = service,
         )
         val saved = slot<ContentReportResponse>()
-        coEvery { reports.createIfAbsent(capture(saved)) } returns true
+        coEvery { reports.createIfAbsent(capture(saved), any()) } returns true
         val request = CreateContentReportRequest(ReportedEntityType.PART, prt, reason = ReportReason.HARASSMENT)
 
         assertTrue(moderation.createReport(viewer, request))

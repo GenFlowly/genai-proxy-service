@@ -3,7 +3,8 @@
 This product handles PHI for a HIPAA-regulated customer. Every change is held to the rules
 below. Hooks, CI jobs and invariant tests enforce them; an agent that cannot satisfy a rule
 stops and says so instead of working around it. Each folder that ships code has its own
-AGENTS.md with the concrete patterns: read it before you edit there.
+AGENTS.md with the concrete patterns: read it before you edit there (the CLAUDE.md beside it
+imports it, so Claude Code loads it when it works in that folder).
 
 ## 0. Non-negotiables (any violation blocks merge)
 
@@ -31,7 +32,9 @@ AGENTS.md with the concrete patterns: read it before you edit there.
    private ranges denied).
 6. **Data at rest and in flight:** KMS encryption, point-in-time recovery and deletion protection
    on every table; TLS on every hop, internal ones too; `sslmode=verify-full`; no PHI in logs,
-   metric labels, telemetry, emails, queue payloads or browser storage (ids only).
+   metric labels, telemetry, emails or queue payloads. In the browser, PHI lives only in memory
+   or in the tab's sessionStorage through `contentStorage()` (cleared on logout and when the tab
+   closes), never in localStorage, IndexedDB, Cache Storage or cookies (ids and preferences only).
 7. **Every change that touches auth, sharing, keys, deletion, IAM, workflows or the Mac job
    runner** fills the PR's Security impact section and adds a test that fails if the control is
    removed.
@@ -40,13 +43,13 @@ How each rule is checked:
 
 | Rule | Checks |
 | -- | -- |
-| 1 | gitleaks (commit hook, CI `gitleaks.yml`); semgrep `cdk-secret-output`, `workflow-secret-in-run`; workflow policy check |
-| 2 | semgrep `ktor-route-outside-authenticate`, `ktor-optional-auth-undocumented`, `fastapi-router-without-identity`, `access-token-query-param`, `cors-anyhost`; proxy `RouteTableTest` |
+| 1 | gitleaks (commit hook, CI `gitleaks.yml`); semgrep `cdk-secret-output`, `workflow-secret-in-run`; workflow policy check (also a secret reached through `${{ env.X }}`) |
+| 2 | semgrep `ktor-route-outside-authenticate`, `ktor-optional-auth-undocumented`, `fastapi-router-without-identity`, `access-token-query-param`, `cors-anyhost`; `tools/security/check-public-routes.py` (every `@PublicRoute` has its row in the public-route table, and back); proxy `activity/DesktopAuthRouteTableTest` (the Mac app's and the credential routes take an Auth0 JWT only) and `activity/admin/RouteTableTest` (every `/api/v1/admin` route sits behind the admin guard) |
 | 3 | semgrep `privilege-field-from-request`, `request-dto-privilege-field`, `electron-spawn-from-payload` |
 | 4 | negative tests per repository method (see `genai-proxy-server/AGENTS.md`); review |
-| 5 | semgrep `httpx-outside-safe-client`, `pisa-without-link-callback`, `react-markdown-default-components`, `ios-open-url-no-allowlist`; bandit |
+| 5 | semgrep `httpx-outside-safe-client`, `httpx-follow-redirects`, `pisa-without-link-callback`, `react-markdown-default-components`, `ios-open-url-no-allowlist`; bandit |
 | 6 | semgrep `web-phi-in-localstorage`, `auth0-token-in-localstorage`, `ios-keychain-not-device-only`, `ios-pasteboard-general`; CDK tests |
-| 7 | the PR template; CODEOWNERS review; zizmor, actionlint, workflow policy, `npm-install-in-ci`, `pip-install-without-hashes` |
+| 7 | the PR template; CODEOWNERS review; zizmor, actionlint, workflow policy, `npm-install-in-ci`, `pip-install-without-hashes`; the suppressions check (section 5) |
 
 ## 1. Before you start
 
@@ -89,8 +92,10 @@ commit it.
 - **iOS:** Keychain items `...ThisDeviceOnly`; stores with complete file protection, excluded from
   backup; links limited to http, https and mailto; pasteboard writes `localOnly` with an expiry;
   Debug builds point at development.
-- **Web:** no tokens or PHI in localStorage; every markdown surface uses the component library's
-  hardened `TextContainer`; no new `dangerouslySetInnerHTML`; CSP changes need a security review.
+- **Web:** no tokens in browser storage; account content only in memory or `contentStorage()`
+  (the tab's sessionStorage), never localStorage, IndexedDB, Cache Storage or cookies; every
+  markdown surface uses the component library's hardened `TextContainer`; no new
+  `dangerouslySetInnerHTML`; CSP changes need a security review.
 - **CDK:** tables with PITR, KMS and deletion protection; buckets with Block Public Access,
   enforceSSL, versioning and access logs; no `CfnOutput` of a secret; IAM names resources;
   every log group has a retention period.
@@ -109,17 +114,22 @@ Several sessions share one working tree and one git index.
   `git show HEAD:<path>`.
 - Run git as `git -c core.fsmonitor=false ...` (the fsmonitor daemon can hang).
 - Never push, deploy, or change a cloud resource or a GitHub setting unless the user asked.
-- `.claude/settings.json` enforces this for Claude Code: `guard-bash.py` refuses hook bypasses and
-  whole-tree commands and asks before aws/fly/cdk/gh writes; `guard-edit.py` asks before edits to
-  the guardrails or added suppressions; `scan-edit.sh` reports semgrep and gitleaks findings on
-  each edited file.
+- `.claude/settings.json` enforces this for Claude Code: `guard-bash.py` refuses hook bypasses (in
+  any spelling git accepts) and whole-tree commands, asks before aws/fly/cdk/gh writes and before
+  a shell command writes to a guardrail file, and lets every read through; `guard-edit.py` asks
+  before edits to the guardrails or added suppressions; `scan-edit.sh` reports semgrep and
+  gitleaks findings on each edited file, in the background. `.claude/hooks/tests` holds the
+  commands each must deny, ask about and allow.
 
 ## 5. Before you commit (the hooks run these; run them yourself first)
 
 `.husky/pre-commit` runs gitleaks on the staged changes, then `tools/security/pre-commit.sh`
-(the checks in `.pre-commit-config.yaml`), then the web build and tests when `genai-react-app/`
-changed. The security checks read the staged files from git and block only on findings the
-change introduces:
+(the checks below, in parallel), then the web build and tests when `genai-react-app/` changed.
+The security checks read the staged files, and the rules, `.semgrepignore` and policy script
+they apply, from git, so another session's edits to the working tree never fail a commit. They
+block only on findings the change introduces; a change to a rule, to `.semgrepignore` or to
+the policy script is checked by the version it replaces as well as its own. The same checks
+are in `.pre-commit-config.yaml` for running by hand:
 
 | Check | Runs when | By hand |
 | -- | -- | -- |
@@ -127,16 +137,24 @@ change introduces:
 | semgrep rule fixtures | `.semgrep/` changes | `tools/security/run-tool.sh semgrep --test .semgrep` |
 | zizmor (medium+), actionlint | `.github/` changes | `python3 tools/security/diff-findings.py zizmor --staged` |
 | bandit (medium+) | Python under `genai-engine/`, `encoding-*` | `python3 tools/security/diff-findings.py bandit --staged` |
+| workflow policy | `.github/` changes | `python3 .github/scripts/workflow_policy_check.py .` |
+| public-route table | proxy Kotlin or `genai-proxy-server/AGENTS.md` changes | `python3 tools/security/check-public-routes.py --staged` |
+| suppressions added (warning) | every commit | `python3 tools/security/diff-findings.py suppressions --staged` |
 
 Tools resolve through `tools/security/run-tool.sh` at pinned versions with `uvx` (install `uv`
-once: `brew install uv`). Without `pre-commit` or `uv`, only the semgrep repo rules run, and they
-fail closed. CI (`security-checks.yml`) runs the same checks against the pull request's base, plus
-the semgrep OSS packs, the whole-tree zizmor and actionlint, and the workflow policy check.
+once: `brew install uv`). Without `uv` they come from PATH; a missing semgrep blocks the commit,
+while missing zizmor, actionlint or bandit only warn. CI (`security-checks.yml`) runs the same
+checks against the pull request's base (the base's rules, `.semgrepignore` and policy script
+beside the head's), plus the semgrep OSS packs, the whole-tree zizmor and actionlint, and the
+tests in `tools/security/tests` and `.claude/hooks/tests`.
 
 A failing hook is a finding, not an obstacle: fix the cause. Never `--no-verify`, never
-`HUSKY=0`, never move `core.hooksPath`. Only a person accepts an exception, with the reason on
-the same line: `// nosemgrep: <rule-id> -- <why this is safe>` (or `# nosec <id> -- <why>`).
-Agents do not add suppressions.
+`HUSKY=0`, never move `core.hooksPath`. Only a person accepts an exception, with the reason and
+the Linear issue on the same line: `// nosemgrep: <rule-id> -- <why this is safe> (UA-123)` (or
+`# nosec <id> -- <why> (UA-123)`). This is enforced: the commit hook prints a warning for every
+suppression a commit adds (nosem, nosemgrep, nosec, zizmor: ignore, gitleaks:allow), and CI fails
+a pull request that adds one without the reason and the Linear id. Agents do not add
+suppressions.
 
 Then run the component's full test suite:
 

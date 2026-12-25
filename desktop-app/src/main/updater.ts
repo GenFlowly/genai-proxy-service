@@ -117,7 +117,11 @@ export function macOSAllows(minimum: string | null, hostMacOS: string | null): b
 /** A release the feed lists, with the link to its zip (signed, so it never reaches the state or the log). */
 export interface ListedRelease extends Release {
   url: string | null;
+  /** The zip's SHA-256, lowercase hex, as the release workflow computed it; null when the feed gives none (UA-711). */
+  sha256: string | null;
 }
+
+const SHA256 = /^[0-9a-f]{64}$/;
 
 /**
  * Our feed, `GET /api/v1/desktop/releases`: the newest release, every release it lists to update
@@ -132,7 +136,7 @@ export interface Feed {
 
 /** A `releases` entry of the feed; null when its version isn't one. */
 function listedRelease(entry: unknown): ListedRelease | null {
-  type Fields = { notes?: unknown; url?: unknown; arch?: unknown; minimumMacOS?: unknown; engine?: unknown };
+  type Fields = { notes?: unknown; url?: unknown; arch?: unknown; minimumMacOS?: unknown; engine?: unknown; sha256?: unknown };
   const { version, updateTo, ...own } = (entry && typeof entry === 'object' ? entry : {}) as Fields & { version?: unknown; updateTo?: Fields | null };
   if (typeof version !== 'string' || !parseVersion(version)) return null;
   const notes = typeof updateTo?.notes === 'string' ? updateTo.notes.slice(0, MAX_NOTES) : '';
@@ -141,7 +145,12 @@ function listedRelease(entry: unknown): ListedRelease | null {
   const arch = text('arch');
   const minimumMacOS = text('minimumMacOS')?.trim() ?? null;
   const engine = text('engine')?.trim() ?? null;
-  return { version, notes, arch: arch ? arch.trim().toLowerCase() : UNIVERSAL, url, minimumMacOS: minimumMacOS && macOSParts(minimumMacOS) ? minimumMacOS : null, engine: engine && parseVersion(engine) ? engine : null };
+  const sha256 = text('sha256')?.trim().toLowerCase() ?? null;
+  return {
+    version, notes, arch: arch ? arch.trim().toLowerCase() : UNIVERSAL, url,
+    minimumMacOS: minimumMacOS && macOSParts(minimumMacOS) ? minimumMacOS : null, engine: engine && parseVersion(engine) ? engine : null,
+    sha256: sha256 && SHA256.test(sha256) ? sha256 : null,
+  };
 }
 
 /**
@@ -540,6 +549,8 @@ export class Updater {
       if (!macOSAllows(release.minimumMacOS, this.macOS)) throw new Error(`The feed offers a release for macOS ${release.minimumMacOS}, above this Mac's ${this.macOS}`);
       if (this.staged && !isNewer(release.version, this.staged)) throw new Error(`The feed offers ${release.version}, which is not later than the one downloaded`);
       if (!release.url) throw new Error('The feed has no download link');
+      // The zip is checked against the feed's digest before Squirrel sees it (UA-711): a release without one isn't installed.
+      if (!release.sha256) throw new Error('The feed gives no SHA-256 for the download');
       if (attempt !== this.attempt) return;
       if (release.version !== this.target) {
         this.target = release.version;
@@ -555,7 +566,7 @@ export class Updater {
       }
       const file = await this.options.files.download(release.url, release.version, (received, total) => {
         if (attempt === this.attempt) this.progressed(received, total);
-      });
+      }, release.sha256);
       if (attempt !== this.attempt) return;
       this.progress = { received: this.progress.total ?? this.progress.received, total: this.progress.total, verifying: true };
       this.options.log('update downloaded', { version: release.version });

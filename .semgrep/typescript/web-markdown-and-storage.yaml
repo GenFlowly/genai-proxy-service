@@ -45,16 +45,21 @@ rules:
       - pattern: <$PROVIDER ... cacheLocation="localstorage" ...>$CHILDREN</$PROVIDER>
       - pattern: '{..., cacheLocation: "localstorage", ...}'
 
-  # F-23: PHI-bearing caches outlive the session on shared devices.
+  # F-23: PHI-bearing caches outlive the session on shared devices. Account
+  # content may live in memory or in the tab's sessionStorage through
+  # utils/contentStorage.ts (createCustomerCache uses it); nothing that stays
+  # on the device (localStorage, IndexedDB, Cache Storage, cookies) holds it.
   - id: web-phi-in-localstorage
     languages: [typescript, javascript]
     severity: ERROR
     message: >-
       This writes PHI-bearing content (memories, instructions, the system
-      prompt, conversation history or prompt drafts) to
-      localStorage, where it stays unencrypted after the tab closes. Keep
-      content caches in memory or sessionStorage; persist only ids and UI
-      preferences (AGENTS.md section 0, rule 6).
+      prompt, conversation history or prompt drafts) to storage that stays on
+      the device after the tab closes (localStorage, IndexedDB, Cache Storage
+      or a cookie). Keep content caches in memory, or in the tab's
+      sessionStorage through contentStorage() (utils/contentStorage.ts, as
+      createCustomerCache does); persist only ids and UI preferences on the
+      device (AGENTS.md section 0, rule 6).
     metadata:
       finding: F-23
       category: security
@@ -69,7 +74,8 @@ rules:
           - pattern-either:
               - pattern: localStorage.setItem(<... StorageSuffix.$SUFFIX ...>, ...)
               - pattern: window.localStorage.setItem(<... StorageSuffix.$SUFFIX ...>, ...)
-              - pattern: createCustomerCache(<... StorageSuffix.$SUFFIX ...>, ...)
+              - pattern: localStorage[<... StorageSuffix.$SUFFIX ...>] = $VALUE
+              - pattern: window.localStorage[<... StorageSuffix.$SUFFIX ...>] = $VALUE
               - patterns:
                   - pattern-inside: |
                       const $KEY = <... StorageSuffix.$SUFFIX ...>
@@ -77,13 +83,22 @@ rules:
                   - pattern-either:
                       - pattern: localStorage.setItem($KEY, ...)
                       - pattern: window.localStorage.setItem($KEY, ...)
+                      - pattern: localStorage[$KEY] = $VALUE
+                      - pattern: window.localStorage[$KEY] = $VALUE
           - metavariable-regex:
               metavariable: $SUFFIX
-              regex: ^(systemPrompt|instructions|memories|recentInstructions|conversationHistory|promptEditorContentPrefix)$
+              regex: ^(systemPrompt|instructions|memories|recentInstructions|conversationHistory|promptEditorContentPrefix|profile)$
       - patterns:
           - pattern-either:
               - pattern: localStorage.setItem($KEY, ...)
               - pattern: window.localStorage.setItem($KEY, ...)
+              - pattern: localStorage[$KEY] = $VALUE
+              - pattern: window.localStorage[$KEY] = $VALUE
+              - pattern: indexedDB.open($KEY, ...)
+              - pattern: window.indexedDB.open($KEY, ...)
+              - pattern: caches.open($KEY)
+              - pattern: window.caches.open($KEY)
+              - pattern: document.cookie = $KEY
           - metavariable-pattern:
               metavariable: $KEY
               pattern-either:
@@ -91,4 +106,11 @@ rules:
                 - pattern: '`...`'
           - metavariable-regex:
               metavariable: $KEY
-              regex: (?i).*(memor|instruction|system_?prompt|conversation|history|prompt_editor|transcript|message).*
+              regex: (?i).*(memor|instruction|system_?prompt|conversation|history|prompt_?editor|transcript|message).*
+      - patterns:
+          - pattern-either:
+              - pattern: localStorage.$PROP = $VALUE
+              - pattern: window.localStorage.$PROP = $VALUE
+          - metavariable-regex:
+              metavariable: $PROP
+              regex: (?i).*(memor|instruction|system_?prompt|conversation|history|prompt_?editor|transcript|message).*

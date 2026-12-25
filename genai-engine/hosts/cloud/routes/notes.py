@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from encoding_library.observability import count
@@ -22,6 +22,7 @@ from encoding_library.utils.vector_db import (
     shared_collection_name,
 )
 
+import service_auth
 from routes.paygo_refusals import refusal_response
 
 logger = logging.getLogger(__name__)
@@ -149,13 +150,14 @@ def _delete_item_vectors(customer_id: str, type_token: str, item_filter: str) ->
 
 
 @router.post("/delete-note-vectors")
-def delete_note_vectors(req: DeleteNoteVectorsRequest):
+def delete_note_vectors(req: DeleteNoteVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of a note from the vector DB: the shared
     'notes_{model}' collections (scoped to the customer's rows) plus any
     not-yet-migrated legacy '{customer_id}_notes*' collections, on the
     customer's own cluster and on their platform cluster.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.note_key:
         raise HTTPException(status_code=400, detail="customer_id and note_key are required")
 
@@ -214,7 +216,7 @@ def _memory_collection_schema(dim: int, description: str):
 
 
 @router.post("/encode-memory")
-def encode_memory(req: EncodeMemoryRequest):
+def encode_memory(req: EncodeMemoryRequest, request: Request):
     """
     Embed one user memory and upsert it into the shared 'memory_{model}'
     collection (created on first use), stamped with the customer's
@@ -232,6 +234,7 @@ def encode_memory(req: EncodeMemoryRequest):
     insert (Milvus insert does not upsert on duplicate PKs), so re-encodes —
     extraction retries, UPDATE operations — never strand stale rows.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.memory_key or not req.memory_value.strip():
         raise HTTPException(
             status_code=400,
@@ -337,7 +340,7 @@ def _conversation_collection_schema(dim: int, description: str):
 
 
 @router.post("/encode-conversation")
-def encode_conversation(req: EncodeConversationRequest):
+def encode_conversation(req: EncodeConversationRequest, request: Request):
     """
     Embed one user/assistant exchange into the shared 'conversation_{model}'
     collection, producing the same rows as the encoding-server pipeline
@@ -352,6 +355,7 @@ def encode_conversation(req: EncodeConversationRequest):
     so a retry after a pipeline write that did land replaces rather than
     duplicates.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.conversation_key or not req.message_key or not req.text.strip():
         raise HTTPException(
             status_code=400,
@@ -433,13 +437,14 @@ def encode_conversation(req: EncodeConversationRequest):
 
 
 @router.post("/delete-memory-vectors")
-def delete_memory_vectors(req: DeleteMemoryVectorsRequest):
+def delete_memory_vectors(req: DeleteMemoryVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of a user memory from the vector DB: the
     shared 'memory_{model}' collections (scoped to the customer's rows) plus
     any not-yet-migrated legacy '{customer_id}_memory*' collections, on the
     customer's own cluster and on their platform cluster.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.memory_key:
         raise HTTPException(status_code=400, detail="customer_id and memory_key are required")
 
@@ -468,13 +473,14 @@ def delete_memory_vectors(req: DeleteMemoryVectorsRequest):
 
 
 @router.post("/delete-instruction-vectors")
-def delete_instruction_vectors(req: DeleteInstructionVectorsRequest):
+def delete_instruction_vectors(req: DeleteInstructionVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of an instruction from the vector DB: the
     shared 'instructions_{model}' collections (scoped to the customer's rows)
     plus any not-yet-migrated legacy '{customer_id}_instructions*' collections,
     on the customer's own cluster and on their platform cluster.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.instruction_key:
         raise HTTPException(status_code=400, detail="customer_id and instruction_key are required")
 
@@ -504,12 +510,13 @@ def delete_instruction_vectors(req: DeleteInstructionVectorsRequest):
 
 
 @router.post("/delete-part-vectors")
-def delete_part_vectors(req: DeletePartVectorsRequest):
+def delete_part_vectors(req: DeletePartVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of a part from the shared 'parts_{model}'
     collections, scoped to the customer's rows, on the customer's own cluster
     and on their platform cluster.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.part_key:
         raise HTTPException(status_code=400, detail="customer_id and part_key are required")
 
@@ -538,7 +545,7 @@ def delete_part_vectors(req: DeletePartVectorsRequest):
 
 
 @router.post("/delete-conversation-vectors")
-def delete_conversation_vectors(req: DeleteConversationVectorsRequest):
+def delete_conversation_vectors(req: DeleteConversationVectorsRequest, request: Request):
     """
     Hard-delete every vector chunk of one conversation from the vector DB: the
     shared 'conversation_{model}' collections (scoped to the customer's rows)
@@ -546,6 +553,7 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest):
     on the customer's own cluster and on their platform cluster. Raises on
     failure so the caller retries.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.conversation_key:
         raise HTTPException(status_code=400, detail="customer_id and conversation_key are required")
 
@@ -570,7 +578,7 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest):
 
 
 @router.post("/delete-customer-vectors")
-def delete_customer_vectors(req: DeleteCustomerVectorsRequest):
+def delete_customer_vectors(req: DeleteCustomerVectorsRequest, request: Request):
     """
     Hard-delete every vector a customer owns, for account deletion: their
     rows in each shared '{type}_{model}' collection on their own cluster and
@@ -580,6 +588,7 @@ def delete_customer_vectors(req: DeleteCustomerVectorsRequest):
     on any failure so the caller retries; a customer with no vector DB has
     nothing to delete.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not CUSTOMER_ID_PATTERN.fullmatch(req.customer_id):
         raise HTTPException(status_code=400, detail="A valid customer_id is required")
 

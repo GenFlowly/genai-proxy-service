@@ -12,8 +12,10 @@ import * as serviceWorkerRegistration from './serviceWorkerRegistration';
 import { config } from './config/env';
 import { installFakeIdentityBridge } from './utils/hostIdentityDev';
 import { forgetDeviceContent } from './utils/contentStorage';
+import { forgetStoredTokens } from './utils/auth0Storage';
 
 forgetDeviceContent();
+forgetStoredTokens(config.auth0.cacheLocation);
 startSentry();
 installFakeIdentityBridge(config.host.identity);
 

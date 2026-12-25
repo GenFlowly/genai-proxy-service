@@ -49,13 +49,13 @@ class RunReattachScrubTest {
         """"error_code":"TURN_PROVIDER_ERROR","error_detail":"Incorrect API key provided: $key"}"""
 
     init {
-        coEvery { conversationService.pendingRunIdsIfAccessible(conv, any()) } returns setOf(runId)
+        coEvery { conversationService.pendingRunIdsIfAccessible(conv, any()) } returns com.genflowly.service.PendingRunIds("CU-OWNER", setOf(runId))
         coEvery { conversationService.getLatestMessageId(conv) } returns "u1"
         coEvery { conversationService.getMessage(conv, "u1") } returns Message(
             messageId = "u1", conversationId = conv, text = "hello", client = "REACT_APP", role = "user",
             customerId = author, systemPrompt = "", aiConfig = emptyList(), previousMessageId = null
         )
-        every { runsClient.streamRun(runId, any()) } answers {
+        every { runsClient.streamRun(any(), runId, any()) } answers {
             flowOf(
                 StreamChunk.Content("Partial."),
                 StreamChunk.Activity(failedStep),

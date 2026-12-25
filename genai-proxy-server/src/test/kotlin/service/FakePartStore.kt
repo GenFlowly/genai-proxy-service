@@ -10,6 +10,7 @@ import com.genflowly.models.Part
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.repository.ShareRow
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -22,6 +23,9 @@ class FakePartStore {
 
     /** Shares by entity id: who it's shared with, and how. */
     val shares = mutableMapOf<String, MutableMap<String, ShareRole>>()
+
+    /** Who added each share, by entity id and whom it's shared with; none for a [share] seeded without one. */
+    val sharedBy = mutableMapOf<String, MutableMap<String, String>>()
 
     private val builder = PartRepository(mockk(relaxed = true), mockk(relaxed = true))
 
@@ -44,6 +48,10 @@ class FakePartStore {
 
     val shareRepo: ShareRepository = mockk<ShareRepository>(relaxed = true).also { repo ->
         coEvery { repo.getSharesForEntity(any()) } answers { shares[firstArg()].orEmpty().map { it.key to it.value } }
+        coEvery { repo.getShareRowsForEntity(any()) } answers {
+            val id = firstArg<String>()
+            shares[id].orEmpty().map { ShareRow(it.key, it.value, sharedBy[id]?.get(it.key)) }
+        }
         coEvery { repo.getSharedEntityIdsForCustomer(any(), anyNullable()) } answers {
             val prefix = secondArg<String?>()
             shares.filter { prefix == null || it.key.startsWith(prefix) }
@@ -51,6 +59,7 @@ class FakePartStore {
         }
         coEvery { repo.shareEntityWithCustomer(any(), any(), any(), any()) } answers {
             shares.getOrPut(firstArg()) { mutableMapOf() }[secondArg()] = arg(3)
+            sharedBy.getOrPut(firstArg()) { mutableMapOf() }[secondArg()] = thirdArg()
             Unit
         }
         coEvery { repo.unshareEntityWithCustomer(any(), any()) } answers {
@@ -66,8 +75,9 @@ class FakePartStore {
         rows[id to i + 1] = Part(id, creator, name, text, version = i + 1, createdAt = "2026-12-0${i + 1}T00:00:00Z")
     }
 
-    fun share(id: String, with: String, role: ShareRole = ShareRole.VIEW) {
+    fun share(id: String, with: String, role: ShareRole = ShareRole.VIEW, by: String? = null) {
         shares.getOrPut(id) { mutableMapOf() }[with] = role
+        by?.let { sharedBy.getOrPut(id) { mutableMapOf() }[with] = it }
     }
 
     /** Keeps a Parts row a commit or a transaction puts; false for other tables. */

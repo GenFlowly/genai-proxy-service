@@ -6,6 +6,7 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { AccountSession, EngineHost } from '../../src/engine/hostServer';
 import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
+import { answeringGate } from '../helpers/localServerGate';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 import type { ApiReply } from '../../src/runner/api';
 import type { Job } from '../../src/runner/job';
@@ -46,6 +47,7 @@ describe('the coding and MCP ports on the host socket', () => {
         store: temp.store,
         secrets,
         env: async () => ({ PATH: '/usr/bin:/bin' }),
+        gate: answeringGate().gate,
         call: async (_server, env, tool, args) => {
           calls.push({ env, tool, args });
           return { content: [{ type: 'text', text: 'contents' }], isError: false };

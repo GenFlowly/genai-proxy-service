@@ -4,8 +4,8 @@ if ! command -v gitleaks >/dev/null 2>&1; then
 fi
 gitleaks git --pre-commit --staged --redact --no-banner --verbose
 
-# The repo's security checks (.pre-commit-config.yaml: semgrep repo rules, zizmor,
-# actionlint, bandit) on what this commit changes; only new findings block.
+# The repo's security checks (tools/security/pre-commit.sh) on what this commit
+# records, read from git; only new findings block.
 bash tools/security/pre-commit.sh || exit 1
 
 if git diff --cached --name-only | grep -q "^genai-react-app/"; then

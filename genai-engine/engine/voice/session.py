@@ -66,7 +66,10 @@ def _make_adapter(provider: str, api_key: str, init: dict, emit, tool_executor):
     return GeminiLiveAdapter(**common)
 
 
-async def handle_voice_session(websocket: WebSocket) -> None:
+async def handle_voice_session(websocket: WebSocket, signed_customer: str | None = None) -> None:
+    """signed_customer: the customer the host authenticated the socket for; a
+    session.init for anyone else is refused. None where the host has no such
+    identity of its own."""
     await websocket.accept()
 
     send_lock = asyncio.Lock()
@@ -101,6 +104,8 @@ async def handle_voice_session(websocket: WebSocket) -> None:
 
     if not init.get("customer_id"):
         return await fail("Missing customer_id")
+    if signed_customer is not None and init.get("customer_id") != signed_customer:
+        return await fail("customer_id is not the signed customer", code="SERVICE_CUSTOMER_MISMATCH")
     if body_key_refused(init.get("llm_credentials"), source="voice_session", vendor=provider):
         return await fail("A voice session never carries a key", code=BODY_KEY_NOT_ACCEPTED)
     api_key = resolve_api_key(provider, init.get("customer_id"), init.get("platform_key_id"))

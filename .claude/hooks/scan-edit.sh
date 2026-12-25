@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# PostToolUse hook for Edit, Write and MultiEdit: runs the semgrep repo rules and
-# gitleaks on the edited file and hands the findings back to Claude as context.
-# It never blocks (the commit hook does that, for new findings only) and stays
-# silent when the file is clean or not scanned.
+# PostToolUse hook for Edit, Write and MultiEdit: runs the semgrep repo rules for the
+# edited file's language and gitleaks on that file, and hands the findings back to
+# Claude as context. It runs in the background (async in .claude/settings.json), never
+# blocks (the commit hook does that, for new findings only) and stays silent when the
+# file is clean or not scanned.
+#
+# The rules come from the index (.semgrep/<language>/*.yaml), so another session's
+# half-written rule never breaks it. Files over SCAN_EDIT_MAX_BYTES are skipped, and
+# semgrep gets SCAN_EDIT_TIMEOUT seconds.
 set -uo pipefail
+
+max_bytes=${SCAN_EDIT_MAX_BYTES:-524288}
+limit=${SCAN_EDIT_TIMEOUT:-10}
 
 payload=$(cat)
 file=$(printf '%s' "$payload" | python3 -c '
@@ -12,18 +20,39 @@ data = json.load(sys.stdin)
 print((data.get("tool_input") or {}).get("file_path") or "")
 ' 2>/dev/null)
 [ -n "$file" ] && [ -f "$file" ] || exit 0
+[ "$(wc -c <"$file")" -le "$max_bytes" ] || exit 0
 
 root=$(git -C "$(dirname "$file")" rev-parse --show-toplevel 2>/dev/null) || exit 0
-[ -d "$root/.semgrep" ] || exit 0
 rel=$(python3 -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' "$file" "$root")
 case "$rel" in ..*) exit 0 ;; esac
 
-report=""
-
+language=""
 case "$rel" in
-  *.kt|*.kts|*.py|*.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.swift|.github/workflows/*.yml|.github/workflows/*.yaml|.github/actions/*|*Dockerfile*|*.dockerfile)
-    semgrep_json=$(cd "$root" && tools/security/run-tool.sh semgrep scan --metrics=off --disable-version-check \
-      --quiet --json --timeout 20 --config .semgrep "$rel" 2>/dev/null)
+  .github/workflows/*.yml|.github/workflows/*.yaml|.github/actions/*/action.yml|.github/actions/*/action.yaml) language=workflows ;;
+  *.kt|*.kts) language=kotlin ;;
+  *.py) language=python ;;
+  *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs) language=typescript ;;
+  *.swift) language=swift ;;
+  *Dockerfile*|*.dockerfile) language=docker ;;
+esac
+
+report=""
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gps-scan-edit.XXXXXX") || exit 0
+trap 'rm -rf "$tmp"' EXIT
+
+if [ -n "$language" ]; then
+  rules=0
+  while IFS= read -r -d '' entry; do
+    path=${entry#*$'\t'}
+    case "$path" in *.yaml|*.yml) ;; *) continue ;; esac
+    case "$path" in *.test.yaml|*.test.yml) continue ;; esac
+    blob=$(echo "${entry%%$'\t'*}" | cut -d' ' -f2)
+    git -C "$root" -c core.fsmonitor=false cat-file blob "$blob" >"$tmp/$(basename "$path")" && rules=$((rules + 1))
+  done < <(git -C "$root" -c core.fsmonitor=false ls-files -s -z -- ".semgrep/$language" 2>/dev/null)
+  if [ "$rules" -gt 0 ]; then
+    semgrep_json=$(cd "$root" && perl -e 'alarm shift; exec @ARGV' "$limit" \
+      tools/security/run-tool.sh semgrep scan --metrics=off --disable-version-check --quiet --json \
+      --timeout "$limit" --config "$tmp" "$rel" 2>/dev/null)
     if [ -n "$semgrep_json" ]; then
       report+=$(printf '%s' "$semgrep_json" | python3 -c '
 import json, sys
@@ -36,12 +65,12 @@ if len(results) > 10:
     print("- ... and %d more" % (len(results) - 10))
 ' 2>/dev/null)
     fi
-    ;;
-esac
+  fi
+fi
 
 if command -v gitleaks >/dev/null 2>&1; then
-  leaks=$(cd "$root" && gitleaks dir "$rel" --no-banner --redact --log-level error --exit-code 0 \
-    --report-format json --report-path - 2>/dev/null | python3 -c '
+  leaks=$(cd "$root" && perl -e 'alarm shift; exec @ARGV' "$limit" gitleaks dir "$rel" --no-banner --redact \
+    --log-level error --exit-code 0 --report-format json --report-path - 2>/dev/null | python3 -c '
 import json, sys
 try:
     findings = json.load(sys.stdin) or []

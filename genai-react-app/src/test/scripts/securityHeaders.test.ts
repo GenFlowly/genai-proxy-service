@@ -12,6 +12,7 @@ const PRODUCTION = {
     REACT_APP_SENTRY_DSN: 'https://0123456789abcdef@o1.ingest.us.sentry.io/2',
     REACT_APP_SUPPORT_API_URL: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/support',
     ATTACHMENT_UPLOAD_ORIGINS: 'https://*.s3.amazonaws.com',
+    ATTACHMENT_UPLOAD_REGION: 'us-east-1',
 }
 
 const directives = (policy: string): Record<string, string[]> =>
@@ -62,9 +63,23 @@ describe('the web app’s security headers', () => {
             'https://o1.ingest.us.sentry.io',
             'https://abc123.execute-api.us-east-1.amazonaws.com',
             'https://*.s3.amazonaws.com',
+            'https://*.s3.us-east-1.amazonaws.com',
         ])
         expect(policy['frame-src']).toEqual(['https://auth.genflowly.com'])
         expect(policy['form-action']).toEqual(["'self'", 'https://auth.genflowly.com'])
+    })
+
+    test('an attachment bucket on S3’s global host is also allowed on its regional host, and nothing else is added', () => {
+        const connect = (env: Record<string, string>) => directives(contentSecurityPolicy({ REACT_APP_BACKEND_URL: '', ...env }))['connect-src']
+        expect(connect({ ATTACHMENT_UPLOAD_ORIGINS: 'https://files-prod.s3.amazonaws.com', ATTACHMENT_UPLOAD_REGION: 'eu-west-2' }))
+            .toEqual(["'self'", 'https://files-prod.s3.amazonaws.com', 'https://files-prod.s3.eu-west-2.amazonaws.com'])
+        expect(connect({ ATTACHMENT_UPLOAD_ORIGINS: 'https://uploads.example.test', ATTACHMENT_UPLOAD_REGION: 'us-east-1' }))
+            .toEqual(["'self'", 'https://uploads.example.test'])
+        expect(connect({ ATTACHMENT_UPLOAD_ORIGINS: 'https://*.s3.amazonaws.com' })).toEqual(["'self'", 'https://*.s3.amazonaws.com'])
+        expect(() => contentSecurityPolicy({ ...PRODUCTION, ATTACHMENT_UPLOAD_REGION: 'us-east-1; script-src *' }))
+            .toThrow(/^ATTACHMENT_UPLOAD_REGION is not an AWS region$/)
+        const env = fs.readFileSync(path.join(APP_DIR, '.env.production'), 'utf8')
+        expect(env).toMatch(/^ATTACHMENT_UPLOAD_REGION=us-east-1$/m)
     })
 
     test("names Sentry's host and never its key", () => {

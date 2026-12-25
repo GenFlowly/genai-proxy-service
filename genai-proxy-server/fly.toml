@@ -17,6 +17,12 @@ primary_region = "iad"
   # Browser origins allowed to call /api/v1/admin (comma-separated). The
   # admin panel's dev domain; any other site's call to an admin route is 403.
   ADMIN_PANEL_ORIGINS = "https://admin-development.genflowly.com"
+  # Browser origins allowed to call the API at all (comma-separated, besides
+  # ADMIN_PANEL_ORIGINS): the dev web app, and the local web app (:3000), the
+  # Mac app's local page (:3500) and the local admin panel (:4000) against dev.
+  CORS_ALLOWED_ORIGINS = "https://development.genflowly.com,http://localhost:3000,http://localhost:3500,http://localhost:4000"
+  # Dev serves /docs, /swagger and /api.json; they are off unless this is "true".
+  API_DOCS_ENABLED = "true"
   # Customer classes (PAYGO on platform keys, FREE caps): off, so every
   # customer runs on their own keys with no limits. "true" turns them on.
   PAYGO_ENABLED = "false"
@@ -35,6 +41,17 @@ primary_region = "iad"
   auto_start_machines = true
   min_machines_running = 0
   processes = ["app"]
+
+  # Per machine: past soft_limit fly-proxy prefers another machine, past
+  # hard_limit it holds the request back, so one JVM (-Xmx512m, Dockerfile)
+  # never works on more than hard_limit requests at once. Request bodies are
+  # capped at REQUEST_BODY_LIMIT_BYTES (8 MiB by default), all bodies in flight
+  # together at REQUEST_BODY_BUDGET_BYTES (64 MiB) and each client IP at
+  # RATE_LIMIT_PER_IP_PER_MINUTE (ServingConfig).
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 75
 
 # Fly's org Prometheus scrapes /metrics directly over the private network.
 # The route itself 404s for traffic arriving through fly-proxy (public).

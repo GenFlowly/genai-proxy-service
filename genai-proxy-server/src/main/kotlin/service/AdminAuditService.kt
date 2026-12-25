@@ -96,8 +96,8 @@ class AdminAuditService(
     }
 
     companion object {
-        /** How long a row is kept: the table's TTL is set this far ahead. */
-        val RETENTION: Duration = Duration.ofDays(400)
+        /** How long a row is kept: the table's TTL is set this far ahead. HIPAA keeps audit records six years (§164.316(b)(2)(i)); leap days included. */
+        val RETENTION: Duration = Duration.ofDays(2192)
 
         private val TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
         private val SECRET_FIELD = Regex(

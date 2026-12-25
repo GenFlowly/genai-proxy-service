@@ -87,10 +87,11 @@ class InstructionVersionsTest {
         coEvery { it.getAIConfigPreferences(any()) } returns null
     }
     private val executor = mockk<GenerationAgentExecutor>(relaxed = true)
+    private val purge = mockk<com.genflowly.repository.PurgeRepository>(relaxed = true)
     private val service = InstructionService(
         instructionRepo, mockk(relaxed = true), profiles, resolver, mockk(relaxed = true),
         executor, encoding, mockk(relaxed = true), AppScope(),
-        entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo,
+        entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo, purge = purge,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service)))
 
@@ -207,6 +208,17 @@ class InstructionVersionsTest {
         service.deleteInstruction(owner, ins)
 
         coVerify { store.repo.deleteItem(VersionedType.INSTRUCTION, ins) }
+    }
+
+    @Test
+    fun `deleting an instruction removes its text from every report on it, and someone else's attempt touches none (F-24)`() = runTest {
+        seed("one")
+
+        assertFailsWith<SecurityException> { service.deleteInstruction(viewer, ins) }
+        coVerify(exactly = 0) { purge.scrubReportsOn(any()) }
+
+        service.deleteInstruction(owner, ins)
+        coVerify(exactly = 1) { purge.scrubReportsOn(ins) }
     }
 
     @Test

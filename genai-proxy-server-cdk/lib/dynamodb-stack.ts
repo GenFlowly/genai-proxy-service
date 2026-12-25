@@ -1242,6 +1242,11 @@ export class DynamoDBStack extends cdk.Stack {
             attributeName: 'expiresAt',
             enabled: true,
         };
+        // The proxy sets each report's expiresAt (CONTENT_REPORT_RETENTION_DAYS after it was filed or resolved).
+        (contentReportsTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
+            attributeName: 'expiresAt',
+            enabled: true,
+        };
 
         // Every table: 35 days of point-in-time recovery, the account's AWS managed DynamoDB
         // key (a customer managed key would need a KMS grant for every reader, the encoding

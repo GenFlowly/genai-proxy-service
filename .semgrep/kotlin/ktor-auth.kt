@@ -106,6 +106,60 @@ fun Route.registerPublicShareRoutes(service: ThingService) {
     }
 }
 
+fun Route.exportRoutes(service: ThingService) {
+    // ruleid: ktor-route-outside-authenticate
+    get("/v1/export/all") {
+        call.respond(service.listAll())
+    }
+    // ok: ktor-route-outside-authenticate
+    val cached = cache.get(Routes.LIST_THINGS) { service.listAll() }
+}
+
+fun Route.registerNestedExportRoutes(service: ThingService) {
+    route("/v1/export") {
+        // ruleid: ktor-route-outside-authenticate
+        get {
+            call.respond(service.listAll())
+        }
+    }
+}
+
+// ruleid: ktor-route-outside-authenticate
+fun Route.exportOneRoute(service: ThingService) = get("/v1/export/one") {
+    call.respond(service.listAll())
+}
+
+fun Routing.debugRoutes(service: ThingService) {
+    // ruleid: ktor-route-outside-authenticate
+    get("/debug/things") {
+        call.respond(service.listAll())
+    }
+}
+
+fun Application.configureExport(service: ThingService) {
+    routing {
+        // ruleid: ktor-route-outside-authenticate
+        post("/v1/export") {
+            call.respond(service.listAll())
+        }
+    }
+}
+
+fun Route.authenticatedExportRoutes(service: ThingService) {
+    authenticate("auth0") {
+        // ok: ktor-route-outside-authenticate
+        get("/v1/export/mine") {
+            call.respond(service.get(call.requireAuthenticatedCustomerId(customerProfileService)))
+        }
+    }
+}
+
+fun Route.adminRoutes(guard: AdminGuard, build: Route.() -> Unit) {
+    authenticate("auth0") {
+        build()
+    }
+}
+
 class ThingCache {
     fun lookup(key: String) {
         // ok: ktor-route-outside-authenticate

@@ -134,14 +134,16 @@ test.describe('An imported MCP server, adopted and used by a Codex run, live mod
           await remove('Build pick', 'POST', '/save-ai-config', { aiConfigPreferences: { preferredCodeAgentId: previousCodeAgentId } });
         }
         if (made.serverId) {
-          // The secrets first, while the server is still known to the bridge; then the server itself.
-          const names = (await page().evaluate(async (id) => {
-            const bridge = (window as unknown as { unbiaseCode: { localSecrets(): Promise<Record<string, { name: string }[]>>; forgetLocalSecret(s: string, n: string): Promise<void> } }).unbiaseCode;
-            const all = await bridge.localSecrets();
-            const mine = (all[id] ?? []).map((s) => s.name);
-            for (const name of mine) await bridge.forgetLocalSecret(id, name);
-            return mine;
-          }, made.serverId)) as string[];
+          // The secrets first, while the server is still known to the bridge; then the server itself. Each is
+          // removed from Settings and confirmed in the Mac app's own window, as a person does (UA-719).
+          await page().goto(new URL('/settings', page().url()).href);
+          type Bridge = { unbiaseCode: { localSecrets(): Promise<Record<string, { name: string }[]>>; forgetLocalSecret(s: string, n: string): Promise<void> } };
+          const names = (await page().evaluate(async (id) => ((await (window as unknown as Bridge).unbiaseCode.localSecrets())[id] ?? []).map((s) => s.name), made.serverId)) as string[];
+          for (const name of names) {
+            const forgetting = page().evaluate(([id, secret]) => (window as unknown as Bridge).unbiaseCode.forgetLocalSecret(id, secret), [made.serverId, name] as const);
+            await (await windowTitled(app(), `Remove ${name} from this Mac?`)).getByRole('button', { name: 'Remove' }).click();
+            await forgetting;
+          }
           test.info().annotations.push({ type: 'secrets forgotten', description: names.join(', ') || 'none' });
           await remove('local server', 'DELETE', `/local-mcp-servers/${encodeURIComponent(made.serverId)}`);
         }

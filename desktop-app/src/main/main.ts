@@ -29,7 +29,9 @@ import { EngineSync } from '../engine/sync';
 import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
-import { baseEnv } from '../runner/mcp-bridge/localServer';
+import { serverEnv } from '../runner/mcp-bridge/localServer';
+import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
+import { LOCAL_LEVELS_FILE, LocalLevels } from '../runner/localLevels';
 import { serverCall, serverGet } from '../facade/forward';
 import type { ConnectorHandlerDeps } from '../facade/handlers/connectors';
 import { AgentCatalog, loadBundledAgents } from '../facade/handlers/agents';
@@ -70,13 +72,13 @@ import { KeyUploader } from '../sync/keyUpload';
 import { AttachOffer, SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
-import { accountDeleted, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
+import { accountDeleted, countAccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
-import { readBuildTarget, readSentryDsn, targetAppName } from './buildTarget';
+import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
+import { readAttachmentOrigins, readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage, SignInRequest } from './browserSignIn';
@@ -104,6 +106,8 @@ const ASSETS = path.join(__dirname, '..', '..', 'assets');
 const BUNDLED_MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, '..', '..', 'resources', 'models');
 
 const BUILD_TARGET = readBuildTarget(path.join(__dirname, '..'), app.isPackaged);
+/** How long without a key press or a click before nobody counts as at this Mac to answer a run's dialog. */
+const ATTENDED_IDLE_SEC = 5 * 60;
 /** Hidden test mode (UA-466): nothing on screen, packaged or not. Every window, the Dock and the menu bar item go through it. */
 const presence = new Presence(readHidden(process.env, process.argv), app);
 
@@ -263,7 +267,7 @@ function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: ()
     state: updates.state,
     act: (action) => void updates.action(action),
     showRequired: showUpdateRequired,
-  }, identityMenu(), pageMenu(config))));
+  }, identityMenu(), pageMenu(config), { devTools: !app.isPackaged })));
 }
 
 /**
@@ -586,6 +590,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     appVersion: app.getVersion(),
     fetch: (url, init) => net.fetch(url, init),
     revoked: (user) => void sendNotice(mainWindow?.webContents ?? null, { code: DEVICE_REVOKED_CODE, params: { account: user.name } }, config.appOrigins),
+    // A key that changed, too many Macs or too many registrations: the page says what to do, in its catalog's words.
+    refused: (user, code) => void sendNotice(mainWindow?.webContents ?? null, { code, params: { account: user.name } }, config.appOrigins),
     log: (event, fields) => log.write(event, fields),
   });
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
@@ -614,6 +620,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  // Whether someone is at this Mac to answer a dialog: not idle for the last minutes, not locked. Tests say it outright.
+  const attendedTest = !app.isPackaged ? process.env.GENFLOWLY_TEST_ATTENDED : undefined;
+  const attended = (): boolean => (attendedTest !== undefined ? attendedTest === '1' : powerMonitor.getSystemIdleState(ATTENDED_IDLE_SEC) === 'active');
+  const dialogMs = !app.isPackaged && process.env.GENFLOWLY_TEST_DIALOG_MS ? Number(process.env.GENFLOWLY_TEST_DIALOG_MS) : undefined;
+  // A Mac-run server's definition comes from the account; its command line starts only once the person allowed it here (UA-681).
+  const serverApprovals = new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE));
+  const localServerGate = new LocalServerGate({
+    approvals: serverApprovals,
+    ask: (request, signal) => dialogs.approveLocalServer(request, signal),
+    log: (event, fields) => log.write(event, fields ?? {}),
+    attended,
+    ...(dialogMs && { askMs: dialogMs }),
+  });
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
@@ -631,8 +650,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const sync = startSync(config, identityService, syncClient, log, store, {
     device: () => device,
     holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
+    // A server removed in the account is no longer allowed here either (UA-681).
     forgetSecrets: async (serverId, names) => {
       for (const name of names) await secrets.delete(serverId, name);
+      serverApprovals.forget(serverId);
     },
     keys,
     vendorKeys: attachableVendorKeys(vault),
@@ -662,6 +683,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     adapters,
     workspaces,
     dialogs,
+    localLevels: new LocalLevels(path.join(app.getPath('userData'), LOCAL_LEVELS_FILE)),
+    appDirs: [app.getPath('userData')],
+    attended,
+    ...(dialogMs && { approvalAskMs: dialogMs, pathAskMs: dialogMs }),
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {
@@ -714,6 +739,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
       reported: { has: (key) => reported.read().includes(key), add: (key) => reported.write([...reported.read(), key]) },
       env: cliEnv(await loginShellPath(), []),
+      gate: localServerGate,
+      signal: ended,
       log: (event, fields) => log.write(event, fields),
     }),
   });
@@ -761,7 +788,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
     connectors: heldConnectors,
-    serverEnv: async () => baseEnv(cliEnv(await loginShellPath(), [])),
+    serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
+    localServerGate,
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
     online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
@@ -818,7 +846,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     sidecarSync.onKeys(({ account, removedKeys, removedServers }) => {
       void (async () => {
         for (const ref of removedKeys) if (!BUILT_IN_TOOL_TYPES.has(ref) && keys.has(ref)) await keys.delete(ref);
-        for (const server of removedServers) for (const name of server.secretNames) await secrets.delete(server.id, name);
+        for (const server of removedServers) {
+          for (const name of server.secretNames) await secrets.delete(server.id, name);
+          serverApprovals.forget(server.id);
+        }
         uploader.forget(account);
         await uploadKeys(account);
       })();
@@ -924,14 +955,24 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
-    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => lists.reportLocalTools(id, tools) }),
+    confirm: (request) => dialogs.confirm(request),
+    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
+    approvals: serverApprovals,
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
     folderExists,
     agentData,
     updates,
-    identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
+    identity: {
+      current: () => announcedIdentity(config.liveSite, identityService.state),
+      signIn: () => identityService.signIn(),
+      signOut: () => identityService.signOut(),
+      keysOnSignOut: () => {
+        const state = identityService.state;
+        return state.mode === 'signedIn' || state.mode === 'cached' ? countAccountKeys(vault, state.user.id) : 0;
+      },
+    },
     sync: syncBridge,
     search: {
       status: () => search.status(),
@@ -979,7 +1020,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       send: (envelope) => crashReporter.forward(envelope, 'page'),
     },
     log: (event, fields) => log.write(event, fields),
-  }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  }), (event, call) => bridgeCallAllowed(event, call, mainWindow?.webContents ?? null, config.appOrigins));
   connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
   connectivity.start();
   engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));
@@ -1180,6 +1221,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     device,
     keys,
     localSecrets: secrets,
+    forgetApproval: (serverId) => void serverApprovals.forget(serverId),
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     remote,
     fetch: specFetch,
@@ -1196,7 +1238,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     minHeight: 600,
     title: app.getName(),
     show: false,
-    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
+    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins, !app.isPackaged),
   }, presence.hidden);
   const window = new BrowserWindow(options);
   holdSize(window, options, presence.hidden);
@@ -1305,15 +1347,20 @@ async function start(): Promise<void> {
   });
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
-  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins, presence.deniedPermissions));
+  // Permissions go to the app's own pages only, never to a sign-in page the live site's window shows (UA-711).
+  session.defaultSession.setPermissionRequestHandler(permissionHandler(config.appOrigins, presence.deniedPermissions));
   presence.dock(!app.isPackaged ? dockIcon(BUILD_TARGET, path.join(ASSETS, 'icon.png'), nativeImage) : null);
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
+  // Where a coding agent's commands may connect: the deployment's list, else the default (UA-689).
+  const commandDomains = readCommandDomains(path.join(__dirname, '..'), app.isPackaged);
+  // No run reads or changes the app's own data, its trust records among it (UA-681).
+  const appDirs = [app.getPath('userData')];
   const adapters = new AdapterRegistry([
-    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
-    createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
-    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
+    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
+    createCodexAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
+    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv, commandDomains, appDirs }),
   ]);
   // The step's Model lists (UA-561), read once now so the first editor open has them at hand.
   void adapters.models();
@@ -1327,6 +1374,7 @@ async function start(): Promise<void> {
   wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, ...(engine && { engine: relayHandler(engine.link) }) });
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
+    attachmentOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     // The same facade answers the main process's own calls as This Mac (localCall).
     api: pageApi = createFacade({
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),
@@ -1339,7 +1387,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

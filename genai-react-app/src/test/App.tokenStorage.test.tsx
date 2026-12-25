@@ -94,6 +94,8 @@ describe('the Auth0 session on the website', () => {
         expect(props.cacheLocation).toBe('memory')
         expect(props.useRefreshTokens).toBe(true)
         expect(props.useRefreshTokensFallback).toBe(true)
+        // The "signed in here" hint a reload needs lasts as long as the tenant's session, not the SDK's one day
+        expect(props.sessionCheckExpiryDays).toBe(30)
     })
 
     test('no access, ID or refresh token reaches localStorage after a sign-in', async () => {
@@ -106,6 +108,8 @@ describe('the Auth0 session on the website', () => {
     })
 
     test('the check above sees the tokens when the SDK is told to keep them on the device', async () => {
+        // A control: the SDK storing tokens on the device must trip the check above.
+        // nosemgrep: auth0-token-in-localstorage -- control case: proves the check sees tokens the SDK is told to store (UA-685)
         await signIn({ ...providerProps(), cacheLocation: 'localstorage' })
 
         expect(deviceStorage()).toContain(REFRESH_TOKEN)
@@ -135,5 +139,30 @@ describe('REACT_APP_AUTH0_CACHE_LOCATION', () => {
         expect(cacheLocation('')).toBe('memory')
         expect(cacheLocation('cookies')).toBe('memory')
         expect(cacheLocation('localstorage')).toBe('localstorage')
+    })
+})
+
+describe('REACT_APP_AUTH0_SESSION_CHECK_DAYS', () => {
+    const original = process.env.REACT_APP_AUTH0_SESSION_CHECK_DAYS
+
+    afterEach(() => {
+        if (original === undefined) delete process.env.REACT_APP_AUTH0_SESSION_CHECK_DAYS
+        else process.env.REACT_APP_AUTH0_SESSION_CHECK_DAYS = original
+    })
+
+    const days = (value: string | undefined): number => {
+        if (value === undefined) delete process.env.REACT_APP_AUTH0_SESSION_CHECK_DAYS
+        else process.env.REACT_APP_AUTH0_SESSION_CHECK_DAYS = value
+        let result = 0
+        jest.isolateModules(() => {
+            result = require('../config/env').config.auth0.sessionCheckExpiryDays
+        })
+        return result
+    }
+
+    test('is 30 days unless a build names another whole number of days', () => {
+        expect(days(undefined)).toBe(30)
+        expect(days('90')).toBe(90)
+        for (const value of ['', '0', '-3', '1.5', 'thirty']) expect(days(value)).toBe(30)
     })
 })

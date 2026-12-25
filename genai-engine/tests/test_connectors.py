@@ -21,6 +21,7 @@ from routes.connectors import (
     discover_mcp,
     preview_openapi,
 )
+from tests.service_auth_support import signed_call
 
 SPEC = {
     "openapi": "3.0.0",
@@ -44,7 +45,7 @@ def _fetches(text, status=200, truncated=False):
 class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_valid_spec_returns_proposed_operations(self):
         with _fetches(json.dumps(SPEC)):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/openapi.json")
             )
 
@@ -58,7 +59,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
         # Not httpx directly: the URL is user-supplied, so it must go through
         # the client that refuses private addresses.
         with _fetches(json.dumps(SPEC)) as fetch:
-            await preview_openapi(
+            await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/openapi.json")
             )
 
@@ -68,7 +69,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_unsafe_spec_url_is_refused(self):
         error = UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="169.254.169.254")
         with patch.object(connectors.safe_client, "request", AsyncMock(side_effect=error)):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(
                     customer_id="c1", spec_url="https://169.254.169.254/latest/"
                 )
@@ -91,7 +92,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
             "      summary: List all of the things.\n"
         )
         with _fetches(yaml_text):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/openapi.yaml")
             )
 
@@ -100,7 +101,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_non_spec_document_is_reported_clearly(self):
         with _fetches('{"hello": "world"}'):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
             )
 
@@ -111,7 +112,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_http_error_from_the_spec_url_is_reported(self):
         with _fetches("not found", status=404):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
             )
 
@@ -123,7 +124,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_failed_fetch_keeps_the_exception_text_as_the_detail(self):
         with patch.object(connectors.safe_client, "request",
                           AsyncMock(side_effect=RuntimeError("connection reset"))):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
             )
 
@@ -135,7 +136,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_oversized_document_is_refused(self):
         with _fetches(json.dumps(SPEC), truncated=True):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
             )
 
@@ -146,7 +147,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
         spec = dict(SPEC)
         spec["paths"] = {"/x/{id}": {"get": {"operationId": "getX", "summary": "Get x."}}}
         with _fetches(json.dumps(spec)):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
             )
 
@@ -156,7 +157,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_empty_url_is_reported_without_a_fetch(self):
         with patch.object(connectors.safe_client, "request", AsyncMock()) as fetch:
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="")
             )
 
@@ -169,14 +170,14 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
         from fastapi import HTTPException
 
         with self.assertRaises(HTTPException):
-            await preview_openapi(OpenApiPreviewRequest(customer_id="", spec_url="https://x"))
+            await signed_call(preview_openapi, OpenApiPreviewRequest(customer_id="", spec_url="https://x"))
 
     async def test_preview_writes_nothing(self):
         # The endpoint is a proposal: it must not touch the tool store.
         with _fetches(json.dumps(SPEC)), \
                 patch.object(connectors, "resolve_tool_credentials",
                              side_effect=AssertionError("must not resolve")):
-            out = await preview_openapi(
+            out = await signed_call(preview_openapi,
                 OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
             )
 
@@ -199,7 +200,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
                              AsyncMock(return_value=("Notion", self._tools()))):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.notion.com/mcp",
                 credential_ref="NOTION",
                 headers={"Authorization": "Bearer {{credential.token}}"},
@@ -221,7 +222,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                           return_value={"NOTION": {"token": "secret-tok"}}), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools", listed):
-            await discover_mcp(McpDiscoverRequest(
+            await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.notion.com/mcp",
                 credential_ref="NOTION",
                 headers={"Authorization": "Bearer {{credential.token}}"},
@@ -237,7 +238,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                           return_value={"NOTION": {"token": "t"}}), \
                 patch.object(connectors.safe_client, "validate_url", side_effect=error), \
                 patch.object(connectors, "_list_mcp_tools", AsyncMock()) as listed:
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://10.0.0.1/mcp", credential_ref="NOTION",
             ))
 
@@ -246,9 +247,25 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
         self.assertEqual(out.params, {"host": "10.0.0.1"})
 
+    async def test_a_server_that_rebinds_after_the_check_is_refused_at_connect(self):
+        import socket
+
+        answers = iter([["93.184.216.34"], ["169.254.169.254"]])
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in next(answers)]
+
+        with patch.object(socket, "getaddrinfo", side_effect=getaddrinfo):
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
+                customer_id="c1", server_url="https://mcp.rebind.example/mcp",
+            ))
+
+        self.assertFalse(out.ok)
+        self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+
     async def test_missing_credentials_tell_the_user_to_save_the_key_first(self):
         with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {}}):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
             ))
 
@@ -260,7 +277,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                           return_value={"NOTION": {"token": "t"}}), \
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools", AsyncMock(return_value=("N", []))):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
             ))
 
@@ -274,7 +291,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
                              AsyncMock(side_effect=RuntimeError("connection refused"))):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
             ))
 
@@ -289,7 +306,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_header_that_cannot_render_carries_the_template_code(self):
         with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {"token": "t"}}):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
                 headers={"Authorization": "Bearer {{credential.missing}}"},
             ))
@@ -305,7 +322,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
                              AsyncMock(side_effect=RuntimeError("401 tok-supersecret"))):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
                 headers={"Authorization": "Bearer {{credential.token}}"},
             ))
@@ -318,7 +335,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(connectors.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors, "_list_mcp_tools",
                              AsyncMock(return_value=("Open", self._tools()))):
-            out = await discover_mcp(McpDiscoverRequest(
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
                 customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="",
             ))
 
@@ -328,7 +345,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         from fastapi import HTTPException
 
         with self.assertRaises(HTTPException):
-            await discover_mcp(McpDiscoverRequest(customer_id="", server_url="https://x"))
+            await signed_call(discover_mcp, McpDiscoverRequest(customer_id="", server_url="https://x"))
 
 
 if __name__ == "__main__":

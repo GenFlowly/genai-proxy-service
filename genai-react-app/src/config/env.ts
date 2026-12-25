@@ -1,3 +1,5 @@
+import { sessionCheckDays } from '../utils/auth0Storage'
+
 export const config = {
     auth0: {
         domain: process.env.REACT_APP_AUTH0_DOMAIN ?? '',
@@ -10,6 +12,9 @@ export const config = {
         // storage a script on the page can read, and a reload signs in again through Auth0's own session;
         // 'localstorage' keeps them on the device.
         cacheLocation: (process.env.REACT_APP_AUTH0_CACHE_LOCATION === 'localstorage' ? 'localstorage' : 'memory') as 'memory' | 'localstorage',
+        // How long the SDK's "signed in here" hint cookie lasts. With tokens in memory, a reload signs in
+        // again only while it exists, so it should match the Auth0 tenant's session lifetime.
+        sessionCheckExpiryDays: sessionCheckDays(process.env.REACT_APP_AUTH0_SESSION_CHECK_DAYS),
     },
     backend: {
         baseUrl: process.env.REACT_APP_BACKEND_URL ?? 'https://api-development.genflowly.com',

@@ -58,8 +58,8 @@ class CustomerKeyRoutesTest {
         testApplication {
             install(ContentNegotiation) { json() }
             install(Authentication) {
-                bearer("apiKey") { authenticate { ApiKeyPrincipal(CUSTOMER) } }
-                bearer("auth0") { authenticate { null } }
+                bearer("apiKey") { authenticate { null } }
+                bearer("auth0") { authenticate { ApiKeyPrincipal(CUSTOMER) } }
             }
             routing {
                 registerStoreApiKeyRoutes(service, mockk<CustomerProfileService>())

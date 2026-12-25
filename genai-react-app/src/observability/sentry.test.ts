@@ -2,6 +2,7 @@ import * as Sentry from '@sentry/react'
 import { setErrorBoundaryReporter } from '@genflowly/component-library'
 import { config } from '../config/env'
 import { reportRenderError, scrubBreadcrumb, startSentry, timeReply, webEvent } from './sentry'
+import { ServerMessageError } from '../utils/serverMessage'
 
 jest.mock('@sentry/react', () => ({
     init: jest.fn(),
@@ -93,13 +94,35 @@ describe('sentry', () => {
             expect(scrubBreadcrumb(error)).toEqual(error)
         })
 
-        test("keeps a console call's own line and drops the arguments after it", () => {
+        test("keeps a console call's own line and its errors by name and code, and drops the other arguments", () => {
             expect(scrubBreadcrumb({
                 category: 'console',
                 level: 'error',
-                message: 'Failed to save: Error: the prompt was about Jane Roe',
-                data: { arguments: ['Failed to save:', new Error('the prompt was about Jane Roe')], logger: 'console' },
-            })).toEqual({ category: 'console', level: 'error', message: 'Failed to save:', data: { logger: 'console' } })
+                message: 'Failed to save: ServerMessageError: the prompt was about Jane Roe [object Object]',
+                data: {
+                    arguments: ['Failed to save:', new ServerMessageError('the prompt was about Jane Roe', 400, 'PROMPT_REFUSED'), { draft: 'Jane Roe' }],
+                    logger: 'console',
+                },
+            })).toEqual({ category: 'console', level: 'error', message: 'Failed to save: ServerMessageError: PROMPT_REFUSED', data: { logger: 'console' } })
+            expect(scrubBreadcrumb({
+                category: 'console',
+                level: 'warning',
+                data: { arguments: [new SyntaxError('Unexpected token \'J\', "Jane Roe" is not valid JSON'), new TypeError('x.map is not a function')] },
+            })).toEqual({ category: 'console', level: 'warning', message: 'SyntaxError TypeError: x.map is not a function', data: {} })
+        })
+
+        test('names a clicked element by its tag, test id and role, never its title, label or alt text', () => {
+            const button = document.createElement('button')
+            button.setAttribute('data-testid', 'memory-card')
+            button.setAttribute('role', 'link')
+            button.setAttribute('title', 'Jane Roe, hepatitis C')
+            button.setAttribute('aria-label', 'Jane Roe, hepatitis C')
+            expect(scrubBreadcrumb(
+                { category: 'ui.click', message: 'div.list > button.card[title="Jane Roe, hepatitis C"]', data: { 'ui.component_name': 'MemoryCard' } },
+                { event: { target: button } },
+            )).toEqual({ category: 'ui.click', message: 'button[data-testid="memory-card"][role="link"]' })
+            expect(scrubBreadcrumb({ category: 'ui.input', message: 'form > input.title[name="title"][placeholder="Jane Roe"]' }))
+                .toEqual({ category: 'ui.input', message: 'input' })
         })
 
         test('strips query strings from request and navigation URLs', () => {
@@ -117,8 +140,8 @@ describe('sentry', () => {
         })
 
         test('passes breadcrumbs without data through', () => {
-            const click = { category: 'ui.click', message: 'button.send' }
-            expect(scrubBreadcrumb(click)).toBe(click)
+            const crumb = { category: 'navigation', message: 'opened' }
+            expect(scrubBreadcrumb(crumb)).toBe(crumb)
         })
     })
 

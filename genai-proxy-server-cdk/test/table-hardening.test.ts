@@ -42,7 +42,6 @@ for (const stage of DEPLOYED_STAGES) {
 // The proxy sets each AdminAuditLog row's expiresAt (AdminAuditService.RETENTION); the table only names the attribute.
 test(
   'AdminAuditLog rows are kept at least six years (UA-693)',
-  { todo: 'UA-693 follow-up for the proxy: AdminAuditService.RETENTION is 400 days' },
   () => {
     for (const stage of DEPLOYED_STAGES) {
       const auditLog = resourcesOfType(synthApp(stage), 'AWS::DynamoDB::Table').find(

@@ -18,29 +18,34 @@ from encoding_library.utils.embedding_utils import (
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 
 from routes.search import SearchRequest, search
+from tests.service_auth_support import signed_call
 
 
 class SearchErrorTests(unittest.TestCase):
     def _search_raising(self, error: Exception) -> HTTPException:
         with patch("routes.search.get_milvus_client", side_effect=error):
             with self.assertRaises(HTTPException) as caught:
-                asyncio.run(search(SearchRequest(customer_id="CU-1", query="tests")))
+                asyncio.run(signed_call(search, SearchRequest(customer_id="CU-1", query="tests")))
         return caught.exception
 
     def test_no_vector_db_is_a_409_naming_the_setting(self):
         error = self._search_raising(VectorDBNotConfigured("CU-1"))
         self.assertEqual(error.status_code, 409)
         self.assertEqual(error.detail["error_type"], "vector_db_not_configured")
-        self.assertIn("CU-1", error.detail["message"])
+        self.assertEqual(error.detail["code"], "SEARCH_VECTOR_DB_NOT_CONFIGURED")
+        self.assertEqual(error.detail["message"], "Search needs a vector database. Set one up in Settings.")
+        self.assertNotIn("CU-1", json.dumps(error.detail))
 
     def test_missing_embedding_key_is_a_409_naming_the_setting(self):
         error = self._search_raising(EmbeddingKeyMissing("voyage"))
         self.assertEqual(error.status_code, 409)
         self.assertEqual(error.detail["error_type"], "embedding_key_missing")
+        self.assertEqual(error.detail["code"], "SEARCH_EMBEDDING_KEY_MISSING")
+        self.assertIn("embedding provider", error.detail["message"])
 
     def _search_answering(self, error: Exception):
         with patch("routes.search.get_milvus_client", side_effect=error):
-            return asyncio.run(search(SearchRequest(customer_id="CU-1", query="tests")))
+            return asyncio.run(signed_call(search, SearchRequest(customer_id="CU-1", query="tests")))
 
     def test_a_free_cap_is_a_coded_429_until_the_reset(self):
         resets_at = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0)
