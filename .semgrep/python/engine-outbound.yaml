@@ -1,0 +1,97 @@
+rules:
+  # F-09, F-20: the engine reaches URLs that callers, customers or the model
+  # chose only through engine/graph_tools/providers/safe_client.py
+  # (validate_url + request: https, public addresses only, no redirects,
+  # capped body). A raw httpx call with a computed URL bypasses all of it.
+  - id: httpx-outside-safe-client
+    languages: [python]
+    severity: ERROR
+    message: >-
+      httpx is called with a URL that is not a literal. If any part of the URL
+      comes from a request, a stored customer record, a tool argument or the
+      model, call safe_client.request(...) instead (it validates the address
+      on every call and never follows redirects). A URL built only from
+      configuration we own is fine: say so in review and keep
+      follow_redirects=False (AGENTS.md section 0, rule 5).
+    metadata:
+      finding: F-09, F-20
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+    paths:
+      include:
+        - "genai-engine/**/*.py"
+        - "encoding-server/**/*.py"
+        - "encoding-library/**/*.py"
+      exclude:
+        - "**/safe_client.py"
+        - "genai-engine/evals/**"
+        - "**/tests/**"
+        - "**/test_*.py"
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      async with httpx.AsyncClient(...) as $C:
+                          ...
+                  - pattern-inside: |
+                      with httpx.Client(...) as $C:
+                          ...
+                  - pattern-inside: |
+                      $C = httpx.AsyncClient(...)
+                      ...
+                  - pattern-inside: |
+                      $C = httpx.Client(...)
+                      ...
+                  - pattern-inside: |
+                      def $F(..., $C: httpx.AsyncClient, ...):
+                          ...
+                  - pattern-inside: |
+                      async def $F(..., $C: httpx.AsyncClient, ...):
+                          ...
+                  - pattern-inside: |
+                      def $F(..., $C: httpx.Client, ...):
+                          ...
+              - pattern-either:
+                  - patterns:
+                      - pattern: $C.$VERB($URL, ...)
+                      - metavariable-regex:
+                          metavariable: $VERB
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern: $C.request($METHOD, $URL, ...)
+                  - pattern: $C.stream($METHOD, $URL, ...)
+          - patterns:
+              - pattern: httpx.$VERB($URL, ...)
+              - metavariable-regex:
+                  metavariable: $VERB
+                  regex: ^(get|post|put|patch|delete|head|options)$
+          - pattern: httpx.request($METHOD, $URL, ...)
+          - pattern: httpx.stream($METHOD, $URL, ...)
+      - metavariable-pattern:
+          metavariable: $URL
+          patterns:
+            - pattern-not: |
+                "..."
+
+  # F-08: xhtml2pdf fetches every <img>/<link>/@font-face URL itself (urllib,
+  # redirects on) and opens bare paths from disk unless link_callback decides.
+  - id: pisa-without-link-callback
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pisa.CreatePDF without link_callback lets the document fetch any URL
+      and read local files while it renders. Pass a link_callback that allows
+      only data: URIs (or routes fetches through safe_client), and strip raw
+      HTML from model-written markdown before rendering.
+    metadata:
+      finding: F-08
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+    patterns:
+      - pattern-either:
+          - pattern: pisa.CreatePDF(...)
+          - pattern: xhtml2pdf.pisa.CreatePDF(...)
+          - pattern: CreatePDF(...)
+      - pattern-not: pisa.CreatePDF(..., link_callback=$CB, ...)
+      - pattern-not: xhtml2pdf.pisa.CreatePDF(..., link_callback=$CB, ...)
+      - pattern-not: CreatePDF(..., link_callback=$CB, ...)

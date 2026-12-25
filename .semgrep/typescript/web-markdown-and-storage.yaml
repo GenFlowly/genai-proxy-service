@@ -1,0 +1,94 @@
+rules:
+  # F-22: model and tool output is untrusted. ReactMarkdown's default <img>
+  # loads remote images (an exfiltration channel: the URL can carry PHI) and
+  # its default <a> keeps window.opener.
+  - id: react-markdown-default-components
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      ReactMarkdown without components= renders <img> that fetches remote
+      URLs and links without noopener. Render markdown through the component
+      library's TextContainer, or pass the hardened components
+      (components={{ a: MarkdownLink, img: MarkdownImage, ... }}) and never
+      add rehype-raw (AGENTS.md section 0, rule 5).
+    metadata:
+      finding: F-22
+      category: security
+      cwe: "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+    patterns:
+      - pattern-either:
+          - pattern: <ReactMarkdown ...>$CHILDREN</ReactMarkdown>
+          - pattern: <ReactMarkdown ... />
+          - pattern: <Markdown ...>$CHILDREN</Markdown>
+          - pattern: <Markdown ... />
+      - pattern-not: <ReactMarkdown ... components={$C} ...>$CHILDREN</ReactMarkdown>
+      - pattern-not: <ReactMarkdown ... components={$C} ... />
+      - pattern-not: <Markdown ... components={$C} ...>$CHILDREN</Markdown>
+      - pattern-not: <Markdown ... components={$C} ... />
+
+  # F-07: any script on the origin can read localStorage; refresh tokens there
+  # survive for the idle lifetime and work from anywhere.
+  - id: auth0-token-in-localstorage
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Auth0 tokens are cached in localStorage, where any script on the origin
+      (a compromised dependency, an extension) can read the refresh token.
+      Use cacheLocation="memory" with useRefreshTokensFallback, or a BFF
+      session cookie (AGENTS.md section 2, Web).
+    metadata:
+      finding: F-07
+      category: security
+      cwe: "CWE-922: Insecure Storage of Sensitive Information"
+    pattern-either:
+      - pattern: <$PROVIDER ... cacheLocation="localstorage" ... />
+      - pattern: <$PROVIDER ... cacheLocation="localstorage" ...>$CHILDREN</$PROVIDER>
+      - pattern: '{..., cacheLocation: "localstorage", ...}'
+
+  # F-23: PHI-bearing caches outlive the session on shared devices.
+  - id: web-phi-in-localstorage
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      This writes PHI-bearing content (memories, instructions, the system
+      prompt, conversation history or prompt drafts) to
+      localStorage, where it stays unencrypted after the tab closes. Keep
+      content caches in memory or sessionStorage; persist only ids and UI
+      preferences (AGENTS.md section 0, rule 6).
+    metadata:
+      finding: F-23
+      category: security
+      cwe: "CWE-312: Cleartext Storage of Sensitive Information"
+    paths:
+      exclude:
+        - "**/*.test.ts"
+        - "**/*.test.tsx"
+        - "**/__tests__/**"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: localStorage.setItem(<... StorageSuffix.$SUFFIX ...>, ...)
+              - pattern: window.localStorage.setItem(<... StorageSuffix.$SUFFIX ...>, ...)
+              - pattern: createCustomerCache(<... StorageSuffix.$SUFFIX ...>, ...)
+              - patterns:
+                  - pattern-inside: |
+                      const $KEY = <... StorageSuffix.$SUFFIX ...>
+                      ...
+                  - pattern-either:
+                      - pattern: localStorage.setItem($KEY, ...)
+                      - pattern: window.localStorage.setItem($KEY, ...)
+          - metavariable-regex:
+              metavariable: $SUFFIX
+              regex: ^(systemPrompt|instructions|memories|recentInstructions|conversationHistory|promptEditorContentPrefix)$
+      - patterns:
+          - pattern-either:
+              - pattern: localStorage.setItem($KEY, ...)
+              - pattern: window.localStorage.setItem($KEY, ...)
+          - metavariable-pattern:
+              metavariable: $KEY
+              pattern-either:
+                - pattern: '"..."'
+                - pattern: '`...`'
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: (?i).*(memor|instruction|system_?prompt|conversation|history|prompt_editor|transcript|message).*
