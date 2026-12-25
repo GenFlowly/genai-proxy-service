@@ -6,6 +6,7 @@ import * as cdk from 'aws-cdk-lib';
 import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
 import { RESOURCE_NAMES } from './constants';
 import { stageSettings } from './stage-settings';
+import { acknowledgeNag } from './nag';
 
 /** The bucket that receives the S3 server access logs of every bucket of the stage's app. */
 export const accessLogsBucketName = (stage: STAGES) => `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-access-logs`;
@@ -57,6 +58,9 @@ export class S3Stack extends Stack {
                 },
             ],
         });
+        acknowledgeNag(this.accessLogsBucket, 'HIPAA.Security-S3DefaultEncryptionKMS', 'S3 delivers server access logs only to SSE-S3 buckets');
+        acknowledgeNag(this.accessLogsBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'A second copy of request logs; the audit trail\'s data events are the six-year record (UA-693)');
         this.accessLogsBucket.addToResourcePolicy(new iam.PolicyStatement({
             principals: [new iam.ServicePrincipal('logging.s3.amazonaws.com')],
             actions: ['s3:PutObject'],
@@ -112,6 +116,10 @@ export class S3Stack extends Stack {
             ],
         });
         logAccessTo(this.attachmentsBucket, this.accessLogsBucket, 'attachments/');
+        acknowledgeNag(this.attachmentsBucket, 'HIPAA.Security-S3DefaultEncryptionKMS',
+            'Browsers PUT and GET through presigned URLs; SSE-KMS would need KMS grants on every presigning user. SSE-S3 is kept by decision (UA-713)');
+        acknowledgeNag(this.attachmentsBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'One region by decision; the off-bucket copy is the AWS Backup plan tracked in UA-692');
 
         new CfnOutput(this, 'AttachmentsBucketName', {
             value: this.attachmentsBucket.bucketName,
@@ -135,12 +143,16 @@ export class S3Stack extends Stack {
             removalPolicy: RemovalPolicy.RETAIN,
         });
         logAccessTo(this.desktopReleasesBucket, this.accessLogsBucket, 'desktop-releases/');
+        acknowledgeNag(this.desktopReleasesBucket, 'HIPAA.Security-S3DefaultEncryptionKMS',
+            'App builds handed out by presigned URL, no customer data; SSE-S3 is enough');
+        acknowledgeNag(this.desktopReleasesBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'Versioned, and every build can be published again from the release workflows');
 
         // The Mac app's release workflows (mac-app-release.yml, mac-engine-publish.yml and
         // mac-model-publish.yml) run as the user the CDK deploys
         // use: it reads releases.json, uploads the release's files, then writes releases.json. It
         // never deletes. ListBucket makes a missing manifest a 404, not a 403.
-        new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {
+        const releasesWrite = new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {
             users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
             statements: [
                 new iam.PolicyStatement({
@@ -153,6 +165,10 @@ export class S3Stack extends Stack {
                 }),
             ],
         });
+
+        acknowledgeNag(releasesWrite, 'HIPAA.Security-IAMUserNoPolicies',
+            'GitHub Actions deploys as a static IAM user with access keys; an OIDC role replaces it (UA-694)');
+        acknowledgeNag(releasesWrite, 'AwsSolutions-IAM5', 'The wildcard is the objects of the releases bucket; no action is a wildcard');
 
         new CfnOutput(this, 'DesktopReleasesBucketName', {
             value: this.desktopReleasesBucket.bucketName,

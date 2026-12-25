@@ -5,6 +5,7 @@ import {
     createDefaultDynamoDbTable,
     CreateTableProps,
 } from '@genflowly/cdk-commons';
+import { acknowledgeNag } from './nag';
 
 export interface DynamoDBStackProps extends cdk.StackProps {
 }
@@ -1255,6 +1256,8 @@ export class DynamoDBStack extends cdk.Stack {
                 };
                 construct.sseSpecification = { sseEnabled: true, sseType: 'KMS' };
                 construct.deletionProtectionEnabled = true;
+                acknowledgeNag(construct, 'HIPAA.Security-DynamoDBInBackupPlan',
+                    'Point-in-time recovery keeps 35 days of every table; an AWS Backup plan with a locked vault is tracked in UA-692');
             }
         }
 

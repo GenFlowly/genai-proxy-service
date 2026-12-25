@@ -9,6 +9,7 @@ import { STAGES } from '@genflowly/cdk-commons';
 import { RESOURCE_NAMES } from './constants';
 import { accessLogsBucketName, attachmentsBucketName } from './s3-stack';
 import { stageSettings } from './stage-settings';
+import { acknowledgeNag } from './nag';
 
 /** DynamoDB tables (DynamoDBStack) whose item reads and writes the trail records: PHI, keys, credentials, the admin audit log. */
 export const AUDITED_TABLES: readonly string[] = [
@@ -160,6 +161,10 @@ export class AuditStack extends cdk.Stack {
         });
         // CloudTrail checks the bucket policy when the trail is created.
         trail.node.addDependency(bucket.policy!);
+        acknowledgeNag(trail, 'HIPAA.Security-CloudTrailCloudWatchLogsEnabled',
+            'The KMS-encrypted bucket is the six-year record; CloudWatch Logs delivery with alarms is a UA-693 follow-up');
+        acknowledgeNag(bucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'Versioned, with log file validation; a cross-account log archive is a UA-693 follow-up');
 
         // An account has one detector per region: creating a second one fails the deploy.
         const detectorFlag = this.node.tryGetContext(GUARDDUTY_DETECTOR_CONTEXT_KEY);
