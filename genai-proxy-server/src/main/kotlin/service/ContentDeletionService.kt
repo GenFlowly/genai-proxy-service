@@ -48,10 +48,13 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  * another conversation in the same fork tree is kept, and checked again by
  * the final sweep. A fork someone else made holds no reference to the
  * owner's files and none of their private fields
- * ([com.genflowly.utils.SharedMessageView.forkCopy]);
- * a fork made before that holds its copies until its own owner deletes it,
- * and no read serves them: every reader but a message's author gets the
- * shared view, and a file is fetched only under the caller's own prefix.
+ * ([com.genflowly.utils.SharedMessageView.forkCopy]). A fork made before
+ * that keeps its copies, old fields and keys included, until its own owner
+ * deletes it; those fields reach no one but the message's author: every read
+ * and every generation's history give anyone else the shared view
+ * ([com.genflowly.models.retrieval.toConversationMessage]), and a file is
+ * fetched only under the caller's own prefix. The keys outlive the files:
+ * this deletion and the account purge remove the objects themselves.
  */
 class ContentDeletionService(
     private val purgeJobs: PurgeJobRepository,
