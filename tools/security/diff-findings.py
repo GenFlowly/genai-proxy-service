@@ -35,7 +35,7 @@ SOURCE_EXTENSIONS = {
     ".kt", ".kts", ".java", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".swift", ".yml", ".yaml", ".json", ".sh", ".go", ".rb", ".tf", ".html",
 }
-SUPPRESSION = re.compile(r"nosemgrep|#\s*nosec\b|zizmor:\s*ignore", re.IGNORECASE)
+SUPPRESSION = re.compile(r"(#|//|/\*|<!--)\s*(nosemgrep\b|nosec\b|zizmor:\s*ignore|gitleaks:allow)", re.IGNORECASE)
 MAX_FILE_BYTES = 2_000_000
 ZIZMOR_FINDING_EXITS = {0, 10, 11, 12, 13, 14}
 
@@ -326,7 +326,8 @@ def main():
             export(os.path.join(workdir, name), context_files(options.tool, revs[name]))
         ignore = blobs.get(f"{new_rev}:.semgrepignore")
         if ignore is not None and options.tool == "semgrep":
-            export(workdir, {".semgrepignore": ignore})
+            for root in [workdir] + [os.path.join(workdir, name) for name in trees]:
+                export(root, {".semgrepignore": ignore})
         try:
             results = scan(options.tool, workdir, {name: sorted(tree) for name, tree in trees.items()}, options, repo)
         except (ToolMissing, ToolFailed) as failure:

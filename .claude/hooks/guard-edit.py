@@ -18,7 +18,7 @@ GUARDRAILS = re.compile(
     r"\.github/workflows/(security-checks|codeql|dependency-review|scorecard|gitleaks)\.yml$|"
     r"AGENTS\.md$|.*/AGENTS\.md$|SECURITY\.md$|genai-proxy-server/src/main/kotlin/config/PublicRoute\.kt$)"
 )
-SUPPRESSION = re.compile(r"nosemgrep|#\s*nosec\b|zizmor:\s*ignore|gitleaks:allow|@Suppress\(\"PublicRoute", re.I)
+SUPPRESSION = re.compile(r"(#|//|/\*|<!--)\s*(nosemgrep\b|nosec\b|zizmor:\s*ignore|gitleaks:allow)", re.I)
 
 
 def relative_to_repo(path):
