@@ -30,40 +30,43 @@ export class EcrStack extends cdk.Stack {
 
         // Use DESTROY for development, RETAIN for production
         const removalPolicy = props.stage === STAGES.BETA ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN;
+        // Every image is scanned when pushed, and the last three stay as
+        // rollback targets. Tags stay mutable while the deploy workflows
+        // move a '<name>-latest' tag on every push.
+        const repositoryOptions = {
+            removalPolicy,
+            imageScanOnPush: true,
+            lifecycleRules: [{ maxImageCount: 3 }],
+        };
 
         // Ingestion Lambda Repository
         this.ingestionRepo = new Repository(this, 'IngestionLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-ingestion-repo`,
-            removalPolicy: removalPolicy,
-            lifecycleRules: [{ maxImageCount: 1 }],
+            ...repositoryOptions,
         });
 
         // Parse and Chunk Lambda Repository
         this.parseAndChunkRepo = new Repository(this, 'ParseAndChunkLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-parse-and-chunk-repo`,
-            removalPolicy: removalPolicy,
-            lifecycleRules: [{ maxImageCount: 1 }],
+            ...repositoryOptions,
         });
 
         // Store Embeddings Lambda Repository
         this.storeEmbeddingsRepo = new Repository(this, 'StoreEmbeddingsLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-store-embeddings-repo`,
-            removalPolicy: removalPolicy,
-            lifecycleRules: [{ maxImageCount: 1 }],
+            ...repositoryOptions,
         });
 
         // Create-and-Store Lambda Repository (merged embed+store step)
         this.createAndStoreRepo = new Repository(this, 'CreateAndStoreLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-create-and-store-repo`,
-            removalPolicy: removalPolicy,
-            lifecycleRules: [{ maxImageCount: 1 }],
+            ...repositoryOptions,
         });
 
         // Create Collections Lambda Repository
         this.createCollectionsRepo = new Repository(this, 'CreateCollectionsLambdaRepo', {
             repositoryName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-create-collections-repo`,
-            removalPolicy: removalPolicy,
-            lifecycleRules: [{ maxImageCount: 1 }],
+            ...repositoryOptions,
         });
 
         if (props.deployPrincipalArn) {
