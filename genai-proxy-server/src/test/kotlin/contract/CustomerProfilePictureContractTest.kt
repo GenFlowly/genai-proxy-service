@@ -17,7 +17,8 @@ import kotlin.test.assertTrue
 
 /**
  * A profile picture Auth0's /userinfo gave is marked [PICTURE_FROM_USERINFO] on DynamoDB Local;
- * [CustomerProfileRepository.removePictureNotFromUserinfo] removes only an unmarked one (UA-723).
+ * [CustomerProfileRepository.removePictureNotFromUserinfo] removes only an unmarked one, and other
+ * people see only a marked one (UA-723).
  */
 @Tag("contract")
 class CustomerProfilePictureContractTest {
@@ -66,5 +67,20 @@ class CustomerProfilePictureContractTest {
         repo.refreshIdentity("auth0|old", "REACT_APP", null, "Ada", null)
         assertNull(profile("auth0|old")["picture"])
         assertNull(profile("auth0|old")[PICTURE_FROM_USERINFO])
+    }
+
+    @Test
+    fun `user search shows a picture only when userinfo gave it`() = runTest {
+        repo.onboardCustomer("auth0|ada", "REACT_APP", "CU-ada", null, name = "Ada", picture = "https://cdn.example.com/a.png")
+        repo.onboardCustomer("auth0|old", "REACT_APP", "CU-old", null, name = "Old", picture = "https://tracker.example/p.gif")
+        ddb.updateItem {
+            it.tableName(CUSTOMER_PROFILE_TABLE).key(mapOf("sub" to s("auth0|old"), "client" to s("REACT_APP")))
+                .updateExpression("REMOVE #fromUserinfo").expressionAttributeNames(mapOf("#fromUserinfo" to PICTURE_FROM_USERINFO))
+        }
+        listOf("auth0|ada", "auth0|old").forEach { repo.updateDiscoverability(it, "REACT_APP", true) }
+
+        val found = listOf("auth0|ada", "auth0|old").flatMap { repo.searchByUsername(profile(it).getValue("username").s()) }
+
+        assertEquals(mapOf("CU-ada" to "https://cdn.example.com/a.png", "CU-old" to null), found.associate { it.customerId to it.picture })
     }
 }

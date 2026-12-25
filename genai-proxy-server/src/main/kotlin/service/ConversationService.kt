@@ -445,7 +445,11 @@ class ConversationService(
         MessageSender(
             customerId = if (author == viewer) author else alias,
             name = profile?.get("name")?.s(),
-            picture = if (author == viewer || showPicture) profile?.get("picture")?.s() else null
+            picture = when {
+                author == viewer -> profile?.get("picture")?.s()
+                showPicture -> profile?.let(CustomerProfileRepository::shownPicture)
+                else -> null
+            }
         )
     }
 

@@ -78,7 +78,7 @@ class SharedUsersResolver(
                     client = profileItem["client"]?.s() ?: "",
                     email = profileItem["email"]?.s(),
                     name = profileItem["name"]?.s(),
-                    picture = profileItem["picture"]?.s(),
+                    picture = CustomerProfileRepository.shownPicture(profileItem),
                     username = profileItem["username"]?.s(),
                     isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false,
                     role = role

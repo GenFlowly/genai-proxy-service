@@ -650,7 +650,7 @@ class CustomerProfileRepository(
                     customerId = profileItem["customerId"]?.s() ?: "",
                     name = profileItem["name"]?.s(),
                     username = username,
-                    picture = profileItem["picture"]?.s()
+                    picture = shownPicture(profileItem)
                 )
             )
         }
@@ -1402,6 +1402,10 @@ class CustomerProfileRepository(
         const val EMAIL_VERIFIED = "emailVerified"
         /** True on a row whose picture Auth0's /userinfo gave; a picture without it came from an older app's sign-up request. */
         const val PICTURE_FROM_USERINFO = "pictureFromUserinfo"
+
+        /** The profile [row]'s picture as other people see it: only one Auth0's /userinfo gave ([PICTURE_FROM_USERINFO]). */
+        fun shownPicture(row: Map<String, AttributeValue>): String? =
+            row["picture"]?.s()?.takeIf { row[PICTURE_FROM_USERINFO]?.bool() == true }
         /** Profile attributes: [AccountClass] and, for PAYGO, [AccountTier]. */
         const val ACCOUNT_CLASS = "accountClass"
         const val ACCOUNT_TIER = "tier"
