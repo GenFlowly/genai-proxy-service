@@ -190,8 +190,16 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
     private fun n(value: Long): AttributeValue = AttributeValue.builder().n(value.toString()).build()
 
     companion object {
-        /** The reported item's text and names, removed when its owner deletes it; the report's ids and reason stay. */
-        val CONTENT_ATTRIBUTES = listOf(CONTENT_SNAPSHOT, TITLE, DETAILS)
+        /**
+         * The reported item's text and names, and the admin's note on it (which
+         * can quote it), removed when its owner deletes it; the report's ids,
+         * reason and outcome stay.
+         */
+        val CONTENT_ATTRIBUTES = listOf(CONTENT_SNAPSHOT, TITLE, DETAILS, RESOLUTION_NOTE)
+        /** All of the above and the owner's username, removed from the reports about an account being deleted. */
+        val OWNER_ATTRIBUTES = CONTENT_ATTRIBUTES + OWNER_USERNAME
+        /** The report's owner of the reported item. */
+        const val OWNER_ID_ATTRIBUTE = "ownerCustomerId"
         /** What the reporter wrote and their username, removed when their account is deleted. */
         val REPORTER_ATTRIBUTES = listOf(DETAILS, REPORTER_USERNAME)
         /** TTL attribute (epoch seconds) of a report. */
@@ -200,7 +208,7 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val ENTITY_TYPE = "entityType"
         private const val MESSAGE_ID = "messageId"
         private const val TITLE = "title"
-        private const val OWNER_ID = "ownerCustomerId"
+        private const val OWNER_ID = OWNER_ID_ATTRIBUTE
         private const val OWNER_USERNAME = "ownerUsername"
         private const val REPORTER_USERNAME = "reporterUsername"
         private const val REASON = "reason"

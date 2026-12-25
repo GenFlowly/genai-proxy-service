@@ -64,12 +64,19 @@ data class CreateBlockRequest(
     val entityId: String? = null,
 )
 
+/**
+ * One block in GET /blocks. A block made from an item ([entityType],
+ * [entityId]: a public link, say) carries no [customerId] or [username], which
+ * the blocker was never shown; it is lifted with DELETE /blocks?entityType&entityId.
+ */
 @Serializable
 data class BlockedUserResponse(
-    val customerId: String,
+    val customerId: String? = null,
     val username: String? = null,
     val name: String? = null,
-    val blockedAt: String
+    val blockedAt: String,
+    val entityType: ReportedEntityType? = null,
+    val entityId: String? = null,
 )
 
 @Serializable

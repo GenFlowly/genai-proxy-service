@@ -21,11 +21,23 @@ export interface SharedItemOwner {
     alreadyReported: boolean
 }
 
+/**
+ * One block. A block made from an item (a public link, say) has no customerId
+ * or username, which the blocker was never shown: it names the item instead,
+ * and is lifted by it ([unblockSharedItemOwner]).
+ */
 export interface BlockedUser {
-    customerId: string
+    customerId?: string | null
     username?: string | null
     name?: string | null
     blockedAt: string
+    entityType?: ReportedEntityType | null
+    entityId?: string | null
+}
+
+/** A stable key for a block: the person's id, or the item a block by item was made from. */
+export function blockKey(user: BlockedUser): string {
+    return user.customerId || `${user.entityType}:${user.entityId}`
 }
 
 export type ModerationRefusal = 'CONTENT_BLOCKED' | 'BLOCKED'
@@ -102,6 +114,23 @@ export async function blockSharedItemOwner(token: string, entityType: ReportedEn
         body: JSON.stringify({ entityType, entityId }),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Block failed')
+}
+
+/** Lifts a block made from an item, by the item. */
+export async function unblockSharedItemOwner(token: string, entityType: ReportedEntityType, entityId: string): Promise<void> {
+    const query = new URLSearchParams({ entityType, entityId })
+    const response = await fetchWithRetry(`${endpoints.blocks}?${query}`, {
+        method: HttpMethod.DELETE,
+        headers: authHeaders(token),
+    })
+    if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')
+}
+
+/** Lifts either kind of block. */
+export async function unblock(token: string, user: BlockedUser): Promise<void> {
+    if (user.customerId) return unblockUser(token, user.customerId)
+    if (user.entityType && user.entityId) return unblockSharedItemOwner(token, user.entityType, user.entityId)
+    throw new Error('Unblock failed')
 }
 
 export async function unblockUser(token: string, customerId: string): Promise<void> {

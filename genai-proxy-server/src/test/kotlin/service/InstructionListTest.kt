@@ -119,6 +119,15 @@ class InstructionListTest {
     }
 
     @Test
+    fun `a public instruction stored as EDIT lists as View, signed in or out (F-06 follow-up)`() = runTest {
+        seed("INS-public", owner, "2026-12-01T00:00:00Z")
+        parts.share("INS-public", "PUBLIC", ShareRole.EDIT)
+
+        assertEquals(ShareRole.VIEW, service.listInstructions("PUBLIC").instructions.single().role)
+        assertEquals(ShareRole.VIEW, service.listInstructions("CU-READER").instructions.single { it.id == "INS-public" }.role)
+    }
+
+    @Test
     fun `the templates are the latest System and public instructions, newest first, without blocked creators, with their blocks`() = runTest {
         seed("INS-system", DynamoDBConstants.SYSTEM_GRAPH_OWNER, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
         seed("INS-public", sharee, "2026-12-04T00:00:00Z")

@@ -17,6 +17,12 @@ import io.mockk.slot
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import com.genflowly.models.api.BlockedUserResponse
+import com.genflowly.models.api.ReportedEntityType
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -104,5 +110,40 @@ class BlockServiceTest {
             CustomerBlock(a, "new", "new-name", null, "2026-06-01T00:00:00Z")
         )
         assertEquals(listOf("new", "old"), service.blockedUsers(a).map { it.customerId })
+    }
+
+    @Test
+    fun `a block made from an item keeps no username, and lists by the name and the item, never an id (F-50)`() = runTest {
+        stubProfile(b, "mara")
+        coEvery { shares.conversationSharesWith(any()) } returns emptyList()
+        coEvery { shares.entitySharesWith(any()) } returns emptyList()
+        val saved = slot<CustomerBlock>()
+        coEvery { blocks.block(capture(saved)) } returns Unit
+
+        service.block(a, b, via = BlockedItem(ReportedEntityType.CONVERSATION, "conv-1"))
+
+        assertEquals(CustomerBlock(a, b, null, "Name $b", now.toString(), "CONVERSATION", "conv-1"), saved.captured)
+        coEvery { blocks.blocksBy(a) } returns listOf(saved.captured)
+        val listed = service.blockedUsers(a).single()
+        assertEquals(
+            BlockedUserResponse(name = "Name $b", blockedAt = now.toString(), entityType = ReportedEntityType.CONVERSATION, entityId = "conv-1"),
+            listed,
+        )
+        val json = Json.encodeToString(listed)
+        assertFalse("\"customerId\"" in json || "\"username\"" in json || "mara" in json, json)
+    }
+
+    @Test
+    fun `a block made from an item is lifted by the item`() = runTest {
+        coEvery { blocks.blocksBy(a) } returns listOf(
+            CustomerBlock(a, b, null, "Name $b", now.toString(), "CONVERSATION", "conv-1"),
+            CustomerBlock(a, c, "cara", "Name $c", now.toString()),
+        )
+
+        assertTrue(service.unblockByItem(a, BlockedItem(ReportedEntityType.CONVERSATION, "conv-1")))
+        assertFalse(service.unblockByItem(a, BlockedItem(ReportedEntityType.CONVERSATION, "conv-other")))
+
+        coVerify(exactly = 1) { blocks.unblock(a, b) }
+        coVerify(exactly = 0) { blocks.unblock(a, c) }
     }
 }

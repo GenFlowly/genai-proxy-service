@@ -321,7 +321,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.PaygoCapRepository(get()) }
     single { com.genflowly.service.PaygoCapService(get(), get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get()) }
-    single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get()) }
+    single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get(), purgeJobs = get()) }
     single {
         InstructionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
@@ -373,16 +373,16 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(), vectorDbAssignments = get(), vectorEscalation = get(),
+            authCache = get(), vectorDbAssignments = get(), escalation = get(),
         )
     }
     single {
         com.genflowly.service.ContentDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), vectorEscalation = get(),
+            get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get(), escalation = get(),
         )
     }
     single {
-        com.genflowly.service.VectorPurgeEscalation(
+        com.genflowly.service.PurgeEscalation(
             get(), get(), java.time.Duration.ofDays(get<AppConfig>().vectorPurgeEscalationDays),
         )
     }

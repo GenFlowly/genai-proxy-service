@@ -4,10 +4,12 @@ import com.genflowly.activity.moderation.registerModerationRoutes
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.ReportedEntityType
 import com.genflowly.service.BlockService
+import com.genflowly.service.BlockedItem
 import com.genflowly.service.ContentReportService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ReportNotAllowedException
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -59,7 +61,7 @@ class ModerationRoutesTest {
 
         assertEquals(HttpStatusCode.OK, block("""{"entityType":"CONVERSATION","entityId":"conv-1"}""").status)
 
-        coVerify { blocks.block("CU-READER", "CU-OWNER") }
+        coVerify { blocks.block("CU-READER", "CU-OWNER", BlockedItem(ReportedEntityType.CONVERSATION, "conv-1")) }
     }
 
     @Test
@@ -69,7 +71,7 @@ class ModerationRoutesTest {
 
         assertEquals(HttpStatusCode.Forbidden to "REPORT_NOT_ALLOWED", codeOf(block("""{"entityType":"CONVERSATION","entityId":"conv-x"}""")))
 
-        coVerify(exactly = 0) { blocks.block(any(), any()) }
+        coVerify(exactly = 0) { blocks.block(any(), any(), any()) }
     }
 
     @Test
@@ -77,8 +79,19 @@ class ModerationRoutesTest {
         setUp()
         assertEquals(HttpStatusCode.BadRequest to "MISSING_PARAMETER", codeOf(block("""{}""")))
         assertEquals(HttpStatusCode.OK, block("""{"targetCustomerId":"CU-OTHER"}""").status)
-        coVerify { blocks.block("CU-READER", "CU-OTHER") }
+        coVerify { blocks.block("CU-READER", "CU-OTHER", null) }
         assertEquals(HttpStatusCode.OK, block("""{"customerId":"CU-INSTALLED-APP"}""").status)
-        coVerify { blocks.block("CU-READER", "CU-INSTALLED-APP") }
+        coVerify { blocks.block("CU-READER", "CU-INSTALLED-APP", null) }
+    }
+
+    @Test
+    fun `a block made from an item is lifted by the item, and an incomplete one is refused (F-50)`() = testApplication {
+        setUp()
+        val lifted = client.delete("/api/v1/blocks?entityType=CONVERSATION&entityId=conv-1") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.OK, lifted.status)
+        coVerify { blocks.unblockByItem("CU-READER", BlockedItem(ReportedEntityType.CONVERSATION, "conv-1")) }
+
+        val incomplete = client.delete("/api/v1/blocks?entityType=NOTE&entityId=conv-1") { bearerAuth("t") }
+        assertEquals(HttpStatusCode.BadRequest to "MISSING_PARAMETER", codeOf(incomplete))
     }
 }

@@ -28,9 +28,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Watching a shared conversation's reply live: the reattach stream relays the
- * run's source list (`ws`) and tool calls (`ac`) with the author's knowledge
- * sources reduced to their kind for anyone but the turn's author.
+ * Watching a shared conversation's reply live: the run's source list (`ws`)
+ * and tool steps (`ac`) reach its author whole, and anyone else not at all:
+ * they see the sources as the shared view shows them once the reply is saved.
  */
 class RunReattachSourceRedactionTest {
 
@@ -50,7 +50,7 @@ class RunReattachSourceRedactionTest {
         """"sources":[{"index":2,"title":"Salary notes","url":"","origin":"knowledge","ref":{"type":"note","key":"note-9"}}]}]}"""
 
     init {
-        coEvery { conversationService.pendingRunIdsIfAccessible(conv, any()) } returns com.genflowly.service.PendingRunIds("CU-OWNER", setOf(runId))
+        coEvery { conversationService.pendingRunIdsIfAccessible(conv, any()) } returns com.genflowly.service.PendingRunIds("CU-OWNER", setOf(runId), authors = mapOf(runId to author))
         coEvery { conversationService.getLatestMessageId(conv) } returns "u1"
         coEvery { conversationService.getMessage(conv, "u1") } returns Message(
             messageId = "u1", conversationId = conv, text = "hello", client = "REACT_APP", role = "user",
@@ -71,14 +71,14 @@ class RunReattachSourceRedactionTest {
     }
 
     @Test
-    fun `a viewer who isn't the author watches the reply without the author's sources`() = testApplication {
+    fun `a viewer who isn't the author watches the reply without the author's sources or tool steps`() = testApplication {
         application { module(viewer) }
         val response = client.get("/api/v1/runs/$runId/stream?conversationId=$conv") { bearerAuth("gfy_test") }
         assertEquals(HttpStatusCode.OK, response.status)
         val body = response.bodyAsText()
         assertFalse(body.contains("Salary notes") || body.contains("note-9"))
-        assertTrue(body.contains("{\"index\":2,\"title\":\"\",\"url\":\"\",\"origin\":\"knowledge\"}"))
-        assertTrue(body.contains("Paris guide") && body.contains("Done."))
+        assertFalse(body.contains("\"t\":\"ws\"") || body.contains("\"t\":\"ac\""))
+        assertTrue(body.contains("Done."))
     }
 
     @Test

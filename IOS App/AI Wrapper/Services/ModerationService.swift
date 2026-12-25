@@ -53,13 +53,26 @@ struct SharedItemOwner: Decodable, Equatable {
     }
 }
 
+/// One block. A block made from an item (a public link, say) has no customer id or username,
+/// which the blocker was never shown: it names the item instead and is lifted by it.
 struct BlockedUser: Decodable, Identifiable, Equatable {
-    let customerId: String
+    var customerId: String?
     var username: String?
     var name: String?
     let blockedAt: String
+    var entityType: String?
+    var entityId: String?
 
-    var id: String { customerId }
+    init(customerId: String?, username: String?, name: String?, blockedAt: String, entityType: String? = nil, entityId: String? = nil) {
+        self.customerId = customerId
+        self.username = username
+        self.name = name
+        self.blockedAt = blockedAt
+        self.entityType = entityType
+        self.entityId = entityId
+    }
+
+    var id: String { customerId ?? "\(entityType ?? ""):\(entityId ?? "")" }
 
     var label: String {
         if let username, !username.isEmpty { return "@\(username)" }
@@ -160,5 +173,19 @@ enum ModerationService {
 
     static func unblock(token: String, customerId: String) async throws {
         _ = try await APIClient.request(Endpoints.blocks.appendingPathComponent(customerId), method: .delete, token: token)
+    }
+
+    /// Lifts either kind of block: by the person, or by the item a block by item was made from.
+    static func unblock(token: String, user: BlockedUser) async throws {
+        if let customerId = user.customerId { return try await unblock(token: token, customerId: customerId) }
+        guard let url = unblockByItemURL(user) else { throw APIError(status: 400, message: L("moderation.blockedUsers.unblockFailed", ["name": user.label])) }
+        _ = try await APIClient.request(url, method: .delete, token: token)
+    }
+
+    nonisolated static func unblockByItemURL(_ user: BlockedUser) -> URL? {
+        guard let entityType = user.entityType, let entityId = user.entityId,
+              var components = URLComponents(url: Endpoints.blocks, resolvingAgainstBaseURL: false) else { return nil }
+        components.queryItems = [URLQueryItem(name: "entityType", value: entityType), URLQueryItem(name: "entityId", value: entityId)]
+        return components.url
     }
 }

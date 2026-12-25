@@ -6,9 +6,12 @@ import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
 import com.genflowly.models.api.AdminCustomerLookupResponse
 import com.genflowly.models.api.PatchAdminCustomerRequest
+import com.genflowly.models.api.StatusResponse
+import com.genflowly.models.api.WaivePurgeVectorsRequest
 import com.genflowly.service.CustomerAccountAdminService
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.patch
+import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpHeaders
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
@@ -25,7 +28,10 @@ private val logger = LoggerFactory.getLogger("CustomerAccountsActivity")
  * with the customer id as its target, and answers 409 PAYGO_DISABLED while
  * PAYGO is off. A lookup reads people's identities, so it is audited too,
  * refused or not: what kind of query it was and the customer ids it found,
- * never the query itself. Nothing here is cached by the browser.
+ * never the query itself. Nothing here is cached by the browser. An admin
+ * can also waive the vectors of a customer's deletion job whose vector DB is
+ * gone for good (audited, with the customer id as its target; the reason is
+ * kept on the job).
  */
 fun Route.registerCustomerAccountRoutes(
     customerAccounts: CustomerAccountAdminService,
@@ -45,6 +51,19 @@ fun Route.registerCustomerAccountRoutes(
                 )
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respond(AdminCustomerLookupResponse(customers))
+            }
+        }
+
+        // A deletion job whose vector DB is gone for good: an admin waives its vectors, saying why.
+        post("${Routes.ADMIN_CUSTOMERS}/{customerId}/purge-jobs/{type}/waive-vectors", { hidden = true }) {
+            call.respondingAdminErrors(logger, "Waiving a deletion job's vectors failed") {
+                val customerId = call.parameters["customerId"].orEmpty()
+                val request = call.receive<WaivePurgeVectorsRequest>()
+                customerAccounts.waiveVectors(
+                    call.adminCustomerId, call.parameters["type"].orEmpty(), customerId,
+                    call.request.queryParameters["itemId"], request.reason,
+                )
+                call.respond(StatusResponse("success"))
             }
         }
 

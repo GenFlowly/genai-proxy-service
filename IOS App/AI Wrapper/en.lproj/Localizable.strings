@@ -2433,6 +2433,8 @@
 "serverMessages.ADMIN_VECTOR_DB_ENDPOINT_EXISTS" = "Cluster {{keyId}} already has this endpoint";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_IN_USE" = "{{customers}} customer(s) are assigned to this cluster, so it can't be retired";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY" = "This cluster still holds {{rows}} row(s), so it can't be retired";
+"serverMessages.ADMIN_PURGE_JOB_NOT_WAIVABLE" = "No open deletion job here is waiting on an unreachable vector DB, so there are no vectors to waive";
+"serverMessages.ADMIN_PURGE_JOB_REASON_INVALID" = "Give a reason of 1 to {{max}} characters";
 "serverMessages.ADMIN_VECTOR_DB_CLUSTER_UNCHECKED" = "This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly.";
 "serverMessages.AGENT_SYSTEM_READ_ONLY" = "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.";
 "serverMessages.AGENT_NAME_BLANK" = "name must not be blank";
