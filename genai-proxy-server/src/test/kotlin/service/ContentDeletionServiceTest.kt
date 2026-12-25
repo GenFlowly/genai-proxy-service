@@ -138,6 +138,16 @@ class ContentDeletionServiceTest {
     }
 
     @Test
+    fun `reports on the conversation lose their excerpt and title with its content, and again in the final sweep (F-24)`() = runTest {
+        service.run(conversation(stage = STAGE_HIDDEN))
+        coVerify(exactly = 1) { purge.scrubReportsOn("C1") }
+
+        now = now.plus(FINAL_SWEEP_DELAY)
+        service.run(conversation(stage = STAGE_VECTORS, requestedAt = now.minus(FINAL_SWEEP_DELAY)))
+        coVerify(exactly = 2) { purge.scrubReportsOn("C1") }
+    }
+
+    @Test
     fun `every author's step texts of the conversation go before its messages`() = runTest {
         val ownerTexts = "customers/CU1/activity/C1/a1.json"
         val editorTexts = "customers/CU2/activity/C1/a2.json"

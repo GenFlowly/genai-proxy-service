@@ -30,7 +30,8 @@ import org.slf4j.LoggerFactory
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
- *   runs made, whoever ran them), then its vectors.
+ *   runs made, whoever ran them, the excerpt and title of reports on it),
+ *   then its vectors.
  * - Note: its batch-mode document, every version, then its vectors.
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
@@ -156,6 +157,7 @@ class ContentDeletionService(
                 purge.deleteMemoryUsageOfConversation(job.customerId, itemId)
                 purge.deleteInstructionUsageSeen(job.customerId, itemId)
                 purge.deleteCodingPreferenceOfConversation(job.customerId, itemId)
+                purge.scrubReportsOn(itemId)
                 codingAudit?.deleteJobsOfConversation(itemId)
                 codingJobs?.deleteConversationJobs(job.customerId, listOf(itemId))
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)

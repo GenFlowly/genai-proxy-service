@@ -79,6 +79,8 @@ data class AppConfig(
      * provider ("voyage=voyage-4-large,openai=text-embedding-3-small"); EmbeddingConstants fills what is unset.
      */
     val embeddingDefaultModels: Map<String, String> = emptyMap(),
+    /** CONTENT_REPORT_RETENTION_DAYS: how long a content report is kept after it was filed or last resolved. */
+    val contentReportRetentionDays: Long = DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -101,6 +103,7 @@ data class AppConfig(
         const val DEFAULT_SYNC_BLOB_URL_SECONDS = 15L * 60
         const val CLIENT_ADMIN_PANEL = "ADMIN_PANEL"
         const val DEFAULT_SYNC_VECTORS_MAX_ROWS = 200
+        const val DEFAULT_CONTENT_REPORT_RETENTION_DAYS = 90L
 
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
@@ -137,6 +140,8 @@ data class AppConfig(
             embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
                 entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }
             }.toMap(),
+            contentReportRetentionDays = System.getenv("CONTENT_REPORT_RETENTION_DAYS")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+                ?: DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

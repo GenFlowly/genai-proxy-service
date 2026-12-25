@@ -258,6 +258,18 @@ class AccountDeletionServiceTest {
     }
 
     @Test
+    fun `reports on what the account owned lose their excerpt and title, those on what it keeps don't (F-24)`() = runTest {
+        coEvery { purge.instructionIdsByCreator("CU1") } returns setOf("I-1", "I-2")
+        coEvery { purge.systemNodeConfigs() } returns listOf("""{"instruction_id":"I-1"}""")
+        coEvery { purge.partIdsByCreator("CU1") } returns setOf("P-1")
+
+        service.run(job(stage = STAGE_DISCONNECTED))
+
+        for (item in listOf("C1", "C2", "I-2", "P-1")) coVerify { purge.scrubReportsOn(item) }
+        coVerify(exactly = 0) { purge.scrubReportsOn("I-1") }
+    }
+
+    @Test
     fun `instructions that System agents use are kept`() = runTest {
         coEvery { purge.instructionIdsByCreator("CU1") } returns setOf("I-1", "I-2", "I-3")
         coEvery { purge.systemNodeConfigs() } returns listOf(

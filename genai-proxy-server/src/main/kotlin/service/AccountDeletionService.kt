@@ -60,8 +60,10 @@ class AccountDeletionRefusedException(
  * [FINAL_SWEEP_DELAY] after the request.
  *
  * Everything the account owns is deleted, shared conversations included:
- * their links stop working and recipients lose access. Messages the customer
- * wrote in other people's conversations stay with those conversations.
+ * their links stop working and recipients lose access. Reports filed about
+ * what it owned lose their excerpt and title; who reported what, and why,
+ * stays for the moderation record. Messages the customer wrote in other
+ * people's conversations stay with those conversations.
  * Coding jobs go with the chat they ran in, whoever ran them, and with the
  * account that ran them: its Macs' jobs in other people's chats go too, as
  * do its Mac app runners.
@@ -175,6 +177,7 @@ class AccountDeletionService(
         codingJobs?.deleteConversationJobs(customerId, conversations)
         conversations.forEachIndexed { index, conversationId ->
             codingAudit?.deleteJobsOfConversation(conversationId)
+            purge.scrubReportsOn(conversationId)
             purge.deleteConversation(customerId, conversationId)
             if ((index + 1) % LEASE_RENEW_EVERY == 0) purgeJobs.reschedule(job, clock().plus(PurgeJobRunner.LEASE))
         }
@@ -184,11 +187,11 @@ class AccountDeletionService(
         val instructions = purge.instructionIdsByCreator(customerId)
         val kept = instructions.intersect(instructionsUsedBySystemAgents())
         if (kept.isNotEmpty()) warn(job, "instructions_kept: ${kept.size} instruction(s) are used by System agents")
-        (instructions - kept).forEach { purge.deleteInstruction(it) }
+        (instructions - kept).forEach { purge.scrubReportsOn(it); purge.deleteInstruction(it) }
         val parts = purge.partIdsByCreator(customerId)
         val keptParts = parts.intersect(partsUsedBySystemInstructions(kept))
         if (keptParts.isNotEmpty()) warn(job, "parts_kept: ${keptParts.size} part(s) are used by System instructions")
-        (parts - keptParts).forEach { purge.deletePart(it) }
+        (parts - keptParts).forEach { purge.scrubReportsOn(it); purge.deletePart(it) }
         purge.ownedGraphIds(customerId).forEach { purge.deleteGraph(it) }
         purge.ownedNodeIds(customerId).forEach { purge.deleteNode(it) }
         purge.deleteRequestAgentOverrides(customerId)

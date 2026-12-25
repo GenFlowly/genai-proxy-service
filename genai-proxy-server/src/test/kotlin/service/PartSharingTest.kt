@@ -195,7 +195,7 @@ class PartSharingTest {
             mockk(relaxed = true), purge, parts.shareRepo, mockk(relaxed = true), cache.service, parts = service,
         )
         val saved = slot<ContentReportResponse>()
-        coEvery { reports.createIfAbsent(capture(saved)) } returns true
+        coEvery { reports.createIfAbsent(capture(saved), any()) } returns true
         val request = CreateContentReportRequest(ReportedEntityType.PART, prt, reason = ReportReason.HARASSMENT)
 
         assertTrue(moderation.createReport(viewer, request))
