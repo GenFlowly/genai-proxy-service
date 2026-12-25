@@ -425,8 +425,11 @@ describe('IdentityService', () => {
       expect((JSON.parse(t.recordText()) as IdentityRecord).user).toEqual(expect.objectContaining({ id: 'cus_1' }));
       expect(t.service.state.mode).toBe('signedIn');
       await t.service.signOut();
+      t.signedIn.mockClear();
       t.service.testSignIn(at(9));
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'test', name: 'Test account' } });
+      // The test sign-in stands in for an interactive one: the Mac registers itself as after one (UA-633).
+      expect(t.signedIn).toHaveBeenCalledWith({ id: 'test', name: 'Test account' });
       expect(t.service.token()).toBe(at(9));
       expect(JSON.parse(t.recordText())).toEqual(EMPTY_IDENTITY_RECORD);
       expect(t.secrets.values.size).toBe(0);

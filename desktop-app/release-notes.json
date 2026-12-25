@@ -1,4 +1,7 @@
 {
+  "0.5.0": {
+    "notes": "Unbiase Code now works on this Mac without an account: Chat, Build, agents, memory and search run here with your own keys. Your keys are stored on this Mac, and travel to your account encrypted when you sign in. When you sign in, your chats, memories, keys and files sync with your account, so your other devices see them too. Settings › Account lists the Macs signed in to your account, and you can revoke one from any device. This version needs macOS 14 or later. Older versions keep syncing for two more releases, so update when it suits you."
+  },
   "0.4.1": {
     "notes": "Instructions now work on this Mac without an account. Build one from reusable parts, restore an earlier version, and choose it for a coding run. They sync to your account when you sign in."
   },
