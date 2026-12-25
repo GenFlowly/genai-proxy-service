@@ -35,7 +35,8 @@ import {
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
 import { serverMessageText } from '../../../utils/serverMessage'
-import { MacDevice, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
+import { MacDevice, MacLocalServerApproval, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
+import { commandLine } from '../../../utils/commandLine'
 import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
@@ -173,7 +174,9 @@ export function ConnectorsSettings(): React.ReactElement {
     const [device, setDevice] = useState<MacDevice | null>(null)
     const [macSecrets, setMacSecrets] = useState<Record<string, MacSecretStatus[]> | null>(null)
     const [testOutcomes, setTestOutcomes] = useState<Record<string, MacTestOutcome>>({})
-    const [macBusy, setMacBusy] = useState<{ serverId: string; action: 'secret' | 'test' } | null>(null)
+    const [macBusy, setMacBusy] = useState<{ serverId: string; action: 'secret' | 'test' | 'approval' } | null>(null)
+    // The local servers this Mac starts without asking, by server id
+    const [approvals, setApprovals] = useState<Record<string, MacLocalServerApproval>>({})
 
     const loadConnectors = useCallback(async () => {
         if (!isAuthenticated || !customerId) return
@@ -216,6 +219,10 @@ export function ConnectorsSettings(): React.ReactElement {
         if (!bridge) return
         try {
             setMacSecrets(await bridge.localSecrets())
+            if (bridge.localServerApprovals) {
+                const listed = await bridge.localServerApprovals()
+                setApprovals(Object.fromEntries(listed.map(approval => [approval.serverId, approval])))
+            }
         } catch (error) {
             console.error(error)
             showToast(t('settingsPage.connectorsSettings.macErrorToast'))
@@ -607,6 +614,21 @@ export function ConnectorsSettings(): React.ReactElement {
         await loadConnectors()
     }
 
+    /** Takes back "Always allow": the Mac app asks again the next time something starts the server. */
+    const handleForgetApproval = async (serverId: string) => {
+        if (!bridge?.forgetLocalServerApproval) return
+        setMacBusy({ serverId, action: 'approval' })
+        try {
+            await bridge.forgetLocalServerApproval(serverId)
+        } catch (error) {
+            console.error(error)
+            showToast(t('settingsPage.connectorsSettings.macErrorToast'))
+        } finally {
+            setMacBusy(null)
+        }
+        await loadMacSecrets()
+    }
+
     const testText = (outcome: MacTestOutcome): string => {
         if ('error' in outcome) return outcome.error
         if (outcome.tools.length === 0) return t('settingsPage.connectorsSettings.testFoundNone')
@@ -646,6 +668,8 @@ export function ConnectorsSettings(): React.ReactElement {
         const secretNames = connector.local?.secretNames ?? []
         const hasKey = local ? secretNames.length > 0 : connector.credentialRef !== ''
         const onThisMac = !!bridge && local
+        // This Mac starts it without asking, as the person chose; only a Mac app that can forget that shows it
+        const approval = onThisMac && bridge?.forgetLocalServerApproval ? approvals[id] : undefined
         const busy = busyConnectorId === id
         const macBusyHere = macBusy?.serverId === id
         const size = narrow ? 'lg' : 'md'
@@ -747,6 +771,28 @@ export function ConnectorsSettings(): React.ReactElement {
                         onChange={checked => void handleAskBefore(connector, checked)}
                         disabled={busy}
                         data-testid={`ask-before-${id}`}
+                    />
+                )}
+                {approval && (
+                    <SettingsRow
+                        label={approval.command
+                            ? t('settingsPage.connectorsSettings.alwaysAllowedProgram', {
+                                program: commandLine(approval.command, approval.args),
+                            })
+                            : t('settingsPage.connectorsSettings.alwaysAllowed')}
+                        action={(
+                            <PillButton
+                                onClick={() => void handleForgetApproval(id)}
+                                label={macBusyHere && macBusy?.action === 'approval'
+                                    ? t('settingsPage.connectorsSettings.removingLabel')
+                                    : t('settingsPage.connectorsSettings.remove')}
+                                variant="secondary"
+                                size={size}
+                                disabled={macBusyHere}
+                                data-testid={`forget-approval-${id}`}
+                            />
+                        )}
+                        data-testid={`connector-approval-${id}`}
                     />
                 )}
                 {needsKey && (

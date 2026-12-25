@@ -2066,6 +2066,8 @@
             "addKeyHereTitle": "Add the key to use {{name}} on this Mac",
             "addKeyTitle": "Add the key to use {{name}}",
             "addLocal": "Add server",
+            "alwaysAllowed": "Always allowed on this Mac",
+            "alwaysAllowedProgram": "Always allowed on this Mac: {{program}}",
             "approvalLabelHelp": "Only you see this. It is what names the connection in the list above.",
             "approvalLabelHint": "What to call this connection",
             "approvalLead_one": "{{server}} offers 1 tool. If you approve, your assistants are told about it: they see the name and description below, and may call it.",

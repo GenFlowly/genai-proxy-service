@@ -15,6 +15,18 @@ export interface MacDevice {
 /** What Test found: the server's tools (and whether our app took the list), or why it didn't start. */
 export type MacTestOutcome = { tools: string[]; reported: boolean } | { error: string }
 
+/**
+ * A local server this Mac starts without asking, because the person chose "Always allow" for it:
+ * the program and arguments that were allowed (null for an approval kept before the Mac app saved them).
+ */
+export interface MacLocalServerApproval {
+    serverId: string
+    name: string | null
+    command: string | null
+    args: string[]
+    approvedAt: string
+}
+
 /** Which folder on this Mac a workspace is, and whether that folder is still there. */
 export interface MacFolder {
     name: string
@@ -256,6 +268,10 @@ export interface MacBridge {
     forgetLocalSecret(serverId: string, name: string): Promise<void>
     /** Starts the server with its secrets, lists and reports its tools, and stops it. */
     testLocalServer(serverId: string): Promise<MacTestOutcome>
+    /** The local servers this Mac starts without asking. Absent in a Mac app older than the approvals. */
+    localServerApprovals?(): Promise<MacLocalServerApproval[]>
+    /** Forgets a server's "Always allow", so the Mac app asks again before it starts; true when there was one. Settings only. */
+    forgetLocalServerApproval?(serverId: string): Promise<boolean>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>
