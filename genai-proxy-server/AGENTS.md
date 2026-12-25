@@ -48,9 +48,9 @@ fun Route.registerThingRoutes(service: ThingService, customerProfileService: Cus
 - Tokens come from the `Authorization` header only; no route reads one from the URL (semgrep
   `access-token-query-param`, F-28; `config/AccessTokenQueryTest.kt`).
 - CORS (`config/Cors.kt`): origins come from config (`CORS_ALLOWED_ORIGINS` plus
-  `ADMIN_PANEL_ORIGINS`), echoed exactly, never with credentials; request headers are an explicit
-  list (`CORS_ALLOWED_HEADERS_EXTRA` adds one). No `anyHost()` or `allowHeaders { true }`
-  (semgrep `cors-anyhost`, `config/CorsTest.kt`).
+  `ADMIN_PANEL_ORIGINS`), echoed exactly, never with credentials. Any request header passes a
+  preflight (an extension's header once emptied the web app); unlisted ones are logged. No
+  `anyHost()` or `allowCredentials = true` (semgrep `cors-anyhost`, `config/CorsTest.kt`).
 
 ## Public routes (no credential, or optional credential)
 

@@ -18,14 +18,9 @@ class ServingConfigTest {
     }
 
     @Test
-    fun `origins and headers are read lowercase, without trailing slashes`() {
-        val serving = config(
-            "production",
-            "CORS_ALLOWED_ORIGINS" to " https://GenFlowly.com/, https://www.genflowly.com ,",
-            "CORS_ALLOWED_HEADERS_EXTRA" to "X-Extension",
-        )
+    fun `origins are read lowercase, without trailing slashes`() {
+        val serving = config("production", "CORS_ALLOWED_ORIGINS" to " https://GenFlowly.com/, https://www.genflowly.com ,")
         assertEquals(setOf("https://genflowly.com", "https://www.genflowly.com"), serving.corsAllowedOrigins)
-        assertEquals(setOf("x-extension"), serving.corsExtraHeaders)
         assertEquals(emptySet(), config("production").corsAllowedOrigins)
     }
 

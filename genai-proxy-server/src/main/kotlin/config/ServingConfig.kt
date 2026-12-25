@@ -1,7 +1,7 @@
 package com.genflowly.config
 
 /**
- * How the API answers callers: the browser origins and request headers CORS lets through, the
+ * How the API answers callers: the browser origins CORS lets through, the
  * docs pages, request size and rate limits, and whether user content may be logged. Read once at
  * startup into [AppConfig.serving]; [fromEnv] holds every variable and its default.
  */
@@ -13,8 +13,6 @@ data class ServingConfig(
      * the API's own origin.
      */
     val corsAllowedOrigins: Set<String> = emptySet(),
-    /** CORS_ALLOWED_HEADERS_EXTRA: request headers a preflight may name besides the clients' own (Cors.kt). */
-    val corsExtraHeaders: Set<String> = emptySet(),
     /** API_DOCS_ENABLED: whether /docs, /swagger and /api.json are served. Off in production unless set to "true". */
     val apiDocsEnabled: Boolean = false,
     /** REQUEST_BODY_LIMIT_BYTES: the largest request body any route reads; a larger one is 413. */
@@ -58,7 +56,6 @@ data class ServingConfig(
             fun positiveLong(name: String): Long? = env(name)?.trim()?.toLongOrNull()?.takeIf { it > 0 }
             return ServingConfig(
                 corsAllowedOrigins = list("CORS_ALLOWED_ORIGINS").map { it.trimEnd('/') }.toSet(),
-                corsExtraHeaders = list("CORS_ALLOWED_HEADERS_EXTRA"),
                 apiDocsEnabled = flag("API_DOCS_ENABLED") ?: !production,
                 requestBodyLimitBytes = positiveLong("REQUEST_BODY_LIMIT_BYTES") ?: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
                 syncVectorsBodyLimitBytes = positiveLong("SYNC_VECTORS_BODY_LIMIT_BYTES") ?: DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,

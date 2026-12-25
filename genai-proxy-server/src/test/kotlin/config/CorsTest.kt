@@ -22,7 +22,9 @@ import kotlin.test.assertTrue
 /**
  * The web app calls api.genflowly.com cross-origin, so every API call it makes is gated on a
  * preflight. Only the configured origins (F-37, UA-721) get one answered, with their own origin
- * echoed and no credentials; the request headers a preflight may name are the clients' own.
+ * echoed and no credentials. A preflight that names a header we didn't list used to be a 403,
+ * and the browser then dropped the call: a whole session's sidebar, models and agents came back
+ * empty, so any request header passes.
  */
 class CorsTest {
     private val web = "https://genflowly.com"
@@ -60,17 +62,29 @@ class CorsTest {
     }
 
     @Test
-    fun `an unlisted request header fails the preflight unless configured`() = testApplication {
-        application { configureCors(allowedOrigins = setOf(web), extraHeaders = setOf("X-Client-Extension")) }
-        suspend fun preflight(headers: String) = client.options("/api/v1/conversations/pinned") {
+    fun `a header added by something other than the app still passes the preflight`() = testApplication {
+        application { configureCors(allowedOrigins = setOf(web)) }
+        val response = client.options("/api/v1/conversations/pinned") {
             header(HttpHeaders.Origin, web)
             header(HttpHeaders.AccessControlRequestMethod, "GET")
-            header(HttpHeaders.AccessControlRequestHeaders, headers)
+            header(HttpHeaders.AccessControlRequestHeaders, "authorization,x-client-extension")
         }
-        assertEquals(HttpStatusCode.Forbidden, preflight("authorization,x-injected").status)
-        val configured = preflight("authorization,x-client-extension")
-        assertEquals(HttpStatusCode.OK, configured.status)
-        assertTrue("x-client-extension" in configured.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().lowercase())
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(web, response.headers[HttpHeaders.AccessControlAllowOrigin])
+        assertTrue("x-client-extension" in response.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().lowercase())
+        assertNull(response.headers[HttpHeaders.AccessControlAllowCredentials])
+    }
+
+    @Test
+    fun `a header added by something other than the app does not open another origin`() = testApplication {
+        application { configureCors(allowedOrigins = setOf(web)) }
+        val response = client.options("/api/v1/conversations/pinned") {
+            header(HttpHeaders.Origin, "https://evil.example")
+            header(HttpHeaders.AccessControlRequestMethod, "GET")
+            header(HttpHeaders.AccessControlRequestHeaders, "authorization,x-client-extension")
+        }
+        assertEquals(HttpStatusCode.Forbidden, response.status)
+        assertNull(response.headers[HttpHeaders.AccessControlAllowOrigin])
     }
 
     @Test

@@ -385,7 +385,7 @@ fun Application.module() {
         }
     }
 
-    configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins, auth0Config.serving.corsExtraHeaders)
+    configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins)
     // After CORS, so a refused browser call still carries its CORS headers.
     configureRequestBodyLimits(
         auth0Config.serving.requestBodyLimitBytes,
