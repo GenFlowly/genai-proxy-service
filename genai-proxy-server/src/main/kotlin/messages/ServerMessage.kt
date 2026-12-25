@@ -2,6 +2,7 @@ package com.genflowly.messages
 
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.utils.redactedForLog
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.BadRequestException
@@ -105,14 +106,34 @@ class MalformedRequestBodyException : SerializationException(), HasServerMessage
     override val params: Map<String, String> get() = emptyMap()
 }
 
-/** A request body over its route's size limit (configureRequestBodyLimits); answered 413 REQUEST_TOO_LARGE. */
-class RequestTooLargeException : RuntimeException("Request body over the limit"), HasServerMessage {
-    override val serverMessage: ServerMessage get() = GeneralMessage.REQUEST_TOO_LARGE
+/**
+ * A request body refused while it was read (configureRequestBodyLimits): over its route's size
+ * limit (413 REQUEST_TOO_LARGE), arriving too slowly (408 REQUEST_TIMEOUT) or past the bodies'
+ * budget (503 SERVER_BUSY with Retry-After). Every route answers it with [status].
+ */
+class RequestBodyRefusedException private constructor(
+    val status: HttpStatusCode,
+    override val serverMessage: ServerMessage,
+    val retryAfterSeconds: Long? = null,
+) : RuntimeException("Request body refused: ${serverMessage.name}"), HasServerMessage {
     override val params: Map<String, String> get() = emptyMap()
+
+    companion object {
+        fun tooLarge() = RequestBodyRefusedException(HttpStatusCode.PayloadTooLarge, GeneralMessage.REQUEST_TOO_LARGE)
+        fun tooSlow() = RequestBodyRefusedException(HttpStatusCode.RequestTimeout, GeneralMessage.REQUEST_TIMEOUT)
+        fun busy(retryAfterSeconds: Long) = RequestBodyRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds)
+    }
 }
 
-/** Whether this failure is a request body over its size limit, itself or as the cause of a failed read. */
-fun Throwable.isRequestTooLarge(): Boolean = generateSequence(this) { it.cause }.take(8).any { it is RequestTooLargeException }
+/** The body refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
+fun Throwable.bodyRefusal(): RequestBodyRefusedException? =
+    generateSequence(this) { it.cause }.take(8).filterIsInstance<RequestBodyRefusedException>().firstOrNull()
+
+/** Answers [refusal] with its status, its code and, for a full budget, Retry-After. */
+suspend fun ApplicationCall.respondBodyRefusal(refusal: RequestBodyRefusedException) {
+    refusal.retryAfterSeconds?.let { response.headers.append(HttpHeaders.RetryAfter, it.toString()) }
+    respond(refusal.status, errorResponse(refusal.serverMessage))
+}
 
 /** Whether this failure is the caller's unreadable request (body or parameters) rather than the server's. */
 fun Throwable.isMalformedRequest(): Boolean =
@@ -189,8 +210,8 @@ suspend fun ApplicationCall.respondError(
  * 500 for an unexpected failure: INTERNAL_ERROR (or the failure's own code) and the request id,
  * which is also the X-Request-Id header. Never the failure's text: it can name tables and
  * classes, carry an SDK's or a vendor's words, or quote the request. That text goes to the log
- * instead, here, once ([logInternalError]); callers don't log it themselves. A body over its
- * size limit ([isRequestTooLarge]) is 413 REQUEST_TOO_LARGE. A request the
+ * instead, here, once ([logInternalError]); callers don't log it themselves. A body refused
+ * while it was read ([bodyRefusal]) is answered as that refusal. A request the
  * server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
  * without the parser's text, and not logged as a failure. A failure after the response went
  * out (`requireAuthenticatedCustomerId` answers 403 and then throws) answers nothing more and
@@ -199,7 +220,7 @@ suspend fun ApplicationCall.respondError(
 suspend fun ApplicationCall.respondInternalError(e: Throwable) {
     when {
         response.isCommitted -> logInternalError(e, answered = true)
-        e.isRequestTooLarge() -> respond(HttpStatusCode.PayloadTooLarge, errorResponse(GeneralMessage.REQUEST_TOO_LARGE))
+        e.bodyRefusal() != null -> respondBodyRefusal(e.bodyRefusal()!!)
         e.isMalformedRequest() -> respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
         else -> {
             logInternalError(e)

@@ -27,8 +27,11 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.async
 import kotlinx.serialization.Serializable
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -123,6 +126,22 @@ class RequestLimitsTest {
     }
 
     @Test
+    fun `a full limiter drops its least recently used client, never resets the others (UA-706)`() {
+        var now = 0L
+        val limiter = ClientRateLimiter(1, maxClients = 10, nanoTime = { now })
+        (0 until 10).forEach { i ->
+            now += 1_000_000L
+            assertNull(limiter.tryAcquire("c$i"))
+        }
+        now += 1_000_000L
+        assertNull(limiter.tryAcquire("newcomer"))
+        assertEquals(10, limiter.size)
+        assertTrue(limiter.tryAcquire("c9") != null, "an exhausted client got a fresh budget")
+        assertTrue(limiter.tryAcquire("c1") != null, "an exhausted client got a fresh budget")
+        assertNull(limiter.tryAcquire("c0"), "the least recently used client starts over")
+    }
+
+    @Test
     fun `the limiter forgets idle clients first when it is full`() {
         var now = 0L
         val limiter = ClientRateLimiter(2, maxClients = 2, nanoTime = { now })
@@ -175,7 +194,7 @@ class RequestLimitsTest {
 
     @Test
     fun `bodies in flight past the budget are 503 with Retry-After, and the budget comes back`() = testApplication {
-        val budget = RequestBodyBudget(1500)
+        val budget = RequestBodyBudget(1500, perClient = 1500)
         val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         install(ContentNegotiation) { json() }
@@ -207,5 +226,92 @@ class RequestLimitsTest {
         assertEquals("1000", first.bodyAsText())
         assertEquals(0L, budget.inUse)
         assertEquals("1000", client.post("/fast") { setBody("d".repeat(1000)) }.bodyAsText())
+    }
+
+    private fun ApplicationTestBuilder.budgetApp(budget: RequestBodyBudget, timeouts: BodyReadTimeouts, hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null) {
+        install(ContentNegotiation) { json() }
+        application {
+            configureRequestErrors()
+            configureRequestBodyLimits(4096, budget = budget, timeouts = timeouts)
+        }
+        routing {
+            post("/read") {
+                val text = call.receiveText()
+                hold?.await()
+                call.respondText(text.length.toString())
+            }
+            post("/ignore") { call.respondText("not read") }
+        }
+    }
+
+    private fun trickle(first: Int, pause: Long, then: Int = 0, every: Long = 0) = object : OutgoingContent.WriteChannelContent() {
+        override val contentType = ContentType.Text.Plain
+        override suspend fun writeTo(channel: ByteWriteChannel) {
+            channel.writeFully("s".repeat(first).toByteArray())
+            channel.flush()
+            kotlinx.coroutines.delay(pause)
+            repeat(then) {
+                channel.writeFully("t".toByteArray())
+                channel.flush()
+                kotlinx.coroutines.delay(every)
+            }
+        }
+    }
+
+    @Test
+    fun `a body that stops arriving is 408 and gives its share back (UA-706)`() = testApplication {
+        val budget = RequestBodyBudget(4096, perClient = 4096)
+        budgetApp(budget, BodyReadTimeouts(idle = 300.milliseconds, total = 10.seconds))
+        val stalled = client.post("/read") { header("Fly-Client-IP", "203.0.113.20"); setBody(trickle(first = 1000, pause = 5_000)) }
+        assertEquals(HttpStatusCode.RequestTimeout, stalled.status)
+        assertTrue("\"code\":\"REQUEST_TIMEOUT\"" in stalled.bodyAsText())
+        assertEquals(0L, budget.inUse)
+    }
+
+    @Test
+    fun `a body trickled under the idle limit still ends at the overall deadline (UA-706)`() = testApplication {
+        val budget = RequestBodyBudget(4096, perClient = 4096)
+        budgetApp(budget, BodyReadTimeouts(idle = 500.milliseconds, total = 1.seconds))
+        val started = System.nanoTime()
+        val trickled = client.post("/read") { header("Fly-Client-IP", "203.0.113.21"); setBody(trickle(first = 1, pause = 0, then = 100, every = 100)) }
+        assertEquals(HttpStatusCode.RequestTimeout, trickled.status)
+        assertTrue(System.nanoTime() - started < 8_000_000_000L, "the deadline didn't cut it off")
+        assertEquals(0L, budget.inUse)
+    }
+
+    @Test
+    fun `one client can hold only its share, so a slow one can't starve the others (UA-706)`() = testApplication {
+        val budget = RequestBodyBudget(4000, perClient = 1000)
+        val hold = kotlinx.coroutines.CompletableDeferred<Unit>()
+        budgetApp(budget, BodyReadTimeouts(idle = 5.seconds, total = 30.seconds), hold)
+        kotlinx.coroutines.coroutineScope {
+            val held = async { client.post("/read") { header("Fly-Client-IP", "203.0.113.30"); setBody("a".repeat(900)) } }
+            while (budget.inUseBy("ip:203.0.113.30") < 900) kotlinx.coroutines.delay(10)
+            val sameClient = async { client.post("/read") { header("Fly-Client-IP", "203.0.113.30"); setBody("b".repeat(200)) } }
+            val busy = sameClient.await()
+            assertEquals(HttpStatusCode.ServiceUnavailable, busy.status)
+            assertEquals("1", busy.headers[HttpHeaders.RetryAfter])
+            val other = async { client.post("/read") { header("Fly-Client-IP", "198.51.100.30"); setBody("c".repeat(900)) } }
+            while (budget.inUseBy("ip:198.51.100.30") < 900) kotlinx.coroutines.delay(10)
+            assertEquals("not read", client.post("/ignore") { header("Fly-Client-IP", "203.0.113.30"); setBody("d".repeat(900)) }.bodyAsText())
+            hold.complete(Unit)
+            assertEquals("900", held.await().bodyAsText())
+            assertEquals("900", other.await().bodyAsText())
+        }
+        assertEquals(0L, budget.inUse)
+    }
+
+    @Test
+    fun `the budget keeps one client's share and the whole apart`() {
+        val budget = RequestBodyBudget(1000, perClient = 600)
+        assertTrue(budget.tryReserve("a", 600))
+        assertFalse(budget.tryReserve("a", 1))
+        assertTrue(budget.tryReserve("b", 400))
+        assertFalse(budget.tryReserve("c", 1))
+        assertEquals(0L, budget.inUseBy("c"))
+        budget.release("a", 600)
+        assertEquals(0L, budget.inUseBy("a"))
+        assertTrue(budget.tryReserve("c", 600))
+        assertEquals(1000L, budget.inUse)
     }
 }
