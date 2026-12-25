@@ -131,7 +131,7 @@ class BuiltinNamesTests(unittest.TestCase):
     def test_lists_the_shipped_builtins(self):
         names = all_builtin_tool_names()
         self.assertIn("web_search", names)
-        self.assertIn("generate_pdf", names)
+        self.assertNotIn("generate_pdf", names)
 
     def test_search_knowledge_base_is_implicit(self):
         # With the RETRIEVAL graph node gone, this tool is the only
