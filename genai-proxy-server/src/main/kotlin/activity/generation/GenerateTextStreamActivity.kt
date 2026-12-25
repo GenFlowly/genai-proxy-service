@@ -5,7 +5,7 @@ import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.authenticatedAzp
 import com.genflowly.utils.bearerToken
-import com.genflowly.utils.desktopRunnerId
+import com.genflowly.utils.turnRunnerId
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -123,7 +123,7 @@ fun Route.registerGenerateTextStreamRoutes(
                 // The engine path (UA-583); a turn the engine doesn't take runs on the Kotlin path.
                 val engineTurn = if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
                     engineRelay.start(
-                        EngineIdentity(customerId, request.client, desktopRunnerId(call.request.headers[HttpHeaders.UserAgent])),
+                        EngineIdentity(customerId, request.client, call.turnRunnerId()),
                         engineJson.encodeToString(GenerateTextStreamRequest.serializer(), request),
                         request.aiConfig, request.generationId,
                     )
@@ -178,7 +178,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     request.generationId,
                     developerKeyId = call.developerApiKeyId(),
                     testRun = request.testRun,
-                    runnerId = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]),
+                    runnerId = call.turnRunnerId(),
                     adminPanel = customerProfileService.isAdminPanelToken(call.authenticatedAzp()),
                 )
 

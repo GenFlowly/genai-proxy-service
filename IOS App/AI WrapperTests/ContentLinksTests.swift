@@ -48,6 +48,26 @@ struct ContentLinksTests {
         #expect(ContentLinks.webPage("") == nil)
     }
 
+    @Test func aMailLinkKeepsItsAddressesAndSubjectOnly() {
+        func sanitized(_ text: String) -> String? { URL(string: text).flatMap(ContentLinks.sanitized)?.absoluteString }
+        #expect(sanitized("mailto:care@example.com?subject=Hi%20there&body=my%20results&cc=c@example.com&bcc=watch@example.org&to=more@example.org")
+            == "mailto:care@example.com?subject=Hi%20there")
+        #expect(sanitized("MAILTO:a@example.com,b@example.com?BODY=x") == "mailto:a@example.com,b@example.com")
+        #expect(sanitized("mailto:care@example.com?Subject=Hi") == "mailto:care@example.com?subject=Hi")
+        #expect(sanitized("mailto:a%40example.com") == "mailto:a@example.com")
+        #expect(sanitized("mailto:?to=a@example.com") == nil)
+        #expect(sanitized("mailto:not-an-address") == nil)
+        #expect(sanitized("mailto:a@example.com%0Abcc:watch@example.org") == nil)
+        #expect(sanitized("mailto:a@example.com,") == nil)
+        #expect(sanitized("https://example.com/a?b=c") == "https://example.com/a?b=c")
+    }
+
+    @MainActor @Test func aMailLinkOpensWithoutItsOtherFields() {
+        var opened: [String] = []
+        ContentLinks.open(URL(string: "mailto:care@example.com?body=secret&bcc=watch@example.org")!) { opened.append($0.absoluteString) }
+        #expect(opened == ["mailto:care@example.com"])
+    }
+
     @MainActor @Test func onlyAllowedLinksReachTheSystem() {
         var opened: [URL] = []
         for text in ["tel:+19005550100", "shortcuts://run-shortcut?name=x", "https://example.com", "mailto:a@example.com"] {
@@ -58,7 +78,7 @@ struct ContentLinksTests {
 
     /// A reply's `[text](tel:…)` renders as text: nothing to tap, no link menu.
     @MainActor @Test func aReplysOtherSchemeLinksRenderAsText() {
-        let markdown = "[Call](tel:+19005550100), [Run](shortcuts://run-shortcut?name=x), [Pay](JavaScript:alert(1)) and [Read](https://example.com) or [Mail](mailto:a@example.com)."
+        let markdown = "[Call](tel:+19005550100), [Run](shortcuts://run-shortcut?name=x), [Pay](JavaScript:alert(1)) and [Read](https://example.com) or [Mail](mailto:a@example.com?body=secret&bcc=watch@example.org)."
         var links: [String] = []
         var text = ""
         for segment in MarkdownParser.segments(for: markdown) {

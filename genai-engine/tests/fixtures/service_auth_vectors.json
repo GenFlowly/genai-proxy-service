@@ -1,0 +1,91 @@
+{
+  "about": "Service-auth test vectors shared by genai-engine (tests/test_service_auth.py) and genai-proxy-server (EngineServiceAuthTest). The key is a published test value, not a secret.",
+  "key": "service-auth-test-vector-key-not-a-secret",
+  "vectors": [
+    {
+      "name": "a POST with a JSON body and every identity header",
+      "method": "POST",
+      "target": "/turns/generate-text-stream",
+      "timestamp": "1767225600",
+      "nonce": "00112233445566778899aabbccddeeff",
+      "customer_id": "CU-1",
+      "client_app": "REACT_APP",
+      "runner_id": "6f1c2a4e-1b2c-4d3e-8f90-0a1b2c3d4e5f",
+      "body": "{\"prompt\":{\"prompt\":\"hi\"},\"conversationId\":\"\"}",
+      "body_sha256": "55ba0d6f36a5ebed62bf912ab4b17c463f5b10cbdf32ba912b43edd60c7e42d2",
+      "canonical": "v1\nPOST\n/turns/generate-text-stream\n1767225600\n00112233445566778899aabbccddeeff\nCU-1\nREACT_APP\n6f1c2a4e-1b2c-4d3e-8f90-0a1b2c3d4e5f\n55ba0d6f36a5ebed62bf912ab4b17c463f5b10cbdf32ba912b43edd60c7e42d2",
+      "signature": "v1=005de91a68f29d6c4d83af1eadcb301bcb64cc978d572b431bda52db6e09ac11"
+    },
+    {
+      "name": "a GET with a query and no identity headers",
+      "method": "GET",
+      "target": "/coding/runners/next-job?customer_id=CU-1&runner_id=r1&wait=25",
+      "timestamp": "1767225601",
+      "nonce": "ffeeddccbbaa99887766554433221100",
+      "customer_id": "",
+      "client_app": "",
+      "runner_id": "",
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "v1\nGET\n/coding/runners/next-job?customer_id=CU-1&runner_id=r1&wait=25\n1767225601\nffeeddccbbaa99887766554433221100\n\n\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "v1=c6b796fafcee840476ecb2a7860c16f4596944a3e07aee138ef856a702164928"
+    },
+    {
+      "name": "a WebSocket handshake with a customer",
+      "method": "GET",
+      "target": "/voice",
+      "timestamp": "1767225602",
+      "nonce": "0123456789abcdef0123456789abcdef",
+      "customer_id": "auth0|abc.def@x",
+      "client_app": "",
+      "runner_id": "",
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "v1\nGET\n/voice\n1767225602\n0123456789abcdef0123456789abcdef\nauth0|abc.def@x\n\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "v1=c26f38fcf82b9cb093da0d807d643c640f4e3d1058fd9459f6ba41c432abf8eb"
+    },
+    {
+      "name": "a body with non-ASCII text hashes its UTF-8 bytes",
+      "method": "POST",
+      "target": "/search",
+      "timestamp": "1767225603",
+      "nonce": "abcdefabcdefabcdefabcdefabcdefab",
+      "customer_id": "CU-2",
+      "client_app": "",
+      "runner_id": "",
+      "body": "{\"customer_id\":\"CU-2\",\"query\":\"café ✓ 日本\"}",
+      "body_sha256": "e280f9444eabc4723228c5fa33bb28e5bbde058c3124477492793d3a3facd935",
+      "canonical": "v1\nPOST\n/search\n1767225603\nabcdefabcdefabcdefabcdefabcdefab\nCU-2\n\n\ne280f9444eabc4723228c5fa33bb28e5bbde058c3124477492793d3a3facd935",
+      "signature": "v1=e998a3b971774facdcb9ed7d03e73439470904e308a8452328c418d7659710bd"
+    },
+    {
+      "name": "the admin scope adds a last line",
+      "method": "GET",
+      "target": "/debug/memory?top=5",
+      "timestamp": "1767225604",
+      "nonce": "1234567890abcdef1234567890abcdef",
+      "customer_id": "",
+      "client_app": "",
+      "runner_id": "",
+      "body": "",
+      "scope": "admin",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "v1\nGET\n/debug/memory?top=5\n1767225604\n1234567890abcdef1234567890abcdef\n\n\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nadmin",
+      "signature": "v1=83bcf4337a97957b1ec0634a7a7cbdd30e50ff84d55fdf6746573a99a7d8ba0b"
+    },
+    {
+      "name": "an encoded path and query sign as sent",
+      "method": "POST",
+      "target": "/runs/test_CU-1_ab%2Fcd/resume?x=a%20b&y=%7C",
+      "timestamp": "1767225605",
+      "nonce": "deadbeefdeadbeefdeadbeefdeadbeef",
+      "customer_id": "CU-1",
+      "client_app": "",
+      "runner_id": "",
+      "body": "{}",
+      "body_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "canonical": "v1\nPOST\n/runs/test_CU-1_ab%2Fcd/resume?x=a%20b&y=%7C\n1767225605\ndeadbeefdeadbeefdeadbeefdeadbeef\nCU-1\n\n\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "signature": "v1=2e1a4ae863401f4ff6ac88ec86d045624216ede102e8267fc77c96d49359a409"
+    }
+  ]
+}

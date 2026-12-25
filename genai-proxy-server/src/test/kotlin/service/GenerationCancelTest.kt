@@ -79,18 +79,18 @@ class GenerationCancelTest {
                 turnId = any(), testRun = any()
             )
         } returns "run_1"
-        every { runsClient.streamRun("run_1", any()) } returns flow {
+        every { runsClient.streamRun(any(), "run_1", any()) } returns flow {
             emit(StreamChunk.Activity(activityEvent))
             stepRelayed.complete(Unit)
             awaitCancellation()
         }
         // A retrieval-server that never answers the cancel.
-        coEvery { runsClient.cancelRun("run_1") } coAnswers { awaitCancellation() }
+        coEvery { runsClient.cancelRun(any(), "run_1") } coAnswers { awaitCancellation() }
     }
 
     @Test
     fun `a reply stopped while thinking is saved empty, marked cancelled, with its activity log`() = runBlocking {
-        coEvery { runsClient.cancelRun("run_1") } returns true
+        coEvery { runsClient.cancelRun(any(), "run_1") } returns true
         val result = orchestrator.processTextGenerateStreamRequest(
             aiConfig, "", "", "hi", "conv-1", null, "REACT_APP", cust, clientGenerationId = "gen-1"
         )
@@ -116,12 +116,12 @@ class GenerationCancelTest {
     @Test
     fun `a step still open when the run is stopped ends at the stop, so the turn's time is right`() = runBlocking {
         val codingStart = """{"v":2,"at":120,"type":"step.start","id":"code:1","kind":"coding","node":"code","name":"Fix the build"}"""
-        every { runsClient.streamRun("run_1", any()) } returns flow {
+        every { runsClient.streamRun(any(), "run_1", any()) } returns flow {
             emit(StreamChunk.Activity(codingStart))
             stepRelayed.complete(Unit)
             awaitCancellation()
         }
-        coEvery { runsClient.cancelRun("run_1") } returns true
+        coEvery { runsClient.cancelRun(any(), "run_1") } returns true
         val result = orchestrator.processTextGenerateStreamRequest(
             aiConfig, "", "", "fix it", "conv-1", null, "REACT_APP", cust, clientGenerationId = "gen-3"
         )
@@ -148,7 +148,7 @@ class GenerationCancelTest {
 
     @Test
     fun `Stop from another account leaves the run going`() = runBlocking {
-        coEvery { runsClient.cancelRun("run_1") } returns true
+        coEvery { runsClient.cancelRun(any(), "run_1") } returns true
         val result = orchestrator.processTextGenerateStreamRequest(
             aiConfig, "", "", "hi", "conv-1", null, "REACT_APP", cust, clientGenerationId = "gen-3"
         )
@@ -157,12 +157,12 @@ class GenerationCancelTest {
 
         assertFalse(orchestrator.cancelGeneration("cust-2", "gen-3"))
         assertFalse(orchestrator.cancelGeneration("cust-2", result.responseMessageId))
-        coVerify(exactly = 0) { runsClient.cancelRun(any()) }
+        coVerify(exactly = 0) { runsClient.cancelRun(any(), any()) }
         assertTrue(frames.isActive)
 
         assertTrue(orchestrator.cancelGeneration(cust, "gen-3"))
         withTimeout(5_000) { frames.await() }
-        coVerify(timeout = 5_000) { runsClient.cancelRun("run_1") }
+        coVerify(timeout = 5_000) { runsClient.cancelRun(cust, "run_1") }
     }
 
     @Test
@@ -176,7 +176,7 @@ class GenerationCancelTest {
         val cancelled = withTimeout(1_000) { orchestrator.cancelGeneration(cust, "gen-2") }
 
         assertTrue(cancelled)
-        coVerify(timeout = 5_000) { runsClient.cancelRun("run_1") }
+        coVerify(timeout = 5_000) { runsClient.cancelRun(cust, "run_1") }
         firstFrame.cancel()
     }
 }

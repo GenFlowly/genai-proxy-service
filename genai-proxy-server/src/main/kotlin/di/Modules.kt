@@ -55,6 +55,10 @@ fun appModule(): Module = module {
     single { AppScope() }
 
     single {
+        val config = get<AppConfig>()
+        val engineSigner = com.genflowly.providers.EngineRequestSigner.fromConfig(
+            config.engineServiceKey?.value, config.retrievalServerUrl, config.isProduction,
+        )
         val client = HttpClient(CIO) {
             engine {
                 // Disabled at the engine level so long-lived WebSocket voice
@@ -66,6 +70,8 @@ fun appModule(): Module = module {
                 retryOnServerErrors(maxRetries = 3)
                 exponentialDelay()
             }
+            // After HttpRequestRetry, so every attempt is signed with its own nonce.
+            install(com.genflowly.providers.EngineSigning) { signer = engineSigner }
             install(HttpTimeout) {
                 requestTimeoutMillis = 60_000L
                 connectTimeoutMillis = 30_000L
@@ -249,7 +255,14 @@ fun appModule(): Module = module {
         })
     }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
-    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get()) }
+    single {
+        GraphService(
+            get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get(),
+            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
+                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
+            },
+        )
+    }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
     single { com.genflowly.repository.PartRepository(get(), get()) }
     single { com.genflowly.repository.PartFollowerRepository(get()) }
@@ -309,7 +322,13 @@ fun appModule(): Module = module {
     }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get()) }
+    single {
+        com.genflowly.service.ContentReportService(
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get(),
+            retention = java.time.Duration.ofDays(get<AppConfig>().contentReportRetentionDays),
+            reportsPageUrl = get<AppConfig>().adminPanelOrigins.firstOrNull()?.let { "$it/reports" },
+        )
+    }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }

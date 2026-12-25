@@ -9,11 +9,10 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 import coding_jobs
 from routes.coding import router
+from tests.service_auth_support import guarded_app, signed_client
 
 CONTRACT_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "genai-proxy-server", "src", "test", "resources", "runner-api")
 
@@ -50,9 +49,7 @@ class ContractTest(unittest.TestCase):
 
 class RoutesTest(unittest.TestCase):
     def setUp(self):
-        app = FastAPI()
-        app.include_router(router)
-        self.client = TestClient(app)
+        self.client = signed_client(guarded_app(router))
         patcher = patch("durable_runtime.is_ready", return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -144,9 +141,7 @@ class DeleteRoutesTest(unittest.TestCase):
     the purge retry (5xx) or stop (2xx, 4xx)."""
 
     def setUp(self):
-        app = FastAPI()
-        app.include_router(router)
-        self.client = TestClient(app)
+        self.client = signed_client(guarded_app(router))
         for name, value in (("is_ready", True), ("config_present", True)):
             patcher = patch(f"durable_runtime.{name}", return_value=value)
             patcher.start()
@@ -172,9 +167,10 @@ class DeleteRoutesTest(unittest.TestCase):
 
     def test_an_id_the_proxy_never_deletes_by_is_refused(self):
         with patch.object(coding_jobs, "delete_customer", AsyncMock()) as delete:
-            for customer_id in ("", "CU/1", "a" * 65):
+            for customer_id in ("CU/1", "a" * 65):
                 response = self.client.post("/coding/delete-customer", json={"customer_id": customer_id})
                 self.assertEqual(response.status_code, 400, customer_id)
+            self.assertEqual(self.client.post("/coding/delete-customer", json={"customer_id": ""}).status_code, 403)
         delete.assert_not_awaited()
 
     def test_too_many_ids_at_once_are_refused(self):
@@ -200,7 +196,7 @@ class DeleteRoutesTest(unittest.TestCase):
         delete.assert_not_awaited()
 
     def test_a_database_error_answers_500_so_the_purge_retries(self):
-        client = TestClient(self.client.app, raise_server_exceptions=False)
+        client = signed_client(self.client.app, raise_server_exceptions=False)
         with patch.object(coding_jobs, "delete_run_jobs", AsyncMock(side_effect=OSError("connection lost"))):
             response = client.post("/coding/delete-run-jobs", json={"customer_id": "CU-1", "run_ids": ["r"]})
         self.assertEqual(response.status_code, 500)
@@ -216,9 +212,7 @@ class QuestionRoutesTest(unittest.TestCase):
     REQUEST = {"type": "coding_question", "request_id": "toolu_1:0", "prompt": "Which colour?", "tool": "AskUserQuestion"}
 
     def setUp(self):
-        app = FastAPI()
-        app.include_router(router)
-        self.client = TestClient(app)
+        self.client = signed_client(guarded_app(router))
         patcher = patch("durable_runtime.is_ready", return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)

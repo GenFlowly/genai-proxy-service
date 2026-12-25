@@ -2395,6 +2395,7 @@
 "serverMessages.ACCOUNT_DELETE_ADMIN_PANEL_REFUSED" = "Admin-panel accounts can't be deleted here";
 "serverMessages.ACCOUNT_PROFILE_NOT_FOUND" = "Profile not found";
 "serverMessages.ACCOUNT_DELETED" = "This account no longer exists. Its keys were removed from this Mac; its data stays here.";
+"serverMessages.ACCOUNT_LOGIN_NOT_DELETED" = "Your data is being deleted, but your sign-in can't be removed automatically. Contact support to have it removed.";
 "serverMessages.ACCOUNT_USERNAME_TAKEN" = "Username is already taken";
 "serverMessages.ADMIN_NO_MAPPING_TO_DISABLE" = "No mapping to disable";
 "serverMessages.ADMIN_REQUEST_TYPE_UNKNOWN" = "Unknown requestType: {{requestType}}. Valid: {{validTypes}}";
@@ -2757,6 +2758,9 @@
 "serverMessages.DEVICE_KEY_CHANGED" = "This Mac is registered with a different device key. Remove it from the account's Macs, then sign in on it again.";
 "serverMessages.DEVICE_LIMIT_REACHED" = "This account already has {{max}} Macs signed in. Remove one from the account's Macs first.";
 "serverMessages.DEVICE_REGISTRATIONS_RATE_LIMITED" = "Too many new Macs were added to this account in the last hour. Try again later.";
+"serverMessages.DEVICE_CLIENT_NOT_ALLOWED" = "Only the Mac app can register a Mac or receive its keys.";
+"serverMessages.DEVICE_PROOF_REQUIRED" = "This Mac has to prove it holds its device key. Update the Mac app.";
+"serverMessages.DEVICE_PROOF_INVALID" = "This Mac's proof of its device key didn't check out. Sign in on it again.";
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
@@ -3016,6 +3020,11 @@
 "serverMessages.VOICE_NO_OPENAI_KEY" = "No OpenAI API key stored for this account — store one before minting voice client secrets.";
 "serverMessages.VOICE_CLIENT_SECRET_FAILED" = "Failed to mint client secret";
 "serverMessages.VOICE_CALL_FAILED" = "The voice call couldn't be started. Try again.";
+"serverMessages.VOICE_WEBHOOK_UNSUPPORTED" = "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.";
+"serverMessages.ENGINE_REQUEST_FAILED" = "The request couldn't be completed. Try again.";
+"serverMessages.ENGINE_GRAPH_FAILED" = "The agent couldn't finish this request. Try again.";
+"serverMessages.SEARCH_EMBEDDING_KEY_MISSING" = "Search needs an embedding provider key. Add one in Settings.";
+"serverMessages.SEARCH_VECTOR_DB_NOT_CONFIGURED" = "Search needs a vector database. Set one up in Settings.";
 "serverMessages.VOICE_AI_DATA_CONSENT_REQUIRED" = "Agree to how your data is shared in the app to continue.";
 "serverMessages.VOICE_INIT_NOT_TEXT" = "Expected a session.init text frame";
 "serverMessages.VOICE_INIT_NOT_JSON" = "session.init is not valid JSON";

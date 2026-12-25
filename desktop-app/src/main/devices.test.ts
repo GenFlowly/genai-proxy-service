@@ -18,6 +18,7 @@ function setup(reply: { status: number; body?: unknown } | Error = { status: 200
   const vault = new MemoryVault();
   const secrets = new MemoryAppSecrets();
   const revoked = jest.fn();
+  const refused = jest.fn();
   const log = jest.fn();
   const deps: DeviceRegistrarDeps = {
     apiOrigin: 'https://api.example.com',
@@ -28,6 +29,7 @@ function setup(reply: { status: number; body?: unknown } | Error = { status: 200
     device: DEVICE,
     appVersion: '0.4.0',
     revoked,
+    refused,
     log,
     fetch: async (url, init) => {
       calls.push({ url, init });
@@ -36,7 +38,7 @@ function setup(reply: { status: number; body?: unknown } | Error = { status: 200
     },
     ...overrides,
   };
-  return { registrar: new DeviceRegistrar(deps), calls, vault, secrets, revoked, log };
+  return { registrar: new DeviceRegistrar(deps), calls, vault, secrets, revoked, refused, log };
 }
 
 /** The account's vendor keys as the engine keeps them: one per namespace, with a staged one, beside another account's and the rest of the vault. */
@@ -134,6 +136,29 @@ describe('registering this Mac', () => {
     expect(await t.registrar.register(USER)).toBe('refused');
     expect(t.vault.names('llm')).toHaveLength(4);
     expect(t.revoked).not.toHaveBeenCalled();
+    expect(t.refused).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [409, 'DEVICE_KEY_CHANGED'],
+    [409, 'DEVICE_LIMIT_REACHED'],
+    [429, 'DEVICE_REGISTRATIONS_RATE_LIMITED'],
+  ] as const)('a %i %s is said to the page by its code, so the person can act; no key is touched', async (status, code) => {
+    const t = setup({ status, body: { code, error: 'refused' } });
+    await fillVault(t.vault);
+    expect(await t.registrar.register(USER)).toBe('refused');
+    expect(t.refused).toHaveBeenCalledWith(USER, code);
+    expect(t.log).toHaveBeenCalledWith('device registration refused', expect.objectContaining({ status, code }));
+    expect(t.vault.names('llm')).toHaveLength(4);
+    expect(t.revoked).not.toHaveBeenCalled();
+  });
+
+  it('a pair made again because the kept key could not be read, then refused as DEVICE_KEY_CHANGED, tells the page (UA-633)', async () => {
+    const t = setup({ status: 409, body: { code: 'DEVICE_KEY_CHANGED' } });
+    await t.secrets.set(APP_SECRET_NAMES.deviceKey, 'not a pem');
+    expect(await t.registrar.register(USER)).toBe('refused');
+    expect(t.log).toHaveBeenCalledWith('device key replaced: the kept one could not be read');
+    expect(t.refused).toHaveBeenCalledTimes(1);
   });
 
   it('a server that cannot be reached, or that fails, is unreachable; an update required is logged as a refusal', async () => {

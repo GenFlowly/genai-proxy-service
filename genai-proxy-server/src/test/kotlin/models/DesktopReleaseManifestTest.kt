@@ -47,6 +47,18 @@ class DesktopReleaseManifestTest {
     }
 
     @Test
+    fun `a release's zip sha256 is kept as written, and a missing or malformed one is none`() {
+        val digest = "0123456789abcdef".repeat(4)
+        val listed = """[{"version":"0.2.1","zip":"z","dmg":"d","sha256":"$digest"}]"""
+        assertEquals(digest, DesktopReleaseManifest.parse(manifest(releases = listed)).current.sha256)
+        assertNull(DesktopReleaseManifest.parse(manifest(releases = """[{"version":"0.2.1","zip":"z","dmg":"d"}]""")).current.sha256)
+        for (bad in listOf("", "abc", digest.uppercase(), "g".repeat(64), digest + "0")) {
+            val malformed = """[{"version":"0.2.1","zip":"z","dmg":"d","sha256":"$bad"}]"""
+            assertNull(DesktopReleaseManifest.parse(manifest(releases = malformed)).current.sha256, bad)
+        }
+    }
+
+    @Test
     fun `a release without an arch, from before the key, is universal, and so is a blank one`() {
         val universal = """[{"version":"0.2.1","zip":"z","dmg":"d"}]"""
         assertEquals("universal", DesktopReleaseManifest.parse(manifest(releases = universal)).current.arch)

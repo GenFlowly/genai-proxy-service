@@ -47,8 +47,8 @@ class ToolCredentialsRoutesTest {
         testApplication {
             install(ContentNegotiation) { json() }
             install(Authentication) {
-                bearer("apiKey") { authenticate { ApiKeyPrincipal(CUSTOMER) } }
-                bearer("auth0") { authenticate { null } }
+                bearer("apiKey") { authenticate { null } }
+                bearer("auth0") { authenticate { ApiKeyPrincipal(CUSTOMER) } }
             }
             routing { registerToolCredentialsRoutes(service, mockk<CustomerProfileService>()) }
             val response = if (get) {

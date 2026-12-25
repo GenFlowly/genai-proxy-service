@@ -315,6 +315,11 @@ so DBOS runs with `use_listen_notify=False` (it polls) and the reattach channel 
 table; neither needs NOTIFY. DBOS keeps its tables in a schema via `dbos_system_schema`, so the one
 Supabase `postgres` database is sufficient.
 
+**Service identity (UA-679).** Every route but `/health` and `/metrics` needs the proxy's HMAC; `hosts/cloud/service_auth.py` states the contract and `tests/fixtures/service_auth_vectors.json` pins it for both sides.
+
+- `ENGINE_SERVICE_KEY`: the shared key (32+ characters), the same Fly secret on the proxy and the engine app of a stage; unset, a production engine answers 503 and a development one trusts the headers it is sent.
+- `ENGINE_SERVICE_AUTH`: `enforce` (default), or `report` to let unsigned requests through, logged and counted in `service_auth_unsigned_total`, while a rollout deploys the engine before the proxy.
+
 **Required config — `DATABASE_URL` (the Supabase session-pooler connection string).** Without it
 the server starts normally and durable `/runs` is simply inactive; with it, durable runs are
 enabled.

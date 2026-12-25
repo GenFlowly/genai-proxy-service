@@ -321,6 +321,11 @@ export class AgentDataService {
     return plan;
   }
 
+  /** A plan planRemoveOriginals made and kept, for the confirmation that says what it moves (UA-719); null when there is none. */
+  removalPlan(planId: string): RemovalPlan | null {
+    return this.plans.get(planId) ?? null;
+  }
+
   /** Does a plan made by planRemoveOriginals: to the Trash, each file checked again first. */
   async removeOriginals(vendor: Vendor, planId: string): Promise<RemovalResult> {
     if (this.deps.job.active) throw new ImportRunning();

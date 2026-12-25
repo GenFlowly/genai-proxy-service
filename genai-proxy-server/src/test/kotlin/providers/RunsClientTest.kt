@@ -215,7 +215,7 @@ class RunsClientTest {
                 headers = headersOf(HttpHeaders.ContentType, "text/event-stream"))
         }
 
-        val chunks = runs.streamRun("run_abc", fromSeq = 5).toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc", fromSeq = 5).toList().relayed()
 
         assertEquals("/runs/run_abc/stream", captured.single().url.encodedPath)
         assertEquals("5", captured.single().url.parameters["from_seq"])
@@ -240,7 +240,7 @@ class RunsClientTest {
             }
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(listOf("0", "2"), streamRequests(captured).map { it.url.parameters["from_seq"] })
         assertEquals(listOf(StreamChunk.Content("Hel"), StreamChunk.Content("lo")), chunks)
@@ -255,7 +255,7 @@ class RunsClientTest {
             sse("id: 1\ndata: {\"content\":\"Hi\"}\n\nid: 2\ndata: {\"status\":\"completed\",\"run_id\":\"run_abc\"}\n\ndata: [DONE]\n\n")
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(2, streamRequests(captured).size)
         assertEquals(listOf(StreamChunk.Content("Hi")), chunks)
@@ -273,7 +273,7 @@ class RunsClientTest {
             })
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(StreamChunk.Content("Partial"), chunks[0])
         assertEquals(StreamChunk.RunRestarted, chunks[1])
@@ -293,7 +293,7 @@ class RunsClientTest {
             })
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(listOf(StreamChunk.RunRestarted, StreamChunk.Content("Full answer")), chunks)
     }
@@ -308,7 +308,7 @@ class RunsClientTest {
             })
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertTrue(chunks[0] is StreamChunk.Activity)
         assertEquals(StreamChunk.Content("The report"), chunks[1])
@@ -326,7 +326,7 @@ class RunsClientTest {
             })
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(StreamChunk.Content("The report"), chunks.last())
     }
@@ -342,9 +342,9 @@ class RunsClientTest {
         val (c, _) = client { sse(failed) }
 
         assertEquals(listOf(StreamChunk.Content("The report")),
-            a.streamRun("run_abc").toList().relayed().filterIsInstance<StreamChunk.Content>())
-        assertTrue(b.streamRun("run_abc", fromSeq = 8).toList().relayed().none { it is StreamChunk.Content })
-        assertTrue(c.streamRun("run_abc").toList().relayed().none { it is StreamChunk.Content })
+            a.streamRun("CU-1", "run_abc").toList().relayed().filterIsInstance<StreamChunk.Content>())
+        assertTrue(b.streamRun("CU-1", "run_abc", fromSeq = 8).toList().relayed().none { it is StreamChunk.Content })
+        assertTrue(c.streamRun("CU-1", "run_abc").toList().relayed().none { it is StreamChunk.Content })
     }
 
     @Test
@@ -354,7 +354,7 @@ class RunsClientTest {
         }
         val start = testScheduler.timeSource.markNow()
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertTrue(streamRequests(captured).size > 1, "retried before giving up")
         assertEquals(50.milliseconds, start.elapsedNow(), "gave up once the window passed")
@@ -374,7 +374,7 @@ class RunsClientTest {
             }
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(listOf("0", "1", "1"), streamRequests(captured).map { it.url.parameters["from_seq"] })
         assertEquals(listOf(StreamChunk.Content("Hi"), StreamChunk.KeepAlive), chunks)
@@ -387,7 +387,7 @@ class RunsClientTest {
             else runStatus("MAX_RECOVERY_ATTEMPTS_EXCEEDED")
         }
 
-        val chunks = runs.streamRun("run_abc").toList().relayed()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList().relayed()
 
         assertEquals(listOf(StreamChunk.Content("Part"), StreamChunk.StopReason(STOP_REASON_INTERRUPTED)), chunks)
     }
@@ -398,7 +398,7 @@ class RunsClientTest {
             if (req.url.encodedPath.endsWith("/stream")) sse("data: [DONE]\n\n") else runStatus("CANCELLED")
         }
 
-        assertEquals(emptyList<StreamChunk>(), runs.streamRun("run_abc").toList().relayed())
+        assertEquals(emptyList<StreamChunk>(), runs.streamRun("CU-1", "run_abc").toList().relayed())
     }
 
     @Test
@@ -414,7 +414,7 @@ class RunsClientTest {
         body.writeStringUtf8("data: {\"content\":\"Partial\"}\n\n")
 
         val generation = launch {
-            runs.streamRun("run_abc").collect { if (it is StreamChunk.Content) firstChunk.complete(it) }
+            runs.streamRun("CU-1", "run_abc").collect { if (it is StreamChunk.Content) firstChunk.complete(it) }
         }
         assertEquals(StreamChunk.Content("Partial"), firstChunk.await())
         // What GenerationOrchestrator.cancelGeneration does on Stop.
@@ -431,10 +431,28 @@ class RunsClientTest {
             respond(content = """{"run_id":"r","status":"cancelled"}""", status = HttpStatusCode.OK,
                 headers = headersOf(HttpHeaders.ContentType, "application/json"))
         }
-        assertTrue(runs.cancelRun("r"))
-        assertTrue(runs.resumeRun("r", """{"results":[]}"""))
+        assertTrue(runs.cancelRun("CU-1", "r"))
+        assertTrue(runs.resumeRun("CU-1", "r", """{"results":[]}"""))
         assertEquals("/runs/r/cancel", captured[0].url.encodedPath)
         assertEquals("/runs/r/resume", captured[1].url.encodedPath)
+        assertEquals(listOf("CU-1", "CU-1"), captured.map { it.headers["X-Customer-Id"] })
+    }
+
+    @Test
+    fun `every run call names the account the run belongs to`() = runTest {
+        val (runs, captured) = client { req ->
+            when {
+                req.url.encodedPath == "/runs" -> respond("""{"run_id":"run_abc"}""", HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"))
+                req.url.encodedPath.endsWith("/stream") -> sse("data: [DONE]\n\n")
+                else -> runStatus("SUCCESS")
+            }
+        }
+        runs.startRun(customerId = "CU-7", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
+        runs.streamRun("CU-7", "run_abc").toList()
+        runs.getRunStatus("CU-7", "run_abc")
+        assertTrue(captured.size >= 3)
+        captured.forEach { assertEquals("CU-7", it.headers["X-Customer-Id"], it.url.encodedPath) }
     }
 
     @Test
@@ -443,7 +461,7 @@ class RunsClientTest {
             respond(content = """{"run_id":"r","status":"SUCCESS","last_seq":12}""",
                 status = HttpStatusCode.OK, headers = headersOf(HttpHeaders.ContentType, "application/json"))
         }
-        val status = runs.getRunStatus("r")
+        val status = runs.getRunStatus("CU-1", "r")
         assertEquals("SUCCESS", status?.status)
         assertEquals(12L, status?.lastSeq)
     }
@@ -460,7 +478,7 @@ class RunsClientTest {
             if (req.url.encodedPath.endsWith("/stream")) sse(sse) else runStatus("SUCCESS")
         }
 
-        val chunks = runs.streamRun("run_abc", fromSeq = 5).toList()
+        val chunks = runs.streamRun("CU-1", "run_abc", fromSeq = 5).toList()
 
         assertEquals(StreamChunk.RunStarted("run_abc", 5, 41250), chunks[0])
         assertEquals(StreamChunk.Position(6), chunks[1])
@@ -476,7 +494,7 @@ class RunsClientTest {
             if (req.url.encodedPath.endsWith("/stream")) sse(sse) else runStatus("SUCCESS")
         }
 
-        val chunks = runs.streamRun("run_abc").toList()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList()
 
         assertEquals(StreamChunk.RunStarted("run_abc", 0, null), chunks[0])
         assertEquals(StreamChunk.Position(1), chunks[1])
@@ -497,7 +515,7 @@ class RunsClientTest {
             }
         }
 
-        val chunks = runs.streamRun("run_abc").toList()
+        val chunks = runs.streamRun("CU-1", "run_abc").toList()
 
         assertEquals(1, chunks.count { it is StreamChunk.RunStarted })
         assertEquals(StreamChunk.RunStarted("run_abc", 0, 100), chunks.first())

@@ -54,24 +54,98 @@ rules:
                           ...
               - pattern-either:
                   - patterns:
-                      - pattern: $C.$VERB($URL, ...)
+                      - pattern-either:
+                          - pattern: $C.$VERB($URL, ...)
+                          - pattern: $C.$VERB(..., url=$URL, ...)
                       - metavariable-regex:
                           metavariable: $VERB
                           regex: ^(get|post|put|patch|delete|head|options)$
                   - pattern: $C.request($METHOD, $URL, ...)
+                  - pattern: $C.request(..., url=$URL, ...)
                   - pattern: $C.stream($METHOD, $URL, ...)
+                  - pattern: $C.stream(..., url=$URL, ...)
+                  - pattern: $C.build_request($METHOD, $URL, ...)
+                  - pattern: $C.build_request(..., url=$URL, ...)
+          # A client kept on the instance (self._client = httpx.AsyncClient(...)
+          # in __init__) and used from another method.
           - patterns:
-              - pattern: httpx.$VERB($URL, ...)
+              - pattern-inside: |
+                  class $K(...):
+                      ...
+              - pattern-either:
+                  - pattern-inside: |
+                      class $K(...):
+                          ...
+                          def __init__(self, ...):
+                              ...
+                              self.$ATTR = httpx.$CLIENT(...)
+                          ...
+                  - pattern-inside: |
+                      class $K:
+                          ...
+                          def __init__(self, ...):
+                              ...
+                              self.$ATTR = httpx.$CLIENT(...)
+                          ...
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: self.$ATTR.$VERB($URL, ...)
+                          - pattern: self.$ATTR.$VERB(..., url=$URL, ...)
+                      - metavariable-regex:
+                          metavariable: $VERB
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern: self.$ATTR.request($METHOD, $URL, ...)
+                  - pattern: self.$ATTR.request(..., url=$URL, ...)
+                  - pattern: self.$ATTR.stream($METHOD, $URL, ...)
+                  - pattern: self.$ATTR.stream(..., url=$URL, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern: httpx.$VERB($URL, ...)
+                  - pattern: httpx.$VERB(..., url=$URL, ...)
               - metavariable-regex:
                   metavariable: $VERB
                   regex: ^(get|post|put|patch|delete|head|options)$
           - pattern: httpx.request($METHOD, $URL, ...)
+          - pattern: httpx.request(..., url=$URL, ...)
           - pattern: httpx.stream($METHOD, $URL, ...)
+          - pattern: httpx.stream(..., url=$URL, ...)
       - metavariable-pattern:
           metavariable: $URL
           patterns:
             - pattern-not: |
                 "..."
+
+  # F-09, F-20: following a redirect lets any server the engine reaches send
+  # it on to an address nobody validated (the metadata endpoint, a private
+  # range). Only safe_client follows nothing and checks every hop itself.
+  - id: httpx-follow-redirects
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This httpx client or call follows redirects, so a reachable server can
+      bounce the request to an address nobody validated (a private range, the
+      cloud metadata endpoint). Use safe_client.request(...) for any URL that
+      is not a constant we own, and keep follow_redirects=False everywhere
+      else (AGENTS.md section 0, rule 5).
+    metadata:
+      finding: F-09, F-20
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+    paths:
+      include:
+        - "genai-engine/**/*.py"
+        - "encoding-server/**/*.py"
+        - "encoding-library/**/*.py"
+      exclude:
+        - "**/safe_client.py"
+        - "genai-engine/evals/**"
+        - "**/tests/**"
+        - "**/test_*.py"
+    pattern-either:
+      - pattern: httpx.$CLIENT(..., follow_redirects=True, ...)
+      - pattern: $C.$VERB(..., follow_redirects=True, ...)
+      - pattern: $C.follow_redirects = True
 
   # F-08: xhtml2pdf fetches every <img>/<link>/@font-face URL itself (urllib,
   # redirects on) and opens bare paths from disk unless link_callback decides.

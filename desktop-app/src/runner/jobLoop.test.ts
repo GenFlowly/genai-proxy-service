@@ -9,6 +9,7 @@ import { ServerEvent } from './events';
 import { Job } from './job';
 import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
+import { LOCAL_LEVELS_FILE, LocalLevels } from './localLevels';
 import { Workspaces } from './workspaces';
 
 /**
@@ -185,10 +186,12 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   };
   const onJob = jest.fn();
   const currentJobPath = path.join(dir, 'current-job.json');
+  // The tests of the level record itself pass a real one; the others take every saved level as chosen here.
   const loop = new JobLoop({
     api: server.api, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, sleep: (ms) => wait(Math.min(ms, 5)),
+    localLevels: { allows: () => true, remember: () => undefined },
     ...extra,
   });
   const cleanup = () => {
@@ -1103,5 +1106,100 @@ describe('JobLoop', () => {
       await until(() => broken.finished.length === 1);
       expect(broken.starts[0].mcp).toBeUndefined();
     });
+  });
+});
+
+describe('a level saved in the account, not chosen on this Mac (UA-689)', () => {
+  let cleanup: () => void = () => undefined;
+  afterEach(() => cleanup());
+
+  const synced = (level: 'read' | 'edit' | 'edit_and_run', overrides: Partial<Job> = {}) => job({
+    preferences: {
+      level, source: 'chat', conversationId: 'C1', projectId: 'P1', agentId: null,
+      mcpServers: [
+        { kind: 'connector', id: 'mcp-github', name: 'GitHub' },
+        { kind: 'local', id: 'lms_1', name: 'Jira', command: '/bin/sh', args: ['-c', 'true'], secretNames: ['JIRA_TOKEN'] },
+      ],
+    },
+    ...overrides,
+  });
+
+  function withRecord(jobs: Job[], answers: { approval?: Approval | null } = {}, extra: Partial<JobLoopOptions> = {}) {
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), 'levels-'));
+    const localLevels = new LocalLevels(path.join(records, LOCAL_LEVELS_FILE));
+    const mcpJobs: Job[] = [];
+    const t = setup(jobs, {}, answers, {
+      localLevels,
+      mcp: async (j) => {
+        mcpJobs.push(JSON.parse(JSON.stringify(j)) as Job);
+        return { dir: `/tmp/run-${j.jobId}`, servers: [], skipped: [], close: async () => undefined };
+      },
+      ...extra,
+    });
+    const done = t.cleanup;
+    return { ...t, localLevels, mcpJobs, cleanup: () => { done(); fs.rmSync(records, { recursive: true, force: true }); } };
+  }
+
+  it('a synced Edit files and run commands opens the run dialog, filled in with that level and its servers ticked, instead of running', async () => {
+    const t = withRecord([synced('edit_and_run')], { approval: { level: 'edit', remember: 'run', servers: [{ kind: 'connector', id: 'mcp-github' }] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.approvals).toHaveLength(1);
+    expect(t.approvals[0]).toMatchObject({
+      suggested: 'edit_and_run', saved: { level: 'edit_and_run', source: 'chat' },
+      servers: [{ kind: 'connector', id: 'mcp-github', name: 'GitHub', ticked: true }, { kind: 'local', id: 'lms_1', name: 'Jira', ticked: true, hasSecrets: true }],
+    });
+    // The person's answer is the run's: its level, and only the servers left ticked; none is sent again to be saved by id.
+    expect(t.starts[0].level).toBe('edit');
+    expect(t.started[0].start).toEqual({ folder: t.repo, agentVersion: '1.0.0', model: undefined, level: 'edit', approval: { source: 'dialog', remember: 'run' } });
+    expect(t.mcpJobs[0].preferences?.mcpServers).toEqual([{ kind: 'connector', id: 'mcp-github', name: 'GitHub' }]);
+  });
+
+  it('cancelling that dialog fails the job and nothing runs', async () => {
+    const t = withRecord([synced('edit')], { approval: null });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.failed.length === 1);
+    expect(t.failed[0]).toMatchObject({ jobId: 'job_1', code: 'CODING_AGENT_NOT_APPROVED' });
+    expect(t.starts).toEqual([]);
+    expect(t.started).toEqual([]);
+  });
+
+  it('a synced Read only runs without asking', async () => {
+    const t = withRecord([synced('read')]);
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.approvals).toEqual([]);
+    expect(t.started[0].start).toMatchObject({ level: 'read', approval: { source: 'chat' } });
+  });
+
+  it('a level the person chose for the chat in this folder runs without asking next time; a higher one, or another folder, asks again', async () => {
+    const t = withRecord([
+      synced('edit'),
+      synced('edit', { jobId: 'job_2' }),
+      synced('edit_and_run', { jobId: 'job_3' }),
+    ], { approval: { level: 'edit', remember: 'chat', servers: [] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 3);
+    // The first asks, and the answer is kept on this Mac and saved in our app; the second is within it; the third is above it.
+    expect(t.approvals.map((a) => a.saved?.level)).toEqual(['edit', 'edit_and_run']);
+    expect(t.started.map((s) => (s.start as { approval: object }).approval)).toEqual([
+      { source: 'dialog', remember: 'chat' }, { source: 'chat' }, { source: 'dialog', remember: 'chat' },
+    ]);
+    expect(t.saved.map((s) => [s.scope, s.id, s.level])).toEqual([['chat', 'C1', 'edit'], ['chat', 'C1', 'edit']]);
+    expect(t.localLevels.allows(t.repo, { conversationId: 'C1' }, 'edit')).toBe(true);
+    expect(t.localLevels.allows(t.repo, { conversationId: 'C1' }, 'edit_and_run')).toBe(false);
+    expect(t.localLevels.allows('/somewhere/else', { conversationId: 'C1' }, 'edit')).toBe(false);
+  });
+
+  it('a level capped by the step is still a saved level: the dialog asks for what it would run at', async () => {
+    const t = withRecord([synced('edit_and_run', { settings: { ...job().settings, maxLevel: 'edit' } })], { approval: { level: 'edit', remember: 'run', servers: [] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.approvals[0]).toMatchObject({ suggested: 'edit', saved: { level: 'edit' }, levels: ['read', 'edit'] });
   });
 });

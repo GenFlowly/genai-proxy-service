@@ -135,12 +135,14 @@ export class FlyioIamStack extends cdk.Stack {
                 new iam.PolicyStatement({
                     // Tag/delete is deliberately limited to customer-owned
                     // keys — the purge pipeline tags and removes customer
-                    // attachments but never touches other prefixes.
-                    actions: ['s3:DeleteObject', 's3:GetObjectTagging', 's3:PutObjectTagging'],
+                    // attachments but never touches other prefixes. The bucket
+                    // is versioned, so an erasure deletes the noncurrent versions
+                    // of those keys too (UA-704).
+                    actions: ['s3:DeleteObject', 's3:DeleteObjectVersion', 's3:GetObjectTagging', 's3:PutObjectTagging'],
                     resources: [props.attachmentsBucket.arnForObjects('customers/*')],
                 }),
                 new iam.PolicyStatement({
-                    actions: ['s3:ListBucket'],
+                    actions: ['s3:ListBucket', 's3:ListBucketVersions'],
                     resources: [props.attachmentsBucket.bucketArn],
                 }),
             ],

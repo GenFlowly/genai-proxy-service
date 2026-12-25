@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -29,8 +29,12 @@ export interface DownloadedRelease {
  * of its own, with progress, and is then served to Squirrel from this Mac.
  */
 export interface UpdateFiles {
-  /** Downloads the zip at `url` to a file for this version, reporting bytes as they land; the file's path. */
-  download(url: string, version: string, onProgress: ProgressReport): Promise<string>;
+  /**
+   * Downloads the zip at `url` to a file for this version, reporting bytes as they land, and checks
+   * it against `sha256` (the feed's, lowercase hex); the file's path. A zip that doesn't match is
+   * deleted and refused.
+   */
+  download(url: string, version: string, onProgress: ProgressReport, sha256: string): Promise<string>;
   /** Serves the downloaded zip to Squirrel from this Mac; the feed URL to hand it. */
   offer(release: DownloadedRelease): Promise<string>;
   /** The zip is Squirrel's now, or isn't wanted after all: it is served no more and deleted. */
@@ -45,22 +49,33 @@ export function contentLength(headers: { get(name: string): string | null }): nu
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
+/** What a download whose bytes don't hash to the feed's SHA-256 fails with. */
+export class DigestMismatch extends Error {
+  constructor() {
+    super("The download's SHA-256 doesn't match the feed's");
+    this.name = 'DigestMismatch';
+  }
+}
+
 /**
  * Downloads `url` to `file`, reporting the bytes so far as each piece lands. Anything but a 200
- * with a body, a short body, or a body longer than announced is an error, and leaves no file.
+ * with a body, a short body, a body longer than announced, or, with `sha256`, bytes that hash to
+ * anything else, is an error, and leaves no file.
  */
-export async function downloadFile(url: string, file: string, onProgress: ProgressReport, options: { fetch: FileFetch; signal?: AbortSignal }): Promise<void> {
+export async function downloadFile(url: string, file: string, onProgress: ProgressReport, options: { fetch: FileFetch; signal?: AbortSignal; sha256?: string }): Promise<void> {
   const signal = options.signal ?? AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   const response = await options.fetch(url, { signal });
   if (response.status !== 200) throw new Error(`The download answered ${response.status}`);
   if (!response.body) throw new Error('The download has no body');
   const total = contentLength(response.headers);
   let received = 0;
+  const hash = createHash('sha256');
   onProgress(0, total);
   const count = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       received += chunk.length;
       if (total !== null && received > total) return callback(new Error(`The download is longer than its ${total} bytes`));
+      hash.update(chunk);
       onProgress(received, total);
       callback(null, chunk);
     },
@@ -69,6 +84,7 @@ export async function downloadFile(url: string, file: string, onProgress: Progre
   try {
     await pipeline(Readable.fromWeb(response.body as import('stream/web').ReadableStream<Uint8Array>), count, fs.createWriteStream(file), { signal });
     if (total !== null && received < total) throw new Error(`The download stopped at ${received} of ${total} bytes`);
+    if (options.sha256 !== undefined && hash.digest('hex') !== options.sha256.toLowerCase()) throw new DigestMismatch();
   } catch (error) {
     await fs.promises.rm(file, { force: true }).catch(() => undefined);
     throw error;
@@ -171,10 +187,10 @@ export class LocalUpdateFiles implements UpdateFiles {
     this.server = new UpdateServer(options.log);
   }
 
-  async download(url: string, version: string, onProgress: ProgressReport): Promise<string> {
+  async download(url: string, version: string, onProgress: ProgressReport, sha256: string): Promise<string> {
     await this.discard();
     const file = path.join(this.options.dir, `${APP_NAME} ${version}.zip`);
-    await downloadFile(url, file, onProgress, { fetch: this.options.fetch });
+    await downloadFile(url, file, onProgress, { fetch: this.options.fetch, sha256 });
     return file;
   }
 

@@ -12,6 +12,7 @@ export function auth0ProviderOptions(origin: string): Omit<Auth0ProviderWithConf
             ...(config.auth0.scope ? { scope: config.auth0.scope } : {}),
         },
         cacheLocation: config.auth0.cacheLocation,
+        sessionCheckExpiryDays: config.auth0.sessionCheckExpiryDays,
         useRefreshTokens: config.auth0.useRefreshTokens,
         // Without a refresh token in memory (after a reload), Auth0's session signs the panel in again.
         useRefreshTokensFallback: true,

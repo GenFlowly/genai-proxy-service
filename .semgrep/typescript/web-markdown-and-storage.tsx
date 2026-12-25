@@ -53,13 +53,39 @@ export function save(memory: Cached) {
     localStorage.setItem(customerKey(memory.customerId, suffix), JSON.stringify(memory));
 }
 
-// ruleid: web-phi-in-localstorage
+// ok: web-phi-in-localstorage
 export const memoriesCache = createCustomerCache<CustomerMemory[]>(StorageSuffix.memories, parse);
 
 export const historyCaches = {
-    // ruleid: web-phi-in-localstorage
+    // ok: web-phi-in-localstorage
     chat: createCustomerCache(`${StorageSuffix.conversationHistory}_chat`, validate),
 };
+
+export function persistElsewhere(customerId: string, memories: string, theme: string) {
+    // ruleid: web-phi-in-localstorage
+    localStorage['memories'] = memories;
+    // ruleid: web-phi-in-localstorage
+    localStorage.memories = memories;
+    // ruleid: web-phi-in-localstorage
+    window.localStorage[customerKey(customerId, StorageSuffix.memories)] = memories;
+    // ruleid: web-phi-in-localstorage
+    const db = indexedDB.open('conversation-history', 1);
+    // ruleid: web-phi-in-localstorage
+    const cache = caches.open('memories-v1');
+    // ruleid: web-phi-in-localstorage
+    document.cookie = `system_prompt=${memories}`;
+    // ok: web-phi-in-localstorage
+    contentStorage()?.setItem(customerKey(customerId, StorageSuffix.memories), memories);
+    // ok: web-phi-in-localstorage
+    sessionStorage.setItem('memories', memories);
+    // ok: web-phi-in-localstorage
+    localStorage['theme'] = theme;
+    // ok: web-phi-in-localstorage
+    localStorage.theme = theme;
+    // ok: web-phi-in-localstorage
+    const assets = caches.open('static-v3');
+    return [db, cache, assets];
+}
 
 // ok: web-phi-in-localstorage
 export const agentsCache = createCustomerCache(StorageSuffix.customerAgents, validate);

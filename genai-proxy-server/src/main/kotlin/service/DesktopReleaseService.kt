@@ -112,9 +112,10 @@ class DesktopReleaseService(
      * download, each as the manifest lists it with `packageUrl`, the download route's path (relative
      * to the feed) for its package; null when there is no release. Our `arch` rides along on each
      * release's entry and in its `updateTo`, keys Squirrel ignores, so the app picks the newest
-     * release this Mac can run before it downloads anything; `minimumMacOS` and `engine` ride along the
-     * same way, and `engines` lists the engine packages like `models`. Squirrel, and apps from before
-     * 2026-12-23, read only the entry of `currentRelease`.
+     * release this Mac can run before it downloads anything; `minimumMacOS`, `engine` and `sha256` (the
+     * zip's digest, which the app checks before it installs) ride along the same way, and `engines`
+     * lists the engine packages like `models`. Squirrel, and apps from before 2026-12-23, read only the
+     * entry of `currentRelease`.
      */
     suspend fun feed(): JsonObject? {
         val store = store ?: return null
@@ -130,6 +131,7 @@ class DesktopReleaseService(
                         put("arch", release.arch)
                         release.minimumMacOS?.let { put("minimumMacOS", it) }
                         release.engine?.let { put("engine", it) }
+                        release.sha256?.let { put("sha256", it) }
                         putJsonObject("updateTo") {
                             put("version", release.version.toString())
                             put("name", "$APP_NAME ${release.version}")
@@ -139,6 +141,7 @@ class DesktopReleaseService(
                             put("arch", release.arch)
                             release.minimumMacOS?.let { put("minimumMacOS", it) }
                             release.engine?.let { put("engine", it) }
+                            release.sha256?.let { put("sha256", it) }
                         }
                     }
                 }

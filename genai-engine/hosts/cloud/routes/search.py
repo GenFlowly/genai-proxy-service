@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from content_logging import redact
@@ -18,6 +18,7 @@ from encoding_library.utils.vector_db import (
 )
 from graph.fusion import fuse_items, like_filter, query_words
 from graph.nodes.retrieval import customer_embedding_model
+import service_auth
 from routes.paygo_refusals import refusal_response
 
 logger = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ def _keyword_hits(client, collection_name: str, data_type: str, row_filter: str,
 
 @router.post("/search")
 @track("vector_retrieval", source="search")
-async def search(req: SearchRequest):
+async def search(req: SearchRequest, request: Request):
     """
     Hybrid search over all of a customer's vector collections — conversations,
     notes, memories, emails and any future data type (I-9 rule 31). Two legs
@@ -180,6 +181,7 @@ async def search(req: SearchRequest):
     enrichment and visibility filtering (archived conversations, soft-deleted
     notes) — the index knows only chunk text and keys.
     """
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.query.strip():
         raise HTTPException(status_code=400, detail="customer_id and query are required")
 

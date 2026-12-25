@@ -308,7 +308,7 @@ struct ShareModal: View {
                 if mode != .privateMode {
                     // The link is what the user shares next — put it on the clipboard.
                     let link = AppConfig.webAppURL.appendingPathComponent("chat").appendingPathComponent(id).absoluteString
-                    UIPasteboard.general.string = link
+                    UIPasteboard.general.string = link // nosemgrep: ios-pasteboard-general -- a share link the person sends to someone else, from any of their devices; it holds no content (UA-712)
                     toasts.showToast(L("conversation.conversationHeader.urlCopiedToClipboard"))
                 }
             } else {

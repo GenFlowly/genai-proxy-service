@@ -1,7 +1,9 @@
 rules:
   # F-45: a secret expanded into a run: script is pasted into the shell
   # source, where quoting bugs, `set -x` and error output can print it and
-  # it reaches every child process's argv.
+  # it reaches every child process's argv. The same secret reached through an
+  # env var (`${{ env.TOKEN }}` with TOKEN from secrets.*) is caught by
+  # .github/scripts/workflow_policy_check.py, which sees the whole file.
   - id: workflow-secret-in-run
     languages: [yaml]
     severity: ERROR
@@ -36,9 +38,11 @@ rules:
     message: >-
       npm install in CI ignores the lock file's exact tree and can pull a
       freshly published (possibly malicious) version. Use npm ci in the
-      package's directory; a global tool is installed at an exact version
-      (npm install -g aws-cdk@2.x.y) or run from the lock with npx; a deliberate
-      bump names its package and version and passes --ignore-scripts.
+      package's directory; a global tool is installed with every package at an
+      exact x.y.z version (npm install -g aws-cdk@2.1152.0) or run from the lock
+      with npx; a deliberate bump is exactly npm install "$PACKAGE@$VERSION"
+      --ignore-scripts, with PACKAGE set to an @genflowly/ name in the workflow
+      (the workflow policy check verifies that).
     metadata:
       finding: F-46
       category: security
@@ -56,4 +60,4 @@ rules:
           metavariable: $SCRIPT
           language: generic
           patterns:
-            - pattern-regex: '\bnpm\s+(install|i|add)\b(?![^\n]*\s-g\s+(?:--?[\w-]+\s+)*(?:@[\w.-]+/)?[\w.-]+@\d)(?![^\n]*@\S*[^\n]*\s--ignore-scripts\b)'
+            - pattern-regex: '(?m)\bnpm\s+(?:install|i|add)\b(?!(?=[^\n;&|)]*[ \t](?:-g|--global)\b)(?=[^\n;&|)]*@\d)(?:[ \t]+(?:--?[\w-]+|(?:@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*@\d+\.\d+\.\d+(?:[-+][\w.]+)?))+[ \t]*(?:$|[;&|)]))(?!(?=[^\n;&|)]*[ \t]--ignore-scripts\b)(?:[ \t]+--?[\w-]+)*[ \t]+"\$\{?[A-Za-z_]\w*\}?@\$\{?[A-Za-z_]\w*\}?"(?:[ \t]+--?[\w-]+)*[ \t]*(?:$|[;&|)]))'
