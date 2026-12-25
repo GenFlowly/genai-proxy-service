@@ -402,10 +402,7 @@ fun Application.configureRouting(
             call.respondText("Hello World!")
         }
 
-        // Liveness probe for docker-compose / ECS healthchecks.
-        get("/health") {
-            call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
-        }
+        registerHealthRoute(com.genflowly.providers.EngineServiceAuth.signs(appConfig.engineServiceKey?.value))
 
         // The generated OpenAPI spec, Swagger UI and the Scalar docs page: public when served,
         // and served only when API_DOCS_ENABLED=true (off by default on every stage).
@@ -527,5 +524,19 @@ fun Application.configureRouting(
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)
         registerVoiceCallControlRoutes(customerProfileService, voiceSessionService)
+    }
+}
+
+/**
+ * Liveness probe. A proxy that signs its engine calls says so in
+ * X-Engine-Calls-Signed: the deploy workflows keep the engine in report mode
+ * until the live proxy does (UA-679).
+ */
+fun Route.registerHealthRoute(signsEngineCalls: Boolean) {
+    get("/health") {
+        if (signsEngineCalls) {
+            call.response.header(com.genflowly.providers.EngineServiceAuth.SIGNS_HEADER, com.genflowly.providers.EngineServiceAuth.SIGNS_VERSION)
+        }
+        call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
     }
 }

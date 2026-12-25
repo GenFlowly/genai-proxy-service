@@ -45,6 +45,7 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
+import com.genflowly.providers.retryServerErrorsButEngineRefusals
 import com.genflowly.providers.S3Provider
 import com.genflowly.service.GraphService
 
@@ -67,7 +68,7 @@ fun appModule(): Module = module {
                 requestTimeout = 0
             }
             install(HttpRequestRetry) {
-                retryOnServerErrors(maxRetries = 3)
+                retryServerErrorsButEngineRefusals(maxRetries = 3)
                 exponentialDelay()
             }
             // After HttpRequestRetry, so every attempt is signed with its own nonce.
