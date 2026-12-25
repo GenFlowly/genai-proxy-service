@@ -2,6 +2,8 @@
 import 'source-map-support/register';
 import * as cdk from 'aws-cdk-lib';
 import { DynamoDBStack } from '../lib/dynamodb-stack';
+import { AuditStack } from '../lib/audit-stack';
+import { checkWithNagPacks } from '../lib/nag';
 import { STAGES } from '@genflowly/cdk-commons';
 import { FlyioIamStack } from "../lib/flyio-iam-stack";
 import {
@@ -16,8 +18,12 @@ const stageEnv = process.env.STAGE;
 const stage: STAGES = stageEnv === 'production' ? STAGES.PROD : STAGES.BETA;
 
 const app = new cdk.App();
+checkWithNagPacks(app, stage);
 
 new OneTimeDeploymentPerStageStack(app, 'BootstrapStack', { stage })
+
+// Deployed by hand, once per account, like BootstrapStack; no workflow deploys it.
+new AuditStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-AuditStack`, { stage });
 
 const dynamoDBStack = new DynamoDBStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-DynamoDBStack`, {});
 const kmsStack = new KmsStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-KmsStack`, { stage })
