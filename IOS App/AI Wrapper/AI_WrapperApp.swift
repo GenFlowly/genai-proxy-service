@@ -20,6 +20,7 @@ struct AI_WrapperApp: App {
 
     init() {
         LegacyDefaults.removeStaleValues()
+        KeychainVault().migrateLegacyItems()
         #if DEBUG
         DebugBackend.startIfEnabled()
         #endif
