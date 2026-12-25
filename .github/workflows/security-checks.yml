@@ -1,0 +1,151 @@
+name: Security checks
+
+# The commit hook's checks, again on the server where they cannot be skipped
+# (AGENTS.md section 3). Results go to the job log, annotations and the step
+# summary; nothing here needs code scanning (the repo has no GitHub Code
+# Security). semgrep, bandit and the OSS packs block only on findings the
+# change introduces against its base; zizmor, actionlint and the workflow
+# policy hold the whole .github tree.
+on:
+  pull_request:
+  push:
+    branches: [development, main]
+
+permissions: {}
+
+concurrency:
+  group: security-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.12'
+  ACTIONLINT_VERSION: v1.7.12
+
+jobs:
+  semgrep-repo-rules:
+    name: semgrep repo rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_SEMGREP_BIN=$RUNNER_TEMP/tools/bin/semgrep" >> "$GITHUB_ENV"
+      - name: Rule fixtures (semgrep --test .semgrep)
+        run: '"$GPS_SEMGREP_BIN" --metrics=off --disable-version-check --test .semgrep'
+      - name: New findings against the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set +e
+          python3 tools/security/diff-findings.py semgrep --base "$BASE_SHA" --required \
+            --config .semgrep --label "semgrep repo rules" | tee "$RUNNER_TEMP/report.txt"
+          status=${PIPESTATUS[0]}
+          { echo '### semgrep repo rules'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  semgrep-oss-packs:
+    name: semgrep OSS packs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_SEMGREP_BIN=$RUNNER_TEMP/tools/bin/semgrep" >> "$GITHUB_ENV"
+      # Registry packs; only new ERROR-severity findings block.
+      - name: New ERROR findings against the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set +e
+          python3 tools/security/diff-findings.py semgrep --base "$BASE_SHA" --required --severity ERROR \
+            --config p/owasp-top-ten --config p/secrets --config p/kotlin --config p/python \
+            --config p/typescript --config p/react --config p/github-actions \
+            --label "semgrep OSS packs" | tee "$RUNNER_TEMP/report.txt"
+          status=${PIPESTATUS[0]}
+          { echo '### semgrep OSS packs'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  bandit:
+    name: bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_BANDIT_BIN=$RUNNER_TEMP/tools/bin/bandit" >> "$GITHUB_ENV"
+      - name: New findings against the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 tools/security/diff-findings.py bandit --base "$BASE_SHA" --required
+
+  workflows:
+    name: zizmor, actionlint and workflow policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          GOBIN="$RUNNER_TEMP/tools/bin" go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      # Online audits (impostor commits, known-vulnerable actions) read public
+      # GitHub data with the job's read-only token.
+      - name: zizmor (medium and above)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --min-severity medium .github
+      - name: actionlint
+        run: actionlint -shellcheck= -pyflakes= -config-file .github/actionlint.yaml
+      - name: Workflow policy
+        run: |
+          set +e
+          "$RUNNER_TEMP/tools/bin/python" .github/scripts/workflow_policy_check.py . | tee "$RUNNER_TEMP/policy.txt"
+          status=${PIPESTATUS[0]}
+          { echo '### Workflow policy'; echo '```'; cat "$RUNNER_TEMP/policy.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

@@ -1,0 +1,84 @@
+rules:
+  # F-33: model-authored and shared-conversation links may name any scheme
+  # (tel:, sms:, shortcuts://). Only http, https and mailto leave the app.
+  - id: ios-open-url-no-allowlist
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      UIApplication.shared.open is called with a URL whose scheme is not
+      checked in this function. Links from messages, markdown and shared
+      conversations can launch other apps (shortcuts://, tel:, sms:). Check
+      the scheme against http/https/mailto first (guard ... url.scheme ...),
+      or route the link through the app's allowlisting link opener.
+    metadata:
+      finding: F-33
+      category: security
+      cwe: "CWE-939: Improper Authorization in Handler for Custom URL Scheme"
+    paths:
+      include:
+        - "IOS App/**/*.swift"
+      exclude:
+        - "IOS App/AI WrapperTests/**"
+        - "IOS App/AI WrapperUITests/**"
+    match:
+      all:
+        - "UIApplication.shared.open($URL, ...)"
+        - not:
+            inside:
+              any:
+                - |
+                  guard $COND else { ... }
+                  ...
+                - |
+                  if $COND { ... }
+              where:
+                - metavariable: $COND
+                  regex: (?s).*(\.scheme\b|isAllowed|allowsLink|LinkPolicy|SafeLink|allowedScheme).*
+
+  # F-33: the general pasteboard syncs to the user's other devices through
+  # Universal Clipboard and stays readable by every app until overwritten.
+  - id: ios-pasteboard-general
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      Writing to UIPasteboard.general.string publishes the text to every app
+      and, through Universal Clipboard, to the user's other devices, with no
+      expiry. Use setItems([[UTType.plainText.identifier: text]],
+      options: [.localOnly: true, .expirationDate: <short expiry>]), and never
+      copy keys or tokens.
+    metadata:
+      finding: F-33
+      category: security
+      cwe: "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+    paths:
+      include:
+        - "IOS App/**/*.swift"
+      exclude:
+        - "IOS App/AI WrapperTests/**"
+        - "IOS App/AI WrapperUITests/**"
+    pattern-either:
+      - pattern: UIPasteboard.general.string = $X
+      - pattern: UIPasteboard.general.strings = $X
+      - pattern: UIPasteboard.general.url = $X
+      - pattern: UIPasteboard.general.image = $X
+      - pattern: UIPasteboard.general.setValue(...)
+
+  # F-19: tokens must not move to another device through a backup restore,
+  # and must not be readable while the device is locked beyond first unlock.
+  - id: ios-keychain-not-device-only
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      This Keychain accessibility class lets the item migrate to another
+      device through an encrypted backup. Store tokens with
+      kSecAttrAccessibleWhenUnlockedThisDeviceOnly (or
+      kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly where a background
+      refresh truly needs it).
+    metadata:
+      finding: F-19
+      category: security
+      cwe: "CWE-922: Insecure Storage of Sensitive Information"
+    pattern-either:
+      - pattern: kSecAttrAccessibleAfterFirstUnlock
+      - pattern: kSecAttrAccessibleWhenUnlocked
+      - pattern: kSecAttrAccessibleAlways

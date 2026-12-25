@@ -93,3 +93,20 @@ IOS App/fastlane/README.md
 /documents/
 /scripts/
 /marketing-images/
+
+# Local secrets and machine-specific config (UA-724). The .env files listed
+# below are committed on purpose: examples and the web app's public build
+# settings.
+.env
+.env.*
+!.env.example
+!genai-react-app/.env.development
+!genai-react-app/.env.production
+!genai-react-app/.env.test
+!genai-react-app/.env.mac.development
+!genai-react-app/.env.mac.production
+**/.env.local
+.mcp.json
+
+# Dead local leftover of the engine's old name.
+/retrieval-server/
