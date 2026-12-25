@@ -1,13 +1,16 @@
-"""The record a replayed past reply ends with: what it cited, made and ran.
+"""The record of a replayed past reply: what it cited, made and ran.
 
 A past reply's [n] markers point at a source list the model no longer sees,
 and the model can't tell what it already searched for or which files it
-produced. Each assistant turn of the history therefore ends with a short
-block built from what the proxy stored for that reply (its source list, the
-files its tools produced, the tool calls in its activity log) and no model
-call. Same input, same text: the block is part of the replayed turn, which
-must stay byte-stable for the prompt cache over the history. Bounded so a
-reply with many sources adds at most about 200 tokens.
+produced. A short block built from what the proxy stored for that reply (its
+source list, the files its tools produced, the tool calls in its activity
+log), and no model call, therefore leads the user turn that follows the reply
+in the history, marked as the app's note. It never ends the reply itself: a
+model shown its own turn ending with the block writes the block again in
+place of its reference lines (UA-664). Same input, same text: the block is
+part of the replayed turn, which must stay byte-stable for the prompt cache
+over the history. Bounded so a reply with many sources adds at most about
+200 tokens.
 """
 
 # Tools whose calls are bookkeeping (the plan, scratch files), not lookups
@@ -26,7 +29,7 @@ _QUERY_CHARS = 50
 _NAME_CHARS = 50
 
 _OPEN = "<reply_record>"
-_NOTE = "(Added by the app; never write this block.)"
+_NOTE = "(Added by the app, not written by the user: what the previous reply cited, made and ran.)"
 _CLOSE = "</reply_record>"
 
 _ORIGIN_NOTES = {"knowledge": "knowledge base", "attachment": "attachment", "training": "own knowledge"}
@@ -95,7 +98,7 @@ def _files_line(file_names: list) -> str:
 
 
 def render_reply_footer(turn: dict) -> str:
-    """The block for one replayed assistant turn ("" when it cited, made and
+    """The record of one replayed assistant turn ("" when it cited, made and
     ran nothing): its sources by number, then its files, then its tools."""
     sources = [line for line in (_source_line(s) for s in turn.get("sources") or [] if isinstance(s, dict)) if line]
     files = _files_line(turn.get("file_names"))
@@ -123,7 +126,8 @@ def render_reply_footer(turn: dict) -> str:
     return "\n".join(lines)
 
 
-def with_reply_footer(content: str, turn: dict) -> str:
-    """A replayed assistant turn's text with its record appended."""
-    footer = render_reply_footer(turn)
-    return f"{content}\n\n{footer}" if footer and content else content
+def with_reply_record(content: str, record: str) -> str:
+    """A user turn's text led by the record of the reply before it."""
+    if not record:
+        return content
+    return f"{record}\n\n{content}" if content else record

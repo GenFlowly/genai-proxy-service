@@ -1,6 +1,6 @@
 """
-Unit tests for the record a replayed past reply ends with (graph.reply_footer)
-and where the answering step puts it.
+Unit tests for the record of a replayed past reply (graph.reply_footer) and
+where the answering step puts it.
 
 Run with `python -m unittest tests.test_reply_footer`.
 
@@ -14,16 +14,19 @@ Pinned here:
     it ran with their queries; the plan and scratch-file calls stay out
   * it stays within its budget (about 200 tokens) however many sources the
     reply cited
-  * only replayed assistant turns end with it; user turns and the current
-    message never carry one, and the last history turn keeps its cache marker
+  * it leads the user turn after the reply (the current message when the
+    reply is the last history turn), after any recalled memories, and never
+    ends the reply itself: a model shown its own turn ending with the block
+    copies it (UA-664); the last history turn keeps its cache marker
 """
 import unittest
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from graph.reply_footer import render_reply_footer, with_reply_footer
+from graph.nodes.llm_node import strip_app_notes
+from graph.reply_footer import render_reply_footer, with_reply_record
 from models import ConversationMessage
-from tests.test_prompt_caching import _markers, _messages, _state, _text
+from tests.test_prompt_caching import _markers, _messages, _split_memories, _state, _text
 
 _TURN = {
     "role": "assistant",
@@ -49,7 +52,7 @@ class RenderTests(unittest.TestCase):
     def test_names_sources_files_and_tools(self):
         self.assertEqual(render_reply_footer(_TURN), "\n".join([
             "<reply_record>",
-            "(Added by the app; never write this block.)",
+            "(Added by the app, not written by the user: what the previous reply cited, made and ran.)",
             "Sources cited:",
             "[1] Lisbon in spring — visit.example/lisbon",
             "[2] Trip plan (knowledge base)",
@@ -65,7 +68,7 @@ class RenderTests(unittest.TestCase):
     def test_a_turn_that_cited_made_and_ran_nothing_has_no_record(self):
         self.assertEqual(render_reply_footer({"role": "assistant", "content": "hi"}), "")
         self.assertEqual(render_reply_footer({"tools_run": [{"name": "write_todos"}, {"name": "fs_read"}]}), "")
-        self.assertEqual(with_reply_footer("hi", {"sources": []}), "hi")
+        self.assertEqual(with_reply_record("hi", ""), "hi")
 
     def test_an_untitled_knowledge_source_is_named_by_its_kind(self):
         footer = render_reply_footer({"sources": [{"index": 4, "title": "", "url": "", "origin": "knowledge"}]})
@@ -94,8 +97,15 @@ class RenderTests(unittest.TestCase):
         self.assertIn("Tools run: ", footer)
         self.assertIn("Files produced: ", footer)
 
-    def test_the_footer_follows_the_reply_text(self):
-        self.assertTrue(with_reply_footer("Answer [1].", _TURN).startswith("Answer [1].\n\n<reply_record>"))
+    def test_the_record_leads_the_next_user_turn(self):
+        led = with_reply_record("what did source 2 say?", render_reply_footer(_TURN))
+        self.assertTrue(led.startswith("<reply_record>\n"))
+        self.assertTrue(led.endswith("</reply_record>\n\nwhat did source 2 say?"))
+        self.assertEqual(with_reply_record("", render_reply_footer(_TURN)), render_reply_footer(_TURN))
+
+    def test_the_recorded_prompt_is_the_persons_text_alone(self):
+        led = with_reply_record("what did source 2 say?", render_reply_footer(_TURN))
+        self.assertEqual(strip_app_notes(led), ("what did source 2 say?", False))
 
     def test_the_request_model_keeps_the_parts(self):
         dumped = ConversationMessage(**_TURN).model_dump()
@@ -112,15 +122,29 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         {"role": "user", "content": "thanks"},
     ]
 
-    async def test_only_replayed_assistant_turns_end_with_their_record(self):
+    async def test_the_record_leads_the_user_turn_after_the_reply_never_the_reply(self):
         messages = await _messages("RESPONSE_GENERATOR", _state(conversation_history=self._HISTORY))
 
         replies = [m for m in messages if isinstance(m, AIMessage)]
-        self.assertEqual(_text(replies[0]), with_reply_footer(_TURN["content"], _TURN))
-        self.assertIn("[2] Trip plan (knowledge base)", _text(replies[0]))
-        self.assertEqual(_text(replies[1]), "It said May.")
+        self.assertEqual([_text(m) for m in replies], [_TURN["content"], "It said May."])
         humans = [m for m in messages if isinstance(m, HumanMessage)]
-        self.assertFalse(any("<reply_record>" in _text(m) for m in humans))
+        self.assertEqual(_text(humans[0]), "when should I go to Lisbon?")
+        self.assertEqual(_text(humans[1]), with_reply_record("what did source 2 say?", render_reply_footer(_TURN)))
+        self.assertIn("[2] Trip plan (knowledge base)", _text(humans[1]))
+        # The history's last turn is the current message; the second reply
+        # recorded nothing, so it carries nothing extra.
+        self.assertEqual(_text(humans[2]), "what should I build next?")
+
+    async def test_the_last_replys_record_leads_the_current_message_after_the_recalled_memories(self):
+        history = [{"role": "user", "content": "when should I go?"}, _TURN, {"role": "user", "content": "ok"}]
+        messages = await _messages(
+            "RESPONSE_GENERATOR", _split_memories(conversation_history=history, original_query="and source 3?"),
+        )
+        current = _text(messages[-1])
+        self.assertTrue(current.startswith("<recalled_memories>\n"))
+        self.assertIn("</recalled_memories>\n\n<reply_record>\n", current)
+        self.assertTrue(current.endswith("</reply_record>\n\nand source 3?"))
+        self.assertEqual(strip_app_notes(current), ("and source 3?", True))
 
     async def test_the_replayed_turn_is_the_same_on_every_request(self):
         first = await _messages("RESPONSE_GENERATOR", _state(conversation_history=self._HISTORY))
@@ -134,7 +158,8 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         )
         reply = next(m for m in messages if isinstance(m, AIMessage))
         self.assertEqual(_markers(reply), 1)
-        self.assertTrue(_text(reply).endswith("</reply_record>"))
+        self.assertEqual(_text(reply), _TURN["content"])
+        self.assertTrue(_text(messages[-1]).startswith("<reply_record>\n"))
 
 
 if __name__ == "__main__":

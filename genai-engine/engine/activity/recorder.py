@@ -92,8 +92,8 @@ def _harness():
     """(compaction system prompt, round-line test, recalled-memories stripper)
     of graph.nodes.llm_node, imported on first use: llm_node imports graph
     modules that import this package."""
-    from graph.nodes.llm_node import COMPACTION_SYSTEM, is_round_line, strip_recalled_memories
-    return COMPACTION_SYSTEM, is_round_line, strip_recalled_memories
+    from graph.nodes.llm_node import COMPACTION_SYSTEM, is_round_line, strip_app_notes
+    return COMPACTION_SYSTEM, is_round_line, strip_app_notes
 
 
 def _role(message) -> str:
@@ -116,12 +116,12 @@ def message_text(message) -> str:
 def model_call(messages) -> dict:
     """What one model call sent: {system, prompt, history, compaction,
     recalled}. `prompt` is the last human message that isn't the tool loop's
-    round line (the rendered input template), without the recalled memories
-    that ride in front of it (`recalled` says whether they did), `history` the
+    round line (the rendered input template), without the app's notes that
+    ride in front of it (`recalled` says whether recalled memories did), `history` the
     messages between the system message and it, and `compaction` marks the
     call that summarizes a long tool loop's earlier rounds rather than running
     the step."""
-    compaction_system, is_round_line, strip_recalled_memories = _harness()
+    compaction_system, is_round_line, strip_app_notes = _harness()
     if messages and isinstance(messages[0], (list, tuple)):
         messages = messages[0]
     messages = list(messages or [])
@@ -131,7 +131,7 @@ def model_call(messages) -> dict:
     system = "\n\n".join(texts[:leading])
     at = next((i for i in range(len(roles) - 1, -1, -1)
                if roles[i] == "human" and not is_round_line(texts[i])), None)
-    prompt, recalled = strip_recalled_memories(texts[at]) if at is not None else ("", False)
+    prompt, recalled = strip_app_notes(texts[at]) if at is not None else ("", False)
     return {"system": system, "prompt": prompt,
             "history": max(0, at - leading) if at is not None else 0,
             "compaction": system == compaction_system, "recalled": recalled}

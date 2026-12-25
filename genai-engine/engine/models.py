@@ -73,7 +73,7 @@ class ConversationMessage(BaseModel):
     # Assistant turns, from what the proxy stored for the reply: the sources
     # its [n] markers cite ({index, title, url, origin}), the files its tools
     # produced and the tool calls it ran ({name, query?}). Replayed as the
-    # turn's closing record (graph/reply_footer.py).
+    # record that leads the next user turn (graph/reply_footer.py).
     sources: list[dict] = []
     file_names: list[str] = []
     tools_run: list[dict] = []
