@@ -3025,6 +3025,7 @@
 "serverMessages.ENGINE_GRAPH_FAILED" = "The agent couldn't finish this request. Try again.";
 "serverMessages.SEARCH_EMBEDDING_KEY_MISSING" = "Search needs an embedding provider key. Add one in Settings.";
 "serverMessages.SEARCH_VECTOR_DB_NOT_CONFIGURED" = "Search needs a vector database. Set one up in Settings.";
+"serverMessages.VECTOR_DB_ENDPOINT_REFUSED" = "Your vector database's address ({{host}}) can't be used: it must be a public https address on port 443 or 19530.";
 "serverMessages.VOICE_AI_DATA_CONSENT_REQUIRED" = "Agree to how your data is shared in the app to continue.";
 "serverMessages.VOICE_INIT_NOT_TEXT" = "Expected a session.init text frame";
 "serverMessages.VOICE_INIT_NOT_JSON" = "session.init is not valid JSON";
