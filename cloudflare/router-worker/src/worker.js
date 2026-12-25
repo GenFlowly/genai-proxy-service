@@ -25,6 +25,21 @@ const CHAT_PATH_RE =
 const NOT_INDEXED_RE = /^\/(chat|build)(\/|$)/;
 
 /**
+ * The path as the app's router reads it: escapes decoded, repeated slashes
+ * collapsed, letters lowercased, so /CHAT/<id>, /%63hat/<id> and //chat/<id>
+ * are all a share page to every check below.
+ */
+function routePath(pathname) {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape: the path as written
+  }
+  return path.replace(/\/{2,}/g, "/").toLowerCase();
+}
+
+/**
  * Title of a publicly shared conversation, or null for anything else
  * (private, unknown, no title yet, API slow/down). Never throws — a
  * failed lookup must degrade to the generic HTML, not break the page.
@@ -79,6 +94,7 @@ export default {
     }
 
     const isApi = url.pathname.startsWith("/api");
+    const route = routePath(url.pathname);
     const targetUrl = new URL(request.url);
     targetUrl.hostname = isApi ? env.API_HOST : env.STATIC_HOST;
     targetUrl.protocol = "https:";
@@ -89,7 +105,7 @@ export default {
     // parallel and the rewrite adds no extra latency.
     const chatMatch =
       !isApi && env.CONVERSATION_PREVIEWS === "true" && request.method === "GET"
-        ? url.pathname.match(CHAT_PATH_RE)
+        ? route.match(CHAT_PATH_RE)
         : null;
     const titlePromise = chatMatch
       ? fetchPublicConversationTitle(chatMatch[1], env)
@@ -115,7 +131,7 @@ export default {
       }
     }
 
-    if (!NOT_INDEXED_RE.test(url.pathname)) return page;
+    if (!NOT_INDEXED_RE.test(route)) return page;
     const notIndexed = new Response(page.body, page);
     notIndexed.headers.set("X-Robots-Tag", "noindex, nofollow");
     return notIndexed;
