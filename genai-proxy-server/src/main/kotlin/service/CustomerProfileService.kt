@@ -17,6 +17,7 @@ import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.forbidden
 import com.genflowly.providers.Auth0UserInfo
+import com.genflowly.utils.adminEmailOf
 import com.genflowly.utils.isAdminProfile
 import com.genflowly.utils.profileName
 import com.genflowly.utils.profilePictureUrl
@@ -123,7 +124,7 @@ class CustomerProfileService(
                 } else {
                     customerProfileRepository.queryCustomerProfileBySub(sub)
                 }
-                item?.let(::identityOf)?.also { identity ->
+                item?.let { identityOf(sub, it) }?.also { identity ->
                     val adminPanel = (client ?: item["client"]?.s()) == AppConfig.CLIENT_ADMIN_PANEL
                     accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier, adminPanel))
                 }
@@ -139,14 +140,14 @@ class CustomerProfileService(
         return identity
     }
 
-    private fun identityOf(item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): AuthIdentity? {
+    private fun identityOf(sub: String, item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): AuthIdentity? {
         val customerId = item["customerId"]?.s() ?: return null
         return AuthIdentity(
             customerId = customerId,
             accountClass = item["accountClass"]?.s()?.takeIf { paygoEnabled },
             tier = item["tier"]?.s()?.takeIf { paygoEnabled },
             isAdmin = isAdminProfile(
-                customerId, item["email"]?.s(), item[CustomerProfileRepository.EMAIL_VERIFIED]?.bool() == true, appConfig
+                customerId, sub, item["email"]?.s(), item[CustomerProfileRepository.EMAIL_VERIFIED]?.bool() == true, appConfig
             )
         )
     }
@@ -188,12 +189,14 @@ class CustomerProfileService(
     /**
      * The (sub, client) profile, created on first sign-in. The email and admin
      * status come from Auth0 alone: [userInfo] reads the caller's /userinfo,
-     * and is asked for a new profile and for one whose email isn't yet a
-     * verified one (it then replaces the row's email, name and picture with
-     * Auth0's). [displayName] and [displayPicture] are the request's display
-     * fields, used for a new profile only when Auth0 gives none. An admin-panel
-     * account needs a verified email on the admin domain, else
-     * [ForbiddenException] ADMIN_ACCOUNT_REQUIRED and nothing is written.
+     * and is asked for a new profile, for one whose email isn't yet a verified
+     * one, and at every admin-panel sign-in (it then replaces the row's email,
+     * name and picture with Auth0's, so an address changed or removed in Auth0
+     * stops being admin). [displayName] and [displayPicture] are the request's
+     * display fields, used for a new profile only when Auth0 gives none. An
+     * admin-panel account needs Auth0 to answer with a verified email on the
+     * admin domain, else [ForbiddenException] ADMIN_ACCOUNT_REQUIRED: a new
+     * one is not written, an existing one keeps what Auth0 said.
      */
     suspend fun onboardCustomer(
         sub: String,
@@ -204,20 +207,18 @@ class CustomerProfileService(
         userInfo: suspend () -> Auth0UserInfo? = { null },
     ): com.genflowly.models.CustomerProfile {
         val existingCustomer = customerProfileRepository.getCustomerProfile(sub, client)
+        val adminPanel = client == AppConfig.CLIENT_ADMIN_PANEL
         val alreadyVerified = existingCustomer?.get(CustomerProfileRepository.EMAIL_VERIFIED)?.bool() == true
-        val info = if (alreadyVerified) null else userInfo()?.takeIf { it.sub == sub }
+        val info = if (alreadyVerified && !adminPanel) null else userInfo()?.takeIf { it.sub == sub }
+        val current = if (existingCustomer != null && info != null) refreshedIdentity(sub, client, existingCustomer, info) else existingCustomer
 
-        if (client == AppConfig.CLIENT_ADMIN_PANEL) {
-            val verifiedEmail = info?.verifiedEmail ?: existingCustomer?.get("email")?.s()?.takeIf { alreadyVerified }
-            requireAdminDomain(verifiedEmail)
-        }
+        if (adminPanel) requireAdminDomain(info?.verifiedEmail)
 
-        if (existingCustomer != null) {
+        if (existingCustomer != null && current != null) {
             val existingCustomerId = existingCustomer["customerId"]?.s()
                 ?: error("Customer profile exists but missing customerId field")
 
             logger.info { "User already onboarded with customerId=$existingCustomerId" }
-            val current = info?.let { refreshedIdentity(sub, client, existingCustomer, it) } ?: existingCustomer
 
             customerCredentialsService.ensureCollectionsExistAsync(existingCustomerId, authHeader)
 
@@ -249,7 +250,7 @@ class CustomerProfileService(
     }
 
     private fun requireAdminDomain(verifiedEmail: String?) {
-        val domain = verifiedEmail?.trim()?.substringAfterLast('@', "")?.lowercase()
+        val domain = adminEmailOf(verifiedEmail)?.substringAfterLast('@', "")
         if (domain.isNullOrEmpty() || domain != appConfig.adminEmailDomain) {
             forbidden(GeneralMessage.ADMIN_ACCOUNT_REQUIRED, "domain" to appConfig.adminEmailDomain)
         }

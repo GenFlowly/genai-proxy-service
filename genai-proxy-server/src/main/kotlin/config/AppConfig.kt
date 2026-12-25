@@ -38,6 +38,12 @@ data class AppConfig(
     val deviceKeyProofRequired: Boolean = false,
     /** Email domain required for admin-panel accounts (no leading @). */
     val adminEmailDomain: String,
+    /**
+     * AUTH0_ADMIN_CONNECTIONS: the Auth0 connections an admin may sign in with, as the sub's prefix
+     * before '|' ("auth0", "google-oauth2"), lowercase. An email admin on any other connection is not
+     * an admin. Empty: any connection. ADMIN_CUSTOMER_IDS are not limited by it.
+     */
+    val adminConnections: Set<String> = emptySet(),
     /** Deployment environment from APP_ENV: "production" on the prod Fly app, "development" otherwise. */
     val environment: String,
     /** Versioned bucket of batch-mode note documents (CUSTOMER_DOCUMENTS_BUCKET); null skips its purge. */
@@ -136,6 +142,7 @@ data class AppConfig(
             adminPanelAuth0ClientIds = envList("AUTH0_ADMIN_PANEL_CLIENT_IDS"),
             desktopAuth0ClientIds = envList("AUTH0_DESKTOP_CLIENT_IDS"),
             deviceKeyProofRequired = System.getenv("DEVICE_KEY_PROOF_REQUIRED")?.trim().equals("true", ignoreCase = true),
+            adminConnections = envList("AUTH0_ADMIN_CONNECTIONS"),
             adminEmailDomain = System.getenv("ADMIN_EMAIL_DOMAIN")?.trim()?.removePrefix("@")?.lowercase()
                 ?.takeIf { it.isNotEmpty() } ?: "genflowly.com",
             environment = System.getenv("APP_ENV")?.trim()?.lowercase()
