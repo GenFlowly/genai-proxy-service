@@ -151,7 +151,7 @@ async def preview_openapi(req: OpenApiPreviewRequest, request: Request) -> OpenA
     except Exception as e:
         logger.warning("OpenAPI preview fetch failed: %s", e)
         return OpenApiPreviewResponse(
-            ok=False, **messages.payload("CONNECTOR_PREVIEW_FETCH_FAILED", detail=str(e))
+            ok=False, **messages.payload("CONNECTOR_PREVIEW_FETCH_FAILED", detail=messages.vendor_reason(e))
         )
 
     if not response.ok:

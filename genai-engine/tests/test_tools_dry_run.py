@@ -85,6 +85,17 @@ class MaskingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn(SECRET, repr(out))
 
+    async def test_an_upstream_error_quoting_the_secret_is_redacted_in_the_detail(self):
+        with _creds(), patch.object(
+            tools_route.safe_client, "request",
+            AsyncMock(side_effect=RuntimeError(f"401 for token {SECRET} at https://x/?api_key={SECRET}")),
+        ):
+            out = await signed_call(dry_run, DryRunRequest(customer_id="c1", tool=_tool(), args={"q": "x"}))
+
+        self.assertEqual(out.code, "DRY_RUN_UNREACHABLE")
+        self.assertNotIn(SECRET, out.detail or "")
+        self.assertNotIn(SECRET, out.error)
+
     async def test_an_unreachable_destination_keeps_the_exception_text_as_the_detail(self):
         with _creds(), patch.object(
             tools_route.safe_client, "request",
