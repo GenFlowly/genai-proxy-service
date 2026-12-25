@@ -1,5 +1,8 @@
 package com.genflowly.activity
 
+import io.ktor.server.auth.jwt.JWTPrincipal
+import com.auth0.jwt.algorithms.Algorithm
+import com.auth0.jwt.JWT
 import com.genflowly.Routes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerRunRoutes
@@ -103,17 +106,22 @@ class TestRunRoutesTest {
         coEvery { runsClient.resumeRun(any(), any(), any()) } returns true
     }
 
-    private fun Application.module() {
+    /** [session]: the caller is a signed-in session of [cust]'s, as the editor's Try it is; else a developer key of theirs. */
+    private val sessionProfiles = mockk<com.genflowly.service.CustomerProfileService>(relaxed = true).also {
+        coEvery { it.getCustomerIdForToken(any(), any()) } returns cust
+    }
+
+    private fun Application.module(session: Boolean = false) {
         install(ContentNegotiation) { json() }
         install(Authentication) {
-            bearer("auth0") { authenticate { null } }
-            bearer("apiKey") { authenticate { ApiKeyPrincipal(cust) } }
+            bearer("auth0") { authenticate { if (session) JWTPrincipal(JWT.decode(JWT.create().withClaim("sub", "u").sign(Algorithm.none()))) else null } }
+            bearer("apiKey") { authenticate { if (session) null else ApiKeyPrincipal(cust) } }
         }
         routing {
             registerGenerateTextStreamRoutes(
                 orchestrator, mockk(relaxed = true), ExchangeSideEffects(memoryExtraction, indexing, AppScope()),
             )
-            registerRunRoutes(runsClient, mockk(relaxed = true), conversationService)
+            registerRunRoutes(runsClient, sessionProfiles, conversationService)
         }
     }
 
@@ -209,7 +217,7 @@ class TestRunRoutesTest {
 
     @Test
     fun `the owner reattaches to and resumes a test run without a conversation`() = testApplication {
-        application { module() }
+        application { module(session = true) }
         val runId = "test_${cust}_abc123"
 
         val stream = client.get("/api/v1/runs/$runId/stream") { bearerAuth("gfy_test") }
@@ -227,7 +235,7 @@ class TestRunRoutesTest {
 
     @Test
     fun `another customer's test run is not found and a chat run still needs its conversation`() = testApplication {
-        application { module() }
+        application { module(session = true) }
         val foreign = "test_CU2_abc123"
 
         assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/runs/$foreign/stream") { bearerAuth("gfy_test") }.status)

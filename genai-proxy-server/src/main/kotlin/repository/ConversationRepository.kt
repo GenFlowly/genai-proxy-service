@@ -69,18 +69,25 @@ data class PendingRun(
     val vendor: String,
     val model: String,
     val author: String? = null,
+    /** The run started from a Mac app (it has the Mac's runner id), so its Coding steps run on that Mac. */
+    val onMac: Boolean = false,
 ) {
-    fun encode(): String = (listOf(responseMessageId, runId, vendor, model) + listOfNotNull(author)).joinToString(DELIM)
+    fun encode(): String = (
+        listOf(responseMessageId, runId, vendor, model) +
+            if (onMac) listOf(author.orEmpty(), ON_MAC) else listOfNotNull(author)
+        ).joinToString(DELIM)
 
     /** [author], or [owner] for an entry from before it was recorded: only the owner's turns were kept then. */
     fun authorOr(owner: String): String = author ?: owner
 
     companion object {
         private const val DELIM = "\u001F"
+        private const val ON_MAC = "onMac"
         fun decode(s: String): PendingRun? {
             val p = s.split(DELIM)
-            if ((p.size != 4 && p.size != 5) || p[0].isEmpty() || p[1].isEmpty()) return null
-            return PendingRun(p[0], p[1], p[2], p[3], p.getOrNull(4)?.takeIf { it.isNotEmpty() })
+            if (p.size !in 4..6 || p[0].isEmpty() || p[1].isEmpty()) return null
+            if (p.size == 6 && p[5] != ON_MAC) return null
+            return PendingRun(p[0], p[1], p[2], p[3], p.getOrNull(4)?.takeIf { it.isNotEmpty() }, onMac = p.size == 6)
         }
     }
 }

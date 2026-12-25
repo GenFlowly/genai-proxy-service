@@ -12,6 +12,7 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.service.ChatKeyResolver
+import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationOpensInMacAppException
@@ -163,7 +164,9 @@ fun Route.registerRunRoutes(
             tags("Generation")
             summary = "Resume a durable run paused for human/client input"
             description = "Delivers the reply (raw JSON body) to a run paused on an in-graph " +
-                    "interrupt(); the run resumes from its checkpoint."
+                    "interrupt(); the run resumes from its checkpoint. A developer API key may not answer a run " +
+                    "a Mac app or a test started (403 GENERATION_RUN_ANSWER_NEEDS_SESSION): its answer may approve " +
+                    "a Coding step on the user's Mac."
             request {
                 queryParameter<String>("conversationId") { description = "Conversation the run belongs to; omitted for a test run"; required = false }
             }
@@ -177,6 +180,10 @@ fun Route.registerRunRoutes(
             }
             val body = call.receiveText()
             var runOwner = customerId
+            if (call.isDeveloperApiKey() && (com.genflowly.service.EngineRuns.isEngineRun(runId) || TestRuns.isTestRun(runId))) {
+                call.respondMessage(HttpStatusCode.Forbidden, GenerationMessage.GENERATION_RUN_ANSWER_NEEDS_SESSION)
+                return@post
+            }
             if (engineRelay != null && com.genflowly.service.EngineRuns.isEngineRun(runId)) {
                 if (!com.genflowly.service.EngineRuns.belongsTo(runId, customerId)) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
@@ -208,6 +215,10 @@ fun Route.registerRunRoutes(
                 }
                 if (runId !in pending.runIds) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
+                    return@post
+                }
+                if (call.isDeveloperApiKey() && runId in pending.macRunIds) {
+                    call.respondMessage(HttpStatusCode.Forbidden, GenerationMessage.GENERATION_RUN_ANSWER_NEEDS_SESSION)
                     return@post
                 }
                 runOwner = pending.owner

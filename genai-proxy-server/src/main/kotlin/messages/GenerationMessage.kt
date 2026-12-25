@@ -7,6 +7,8 @@ enum class GenerationMessage(override val english: String) : ServerMessage {
     GENERATION_RUN_NOT_ACTIVE("run is not active for this conversation"),
     GENERATION_RUN_NOT_FOUND("run not found"),
     GENERATION_RUN_ANSWER_FORBIDDEN("Only the owner or an editor can answer this"),
+    /** A developer API key answering a run a Mac app or a test started: the answer may approve a Coding step on the user's Mac. */
+    GENERATION_RUN_ANSWER_NEEDS_SESSION("This run can go on to run code on your Mac: answer it in the app, not with an API key."),
     GENERATION_ONE_EMBEDDING_MODEL("One embedding model is used for all data; send a single embeddingModel."),
     GENERATION_EMBEDDING_MODEL_UNSUPPORTED("Unsupported embedding model"),
     GENERATION_EMBEDDING_MODEL_LOCKED("The embedding model is locked and can't be changed."),
