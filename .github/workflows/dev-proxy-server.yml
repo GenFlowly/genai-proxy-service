@@ -218,7 +218,7 @@ jobs:
           # Masking guards against an accidental print. A job that can stop workflow commands can
           # read these secrets with its own AWS credentials anyway: the environment's branch rules
           # are what keep such a job from running.
-          masked() { require "$1" "$2"; printf '::add-mask::%s\n' "$2"; } # nosemgrep: unsafe-add-mask-workflow-command
+          masked() { require "$1" "$2"; printf '::add-mask::%s\n' "$2"; } # nosemgrep: unsafe-add-mask-workflow-command -- a job that can stop workflow commands can read these secrets with its own credentials; the mask only guards against accidental prints (UA-678)
           output() {
             aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack \
               --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text

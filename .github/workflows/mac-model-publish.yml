@@ -17,7 +17,7 @@ name: Mac Model Publish
 # build against the dev API, which reads the dev feed.
 on:
   # Runs main's own code and reads nothing from the run that triggered it.
-  workflow_run: # zizmor: ignore[dangerous-triggers]
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- runs main's own code and reads nothing from the triggering run (UA-697)
     workflows: [Mac App Release]
     types: [completed]
     branches: [main]
