@@ -4,6 +4,7 @@ package com.genflowly
 import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
 import com.genflowly.activity.admin.respondJwtChallenge
+import com.genflowly.config.BodyReadTimeouts
 import com.genflowly.config.RequestBodyBudget
 import com.genflowly.config.configureCors
 import com.genflowly.config.configureRateLimits
@@ -40,6 +41,7 @@ import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.plugins.contentnegotiation.*
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
 import org.koin.core.context.startKoin
 import org.koin.ktor.ext.get
 import org.slf4j.LoggerFactory
@@ -389,7 +391,12 @@ fun Application.module() {
         auth0Config.serving.requestBodyLimitBytes,
         mapOf(Routes.SYNC_VECTORS to auth0Config.serving.syncVectorsBodyLimitBytes),
         RequestBodyBudget(
-            maxOf(auth0Config.serving.requestBodyBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
+            capacity = maxOf(auth0Config.serving.requestBodyBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
+            perClient = maxOf(auth0Config.serving.requestBodyClientBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
+        ),
+        BodyReadTimeouts(
+            idle = auth0Config.serving.requestBodyIdleTimeoutSeconds.seconds,
+            total = auth0Config.serving.requestBodyReadTimeoutSeconds.seconds,
         ),
     )
     configureRateLimits(auth0Config.serving.rateLimitPerIpPerMinute)

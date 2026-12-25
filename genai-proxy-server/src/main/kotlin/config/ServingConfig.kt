@@ -26,6 +26,12 @@ data class ServingConfig(
      * hold together; a call that would pass it is 503 SERVER_BUSY with Retry-After (RequestBodyLimits).
      */
     val requestBodyBudgetBytes: Long = DEFAULT_REQUEST_BODY_BUDGET_BYTES,
+    /** REQUEST_BODY_CLIENT_BUDGET_BYTES: the share of that budget one client (account, else IP) may hold. */
+    val requestBodyClientBudgetBytes: Long = DEFAULT_REQUEST_BODY_CLIENT_BUDGET_BYTES,
+    /** REQUEST_BODY_IDLE_TIMEOUT_SECONDS: a body that sends no byte for this long is 408. */
+    val requestBodyIdleTimeoutSeconds: Long = DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS,
+    /** REQUEST_BODY_READ_TIMEOUT_SECONDS: a body not all there after this long is 408. */
+    val requestBodyReadTimeoutSeconds: Long = DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECONDS,
     /** WEBSOCKET_MAX_FRAME_BYTES: the largest WebSocket frame a client may send (the voice relay). */
     val webSocketMaxFrameBytes: Long = DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
     /**
@@ -39,6 +45,9 @@ data class ServingConfig(
         const val DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES = 16L * 1024 * 1024
         const val DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE = 1200
         const val DEFAULT_REQUEST_BODY_BUDGET_BYTES = 64L * 1024 * 1024
+        const val DEFAULT_REQUEST_BODY_CLIENT_BUDGET_BYTES = 16L * 1024 * 1024
+        const val DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS = 15L
+        const val DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECONDS = 120L
         const val DEFAULT_WEBSOCKET_MAX_FRAME_BYTES = 256L * 1024
 
         /** Whether user content may be logged: asked for with LOG_CONTENT=true, and never in production. */
@@ -65,6 +74,9 @@ data class ServingConfig(
                 rateLimitPerIpPerMinute = env("RATE_LIMIT_PER_IP_PER_MINUTE")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
                     ?: DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
                 requestBodyBudgetBytes = positiveLong("REQUEST_BODY_BUDGET_BYTES") ?: DEFAULT_REQUEST_BODY_BUDGET_BYTES,
+                requestBodyClientBudgetBytes = positiveLong("REQUEST_BODY_CLIENT_BUDGET_BYTES") ?: DEFAULT_REQUEST_BODY_CLIENT_BUDGET_BYTES,
+                requestBodyIdleTimeoutSeconds = positiveLong("REQUEST_BODY_IDLE_TIMEOUT_SECONDS") ?: DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS,
+                requestBodyReadTimeoutSeconds = positiveLong("REQUEST_BODY_READ_TIMEOUT_SECONDS") ?: DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECONDS,
                 webSocketMaxFrameBytes = positiveLong("WEBSOCKET_MAX_FRAME_BYTES") ?: DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
                 logContent = contentLoggingAllowed(environment, env("LOG_CONTENT")),
             )

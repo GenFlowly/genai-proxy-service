@@ -4,7 +4,8 @@ import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.MalformedRequestBodyException
 import com.genflowly.messages.errorResponse
 import com.genflowly.messages.isMalformedRequest
-import com.genflowly.messages.isRequestTooLarge
+import com.genflowly.messages.bodyRefusal
+import com.genflowly.messages.respondBodyRefusal
 import com.genflowly.messages.respondInternalError
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
@@ -22,7 +23,7 @@ import mu.KotlinLogging
 private val logger = KotlinLogging.logger {}
 
 /**
- * A body over its size limit answers 413 REQUEST_TOO_LARGE on every route (configureRequestBodyLimits).
+ * A body refused while it was read answers 413, 408 or 503 on every route (configureRequestBodyLimits).
  *
  * A request the server can't read answers 400 INVALID_REQUEST_FORMAT on every route, with none
  * of the parser's text: Ktor's names the server's classes ("Failed to convert request body to
@@ -60,8 +61,7 @@ private fun unreadableBody(e: Exception): MalformedRequestBodyException {
 private val RequestErrors = createApplicationPlugin("RequestErrors") {
     on(CallFailed) { call, cause ->
         when {
-            cause.isRequestTooLarge() && !call.response.isCommitted ->
-                call.respond(HttpStatusCode.PayloadTooLarge, errorResponse(GeneralMessage.REQUEST_TOO_LARGE))
+            cause.bodyRefusal() != null && !call.response.isCommitted -> call.respondBodyRefusal(cause.bodyRefusal()!!)
             cause.isMalformedRequest() -> call.respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
             cause is CancellationException || call.response.isCommitted || defaultExceptionStatusCode(cause) != null -> Unit
             else -> call.respondInternalError(cause)

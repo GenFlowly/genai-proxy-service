@@ -17,6 +17,7 @@ import io.ktor.server.request.path
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.min
 import mu.KotlinLogging
@@ -28,8 +29,9 @@ private val UNMETERED_PATHS = setOf("/health", "/metrics")
 
 /**
  * A token bucket per client: [perMinute] requests a minute, refilled evenly, at most [perMinute]
- * at once. [maxClients] bounds the buckets kept; past it, the buckets of clients idle long enough
- * to be full again go first, since forgetting one costs that client nothing.
+ * at once. [maxClients] bounds the buckets kept. Past it, the buckets of clients idle long enough to
+ * be full again go first, since forgetting one costs that client nothing; if that isn't enough, the
+ * least recently used tenth goes next. No budget is ever reset for a client still sending.
  */
 class ClientRateLimiter(
     private val perMinute: Int,
@@ -40,11 +42,14 @@ class ClientRateLimiter(
 
     private val buckets = ConcurrentHashMap<String, Bucket>()
     private val refillPerNano = perMinute / 60_000_000_000.0
+    private val pruning = AtomicBoolean(false)
+
+    val size: Int get() = buckets.size
 
     /** Null when [client] may go ahead (one token taken), else the seconds until it may. */
     fun tryAcquire(client: String): Long? {
         val now = nanoTime()
-        if (buckets.size >= maxClients) prune(now)
+        if (buckets.size >= maxClients && !buckets.containsKey(client)) prune(now)
         val bucket = buckets.computeIfAbsent(client) { Bucket(perMinute.toDouble(), now) }
         synchronized(bucket) {
             bucket.tokens = min(perMinute.toDouble(), bucket.tokens + (now - bucket.updatedAt) * refillPerNano)
@@ -58,10 +63,20 @@ class ClientRateLimiter(
     }
 
     private fun prune(now: Long) {
-        buckets.entries.removeIf { (_, bucket) ->
-            synchronized(bucket) { bucket.tokens + (now - bucket.updatedAt) * refillPerNano >= perMinute }
+        if (!pruning.compareAndSet(false, true)) return
+        try {
+            buckets.entries.removeIf { (_, bucket) ->
+                synchronized(bucket) { bucket.tokens + (now - bucket.updatedAt) * refillPerNano >= perMinute }
+            }
+            if (buckets.size < maxClients) return
+            val oldest = buckets.entries
+                .map { (key, bucket) -> key to synchronized(bucket) { bucket.updatedAt } }
+                .sortedBy { it.second }
+                .take((maxClients / 10).coerceAtLeast(1))
+            oldest.forEach { (key, _) -> buckets.remove(key) }
+        } finally {
+            pruning.set(false)
         }
-        if (buckets.size >= maxClients) buckets.clear()
     }
 }
 

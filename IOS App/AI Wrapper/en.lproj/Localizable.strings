@@ -2800,6 +2800,7 @@
 "serverMessages.REQUEST_TOO_LARGE" = "The request is too large.";
 "serverMessages.RATE_LIMITED" = "Too many requests. Try again shortly.";
 "serverMessages.SERVER_BUSY" = "The server is busy. Try again shortly.";
+"serverMessages.REQUEST_TIMEOUT" = "The request arrived too slowly. Try again.";
 "serverMessages.GENERATION_NO_AI_VENDOR" = "At least one AI vendor must be provided";
 "serverMessages.GENERATION_USAGE_NOT_FOUND" = "Message not found or usage not available";
 "serverMessages.GENERATION_RUN_NOT_ACTIVE" = "run is not active for this conversation";

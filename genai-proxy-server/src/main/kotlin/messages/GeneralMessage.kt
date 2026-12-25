@@ -18,4 +18,5 @@ enum class GeneralMessage(override val english: String) : ServerMessage {
     REQUEST_TOO_LARGE("The request is too large."),
     RATE_LIMITED("Too many requests. Try again shortly."),
     SERVER_BUSY("The server is busy. Try again shortly."),
+    REQUEST_TIMEOUT("The request arrived too slowly. Try again."),
 }
