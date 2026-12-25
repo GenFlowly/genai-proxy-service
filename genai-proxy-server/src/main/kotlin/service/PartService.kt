@@ -312,10 +312,13 @@ class PartService(
             if (scope == PartScope.LIBRARY || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, ID_PREFIX) else emptyList()
         }
         val direct = async {
-            if (scope == PartScope.SHARED || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX) else emptyList()
+            if ((scope == PartScope.SHARED || scope == PartScope.ALL) && customerId != PUBLIC_CUSTOMER_ID) {
+                shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX)
+            } else emptyList()
         }
         val roles = mutableMapOf<String, ShareRole>()
-        library.await().forEach { (id, role) -> roles[id] = role }
+        // A public share is read-only whatever an old row says (SharePolicy grants PUBLIC VIEW only).
+        library.await().forEach { (id, _) -> roles[id] = ShareRole.VIEW }
         direct.await().forEach { (id, role) -> if (role == ShareRole.EDIT || id !in roles) roles[id] = role }
         val mine = ownRows.await().groupBy { it.id }.values.map { rows -> rows.maxBy { it.version } to ShareRole.OWNER }
         val own = mine.map { it.first.id }.toSet()
