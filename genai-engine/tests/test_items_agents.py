@@ -110,13 +110,26 @@ class SystemAgentsTest(AgentsCase):
             listed = agents.get_agent(self.storage, "local", built["graphId"])
             self.assertEqual((listed["isTemplate"], listed["isSystem"]), (True, True))
 
+    def test_the_default_chat_agent_is_seeded_as_the_cloud_published_it(self):
+        """UA-667: the System default is the cloud's default Chat agent (memory, an LLM step with the built-in tools),
+        so the picker shows it and a turn without a pick runs it."""
+        import reference
+        from items import agents
+
+        default = [a for a in reference.system_agents() if a["isDefault"]]
+        self.assertEqual([a["graphId"] for a in default], [agents.seeded_id("GRP", "system-agent", "chat")])
+        listed = agents.listing(self.storage, "local")["agents"]
+        self.assertEqual((listed[0]["graphId"], listed[0]["isDefault"], listed[0]["isSystem"], listed[0]["category"]),
+                         (default[0]["graphId"], True, True, "CONVERSATION"))
+        self.assertEqual([n["nodeType"] for n in listed[0]["nodes"]], ["MEMORY", "RESPONSE_GENERATOR", "TOOL_EXECUTOR"])
+        self.assertEqual(sum(1 for a in listed if a["isDefault"]), 1)
+
     def test_the_system_default_comes_first_then_own_agents_then_the_other_system_agents(self):
         from items import agents
 
-        self.system_agent("GRP-DEF", "Default", is_default=True, category="CONVERSATION")
         own = self.create(PLAIN_STEPS, PLAIN_EDGES)
         ids = [a["graphId"] for a in agents.listing(self.storage, "CU1")["agents"]]
-        self.assertEqual(ids[:2], ["GRP-DEF", own["graphId"]])
+        self.assertEqual(ids[:2], [agents.seeded_id("GRP", "system-agent", "chat"), own["graphId"]])
         self.assertIn("bundled:claude-code", ids[2:])
 
     def test_the_list_filters_by_category_when_asked(self):
