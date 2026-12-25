@@ -45,7 +45,8 @@ primary_region = "iad"
   # Per machine: past soft_limit fly-proxy prefers another machine, past
   # hard_limit it holds the request back, so one JVM (-Xmx512m, Dockerfile)
   # never works on more than hard_limit requests at once. Request bodies are
-  # capped at REQUEST_BODY_LIMIT_BYTES (8 MiB by default) and each client IP at
+  # capped at REQUEST_BODY_LIMIT_BYTES (8 MiB by default), all bodies in flight
+  # together at REQUEST_BODY_BUDGET_BYTES (64 MiB) and each client IP at
   # RATE_LIMIT_PER_IP_PER_MINUTE (ServingConfig).
   [http_service.concurrency]
     type = "requests"

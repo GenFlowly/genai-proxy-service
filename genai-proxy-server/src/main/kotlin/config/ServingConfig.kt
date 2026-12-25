@@ -19,8 +19,15 @@ data class ServingConfig(
     val requestBodyLimitBytes: Long = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
     /** SYNC_VECTORS_BODY_LIMIT_BYTES: the largest body of a Mac's vector push, whose rows carry whole embeddings. */
     val syncVectorsBodyLimitBytes: Long = DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
-    /** RATE_LIMIT_PER_IP_PER_MINUTE: requests a minute one client IP may make; 0 turns the limit off. */
+    /** RATE_LIMIT_PER_IP_PER_MINUTE: requests a minute one client IP (an IPv6 /64) may make; 0 turns the limit off. */
     val rateLimitPerIpPerMinute: Int = DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
+    /**
+     * REQUEST_BODY_BUDGET_BYTES: the request body bytes all calls in flight on this instance may
+     * hold together; a call that would pass it is 503 SERVER_BUSY with Retry-After (RequestBodyLimits).
+     */
+    val requestBodyBudgetBytes: Long = DEFAULT_REQUEST_BODY_BUDGET_BYTES,
+    /** WEBSOCKET_MAX_FRAME_BYTES: the largest WebSocket frame a client may send (the voice relay). */
+    val webSocketMaxFrameBytes: Long = DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
     /**
      * LOG_CONTENT: "true" logs request payloads and conversation text, outside production only.
      * Off unless set, and refused when APP_ENV is production ([contentLoggingAllowed]).
@@ -31,6 +38,8 @@ data class ServingConfig(
         const val DEFAULT_REQUEST_BODY_LIMIT_BYTES = 8L * 1024 * 1024
         const val DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES = 16L * 1024 * 1024
         const val DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE = 1200
+        const val DEFAULT_REQUEST_BODY_BUDGET_BYTES = 64L * 1024 * 1024
+        const val DEFAULT_WEBSOCKET_MAX_FRAME_BYTES = 256L * 1024
 
         /** Whether user content may be logged: asked for with LOG_CONTENT=true, and never in production. */
         fun contentLoggingAllowed(environment: String, logContentEnv: String?): Boolean =
@@ -55,6 +64,8 @@ data class ServingConfig(
                 syncVectorsBodyLimitBytes = positiveLong("SYNC_VECTORS_BODY_LIMIT_BYTES") ?: DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
                 rateLimitPerIpPerMinute = env("RATE_LIMIT_PER_IP_PER_MINUTE")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
                     ?: DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
+                requestBodyBudgetBytes = positiveLong("REQUEST_BODY_BUDGET_BYTES") ?: DEFAULT_REQUEST_BODY_BUDGET_BYTES,
+                webSocketMaxFrameBytes = positiveLong("WEBSOCKET_MAX_FRAME_BYTES") ?: DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
                 logContent = contentLoggingAllowed(environment, env("LOG_CONTENT")),
             )
         }
