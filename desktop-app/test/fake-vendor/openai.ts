@@ -10,16 +10,18 @@ export interface VendorCall {
 }
 
 export interface FakeOpenAiOptions {
-  /** The reply's words, streamed one per tick. */
-  words?: () => string[];
+  /** The reply's words, streamed one per tick; the call is given, so a reply can depend on what was asked. */
+  words?: (call: VendorCall) => string[];
   tickMs?: () => number;
 }
 
 /**
  * A fake OpenAI on loopback for the real sidecar's turns (the gateway is pointed at it with
  * GENFLOWLY_GATEWAY_OPENAI_URL and GENFLOWLY_TEST_GATEWAY_HTTP=1): `/v1/responses` streams the
- * Responses API's events, `/v1/chat/completions` the chat completions' chunks, and the Realtime
- * client secret and WebRTC offer answer as OpenAI's do. Nothing reaches a real vendor.
+ * Responses API's events, `/v1/chat/completions` the chat completions' chunks (either one the whole
+ * reply as JSON when the call doesn't stream, as a title or the memory extraction asks), `/v1/models`
+ * lists one model (the key check), and the Realtime client secret and WebRTC offer answer as
+ * OpenAI's do. Nothing reaches a real vendor.
  */
 export class FakeOpenAi {
   readonly calls: VendorCall[] = [];
@@ -36,8 +38,9 @@ export class FakeOpenAi {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
-        this.calls.push({ method: req.method ?? '', url: req.url ?? '', authorization: req.headers.authorization, body });
-        this.answer(req.url ?? '', res);
+        const call: VendorCall = { method: req.method ?? '', url: req.url ?? '', authorization: req.headers.authorization, body };
+        this.calls.push(call);
+        this.answer(call, res);
       });
     });
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', () => resolve()));
@@ -52,13 +55,39 @@ export class FakeOpenAi {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
-  private answer(url: string, res: http.ServerResponse): void {
-    const words = this.options.words?.() ?? ['Hel', 'lo ', 'from ', 'the ', 'fake.'];
+  private answer(call: VendorCall, res: http.ServerResponse): void {
+    const { url } = call;
+    const words = this.options.words?.(call) ?? ['Hel', 'lo ', 'from ', 'the ', 'fake.'];
     const tickMs = this.options.tickMs?.() ?? 20;
+    // The key check (hosts/mac/models.py): one cheap call on the staged key.
+    if (url.startsWith('/v1/models')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'gpt-5.4-nano', object: 'model', owned_by: 'fake' }] }));
+      return;
+    }
+    let streaming = true;
+    try {
+      streaming = (JSON.parse(call.body) as { stream?: unknown }).stream === true;
+    } catch {
+      // Not JSON: streamed, as before.
+    }
+    const usage = { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 };
+    // A call without `stream` (a title, the memory extraction) gets the whole reply as JSON, as OpenAI answers one.
+    if (url.startsWith('/v1/chat/completions') && !streaming) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'c1', object: 'chat.completion', created: 1, model: 'gpt-5.4-nano', choices: [{ index: 0, message: { role: 'assistant', content: words.join('') }, finish_reason: 'stop' }], usage }));
+      return;
+    }
+    if (url.startsWith('/v1/responses') && !streaming) {
+      const text = words.join('');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'resp_1', object: 'response', created_at: 1, model: 'gpt-5.4-nano', status: 'completed', output: [{ id: 'msg_1', type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] }], usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } }));
+      return;
+    }
     if (url.startsWith('/v1/chat/completions')) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const word of words) res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-5.4-nano', choices: [{ index: 0, delta: { content: word }, finish_reason: null }] })}\n\n`);
-      res.end(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-5.4-nano', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } })}\n\ndata: [DONE]\n\n`);
+      res.end(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-5.4-nano', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage })}\n\ndata: [DONE]\n\n`);
       return;
     }
     if (url.startsWith('/v1/realtime/client_secrets')) {

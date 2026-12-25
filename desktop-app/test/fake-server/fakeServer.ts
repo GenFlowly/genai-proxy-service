@@ -103,11 +103,25 @@ export const FAKE_ZIP_PIECE_BYTES = 256 * 1024;
 export const FAKE_ZIP_BYTES = FAKE_ZIP_PIECES * FAKE_ZIP_PIECE_BYTES;
 const FAKE_ZIP_PAUSE_MS = 150;
 
+/** An engine package on the feed (`engines`), as the release workflow lists one (UA-601), with the zip it serves. */
+export interface FakeEnginePackage {
+  version: string;
+  bytes: number;
+  sha256: string;
+  manifestSha256: string;
+  minimumMacOS?: string;
+  zip: Buffer;
+}
+
 /** A release on the update feed, as the release workflow publishes it. */
 export interface FakeRelease {
   currentRelease: string;
   minimumVersion?: string;
   notes?: string;
+  /** The engine version the release is paired with (UA-601); the updater downloads it before the zip. */
+  engine?: string;
+  /** The engine packages the feed offers. */
+  engines?: FakeEnginePackage[];
 }
 
 /** A saved coding preference, as preference.response.json has it. */
@@ -231,10 +245,17 @@ export class FakeServer {
       return { json: {
         currentRelease: version,
         ...(release.minimumVersion && { minimumVersion: release.minimumVersion }),
-        releases: [{ version, updateTo: {
+        releases: [{ version, ...(release.engine && { engine: release.engine }), updateTo: {
           version, name: `Unbiase Code ${version}`, notes: release.notes ?? '', pub_date: new Date().toISOString(), url: `${this.url}/api/v1/desktop/releases/${version}/zip`,
         } }],
+        ...(release.engines && { engines: release.engines.map(({ zip: _zip, ...entry }) => ({ ...entry, packageUrl: `/api/v1/desktop/releases/download?engine=${entry.version}` })) }),
       } };
+    });
+    // An engine package's zip (UA-601), by the feed's `packageUrl`.
+    this.route('GET /api/v1/desktop/releases/download', (req) => {
+      const engine = this.release?.engines?.find((entry) => entry.version === req.query.engine);
+      if (!engine) return { status: 404, json: { code: 'DESKTOP_RELEASE_NOT_FOUND' } };
+      return { bytes: { contentType: 'application/zip', pieces: [engine.zip], pauseMs: 0 } };
     });
     this.route('GET /api/v1/desktop/releases/:version/zip', (req) => {
       const release = this.release;

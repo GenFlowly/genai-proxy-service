@@ -7,11 +7,12 @@ import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { SECRETS_FILE } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
-import { FakeServer, RecordedRequest } from '../fake-server/fakeServer';
+import { FakeServer } from '../fake-server/fakeServer';
 import { plant, scan } from '../helpers/secretScan';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
+import { ACCOUNT_PAGE, mountApi, syncNow as syncNowOn } from './syncApi';
 import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP, WITH_ENGINE } from './webBuild';
 
 /*
@@ -26,31 +27,9 @@ import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncS
 
 const USER = { id: '11111111-1111-4111-8111-111111111111', name: 'Neel K', email: 'n@example.com' };
 const TOKEN = 'e2e-sync-token-1';
-const ACCOUNT = `${APP_SCHEME_ORIGIN}/settings/mac-app/account`;
 const CONNECTORS = `${APP_SCHEME_ORIGIN}/settings/connectors/connectors`;
 /** A remote connector's address: never called here, only kept and synced. */
 const REMOTE_URL = 'https://mcp.e2e-remote.example/mcp';
-
-/** The fake server answering as our API does to a signed-in page, with the sync route mounted. */
-function mountApi(server: FakeServer, sync: FakeSyncServer): void {
-  const forward = (request: RecordedRequest) => {
-    const answer = sync.respond({ method: request.method, query: new URLSearchParams(request.query), headers: request.headers, body: request.body });
-    return answer ? { status: answer.status, json: answer.body } : { status: 500, json: { code: 'LOST' } };
-  };
-  server.route('GET /api/v1/sync/build', forward);
-  server.route('POST /api/v1/sync/build', forward);
-  const credentials = (path: string) => (request: RecordedRequest) => {
-    const answer = sync.respond({ method: request.method, path, query: new URLSearchParams(request.query), headers: request.headers, body: request.body });
-    return answer ? { status: answer.status, json: answer.body } : { status: 500, json: { code: 'LOST' } };
-  };
-  server.route('GET /api/v1/tool-credentials/sealing-key', credentials('/api/v1/tool-credentials/sealing-key'));
-  server.route('POST /api/v1/tool-credentials', credentials('/api/v1/tool-credentials'));
-  server.route('GET /api/v1/connectors', () => ({ json: sync.connectorList() }));
-  server.route('POST /api/v1/onboard', () => ({ json: { customerId: USER.id, customerName: USER.name, onboardingCompleted: true, aiConfigPreferences: {} } }));
-  server.route('GET /api/v1/profile', () => ({ json: { customerId: USER.id, name: USER.name, email: USER.email, isDiscoverable: false } }));
-  server.route('GET /api/v1/agents', () => ({ json: { agents: [] } }));
-  server.route('GET /api/v1/providers', () => ({ json: { providers: [] } }));
-}
 
 test.describe('Signed-in sync (UA-466), CI mode', () => {
   test.describe.configure({ mode: 'serial' });
@@ -84,13 +63,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
   }, [method, apiPath, body, `Bearer ${HOST_TOKEN_MARKER}`] as const);
   const device = () => page().evaluate(() => (window as unknown as { unbiaseCode: { device(): Promise<{ id: string; name: string }> } }).unbiaseCode.device());
   const vaultNames = () => Object.keys((JSON.parse(fs.readFileSync(path.join(profile, SECRETS_FILE), 'utf8')) as { namespaces: Record<string, Record<string, unknown>> }).namespaces.connector ?? {});
-  const syncNow = async () => {
-    await page().goto(ACCOUNT);
-    const button = page().getByTestId('mac-account-sync-now');
-    await expect(button).toBeEnabled({ timeout: 15_000 });
-    await button.click();
-    await expect.poll(async () => (await syncStatus(app())).phase, { timeout: 20_000 }).not.toBe('syncing');
-  };
+  const syncNow = () => syncNowOn(app(), page());
 
   test.beforeAll(async () => {
     guard = vendorGuard();
@@ -113,7 +86,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     }
     sync = await new FakeSyncServer().start();
     server = await new FakeServer().start();
-    mountApi(server, sync);
+    mountApi(server, sync, USER);
     launched = await launchApp({ userDataDir: profile, env: { GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: server.url, GENFLOWLY_TEST_UPDATE_DELAY_MS: '600000', ...fakeCliEnv('codex', 'happy-path') } });
     await pageReady(launched.window);
     // As This Mac: a remote connector with its key in the vault, and a server that runs on this Mac.
@@ -166,7 +139,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     expect([...sync.messages.values()].filter((m) => m.conversationId === localConversationId).map((m) => m.text ?? m.content)).toEqual(['Hello from the Mac', 'Hello back']);
     expect(server.requestsTo('/api/v1/sync/build').every((r) => r.headers.authorization === `Bearer ${TOKEN}`)).toBe(true);
     await expect.poll(async () => (await syncStatus(app())).pendingCount, { timeout: 20_000 }).toBe(0);
-    await page().goto(ACCOUNT);
+    await page().goto(ACCOUNT_PAGE);
     await expect(page().getByTestId('mac-account-signed-in')).toBeVisible({ timeout: 15_000 });
     await expect(page().getByTestId('mac-account-pending')).toHaveText('0');
     await expect(page().getByTestId('mac-account-last-sync')).not.toHaveText(/never/i);
@@ -215,7 +188,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     await syncNow();
     await expect.poll(async () => (await syncStatus(app())).online, { timeout: 20_000 }).toBe(false);
     expect((await syncStatus(app())).pendingCount).toBeGreaterThan(0);
-    await page().goto(ACCOUNT);
+    await page().goto(ACCOUNT_PAGE);
     await expect(page().getByTestId('mac-account-offline')).toBeVisible({ timeout: 15_000 });
     await expect(page().getByTestId('mac-account-pending')).not.toHaveText('0');
     await screenshot(app(), path.join(screenshotsDir(test.info()), '32-sync-offline.png'));
