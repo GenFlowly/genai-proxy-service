@@ -740,7 +740,12 @@ class InstructionService(
         )
     }
 
-    /** Shares [instructionId] as [SharePolicy] allows [sharedByCustomerId]: its creator, or a collaborator adding people as VIEW. */
+    /**
+     * Shares [instructionId] as [SharePolicy] allows [sharedByCustomerId]: its
+     * creator, or a collaborator adding people as VIEW. A person not shared
+     * with yet must be one the sharer may name ([SharedUsersResolver.mayShareWith]),
+     * else it is refused as a block is.
+     */
     suspend fun shareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String, role: ShareRole) {
         SharePolicy.requireGrantable(role)
         val instruction = sharedRow(instructionId) ?: throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
@@ -757,7 +762,10 @@ class InstructionService(
             SharePolicy.Grant.REFUSED -> throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
             SharePolicy.Grant.WRITE -> Unit
         }
-        if (existing == null) ensureInstructionIsShareable(instructionId, instruction.name, instruction.instructions)
+        if (existing == null) {
+            if (!sharedUsersResolver.mayShareWith(sharedByCustomerId, targetCustomerId)) throw UserBlockedException()
+            ensureInstructionIsShareable(instructionId, instruction.name, instruction.instructions)
+        }
         shareRepository.shareEntityWithCustomer(instructionId, targetCustomerId, sharedByCustomerId, role)
         changed(instructionId, instruction.creator)
     }
@@ -805,7 +813,7 @@ class InstructionService(
                 if (!hasEdit) {
                     throw editForbidden(customerId, instructionId)
                 }
-                return sharedUsers
+                return sharedUsersResolver.getUsersWithSharedEntityFor(customerId, instructionId)
             }
 
             return sharedUsersResolver.getUsersWithSharedEntity(instructionId)

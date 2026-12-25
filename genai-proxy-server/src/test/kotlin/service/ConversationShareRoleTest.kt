@@ -51,6 +51,7 @@ class ConversationShareRoleTest {
         coEvery { conversationRepo.getMessagesForConversation(conv) } returns emptyList()
         coEvery { shareRepo.getConversationShareRow(conv, any()) } answers { shares[secondArg()] }
         coEvery { shareRepo.getConversationShare(conv, any()) } answers { shares[secondArg()]?.role }
+        coEvery { resolver.mayShareWith(any(), any()) } returns true
         shares[editor] = ShareRow(editor, ShareRole.EDIT, owner)
         shares[viewer] = ShareRow(viewer, ShareRole.VIEW, owner)
     }

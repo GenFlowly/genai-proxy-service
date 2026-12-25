@@ -432,8 +432,9 @@ class PartService(
      * Shares [partId] with [targetCustomerId] as [role]; PUBLIC puts it in the
      * Library. [SharePolicy] says who may: its creator, or a collaborator
      * adding people as VIEW (only the creator publishes). A block either way
-     * refuses it, and a first share (publishing included) must pass the
-     * content rules.
+     * refuses it, as does a person the sharer may not name
+     * ([SharedUsersResolver.mayShareWith]), and a first share (publishing
+     * included) must pass the content rules.
      */
     suspend fun sharePart(partId: String, targetCustomerId: String, sharedBy: String, role: ShareRole) {
         SharePolicy.requireGrantable(role)
@@ -449,7 +450,10 @@ class PartService(
             SharePolicy.Grant.REFUSED -> forbidden(PartMessage.PART_SHARE_FORBIDDEN)
             SharePolicy.Grant.WRITE -> Unit
         }
-        if (existing == null) ensureShareable(partId, part.name, part.text)
+        if (existing == null) {
+            if (targetCustomerId != SharePolicy.PUBLIC && sharedUsers?.mayShareWith(sharedBy, targetCustomerId) != true) throw UserBlockedException()
+            ensureShareable(partId, part.name, part.text)
+        }
         shares.shareEntityWithCustomer(partId, targetCustomerId, sharedBy, role)
         logger.info { "Shared part $partId with $targetCustomerId (${role.name}) by $sharedBy" }
         changed(partId, part.creator)
@@ -481,10 +485,11 @@ class PartService(
     private fun isCollaborator(shared: List<com.genflowly.repository.ShareRow>, customerId: String): Boolean =
         shared.any { it.sharedWith == customerId && it.role == ShareRole.EDIT }
 
-    /** Who [partId] is shared with, for its creator and people it's shared with to edit. */
+    /** Who [partId] is shared with: everyone for its creator, for an editor the people [SharedUsersResolver] lets them see. */
     suspend fun getSharedUsers(customerId: String, partId: String): List<com.genflowly.models.CustomerProfile> {
-        requireOwnerOrEdit(customerId, partId)
-        return sharedUsers?.getUsersWithSharedEntity(partId).orEmpty()
+        val part = requireOwnerOrEdit(customerId, partId)
+        return if (part.creator == customerId) sharedUsers?.getUsersWithSharedEntity(partId).orEmpty()
+        else sharedUsers?.getUsersWithSharedEntityFor(customerId, partId).orEmpty()
     }
 
     /** [partId]'s latest version when [customerId] may share it; PART_NOT_FOUND when they can't see it. */

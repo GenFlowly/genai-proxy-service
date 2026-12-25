@@ -33,9 +33,12 @@ class SharingModerationTest {
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val blockRepo = mockk<CustomerBlockRepository>(relaxed = true)
     private val blockService = mockk<BlockService>(relaxed = true)
+    private val resolver = mockk<SharedUsersResolver>(relaxed = true).also {
+        coEvery { it.mayShareWith(any(), any()) } returns true
+    }
     private val conversations = ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), blockRepo, filter)
     private val management = ConversationManagementService(
-        conversations, conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        conversations, conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), resolver,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
 
@@ -118,7 +121,6 @@ class SharingModerationTest {
     }
 
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true)
-    private val resolver = mockk<SharedUsersResolver>(relaxed = true)
     private val instructionService = InstructionService(
         instructionRepo, shareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter

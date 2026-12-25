@@ -465,7 +465,10 @@ class ConversationManagementService(
     /**
      * Shares [conversationId] with [targetCustomerId] (a person, or PUBLIC for
      * the link) as [role], as [SharePolicy] allows [sharedByCustomerId]: the
-     * owner, or a collaborator adding people as VIEW.
+     * owner, or a collaborator adding people as VIEW. A person not shared
+     * with yet must be one the sharer may name ([SharedUsersResolver.mayShareWith]);
+     * anyone else is refused as a block is (UserBlockedException), so the
+     * answer doesn't tell an unknown id, a hidden profile and a block apart.
      */
     suspend fun shareConversation(
         conversationId: String,
@@ -492,6 +495,7 @@ class ConversationManagementService(
             SharePolicy.Grant.WRITE -> Unit
         }
         if (existing == null) {
+            if (!sharedUsersResolver.mayShareWith(sharedByCustomerId, targetCustomerId)) throw UserBlockedException()
             ensureConversationIsShareable(conversationId, owner.customerId)
         }
         shareRepository.shareConversationWithCustomer(conversationId, targetCustomerId, sharedByCustomerId, role)
@@ -521,12 +525,14 @@ class ConversationManagementService(
         shareRepository.unshareConversationWithCustomer(conversationId, targetCustomerId)
     }
 
+    /** Who [conversationId] is shared with: everyone for its owner, for an editor the people [SharedUsersResolver] lets them see. */
     suspend fun getSharedUsersForConversation(
         conversationId: String,
         callerCustomerId: String
     ): List<com.genflowly.models.CustomerProfile> {
         requireEditOrOwner(conversationId, callerCustomerId, ConversationMessage.CONVERSATION_LIST_SHARES_FORBIDDEN)
-        return sharedUsersResolver.getUsersWithSharedConversation(conversationId)
+        return if (isOwner(conversationId, callerCustomerId)) sharedUsersResolver.getUsersWithSharedConversation(conversationId)
+        else sharedUsersResolver.getUsersWithSharedConversationFor(callerCustomerId, conversationId)
     }
 
     private suspend fun requireOwner(conversationId: String, callerCustomerId: String, refusal: ConversationMessage) {

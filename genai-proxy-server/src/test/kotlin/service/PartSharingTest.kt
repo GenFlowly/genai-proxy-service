@@ -42,6 +42,7 @@ class PartSharingTest {
     private val editor = "CU2"
     private val viewer = "CU3"
     private val stranger = "CU4"
+    private val hidden = "CU5"
     private val prt = "PRT-1"
 
     private val parts = FakePartStore()
@@ -56,6 +57,7 @@ class PartSharingTest {
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
+        coEvery { it.mayShareWith(any(), any()) } answers { secondArg<String>() != hidden }
     }
     private val service = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(listOf("badword")), mockk<CustomerProfileRepository>(relaxed = true),
@@ -116,6 +118,15 @@ class PartSharingTest {
         service.unsharePart(prt, viewer, editor)
 
         assertEquals(setOf(editor, "PUBLIC", stranger), parts.shares.getValue(prt).keys)
+    }
+
+    @Test
+    fun `a person the sharer may not name is refused as a block is, and no share is written (F-50)`() = runTest {
+        assertFailsWith<UserBlockedException> { service.sharePart(prt, hidden, owner, ShareRole.VIEW) }
+        assertTrue(hidden !in parts.shares[prt].orEmpty())
+        parts.share(prt, hidden, ShareRole.VIEW, by = owner)
+        service.sharePart(prt, hidden, owner, ShareRole.EDIT)
+        assertEquals(ShareRole.EDIT, parts.shares.getValue(prt)[hidden])
     }
 
     @Test

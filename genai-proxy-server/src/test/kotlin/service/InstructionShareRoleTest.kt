@@ -41,6 +41,7 @@ class InstructionShareRoleTest {
         coEvery { resolver.getUsersWithSharedEntity(ins) } answers {
             shares.map { CustomerProfile(customerId = it.sharedWith, sub = "", client = "", role = it.role) }
         }
+        coEvery { resolver.mayShareWith(any(), any()) } returns true
         shares += ShareRow(editor, ShareRole.EDIT, owner)
     }
 
