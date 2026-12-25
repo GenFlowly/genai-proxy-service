@@ -23,7 +23,7 @@ const GUARDED: BridgeCall[] = [
   'setLocalSecret', 'forgetLocalSecret', 'testLocalServer', 'changeFolder', 'forgetFolder', 'chooseFolder',
   'agentDataSources', 'importAgentData', 'agentDataSummary', 'importedConversations', 'importedConversation', 'mcpProposals', 'folderNotes',
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
-  'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData',
+  'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel',
 ];
 /** Calls every page of our site makes or may make: who the app is, the update toast, the sync status, read-only listings. */
 const OPEN: BridgeCall[] = ['identity', 'signIn', 'signOut', 'updateState', 'updateAction', 'syncStatus', 'engineState', 'connectivity', 'codingModels', 'device', 'takeHandoff', 'exportDiagnostics', 'sendCrashReport', 'localSecrets', 'folders'];
@@ -176,7 +176,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
     }
   });
 
-  it("a plan, proposal or account that isn't there is refused as before, with nothing asked", async () => {
+  it("a plan, proposal or account that isn't there is refused by the call itself, with nothing asked", async () => {
     const t = setup(true);
     try {
       await t.bridge.removeOriginals('claude-code', 'plan-gone');
@@ -188,5 +188,53 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
     } finally {
       t.cleanup();
     }
+  });
+});
+
+describe('more destructive calls ask on this Mac first (UA-719)', () => {
+  function setup(answer: boolean, identity: { mode: string; user?: { id: string; name: string } } = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel K' } }, keys = 3) {
+    const asked: ConfirmRequest[] = [];
+    const deps = {
+      agentData: { deleteNote: jest.fn(() => true), removeImported: jest.fn(() => ({ files: 7, conversations: 3 })) },
+      models: { remove: jest.fn(async () => undefined) },
+      identity: { current: () => identity, signIn: jest.fn(), signOut: jest.fn(async () => ({ keysRemoved: keys })), keysOnSignOut: () => keys },
+      confirm: jest.fn(async (request: ConfirmRequest) => { asked.push(request); return answer; }),
+      log: jest.fn(),
+    } as unknown as SettingsBridgeDeps;
+    return { bridge: settingsBridge(deps), deps: deps as unknown as { agentData: Record<string, jest.Mock>; models: Record<string, jest.Mock>; identity: { signOut: jest.Mock } }, asked };
+  }
+
+  it("a sign-out that would delete the account's keys from this Mac says so and waits for yes; No keeps them and the session", async () => {
+    const yes = setup(true);
+    await yes.bridge.signOut();
+    expect(yes.asked).toEqual([expect.objectContaining({ title: 'Sign out of Neel K?', action: 'Sign Out' })]);
+    expect(yes.asked[0].message).toContain('The 3 keys this Mac keeps for the account are deleted from it.');
+    expect(yes.deps.identity.signOut).toHaveBeenCalledTimes(1);
+    const no = setup(false);
+    await expect(no.bridge.signOut()).rejects.toThrow(NOT_CONFIRMED);
+    expect(no.deps.identity.signOut).not.toHaveBeenCalled();
+    // Nothing to delete, or no account (This Mac): no question.
+    const none = setup(false, undefined, 0);
+    await none.bridge.signOut();
+    expect(none.asked).toEqual([]);
+    const local = setup(false, { mode: 'local', user: { id: 'local', name: 'This Mac' } });
+    await local.bridge.signOut();
+    expect(local.asked).toEqual([]);
+  });
+
+  it('deleting a note, removing what was imported and removing a model ask first, naming what goes; No changes nothing', async () => {
+    const yes = setup(true);
+    await yes.bridge.deleteNote('/Users/someone/agent-data/workspaces/w/memory/dev-ports.md');
+    await yes.bridge.removeImported('claude-code');
+    await yes.bridge.removeModel('bge-small-en-v1.5');
+    expect(yes.asked.map((request) => request.title)).toEqual(['Delete dev-ports.md?', 'Remove what was imported from Claude Code?', 'Remove the model bge-small-en-v1.5?']);
+    expect(yes.asked[0].details).toEqual(['/Users/someone/agent-data/workspaces/w/memory/dev-ports.md']);
+    const no = setup(false);
+    await expect(no.bridge.deleteNote('/x/note.md')).rejects.toThrow(NOT_CONFIRMED);
+    await expect(no.bridge.removeImported('codex')).rejects.toThrow(NOT_CONFIRMED);
+    await expect(no.bridge.removeModel('bge-small-en-v1.5')).rejects.toThrow(NOT_CONFIRMED);
+    expect(no.deps.agentData.deleteNote).not.toHaveBeenCalled();
+    expect(no.deps.agentData.removeImported).not.toHaveBeenCalled();
+    expect(no.deps.models.remove).not.toHaveBeenCalled();
   });
 });

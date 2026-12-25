@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { MemoryVault } from '../runner/secrets';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, MemoryAppSecrets } from './appSecrets';
-import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
+import { ACCOUNT_DELETED_CODE, accountDeleted, countAccountKeys, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
 
 const USER = { id: 'cus_1', name: 'Neel K' };
 const DEVICE = { id: '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f', name: 'Studio' };
@@ -167,6 +167,16 @@ describe('registering this Mac', () => {
     const t = setup({ status: 426, body: { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.5.0' } } });
     expect(await t.registrar.register(USER)).toBe('refused');
     expect(t.log).toHaveBeenCalledWith('device registration refused', expect.objectContaining({ status: 426, minimumVersion: '0.5.0' }));
+  });
+});
+
+describe('countAccountKeys', () => {
+  it("counts what removeAccountKeys deletes: the account's vendor keys, staged ones included, and nothing else", async () => {
+    const vault = new MemoryVault();
+    await fillVault(vault);
+    const counted = countAccountKeys(vault, 'cus_1');
+    expect(await removeAccountKeys(vault, 'cus_1')).toBe(counted);
+    expect(countAccountKeys(vault, 'cus_1')).toBe(0);
   });
 });
 

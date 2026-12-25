@@ -72,7 +72,7 @@ import { KeyUploader } from '../sync/keyUpload';
 import { AttachOffer, SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
-import { accountDeleted, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
+import { accountDeleted, countAccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
@@ -957,7 +957,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     folderExists,
     agentData,
     updates,
-    identity: { current: () => announcedIdentity(config.liveSite, identityService.state), signIn: () => identityService.signIn(), signOut: () => identityService.signOut() },
+    identity: {
+      current: () => announcedIdentity(config.liveSite, identityService.state),
+      signIn: () => identityService.signIn(),
+      signOut: () => identityService.signOut(),
+      keysOnSignOut: () => {
+        const state = identityService.state;
+        return state.mode === 'signedIn' || state.mode === 'cached' ? countAccountKeys(vault, state.user.id) : 0;
+      },
+    },
     sync: syncBridge,
     search: {
       status: () => search.status(),
