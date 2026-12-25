@@ -15,11 +15,14 @@ from encoding_library.observability import request_id_from_lambda_event, set_req
 from handlers.http_metrics import track_http_status
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
+from services import vector_db_endpoints
 from services.embedding_models import require_accepted_model, require_registry_model
 from services.server_messages import Refused
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
+# Before any connection to a customer's own vector DB (services/vector_db_endpoints.py).
+vector_db_endpoints.install()
 
 auth_service = None
 
