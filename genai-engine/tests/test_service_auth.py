@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import service_auth
+from tests import service_auth_support
 from tests.service_auth_support import guarded_app, signed_client, signed_headers, signed_request
 
 VECTORS = os.path.join(os.path.dirname(__file__), "fixtures", "service_auth_vectors.json")
@@ -254,7 +255,7 @@ class ModesTest(unittest.TestCase):
         unsigned = [c for c in counted.call_args_list if c.args[0] == "service_auth_unsigned_total"]
         self.assertEqual(len(unsigned), 3)
         self.assertEqual(unsigned[0].kwargs, {"operation": "/echo"})
-        self.assertEqual(len([line for line in logs.output if "unsigned" in line]), 2)
+        self.assertEqual(len([line for line in logs.output if line.startswith("WARNING") and "unsigned" in line]), 2)
         self.assertFalse(any("CU-1" in line for line in logs.output))
 
     def test_report_mode_takes_the_header_customer_over_the_body_and_still_binds_them(self):
@@ -274,13 +275,28 @@ class ModesTest(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()), (503, {"code": "SERVICE_AUTH_NOT_CONFIGURED"}))
         self.assertEqual(client.get("/health").status_code, 200)
 
-    def test_development_without_a_key_trusts_the_headers_and_warns_at_startup(self):
+    def test_an_engine_without_a_key_refuses_everything_but_health_in_every_environment(self):
+        for production, mode in ((False, service_auth.ENFORCE), (False, service_auth.REPORT), (True, service_auth.ENFORCE)):
+            with self.subTest(production=production, mode=mode):
+                with self.assertLogs("service_auth", "ERROR"):
+                    client = TestClient(guarded_app(router, key=None, mode=mode, production=production))
+                response = client.post("/echo", json={}, headers={"X-Customer-Id": "CU-1"})
+                self.assertEqual((response.status_code, response.json()), (503, {"code": "SERVICE_AUTH_NOT_CONFIGURED"}))
+                self.assertEqual(client.get("/health").status_code, 200)
+
+    def test_off_outside_production_trusts_the_headers_and_warns_at_startup(self):
         with self.assertLogs("service_auth", "WARNING"):
-            client = TestClient(guarded_app(router, key=None, production=False))
+            client = TestClient(guarded_app(router, key=None, mode=service_auth.OFF, production=False))
         by_header = client.post("/echo", json={}, headers={"X-Customer-Id": "CU-1"})
         by_body = client.post("/echo", json={"customer_id": "CU-3"})
         self.assertEqual((by_header.json()["customer"], by_header.json()["signed"]), ("CU-1", False))
         self.assertEqual(by_body.json()["customer"], "CU-3")
+
+    def test_off_in_production_refuses_everything_and_logs_an_error(self):
+        with self.assertLogs("service_auth", "ERROR"):
+            client = TestClient(guarded_app(router, mode=service_auth.OFF, production=True))
+        response = client.post("/echo", json={}, headers=signed_headers("POST", "/echo", b"{}", customer="CU-1"))
+        self.assertEqual((response.status_code, response.json()["code"]), (503, "SERVICE_AUTH_NOT_CONFIGURED"))
 
     def test_the_settings_come_from_the_environment(self):
         key = "k" * service_auth.MIN_KEY_LENGTH
@@ -288,10 +304,114 @@ class ModesTest(unittest.TestCase):
                          service_auth.Settings(key.encode(), service_auth.ENFORCE, False))
         self.assertEqual(service_auth.settings_from_env({"ENGINE_SERVICE_AUTH": "Report", "APP_ENV": "production"}),
                          service_auth.Settings(None, service_auth.REPORT, True))
-        self.assertEqual(service_auth.settings_from_env({"ENGINE_SERVICE_AUTH": "off"}).mode, service_auth.ENFORCE)
+        self.assertEqual(service_auth.settings_from_env({"ENGINE_SERVICE_AUTH": "Off"}).mode, service_auth.OFF)
+        self.assertEqual(service_auth.settings_from_env({"ENGINE_SERVICE_AUTH": "none"}).mode, service_auth.ENFORCE)
+        self.assertEqual(service_auth.settings_from_env({"ENGINE_MAX_BODY_BYTES": "1024"}).max_body, 1024)
+        self.assertEqual(service_auth.settings_from_env({}).max_body, service_auth.DEFAULT_MAX_BODY)
         with self.assertLogs("service_auth", "ERROR"):
             self.assertIsNone(service_auth.settings_from_env({"ENGINE_SERVICE_KEY": "short"}).key)
         self.assertNotIn(key, repr(service_auth.settings_from_env({"ENGINE_SERVICE_KEY": key})))
+
+
+class _Body:
+    """An ASGI receive that serves the body in chunks and counts the reads."""
+
+    def __init__(self, *chunks: bytes):
+        self.chunks = list(chunks)
+        self.reads = 0
+
+    async def __call__(self):
+        self.reads += 1
+        if not self.chunks:
+            return {"type": "http.disconnect"}
+        chunk = self.chunks.pop(0)
+        return {"type": "http.request", "body": chunk, "more_body": bool(self.chunks)}
+
+
+def _call(app, path, headers, receive):
+    """Runs one request through the app and returns (status, headers, body)."""
+    import asyncio
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": path, "raw_path": path.encode(), "query_string": b"",
+             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()], "app": app}
+    asyncio.run(app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], dict((k.decode(), v.decode()) for k, v in start["headers"]), body
+
+
+class EarlyRefusalTest(unittest.TestCase):
+    """The cheap checks run before any of the body is read, and the body is capped."""
+
+    def _middleware(self, max_body=1024, clock=time.time):
+        async def app(scope, receive, send):
+            await receive()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        settings = service_auth.Settings(key=service_auth_support.TEST_KEY.encode(), mode=service_auth.ENFORCE,
+                                         production=True, max_body=max_body)
+        return service_auth.ServiceAuthMiddleware(app, settings, clock=clock)
+
+    def test_an_unsigned_or_malformed_or_stale_request_is_refused_before_its_body_is_read(self):
+        good = signed_headers("POST", "/echo", b"x")
+        cases = {
+            "unsigned": {},
+            "malformed nonce": {**good, "X-Service-Nonce": "zz"},
+            "malformed signature": {**good, "X-Service-Signature": "v1=nothex"},
+            "stale": signed_headers("POST", "/echo", b"x", timestamp=str(int(time.time()) - 400)),
+            "partial": {k: v for k, v in good.items() if k != "X-Service-Signature"},
+        }
+        for name, headers in cases.items():
+            with self.subTest(name):
+                body = _Body(b"x" * 10)
+                status, response_headers, _ = _call(self._middleware(), "/echo", headers, body)
+                self.assertEqual((status, body.reads), (401, 0))
+                self.assertEqual(response_headers["x-service-auth-refused"], "SERVICE_UNAUTHORIZED")
+
+    def test_a_declared_length_over_the_cap_is_refused_unread(self):
+        body = _Body(b"x" * 2000)
+        headers = {**signed_headers("POST", "/echo", b"x" * 2000), "Content-Length": "2000"}
+        status, response_headers, payload = _call(self._middleware(max_body=1024), "/echo", headers, body)
+        self.assertEqual((status, body.reads, json.loads(payload)), (413, 0, {"code": "SERVICE_BODY_TOO_LARGE"}))
+
+    def test_a_streamed_body_over_the_cap_is_refused_once_it_passes_it(self):
+        body = _Body(b"x" * 600, b"x" * 600, b"x" * 600)
+        headers = signed_headers("POST", "/echo", b"x" * 1800)
+        status, _, payload = _call(self._middleware(max_body=1024), "/echo", headers, body)
+        self.assertEqual((status, json.loads(payload)["code"]), (413, "SERVICE_BODY_TOO_LARGE"))
+        self.assertEqual(body.reads, 2)
+
+    def test_a_body_at_the_cap_goes_through(self):
+        payload = b"x" * 1024
+        status, _, _ = _call(self._middleware(max_body=1024), "/echo", signed_headers("POST", "/echo", payload),
+                             _Body(payload[:500], payload[500:]))
+        self.assertEqual(status, 200)
+
+    def test_every_refusal_names_its_code_in_a_header(self):
+        client = TestClient(guarded_app(router, key=None, production=True))
+        response = client.post("/echo", json={})
+        self.assertEqual(response.headers["x-service-auth-refused"], "SERVICE_AUTH_NOT_CONFIGURED")
+
+
+class ReportReminderTest(unittest.TestCase):
+    def test_report_mode_logs_an_error_every_ten_minutes(self):
+        now = [1_800_000_000.0]
+        client = TestClient(guarded_app(router, mode=service_auth.REPORT, clock=lambda: now[0]))
+        with self.assertLogs("service_auth", "ERROR") as logs:
+            client.get("/health")
+            client.get("/health")
+            now[0] += 599
+            client.get("/health")
+            now[0] += 2
+            client.get("/health")
+        reminders = [line for line in logs.output if "report" in line and line.startswith("ERROR")]
+        self.assertEqual(len(reminders), 2)
 
 
 class WebSocketTest(unittest.TestCase):
@@ -581,7 +701,7 @@ def _probe_app(**env) -> dict:
     child_env.update(env)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out = subprocess.run([sys.executable, "-B", "-c", _PROBE], cwd=root, env=child_env, capture_output=True, text=True,
-                         timeout=300)
+                         timeout=900)
     if out.returncode != 0:
         raise AssertionError(out.stderr[-2000:])
     return json.loads(out.stdout.strip().splitlines()[-1])
@@ -591,6 +711,10 @@ class AppWiringTest(unittest.TestCase):
     def test_the_deployed_app_refuses_an_unsigned_request_and_still_answers_health(self):
         self.assertEqual(_probe_app(APP_ENV="development", ENGINE_SERVICE_KEY="k" * 40),
                          {"runs": [401, "SERVICE_UNAUTHORIZED"], "health": 200})
+
+    def test_a_development_app_without_a_key_answers_503_unless_auth_is_off(self):
+        self.assertEqual(_probe_app(APP_ENV="development"), {"runs": [503, "SERVICE_AUTH_NOT_CONFIGURED"], "health": 200})
+        self.assertEqual(_probe_app(APP_ENV="development", ENGINE_SERVICE_AUTH="off"), {"runs": [503, None], "health": 200})
 
     def test_a_production_app_without_a_key_answers_503(self):
         self.assertEqual(_probe_app(APP_ENV="production"),

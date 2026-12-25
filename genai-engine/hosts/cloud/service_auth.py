@@ -20,13 +20,24 @@ The key is the variable's text as UTF-8, at least 32 characters.
 
 Refused with 401 {"code": "SERVICE_UNAUTHORIZED"}: a missing signature (in
 enforce mode), a bad one, a malformed or repeated signed header, a time more
-than 300 s from this clock, a nonce already seen within its window. Refused
+than 300 s from this clock, a nonce already seen within its window; the
+signature headers and the time are checked before any of the body is read.
+Refused with 413 {"code": "SERVICE_BODY_TOO_LARGE"}: a body over
+ENGINE_MAX_BODY_BYTES, by its Content-Length or as it streams in. Refused
 with 403 {"code": "SERVICE_CUSTOMER_MISMATCH"}: a customer_id in the JSON body
-or the query that is not the signed X-Customer-Id. /health and /metrics are
-exempt. ENGINE_SERVICE_AUTH=report lets an unsigned request through, logged
-and counted, for a rollout. Without a key a production engine answers every
-request 503 {"code": "SERVICE_AUTH_NOT_CONFIGURED"}; any other trusts the
-headers and body it is sent (local development only).
+or the query that is not the signed X-Customer-Id. Every refusal also names
+its code in X-Service-Auth-Refused. /health and /metrics are exempt.
+
+ENGINE_SERVICE_AUTH: enforce (default); report lets an unsigned request
+through, logged, counted and reminded of with an ERROR every 10 minutes, for
+a rollout; off trusts the headers and body it is sent, without a key, and
+only outside production (local development). Any other engine without a key,
+and off in production, answers every request 503
+{"code": "SERVICE_AUTH_NOT_CONFIGURED"}.
+
+The hop rides Fly's private network (flycast over the WireGuard-encrypted
+6PN), which is its transport protection; the signature is what authenticates
+it.
 """
 import hashlib
 import heapq
@@ -51,9 +62,14 @@ logger = logging.getLogger(__name__)
 
 KEY_ENV = "ENGINE_SERVICE_KEY"
 MODE_ENV = "ENGINE_SERVICE_AUTH"
+MAX_BODY_ENV = "ENGINE_MAX_BODY_BYTES"
 ENFORCE = "enforce"
 REPORT = "report"
+OFF = "off"
 MIN_KEY_LENGTH = 32
+# The largest request the proxy sends is a Mac's vector push: 200 rows of up to
+# 3072 floats as JSON (about 13 MB), and a long conversation's history.
+DEFAULT_MAX_BODY = 32 * 1024 * 1024
 SKEW_SEC = 300
 NONCE_CAPACITY = 100_000
 EXEMPT_PATHS = frozenset({"/health", "/metrics"})
@@ -76,17 +92,20 @@ CUSTOMER_REQUIRED = "SERVICE_CUSTOMER_REQUIRED"
 RUNNER_MISMATCH = "SERVICE_RUNNER_MISMATCH"
 SCOPE_REQUIRED = "SERVICE_SCOPE_REQUIRED"
 NOT_CONFIGURED = "SERVICE_AUTH_NOT_CONFIGURED"
+BODY_TOO_LARGE = "SERVICE_BODY_TOO_LARGE"
+REFUSED_HEADER = "x-service-auth-refused"
 
 _NONCE = re.compile(r"^[0-9a-f]{32}$")
 _TIMESTAMP = re.compile(r"^[0-9]{1,12}$")
 _SIGNATURE = re.compile(r"^v1=[0-9a-f]{64}$")
 _WARN_EVERY_SEC = 60.0
+_REPORT_REMINDER_SEC = 600.0
 _UNMATCHED = "unmatched"
 
 
 @dataclass(frozen=True)
 class ServiceIdentity:
-    """Who a request acts for: signed, or (report mode, a keyless dev engine) as asserted."""
+    """Who a request acts for: signed, or (report mode, off) as asserted."""
     customer_id: str = ""
     client_app: str = ""
     runner_id: str = ""
@@ -99,23 +118,37 @@ class Settings:
     key: Optional[bytes]
     mode: str
     production: bool
+    max_body: int = DEFAULT_MAX_BODY
+
+    @property
+    def configured(self) -> bool:
+        """Whether requests can be served: with a key, or off outside production."""
+        if self.mode == OFF:
+            return not self.production
+        return self.key is not None
 
     def __repr__(self) -> str:
-        return f"Settings(key={'set' if self.key else 'unset'}, mode={self.mode}, production={self.production})"
+        return (f"Settings(key={'set' if self.key else 'unset'}, mode={self.mode}, production={self.production}, "
+                f"max_body={self.max_body})")
 
 
 def settings_from_env(environ=None) -> Settings:
     env = os.environ if environ is None else environ
     raw = (env.get(KEY_ENV) or "").strip()
     mode = (env.get(MODE_ENV) or ENFORCE).strip().lower()
-    if mode not in (ENFORCE, REPORT):
-        logger.warning("%s=%r is not enforce or report; enforcing", MODE_ENV, mode)
+    if mode not in (ENFORCE, REPORT, OFF):
+        logger.warning("%s=%r is not enforce, report or off; enforcing", MODE_ENV, mode)
         mode = ENFORCE
+    try:
+        max_body = int(env.get(MAX_BODY_ENV) or DEFAULT_MAX_BODY)
+    except ValueError:
+        logger.warning("%s is not a number; %d bytes", MAX_BODY_ENV, DEFAULT_MAX_BODY)
+        max_body = DEFAULT_MAX_BODY
     production = (env.get("APP_ENV") or "development").strip().lower() == "production"
     if raw and len(raw) < MIN_KEY_LENGTH:
         logger.error("%s is shorter than %d characters and is not used", KEY_ENV, MIN_KEY_LENGTH)
     key = raw.encode("utf-8") if len(raw) >= MIN_KEY_LENGTH else None
-    return Settings(key=key, mode=mode, production=production)
+    return Settings(key=key, mode=mode, production=production, max_body=max_body if max_body > 0 else DEFAULT_MAX_BODY)
 
 
 def canonical(method: str, target: str, timestamp: str, nonce: str, customer_id: str, client_app: str,
@@ -137,8 +170,9 @@ def body_digest(body: bytes) -> str:
 class NonceStore:
     """Nonces seen within the window, each until its signed time plus SKEW_SEC,
     after which its time alone refuses a replay. Full of unexpired nonces, it
-    refuses rather than forget one early. Per process: a replay that reaches
-    another machine of the app within the window is not caught there."""
+    refuses rather than forget one early. Per process, so a residual: production
+    runs two machines, and a replay that reaches the other one within 300 s is
+    not caught there."""
 
     def __init__(self, capacity: int = NONCE_CAPACITY, clock=time.time):
         self._seen: dict[str, float] = {}
@@ -216,16 +250,22 @@ def route_template(scope) -> str:
         return _UNMATCHED
 
 
-async def _read_body(receive):
+async def _read_body(receive, limit: int):
     """The whole body, and a receive that replays it once before handing over
     to the server's (so a route still sees the client disconnect). None when
-    the client went away before the body was in."""
+    the client went away before the body was in. Past [limit] bytes it stops
+    reading and refuses."""
     chunks = []
+    size = 0
     while True:
         message = await receive()
         if message["type"] == "http.disconnect":
             return None, None
-        chunks.append(message.get("body", b""))
+        chunk = message.get("body", b"")
+        size += len(chunk)
+        if size > limit:
+            raise _Refusal(413, BODY_TOO_LARGE, "too_large")
+        chunks.append(chunk)
         if not message.get("more_body", False):
             break
     body = b"".join(chunks)
@@ -243,7 +283,8 @@ async def _read_body(receive):
 
 async def _refuse(scope, send, status: int, code: str) -> None:
     body = json.dumps({"code": code}).encode()
-    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+               (REFUSED_HEADER.encode(), code.encode())]
     if scope["type"] == "websocket":
         if "websocket.http.response" in (scope.get("extensions") or {}):
             await send({"type": "websocket.http.response.start", "status": status, "headers": headers})
@@ -266,17 +307,22 @@ class ServiceAuthMiddleware:
         self._clock = clock
         self._warned: dict[tuple[str, str], float] = {}
         self._warn_lock = threading.Lock()
+        self._reminded_at: Optional[float] = None
 
     async def __call__(self, scope, receive, send):
+        if self.settings.mode == REPORT:
+            self._remind_of_report_mode()
         if scope["type"] not in ("http", "websocket") or scope.get("path") in EXEMPT_PATHS:
             return await self.app(scope, receive, send)
-        body = b""
-        if scope["type"] == "http":
-            body, receive = await _read_body(receive)
-            if body is None:
-                return
         try:
-            identity = self._identity(scope, body)
+            headers = _headers(scope)
+            signed = self._precheck(scope, headers)
+            body = b""
+            if scope["type"] == "http":
+                body, receive = await _read_body(receive, self.settings.max_body)
+                if body is None:
+                    return
+            identity = self._verified(scope, headers, body) if signed else self._unsigned(scope, headers, body)
             self._check_customer(scope, body, identity)
         except _Refusal as refusal:
             self._note(scope, refusal.reason, logging.WARNING, "Refused a request to %s (%s)")
@@ -285,27 +331,38 @@ class ServiceAuthMiddleware:
         scope.setdefault("state", {})[STATE_KEY] = identity
         return await self.app(scope, receive, send)
 
-    def _identity(self, scope, body: bytes) -> ServiceIdentity:
-        headers = _headers(scope)
-        if self.settings.key is None:
-            if self.settings.production:
-                raise _Refusal(503, NOT_CONFIGURED, "not_configured")
-            return self._asserted(scope, headers, body, scope_header=True)
+    def _precheck(self, scope, headers: dict) -> bool:
+        """The checks that need no body: configuration, the signature headers'
+        presence and form, the time, the declared length. True for a signed
+        request, whose body the signature then covers."""
+        if not self.settings.configured:
+            raise _Refusal(503, NOT_CONFIGURED, "not_configured")
+        declared = headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > self.settings.max_body:
+            raise _Refusal(413, BODY_TOO_LARGE, "too_large")
+        if self.settings.mode == OFF:
+            return False
         if not any(name in headers for name in _SIGNATURE_HEADERS):
             if self.settings.mode != REPORT:
                 raise _Refusal(401, UNAUTHORIZED, "unsigned")
-            count("service_auth_unsigned_total", operation=route_template(scope))
-            self._note(scope, "unsigned", logging.WARNING, "Let an unsigned request to %s through (%s, report mode)")
-            return self._asserted(scope, headers, body, scope_header=False)
-        return self._verified(scope, headers, body)
-
-    def _verified(self, scope, headers: dict, body: bytes) -> ServiceIdentity:
+            return False
         timestamp, nonce, given = (headers.get(name) for name in _SIGNATURE_HEADERS)
         if (not timestamp or not _TIMESTAMP.match(timestamp) or not nonce or not _NONCE.match(nonce)
                 or not given or not _SIGNATURE.match(given)):
             raise _Refusal(401, UNAUTHORIZED, "malformed")
         if abs(self._clock() - int(timestamp)) > SKEW_SEC:
             raise _Refusal(401, UNAUTHORIZED, "stale")
+        return True
+
+    def _unsigned(self, scope, headers: dict, body: bytes) -> ServiceIdentity:
+        if self.settings.mode == OFF:
+            return self._asserted(scope, headers, body, scope_header=True)
+        count("service_auth_unsigned_total", operation=route_template(scope))
+        self._note(scope, "unsigned", logging.WARNING, "Let an unsigned request to %s through (%s, report mode)")
+        return self._asserted(scope, headers, body, scope_header=False)
+
+    def _verified(self, scope, headers: dict, body: bytes) -> ServiceIdentity:
+        timestamp, nonce, given = (headers.get(name) for name in _SIGNATURE_HEADERS)
         customer = headers.get(CUSTOMER_HEADER, "")
         client_app = headers.get(CLIENT_APP_HEADER, "")
         runner = headers.get(RUNNER_HEADER, "")
@@ -345,6 +402,15 @@ class ServiceAuthMiddleware:
             if not identity.customer_id or claim != identity.customer_id:
                 raise _Refusal(403, CUSTOMER_MISMATCH, "customer_mismatch")
 
+    def _remind_of_report_mode(self) -> None:
+        now = self._clock()
+        with self._warn_lock:
+            if self._reminded_at is not None and now - self._reminded_at < _REPORT_REMINDER_SEC:
+                return
+            self._reminded_at = now
+        logger.error("%s=report: unsigned requests are accepted with the identity they assert; "
+                     "set it back to enforce once the proxy signs", MODE_ENV)
+
     def _note(self, scope, reason: str, level: int, message: str) -> None:
         """Logs once per route and reason a minute, so a flood can't fill the log."""
         route = route_template(scope)
@@ -363,9 +429,9 @@ def identity(request) -> Optional[ServiceIdentity]:
 
 
 def unsigned_without_customer(request) -> bool:
-    """True for a request let through unsigned (report mode, a keyless development
-    engine) that names no customer: a caller from before service auth, served as
-    then. Never true on an engine that has a key and enforces it."""
+    """True for a request let through unsigned (report mode, or off outside
+    production) that names no customer: a caller from before service auth,
+    served as then. Never true on an engine that enforces its key."""
     found = identity(request)
     return found is not None and not found.signed and not found.customer_id
 
@@ -416,11 +482,13 @@ def install(app: FastAPI, settings: Optional[Settings] = None, *, nonces: Option
             clock=time.time) -> Settings:
     """Puts the check in front of every route of [app]."""
     settings = settings or settings_from_env()
-    if settings.key is None and settings.production:
-        logger.error("%s is not set: this production engine refuses every request but /health and /metrics", KEY_ENV)
+    if settings.mode == OFF and settings.production:
+        logger.error("%s=off is refused in production: this engine refuses every request but /health and /metrics",
+                     MODE_ENV)
+    elif settings.mode == OFF:
+        logger.warning("%s=off: requests are not authenticated (local development only)", MODE_ENV)
     elif settings.key is None:
-        logger.warning("%s is not set: requests are not authenticated (local development only)", KEY_ENV)
-    elif settings.mode == REPORT:
-        logger.warning("%s=report: unsigned requests are let through and counted", MODE_ENV)
+        logger.error("%s is not set: this engine refuses every request but /health and /metrics "
+                     "(set %s=off to run without one outside production)", KEY_ENV, MODE_ENV)
     app.add_middleware(ServiceAuthMiddleware, settings=settings, nonces=nonces, clock=clock)
     return settings
