@@ -6,11 +6,11 @@ FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
-# Install from the exact-pin lock (compiled from requirements.txt by
-# scripts/compile-python-locks.sh) so a rebuild can never silently
-# re-resolve dependencies.
+# Install from the exact-pin, hash-pinned lock (its header says how it is
+# compiled) so a rebuild can never re-resolve dependencies or take bytes the
+# index serves under a pinned version.
 COPY requirements.lock.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.lock.txt
+RUN pip install --no-cache-dir --require-hashes --no-deps --prefix=/install -r requirements.lock.txt
 
 ## Stage 2: lean runtime image
 FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
