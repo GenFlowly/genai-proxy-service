@@ -155,12 +155,17 @@ jobs:
         uses: superfly/flyctl-actions/setup-flyctl@master
 
       # Each app runs as its own IAM user (UA-580): only the retrieval app may open keys sealed
-      # on a device. The keys are read from Secrets Manager and masked before any other use; a
-      # missing or empty value stops the job before any `flyctl secrets` call. Set right after
-      # the IAM stack, ahead of the builds, so replaced keys reach both apps within a restart.
-      - name: Set the Fly apps' AWS keys
+      # on a device. Both apps get ENGINE_SERVICE_KEY, which the proxy signs its engine requests
+      # with and the engine checks them by, and ENGINE_SERVICE_AUTH: enforce, or report while a
+      # rollout still lets unsigned requests through (variable ENGINE_SERVICE_AUTH, default
+      # enforce) (UA-679). Every value is read from Secrets Manager and masked before any other
+      # use; a missing or empty one stops the job before any `flyctl secrets` call.
+      # Set right after the IAM stack, ahead of the builds, so replaced keys reach both apps
+      # within a restart.
+      - name: Set the Fly apps' AWS keys and service key
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ENGINE_SERVICE_AUTH: ${{ vars.ENGINE_SERVICE_AUTH || 'enforce' }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1" >&2; exit 1; }
@@ -200,10 +205,19 @@ jobs:
           RETRIEVAL_ACCESS_KEY_ID=$(field accessKeyId "$RETRIEVAL_KEY")
           require "the retrieval accessKeyId" "$RETRIEVAL_ACCESS_KEY_ID"
 
+          ENGINE_SERVICE_KEY=$(secret EngineServiceKeySecretArn) || fail "no engine service key"
+          masked "the engine service key" "$ENGINE_SERVICE_KEY"
+          case "$ENGINE_SERVICE_AUTH" in
+            enforce | report) ;;
+            *) fail "ENGINE_SERVICE_AUTH must be enforce or report" ;;
+          esac
+
           # From stdin, so no value is on a command line.
-          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" \
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
+            "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_SERVICE_AUTH" \
             | flyctl secrets import --app "genai-retrieval-server-$STAGE"
-          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY" \
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
+            "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_SERVICE_AUTH" \
             | flyctl secrets import --app "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io

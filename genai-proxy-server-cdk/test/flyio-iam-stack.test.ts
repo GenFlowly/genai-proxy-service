@@ -110,9 +110,11 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.ok(names.proxyAwsAccessKey.includes(`-${stage}-`));
   });
 
-  test(`${stage}: only the GitHub deploy user may read the Fly secrets, by their exact ARNs (UA-678)`, () => {
+  test(`${stage}: only the GitHub deploy user may read the Fly secrets, by their exact ARNs (UA-678, UA-679)`, () => {
     const names = flyioSecretNames(stage);
-    const secretRefs = [names.proxyAwsAccessKey, names.retrievalAwsAccessKey].map((n) => ({ Ref: secretOf(n)[0] }));
+    const secretRefs = [names.proxyAwsAccessKey, names.retrievalAwsAccessKey, names.engineServiceKey].map((n) => ({
+      Ref: secretOf(n)[0],
+    }));
     const grants = statements(template).filter((s) =>
       list<string>(s.statement.Action).some((a) => a.startsWith('secretsmanager:'))
     );
@@ -124,6 +126,17 @@ for (const stage of STAGES_UNDER_TEST) {
       list<any>(grants[0].statement.Resource).map((r) => JSON.stringify(r)).sort(),
       secretRefs.map((r) => JSON.stringify(r)).sort()
     );
+  });
+
+  test(`${stage}: the engine service key is a generated 64-character secret with no punctuation, never in the template (UA-679)`, () => {
+    const [, secret] = secretOf(flyioSecretNames(stage).engineServiceKey);
+    assert.equal(secret.Properties.SecretString, undefined);
+    assert.deepEqual(secret.Properties.GenerateSecretString, {
+      ExcludePunctuation: true,
+      IncludeSpace: false,
+      PasswordLength: 64,
+    });
+    assert.ok(template.Outputs.EngineServiceKeySecretArn.Value.Ref);
   });
 
   test(`${stage}: both access keys follow FLY_ACCESS_KEY_SERIAL, so raising it replaces them (UA-678)`, () => {
