@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -102,6 +103,9 @@ export const FAKE_ZIP_PIECES = 4;
 export const FAKE_ZIP_PIECE_BYTES = 256 * 1024;
 export const FAKE_ZIP_BYTES = FAKE_ZIP_PIECES * FAKE_ZIP_PIECE_BYTES;
 const FAKE_ZIP_PAUSE_MS = 150;
+const fakeZipPieces = (): Buffer[] => Array.from({ length: FAKE_ZIP_PIECES }, () => Buffer.alloc(FAKE_ZIP_PIECE_BYTES, 0x5a));
+/** The served zip's SHA-256, which the feed gives as the release workflow does (UA-711). */
+export const FAKE_ZIP_SHA256 = crypto.createHash('sha256').update(Buffer.concat(fakeZipPieces())).digest('hex');
 
 /** An engine package on the feed (`engines`), as the release workflow lists one (UA-601), with the zip it serves. */
 export interface FakeEnginePackage {
@@ -122,6 +126,8 @@ export interface FakeRelease {
   engine?: string;
   /** The engine packages the feed offers. */
   engines?: FakeEnginePackage[];
+  /** The zip's SHA-256 the feed gives: FAKE_ZIP_SHA256 by default; null gives none, as a release from before the key. */
+  sha256?: string | null;
 }
 
 /** A saved coding preference, as preference.response.json has it. */
@@ -247,6 +253,7 @@ export class FakeServer {
         ...(release.minimumVersion && { minimumVersion: release.minimumVersion }),
         releases: [{ version, ...(release.engine && { engine: release.engine }), updateTo: {
           version, name: `Unbiase Code ${version}`, notes: release.notes ?? '', pub_date: new Date().toISOString(), url: `${this.url}/api/v1/desktop/releases/${version}/zip`,
+          ...(release.sha256 !== null && { sha256: release.sha256 ?? FAKE_ZIP_SHA256 }),
         } }],
         ...(release.engines && { engines: release.engines.map(({ zip: _zip, ...entry }) => ({ ...entry, packageUrl: `/api/v1/desktop/releases/download?engine=${entry.version}` })) }),
       } };
@@ -260,7 +267,7 @@ export class FakeServer {
     this.route('GET /api/v1/desktop/releases/:version/zip', (req) => {
       const release = this.release;
       if (!release || req.params.version !== release.currentRelease) return { status: 404, json: { code: 'DESKTOP_RELEASE_NOT_FOUND' } };
-      return { bytes: { contentType: 'application/zip', pieces: Array.from({ length: FAKE_ZIP_PIECES }, () => Buffer.alloc(FAKE_ZIP_PIECE_BYTES, 0x5a)), pauseMs: FAKE_ZIP_PAUSE_MS } };
+      return { bytes: { contentType: 'application/zip', pieces: fakeZipPieces(), pauseMs: FAKE_ZIP_PAUSE_MS } };
     });
     this.route('GET /api/v1/connectors', () => ({ json: { connectors: this.connectors } }));
     this.route('GET /api/v1/local-mcp-servers', () => ({ json: { servers: this.localServers } }));

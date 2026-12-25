@@ -215,6 +215,35 @@ test.describe('Updates, CI mode', () => {
     expect(await appMenuItem(app, 'update')).toBeNull();
   });
 
+  test("a zip that doesn't match the feed's SHA-256, or a feed that gives none, is a failed update Squirrel never gets (UA-711)", async () => {
+    server.publishRelease({ currentRelease: NEXT, sha256: 'f'.repeat(64) });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: PAGE_CHECKS });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    await bridge(window, 'updateAction', 'check');
+    await bridge(window, 'updateAction', 'update');
+    await expect.poll(async () => (await updates(app)).state).toEqual({ kind: 'failed', currentVersion: VERSION, version: NEXT, dismissed: false });
+    expect(server.requestsTo(`/api/v1/desktop/releases/${NEXT}/zip`)).toHaveLength(1);
+    expect((await updates(app)).calls.setFeedURL).toEqual([]);
+    expect((await updates(app)).calls.checkForUpdates).toBe(0);
+    expect(fs.existsSync(path.join(launched.userDataDir, 'updates'))).toBe(false);
+
+    // A feed with no SHA-256: nothing is even downloaded.
+    server.publishRelease({ currentRelease: NEXT, sha256: null });
+    await clickMenuItem(app, 'update');
+    await expect.poll(() => updateKind(app)).toBe('failed');
+    expect(server.requestsTo(`/api/v1/desktop/releases/${NEXT}/zip`)).toHaveLength(1);
+    expect((await updates(app)).calls.checkForUpdates).toBe(0);
+    const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
+    expect(log).toContain("The download's SHA-256 doesn't match the feed's");
+    expect(log).toContain('The feed gives no SHA-256 for the download');
+
+    // The release as published by the release script: it downloads and goes to Squirrel.
+    server.publishRelease({ currentRelease: NEXT });
+    await clickMenuItem(app, 'update');
+    await expect.poll(async () => (await updates(app)).calls.checkForUpdates).toBe(1);
+  });
+
   test('a download that fails says so, and Retry tries again', async () => {
     server.publishRelease({ currentRelease: NEXT });
     launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, GENFLOWLY_TEST_UPDATER: 'fake-fail' } });
