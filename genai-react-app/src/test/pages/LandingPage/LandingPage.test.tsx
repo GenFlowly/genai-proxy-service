@@ -92,7 +92,7 @@ describe('LandingPage', () => {
         expect(screen.getByRole('heading', { name: 'See how each answer was reached.' })).toBeInTheDocument()
         expect(screen.getByText('The thinking panel shows each search, source and memory behind a response, so you can verify it and learn from it.')).toBeInTheDocument()
         expect(screen.getByRole('heading', { name: 'Configure every step of your agents.' })).toBeInTheDocument()
-        expect(screen.getByRole('heading', { name: 'Your prompts, your keys, your server if you want.' })).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Your prompts, your keys, your Mac if you want.' })).toBeInTheDocument()
         expect(screen.getByRole('heading', { name: 'Control what AI remembers about you, why and how.' })).toBeInTheDocument()
         expect(screen.getByText('See how AI is using your memories.')).toBeInTheDocument()
         expect(screen.getByRole('heading', { name: 'Put a coding agent to work inside every workflow.' })).toBeInTheDocument()
@@ -110,9 +110,9 @@ describe('LandingPage', () => {
         expect(screen.getByText('Set the instruction, model, reasoning effort and tools for each step. Responses are 12% better than consumer apps running the same models.')).toBeInTheDocument()
     })
 
-    test('the privacy tiles: five points with their tags, Open source linking to the configured GitHub', () => {
+    test('the privacy tiles: six points with their tags, Open source linking to the configured GitHub', () => {
         renderPage()
-        for (const title of ['Open source', 'Your own API keys', 'No ads', 'No data sales', 'No training']) {
+        for (const title of ['Open source', 'Your own API keys', 'Everything on your Mac', 'No ads', 'No data sales', 'No training']) {
             expect(screen.getByRole('heading', { level: 3, name: title })).toBeInTheDocument()
         }
         const openSource = screen.getByTestId('landing-privacy-github')
@@ -121,6 +121,8 @@ describe('LandingPage', () => {
         expect(within(screen.getByTestId('landing-privacy-keys')).getByText('xAI')).toBeInTheDocument()
         expect(screen.getByText('We never sell or share your data with third parties.')).toBeInTheDocument()
         expect(screen.getByText('The app shows no advertising.')).toBeInTheDocument()
+        expect(screen.getByTestId('landing-privacy-keys')).toHaveTextContent('keys stay on your Mac, encrypted')
+        expect(screen.getByTestId('landing-privacy-onYourMac')).toHaveTextContent('Nothing goes to Unbiase AI except crash reports')
     })
 
     test('the drawings are decorative, each with a spoken line instead', () => {

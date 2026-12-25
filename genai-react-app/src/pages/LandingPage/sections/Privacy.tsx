@@ -7,13 +7,15 @@ import { PROVIDERS } from './Hero'
 import styles from '../LandingPage.module.scss'
 
 // Icons come from the app's own set: code brackets for the source, the models icon for
-// provider keys, the brain for training, and the valid check for the two guarantees.
-const CARDS = [
-    { id: 'openSource', icon: ICONS.CODE, wide: true, chips: ['AGPL', 'GitHub', 'Self-hosted'] },
-    { id: 'keys', icon: ICONS.MODELS, wide: true, chips: PROVIDERS },
-    { id: 'noAds', icon: ICONS.VALID, wide: false },
-    { id: 'noDataSales', icon: ICONS.VALID, wide: false },
-    { id: 'noTraining', icon: ICONS.BRAIN, wide: false },
+// provider keys, the laptop icon for the Mac, the brain for training, and the valid check
+// for the two guarantees. Six cards, three to a row.
+const CARDS: { id: string; icon: string; chips?: string[] }[] = [
+    { id: 'openSource', icon: ICONS.CODE, chips: ['AGPL', 'GitHub', 'Self-hosted'] },
+    { id: 'keys', icon: ICONS.MODELS, chips: PROVIDERS },
+    { id: 'onYourMac', icon: ICONS.LAPTOP },
+    { id: 'noAds', icon: ICONS.VALID },
+    { id: 'noDataSales', icon: ICONS.VALID },
+    { id: 'noTraining', icon: ICONS.BRAIN },
 ]
 
 export function Privacy(): React.ReactElement {
@@ -29,7 +31,7 @@ export function Privacy(): React.ReactElement {
                 </div>
                 <div className={styles.privacyGrid}>
                     {CARDS.map(card => {
-                        const className = `${styles.privacyCard} ${card.wide ? styles.privacyCardWide : ''}`
+                        const className = styles.privacyCard
                         const body = (
                             <>
                                 <div className={styles.privacyHead}>
