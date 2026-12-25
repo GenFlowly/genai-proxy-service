@@ -1,7 +1,8 @@
 """Every handler that takes an embedding model from a request accepts only a
 registry model, or a hosted model named by its vendor's convention. A
-sentence-transformer name downloads and loads that model inside the Lambda,
-so only a registry one runs."""
+sentence-transformer model downloads and loads inside the Lambda, so one is
+accepted only when ENCODING_LOCAL_MODELS_ENABLED is true, and only from the
+registry."""
 import json
 import os
 import unittest
@@ -13,14 +14,16 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 from handlers import create_collections_lambda, ingest_notes_lambda, parse_and_chunk_lambda  # noqa: E402
 
 ACCEPTED = [
-    (None, None),  # the registry default
-    ("sentence-transformer", "all-MiniLM-L6-v2"),
-    ("sentence-transformer", "BAAI/bge-large-en-v1.5"),
     ("voyage", "voyage-4-large"),
     ("voyage", "voyage-context-4"),
     ("voyage", "voyage-3.5"),  # a probed hosted model outside the registry
     ("openai", "text-embedding-3-small"),
     ("openai", "text-embedding-3-large"),
+]
+LOCAL_REGISTRY_MODELS = [
+    (None, None),  # the registry default, a sentence-transformer model
+    ("sentence-transformer", "all-MiniLM-L6-v2"),
+    ("sentence-transformer", "BAAI/bge-large-en-v1.5"),
 ]
 REFUSED = [
     ("sentence-transformer", "someone/a-huge-model"),
@@ -54,6 +57,21 @@ class AcceptedModelTest(unittest.TestCase):
         for model_type, model_name in ACCEPTED:
             with self.subTest(model_type=model_type, model_name=model_name):
                 require_accepted_model(model_type, model_name)
+
+    def test_local_models_are_refused_unless_enabled_and_then_only_from_the_registry(self):
+        from services.embedding_models import require_accepted_model
+        from services.server_messages import Refused
+        for model_type, model_name in LOCAL_REGISTRY_MODELS:
+            with self.subTest(model_type=model_type, model_name=model_name, enabled=False):
+                with mock.patch.dict(os.environ, {"ENCODING_LOCAL_MODELS_ENABLED": ""}):
+                    with self.assertRaises(Refused):
+                        require_accepted_model(model_type, model_name)
+            with self.subTest(model_type=model_type, model_name=model_name, enabled=True):
+                with mock.patch.dict(os.environ, {"ENCODING_LOCAL_MODELS_ENABLED": "true"}):
+                    require_accepted_model(model_type, model_name)
+        with mock.patch.dict(os.environ, {"ENCODING_LOCAL_MODELS_ENABLED": "true"}):
+            with self.assertRaises(Refused):
+                require_accepted_model("sentence-transformer", "someone/a-huge-model")
 
     def test_other_models_are_refused(self):
         from services.embedding_models import require_accepted_model

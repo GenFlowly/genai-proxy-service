@@ -230,8 +230,7 @@ export class LambdaStack extends cdk.Stack {
         // Each Milvus call a lambda makes for a customer is counted in their
         // CustomerAIUsage rollup (encoding_library.utils.usage_tracking
         // record_vector_db_op): one UpdateItem ADDing to the op's opCount.
-        // create-and-store and the batch poller have it through their
-        // read-write grant for embedding usage.
+        // create-and-store and the batch poller record embedding usage the same way.
         const vectorDbUsageEnv = { CUSTOMER_API_USAGE_TABLE: props.customerApiUsageTableName };
         const grantVectorDbUsage = (fn: lambda.IFunction) => {
             customerApiUsageTable.grant(fn, 'dynamodb:UpdateItem');
@@ -368,9 +367,10 @@ export class LambdaStack extends cdk.Stack {
             (table) => table.grant(this.createAndStoreLambda, 'dynamodb:UpdateItem')
         );
         vectorSyncPendingTable.grant(this.createAndStoreLambda, 'dynamodb:DeleteItem');
-        // Cost and Usage: writes per-customer embedding usage after each
-        // embed call, reads AIModelCatalog to price it.
-        customerApiUsageTable.grantReadWriteData(this.createAndStoreLambda);
+        // Cost and Usage: adds per-customer embedding usage after each embed call (UpdateItem; the
+        // PAYGO cap read is grantPaygo's BatchGetItem), reads AIModelCatalog to price it. No Scan:
+        // CustomerAIUsage is keyed by customer, so a Scan would list every customer (UA-708).
+        grantVectorDbUsage(this.createAndStoreLambda);
         aiModelCatalogTable.grantReadData(this.createAndStoreLambda);
         grantVendorKeyDecrypt(this.createAndStoreLambda);
 
@@ -452,8 +452,8 @@ export class LambdaStack extends cdk.Stack {
         grantSystemApiKeys(this.pollVoyageBatchesLambda);
         // Cost and Usage: records the completed batch job's embedding usage
         // (job row already carries customer_id/model_name) against the
-        // catalog's batch-discounted rate.
-        customerApiUsageTable.grantReadWriteData(this.pollVoyageBatchesLambda);
+        // catalog's batch-discounted rate (UpdateItem only, UA-708).
+        grantVectorDbUsage(this.pollVoyageBatchesLambda);
         aiModelCatalogTable.grantReadData(this.pollVoyageBatchesLambda);
         grantVendorKeyDecrypt(this.pollVoyageBatchesLambda);
 
