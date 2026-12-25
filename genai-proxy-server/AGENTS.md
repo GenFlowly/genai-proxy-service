@@ -63,12 +63,11 @@ same change.
 | `GET /metrics` | `Application.kt` | Fly's Prometheus scrape over 6PN | 404 when it arrives through fly-proxy |
 | `GET /docs`, `/api.json`, `/swagger` | `Routing.kt` | API documentation | the OpenAPI spec |
 | `GET /api/v1/desktop/releases`, `/desktop/releases/download` | `DesktopReleaseActivity` | the Mac app's update feed is read before sign-in | presigned links (no-store) |
-| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares (F-10 narrows them) | the shared conversation, redacted for non-authors |
+| `GET /api/v1/chat`, `/chat/meta` (optional auth) | `GetConversationActivity`, `GetConversationMetaActivity` | PUBLIC shares | the shared conversation as every non-author gets it: senders as per-conversation aliases with a display name (no picture through the link), no customer ids, storage keys, instruction ids, tokens, costs or run ids; `/chat/meta` the title only |
 | `GET /api/v1/instructions`, `/instructions/recent`, the templates route (optional auth) | `GetCustomerInstructionListActivity`, `GetRecentInstructionsActivity` | public instruction lists | public instructions only |
 
-The four optional-auth registrations and `DesktopReleaseActivity` still need their
-`@PublicRoute` annotation (the share routes with F-10, UA-688); until then the semgrep
-inventory lists them.
+`DesktopReleaseActivity` still needs its `@PublicRoute` annotation; until then the semgrep
+inventory lists it.
 
 ## Data access
 
