@@ -141,7 +141,6 @@ struct DeveloperSettingsView: View {
                 Text(created.apiKey)
                     .webText(sfMono: 13)
                     .foregroundStyle(AppTheme.textPrimary)
-                    .textSelection(.enabled)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -48,7 +48,7 @@ struct AI_WrapperApp: App {
                 .environmentObject(router)
                 .environmentObject(history)
                 .environmentObject(memories)
-                .environment(\.openURL, OpenURLAction { url in ContentLinks.allows(url) ? .systemAction : .discarded })
+                .environment(\.openURL, OpenURLAction { url in ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded })
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
                 .onAppear {
