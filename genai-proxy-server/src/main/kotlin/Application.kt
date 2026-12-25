@@ -354,6 +354,9 @@ fun Application.module() {
     }
 
     val auth0Config = get<com.genflowly.config.AppConfig>()
+    if (auth0Config.isProduction && System.getenv("LOG_CONTENT")?.trim().equals("true", ignoreCase = true)) {
+        logger.warn("LOG_CONTENT=true is refused in production: no user content is logged")
+    }
     val auth0Domain = auth0Config.auth0Domain ?: error("AUTH0_SPA_DOMAIN not set")
     val auth0Audience = auth0Config.auth0Audience ?: error("AUTH0_API_AUDIENCE not set")
 

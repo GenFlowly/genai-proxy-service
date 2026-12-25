@@ -30,6 +30,16 @@ class ServingConfigTest {
     }
 
     @Test
+    fun `content logging is off unless asked for, and never in production (UA-710)`() {
+        assertFalse(config("development").logContent)
+        assertFalse(config("production").logContent)
+        assertFalse(config("production", "LOG_CONTENT" to "true").logContent)
+        assertTrue(config("development", "LOG_CONTENT" to "true").logContent)
+        assertFalse(ServingConfig.contentLoggingAllowed("production", "TRUE"))
+        assertFalse(ServingConfig.contentLoggingAllowed("development", "1"))
+    }
+
+    @Test
     fun `request limits have safe defaults and take positive overrides`() {
         val defaults = config("production")
         assertEquals(ServingConfig.DEFAULT_REQUEST_BODY_LIMIT_BYTES, defaults.requestBodyLimitBytes)

@@ -91,7 +91,8 @@ inventory lists them.
 ## Logs and outbound calls
 
 - Never log a token, key, email, prompt or message text in production: user content is logged
-  only when `logContent` (= not production) is set; use `LogSanitize.sub()`, `SecretRedaction`
+  only when `logContent` is set (`LOG_CONTENT=true`, off by default and refused in production,
+  `config/ServingConfig.kt`); use `LogSanitize.sub()`, `SecretRedaction`
   and `redactedForLog()`; `LogValueMasker` scrubs every line as a last resort. Prove it with a
   `ListAppender` test (`utils/SecretRedactionTest.kt`).
 - The proxy never fetches a customer-supplied URL itself: previews and discovery go to the

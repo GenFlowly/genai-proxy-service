@@ -421,15 +421,15 @@ fun Application.configureRouting(
             }
         }
 
-        // Request payloads carry user content (prompts, tool results) — logged
-        // outside production only, same convention as MemoryExtractionService.
+        // Request payloads carry user content (prompts, tool results): logged only when
+        // LOG_CONTENT=true outside production (AppConfig.logContent).
         registerGenerateTextRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
+            logContent = appConfig.logContent, enginePath = enginePath, engineRelay = engineRelay,
         )
         registerGenerateTextStreamRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
+            logContent = appConfig.logContent, enginePath = enginePath, engineRelay = engineRelay,
             conversationTitles = conversationManagementService,
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
@@ -468,7 +468,7 @@ fun Application.configureRouting(
         partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService) }
         registerCreateConversationTitleRoutes(
             conversationManagementService, customerProfileService,
-            logContent = !appConfig.isProduction
+            logContent = appConfig.logContent
         )
         registerGetAIUsageActivityRoutes(conversationService, customerProfileService)
         registerGetCustomerConversationsPaginatedRoutes(customerProfileService, conversationManagementService)

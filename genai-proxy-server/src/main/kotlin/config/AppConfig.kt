@@ -91,6 +91,9 @@ data class AppConfig(
 ) {
     val isProduction: Boolean get() = environment == "production"
 
+    /** Whether user content may be logged: LOG_CONTENT=true, outside production only (ServingConfig). */
+    val logContent: Boolean get() = serving.logContent
+
     /**
      * Maps a JWT azp claim (the Auth0 application the token was issued to) to
      * the profile client identifier, or null when the azp is not configured —

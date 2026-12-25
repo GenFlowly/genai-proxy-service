@@ -2,8 +2,8 @@ package com.genflowly.config
 
 /**
  * How the API answers callers: the browser origins and request headers CORS lets through, the
- * docs pages, and request size and rate limits. Read once at startup into [AppConfig.serving];
- * [fromEnv] holds every variable and its default.
+ * docs pages, request size and rate limits, and whether user content may be logged. Read once at
+ * startup into [AppConfig.serving]; [fromEnv] holds every variable and its default.
  */
 data class ServingConfig(
     /**
@@ -23,11 +23,25 @@ data class ServingConfig(
     val syncVectorsBodyLimitBytes: Long = DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
     /** RATE_LIMIT_PER_IP_PER_MINUTE: requests a minute one client IP may make; 0 turns the limit off. */
     val rateLimitPerIpPerMinute: Int = DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
+    /**
+     * LOG_CONTENT: "true" logs request payloads and conversation text, outside production only.
+     * Off unless set, and refused when APP_ENV is production ([contentLoggingAllowed]).
+     */
+    val logContent: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_REQUEST_BODY_LIMIT_BYTES = 8L * 1024 * 1024
         const val DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES = 16L * 1024 * 1024
         const val DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE = 1200
+
+        /** Whether user content may be logged: asked for with LOG_CONTENT=true, and never in production. */
+        fun contentLoggingAllowed(environment: String, logContentEnv: String?): Boolean =
+            environment != PRODUCTION && logContentEnv?.trim().equals("true", ignoreCase = true)
+
+        /** [contentLoggingAllowed] for this process's APP_ENV and LOG_CONTENT, for the services Koin builds. */
+        val contentLoggingFromEnv: Boolean by lazy {
+            contentLoggingAllowed(environmentOf(System.getenv("APP_ENV")), System.getenv("LOG_CONTENT"))
+        }
 
         /** APP_ENV as AppConfig reads it: lowercase, "development" when unset. */
         fun environmentOf(raw: String?): String = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "development"
@@ -50,6 +64,7 @@ data class ServingConfig(
                 syncVectorsBodyLimitBytes = positiveLong("SYNC_VECTORS_BODY_LIMIT_BYTES") ?: DEFAULT_SYNC_VECTORS_BODY_LIMIT_BYTES,
                 rateLimitPerIpPerMinute = env("RATE_LIMIT_PER_IP_PER_MINUTE")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
                     ?: DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE,
+                logContent = contentLoggingAllowed(environment, env("LOG_CONTENT")),
             )
         }
 

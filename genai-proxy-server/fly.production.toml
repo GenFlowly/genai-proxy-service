@@ -10,7 +10,8 @@ primary_region = "iad"
   PORT = "8080"
   APP_ENV = "production"
   # Production logs problems only (logback: ${LOG_LEVEL:-INFO}); user content
-  # is additionally gated off by APP_ENV — see development.md "Logging policy"
+  # is never logged here: LOG_CONTENT is opt-in and refused when APP_ENV is
+  # production — see development.md "Logging policy"
   LOG_LEVEL = "WARN"
   # Batch-mode note documents, purged on account deletion (versioned bucket
   # owned by the encoding service's stacks)
