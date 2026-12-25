@@ -10,6 +10,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import { RESOURCE_NAMES } from "./constants";
 
 export interface LambdaStackProps extends cdk.StackProps {
@@ -66,6 +67,8 @@ export interface LambdaStackProps extends cdk.StackProps {
     // and to the admin panel: a token's azp picks the caller's profile.
     reactAppAuth0ClientIds: string;
     adminPanelAuth0ClientIds: string;
+    /** Retention of every lambda's log group. */
+    logRetention: logs.RetentionDays;
 }
 
 export class LambdaStack extends cdk.Stack {
@@ -217,6 +220,10 @@ export class LambdaStack extends cdk.Stack {
             customerApiUsageTable.grant(fn, 'dynamodb:UpdateItem');
         };
 
+        // The /aws/lambda/<name> groups already exist in the accounts, so the
+        // retention is set on them (Custom::LogRetention), not by a new LogGroup.
+        const functionLogs = { logRetention: props.logRetention };
+
         // Drives each lambda's log level and user-content gating — see
         // genai-proxy-server/development.md "Logging policy".
         const appEnv = { APP_ENV: props.stage === STAGES.PROD ? 'production' : 'development' };
@@ -241,6 +248,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 QUEUE_URL: props.ingestionQueue.queueUrl,
@@ -281,6 +289,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 3008,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 JOBLIB_TEMP_FOLDER: '/tmp',
@@ -315,6 +324,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 3008,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 JOBLIB_TEMP_FOLDER: '/tmp',
@@ -399,6 +409,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
@@ -441,6 +452,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 1024,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_NOTES_TABLE: props.customerNotesTableName,
@@ -496,6 +508,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
@@ -528,6 +541,7 @@ export class LambdaStack extends cdk.Stack {
             memorySize: 512,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            ...functionLogs,
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,

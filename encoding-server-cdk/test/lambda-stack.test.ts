@@ -47,6 +47,7 @@ const lambdaStack = new LambdaStack(app, 'Lambda', {
   customerPreferencesTableName: 'CustomerPreferences',
   reactAppAuth0ClientIds: 'web-client-id',
   adminPanelAuth0ClientIds: 'admin-client-id',
+  logRetention: RetentionDays.THREE_MONTHS,
 });
 const apiTemplate = Template.fromStack(
   new ApiGatewayStack(app, 'Api', {

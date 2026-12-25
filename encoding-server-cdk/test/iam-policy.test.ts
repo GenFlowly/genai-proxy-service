@@ -7,6 +7,7 @@ import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { STAGES } from '@genflowly/cdk-commons';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { EcrStack } from '../lib/ecr-stack';
 import { S3Stack } from '../lib/s3-stack';
 import { SqsStack } from '../lib/sqs-stack';
@@ -48,6 +49,7 @@ const lambdaStack = new LambdaStack(app, 'Lambda', {
   customerPreferencesTableName: 'CustomerPreferences',
   reactAppAuth0ClientIds: '',
   adminPanelAuth0ClientIds: '',
+  logRetention: RetentionDays.THREE_MONTHS,
 });
 const sfnStack = new StepFunctionsV2Stack(app, 'Sfn', {
   stage,
@@ -56,6 +58,7 @@ const sfnStack = new StepFunctionsV2Stack(app, 'Sfn', {
   parseAndChunkRepo: ecr.parseAndChunkRepo,
   parseAndChunkLambda: lambdaStack.parseAndChunkLambda,
   createAndStoreLambda: lambdaStack.createAndStoreLambda,
+  logRetention: RetentionDays.THREE_MONTHS,
 });
 const templates = [Template.fromStack(lambdaStack).toJSON(), Template.fromStack(sfnStack).toJSON()];
 

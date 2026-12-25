@@ -64,6 +64,7 @@ const lambdaStack = new LambdaStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-Lam
     // unset falls back to the sub's web-app profile, as the proxy does.
     reactAppAuth0ClientIds: process.env.AUTH0_REACT_APP_CLIENT_IDS || '',
     adminPanelAuth0ClientIds: process.env.AUTH0_ADMIN_PANEL_CLIENT_IDS || '',
+    logRetention,
 });
 
 const stepFunctionsV2Stack = new StepFunctionsV2Stack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-StepFunctionsV2Stack`, {
@@ -75,6 +76,7 @@ const stepFunctionsV2Stack = new StepFunctionsV2Stack(app, `${RESOURCE_NAMES.ENC
     parseAndChunkLambda: lambdaStack.parseAndChunkLambda,
     createAndStoreLambda: lambdaStack.createAndStoreLambda,
     alertEmails: process.env.ADMIN_EMAILS,
+    logRetention,
 });
 
 

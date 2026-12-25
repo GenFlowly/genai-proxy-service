@@ -288,6 +288,11 @@ embedding (realtime `create_embeddings`, batch accumulator/poller). Batch-mode
 schedules (30-min accumulate, 10-min poll) are EventBridge rules in
 `lambda-stack.ts` if you need to tune cadence.
 
+Every Lambda's log group, and the API access log group, keeps events for
+`LOG_RETENTION_DAYS` (deploy-time, default 90; never infinite). The Lambda
+groups (`/aws/lambda/<name>`) already exist in the accounts, so their
+retention is set with `Custom::LogRetention`, not by new LogGroup resources.
+
 The daily Zilliz heartbeat is an EventBridge rule there too. Zilliz suspends a
 free cluster after 7 days of inactivity, so the heartbeat runs a one-row query
 (scoped to the customer) against every cluster in `CustomerVectorDBConfig`,
