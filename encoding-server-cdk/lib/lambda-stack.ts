@@ -64,6 +64,10 @@ export interface LambdaStackProps extends cdk.StackProps {
     // versions item (SYSTEM#CACHE_VERSIONS, bumped when a vendor rejects a
     // platform key). Grants are limited to those two items.
     customerPreferencesTableName: string;
+    // Auth0 client ids (comma-separated) whose tokens belong to the web app
+    // and to the admin panel: a token's azp picks the caller's profile.
+    reactAppAuth0ClientIds: string;
+    adminPanelAuth0ClientIds: string;
 }
 
 export class LambdaStack extends cdk.Stack {
@@ -211,6 +215,13 @@ export class LambdaStack extends cdk.Stack {
         // Drives each lambda's log level and user-content gating — see
         // genai-proxy-server/development.md "Logging policy".
         const appEnv = { APP_ENV: props.stage === STAGES.PROD ? 'production' : 'development' };
+        // The lambdas that resolve the caller's profile from the token
+        // (encoding-server services/authorization_service.py).
+        const callerProfileEnv = {
+            CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
+            AUTH0_REACT_APP_CLIENT_IDS: props.reactAppAuth0ClientIds,
+            AUTH0_ADMIN_PANEL_CLIENT_IDS: props.adminPanelAuth0ClientIds,
+        };
 
         /**
          * Ingest Notes Lambda
@@ -228,7 +239,7 @@ export class LambdaStack extends cdk.Stack {
             environment: {
                 ...appEnv,
                 QUEUE_URL: props.ingestionQueue.queueUrl,
-                CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
+                ...callerProfileEnv,
             },
         });
 
@@ -476,6 +487,7 @@ export class LambdaStack extends cdk.Stack {
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
                 ...platformVectorDbEnv,
                 ...vectorDbUsageEnv,
+                ...callerProfileEnv,
             },
         });
 

@@ -122,8 +122,23 @@ saving (sweep interval + Voyage batch turnaround + poll interval).
 ## API
 
 All routes sit behind API Gateway with Auth0 JWT auth. `AuthorizationService`
-resolves the caller's `sub` claim to a `customerId` via the `CustomerProfile`
-table — unknown users get 403.
+resolves the caller to a `customerId` the way genai-proxy-server does: the
+token's `azp` names the app (`AUTH0_REACT_APP_CLIENT_IDS` /
+`AUTH0_ADMIN_PANEL_CLIENT_IDS`, the proxy's lists) and the profile is the
+`CustomerProfile` row `(sub, client)`; an `azp` no app claims falls back to
+the sub's web-app profile. A missing profile gets 403 `PROFILE_NOT_FOUND`.
+
+The API has no CORS (only genai-proxy-server calls it), a stage-wide throttle
+(`ENCODING_API_RATE_LIMIT` / `ENCODING_API_BURST_LIMIT` at deploy, default
+50 / 100) and an access log per call (request id, route, status, the token's
+`sub` and `azp`, source IP; never a body or query string) kept
+`LOG_RETENTION_DAYS` (default 90).
+
+Every route that takes an embedding model accepts a registry model or a
+hosted model named by its vendor's convention (`voyage-*` for voyage,
+`text-embedding-*` for openai); anything else, including any
+sentence-transformer model outside the registry (it would be downloaded and
+run in the Lambda), gets 400 `EMBEDDING_MODEL_NOT_ALLOWED`.
 
 ### POST /create-collections
 
@@ -218,7 +233,8 @@ handlers/
   poll_voyage_batches_lambda.py    # batch mode: 10-min reconcile + store
   voyage_batch_store.py            # shared: map batch results → store logic
 services/
-  authorization_service.py         # JWT sub → customerId
+  authorization_service.py         # JWT (sub, azp) → customerId
+  embedding_models.py              # which embedding models a request may name
 tests/                             # unittest suite (see Local development)
 Dockerfile.*                       # one image per pipeline step (see below)
 ```
@@ -311,7 +327,8 @@ suspended: the customer does that from the Zilliz console.
 | `QUEUE_URL` | ingest lambdas | SQS ingestion queue |
 | `STATE_MACHINE_ARN` | trigger lambda | Step Function to start |
 | `ZILLIZ_ENDPOINT` / `ZILLIZ_TOKEN` | store, poller, create-collections | global Zilliz cluster (per-customer override via `CustomerVectorDBConfig` + KMS) |
-| `CUSTOMER_PROFILE_TABLE_NAME` | auth | JWT sub → customerId |
+| `CUSTOMER_PROFILE_TABLE_NAME` | auth | JWT (sub, azp) → customerId |
+| `AUTH0_REACT_APP_CLIENT_IDS` / `AUTH0_ADMIN_PANEL_CLIENT_IDS` | auth | azp → profile client, as on the proxy (unset = the sub's web-app profile) |
 | `CUSTOMER_NOTES_TABLE` | store, accumulator, poller | note sync flags / batch queue |
 | `NOTES_EMBEDDING_STATUS_INDEX` | accumulator | sparse GSI of pending notes |
 | `EMBEDDING_MODEL_REGISTRY_TABLE` | parse_and_chunk, accumulator | per-model chunking params table |

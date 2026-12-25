@@ -14,7 +14,8 @@ from encoding_library.utils.vendor_keys import effective_embedding_model
 
 from services.content_logging import default_log_level
 from services.content_source import content_sha256, is_source_backed, load_raw_data, to_pointer_state
-from services.server_messages import DATA_TYPE_NOT_ACCEPTED
+from services.embedding_models import require_accepted_model
+from services.server_messages import DATA_TYPE_NOT_ACCEPTED, Refused
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
@@ -55,6 +56,15 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                   status="data_type_not_accepted")
             logger.warning("Not encoding: the data type has no source table")
             return {"batches": [], "code": DATA_TYPE_NOT_ACCEPTED}
+        # Messages queued before ingest checked the model load nothing either.
+        try:
+            require_accepted_model(memory_request_internal_state.model_type,
+                                   memory_request_internal_state.model_name)
+        except Refused as refused:
+            count("vector_store_skipped_total", data_type=memory_request_internal_state.data_type,
+                  status="model_not_allowed")
+            logger.warning(f"Not encoding {memory_request_internal_state.data_type}: {refused.code}")
+            return {"batches": [], "code": refused.code}
 
         # PAYGO: a FREE customer at a cap is stopped before any work, and an
         # encode that will run on a platform key locked to a model runs on

@@ -15,7 +15,7 @@ from encoding_library.observability import request_id_from_lambda_event, set_req
 from handlers.http_metrics import track_http_status
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
-from services.embedding_models import require_registry_model
+from services.embedding_models import require_accepted_model, require_registry_model
 from services.server_messages import Refused
 
 setup_logging("encoding-server", level=default_log_level())
@@ -76,7 +76,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
         # A platform cluster's shared collections are every tenant's: only a
         # registry model defines one, at the registry's dimension. A
-        # customer's own cluster: explicit request override -> registry -> probe.
+        # customer's own cluster: explicit request override -> registry -> probe,
+        # for a model an encode would accept (the probe never loads another).
+        require_accepted_model(model_type, model_name)
         if is_platform_client(milvus_client):
             dim = require_registry_model(model_type, model_name)
         else:
@@ -119,8 +121,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 200,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
                 'message': 'Collection creation completed',
@@ -137,8 +138,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 400,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({'error': str(e), 'code': e.code}),
         }
@@ -147,8 +147,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 409,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({'error': str(e)}),
         }
@@ -157,8 +156,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 500,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
                 'error': 'Internal server error'

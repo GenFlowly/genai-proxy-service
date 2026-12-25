@@ -8,6 +8,8 @@ import { SqsStack } from "../lib/sqs-stack";
 import { LambdaStack } from "../lib/lambda-stack";
 import { ApiGatewayStack } from "../lib/apigateway-stack";
 import { RESOURCE_NAMES } from "../lib/constants";
+import { positiveNumberFromEnv, retentionDaysFromEnv } from "../lib/config";
+import * as logs from 'aws-cdk-lib/aws-logs';
 
 import { StepFunctionsV2Stack } from "../lib/stepfunctions-v2-stack";
 
@@ -20,16 +22,8 @@ if (deployPrincipalArn && !/^arn:aws:iam::\d{12}:(user|role)\//.test(deployPrinc
     throw new Error(`DEPLOY_PRINCIPAL_ARN must be an IAM user or role ARN, got: ${deployPrincipalArn}`);
 }
 
-// A positive number from the environment, or the default when unset.
-function positiveNumberFromEnv(name: string, fallback: number): number {
-    const raw = process.env[name];
-    if (raw === undefined || raw.trim() === '') return fallback;
-    const value = Number(raw);
-    if (!Number.isFinite(value) || value <= 0) {
-        throw new Error(`${name} must be a positive number, got: ${raw}`);
-    }
-    return value;
-}
+// Days every log group of the app keeps its events.
+const logRetention = retentionDaysFromEnv('LOG_RETENTION_DAYS', logs.RetentionDays.THREE_MONTHS);
 
 const app = new cdk.App();
 
@@ -67,6 +61,10 @@ const lambdaStack = new LambdaStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-Lam
     systemApiKeysTableName: process.env.SYSTEM_API_KEYS_TABLE_NAME || 'SystemApiKeys',
     systemApiKeyUsageTableName: process.env.SYSTEM_API_KEY_USAGE_TABLE_NAME || 'SystemApiKeyUsage',
     customerPreferencesTableName: process.env.CUSTOMER_PREFERENCES_TABLE_NAME || 'CustomerPreferences',
+    // The proxy's azp -> app mapping (GitHub secrets of the same names);
+    // unset falls back to the sub's web-app profile, as the proxy does.
+    reactAppAuth0ClientIds: process.env.AUTH0_REACT_APP_CLIENT_IDS || '',
+    adminPanelAuth0ClientIds: process.env.AUTH0_ADMIN_PANEL_CLIENT_IDS || '',
 });
 
 const stepFunctionsV2Stack = new StepFunctionsV2Stack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-StepFunctionsV2Stack`, {
@@ -88,6 +86,11 @@ const apiGatewayStack = new ApiGatewayStack(app, `${RESOURCE_NAMES.ENCODING_SERV
     createCollectionsLambda: lambdaStack.createCollectionsLambda,
     purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
     auth0Domain: process.env.AUTH0_SPA_DOMAIN || 'dummy.auth0.com',
+    throttle: {
+        rateLimit: positiveNumberFromEnv('ENCODING_API_RATE_LIMIT', 50),
+        burstLimit: positiveNumberFromEnv('ENCODING_API_BURST_LIMIT', 100),
+    },
+    logRetention,
     createCollectionsThrottle: {
         rateLimit: positiveNumberFromEnv('ENCODING_API_CREATE_COLLECTIONS_RATE_LIMIT', 5),
         burstLimit: positiveNumberFromEnv('ENCODING_API_CREATE_COLLECTIONS_BURST_LIMIT', 10),

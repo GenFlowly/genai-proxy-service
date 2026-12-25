@@ -8,6 +8,7 @@ import { S3Stack } from '../lib/s3-stack';
 import { SqsStack } from '../lib/sqs-stack';
 import { LambdaStack } from '../lib/lambda-stack';
 import { ApiGatewayStack } from '../lib/apigateway-stack';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 
 const ACCOUNT = '111111111111';
 const REGION = 'us-east-1';
@@ -44,6 +45,8 @@ const lambdaStack = new LambdaStack(app, 'Lambda', {
   systemApiKeysTableName: 'SystemApiKeys',
   systemApiKeyUsageTableName: 'SystemApiKeyUsage',
   customerPreferencesTableName: 'CustomerPreferences',
+  reactAppAuth0ClientIds: 'web-client-id',
+  adminPanelAuth0ClientIds: 'admin-client-id',
 });
 const apiTemplate = Template.fromStack(
   new ApiGatewayStack(app, 'Api', {
@@ -53,6 +56,8 @@ const apiTemplate = Template.fromStack(
     purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
     auth0Domain: 'example.auth0.com',
     createCollectionsThrottle: { rateLimit: 5, burstLimit: 10 },
+    throttle: { rateLimit: 50, burstLimit: 100 },
+    logRetention: RetentionDays.THREE_MONTHS,
   })
 ).toJSON();
 const template = Template.fromStack(lambdaStack).toJSON();
@@ -243,4 +248,42 @@ test('POST /create-collections has its own throttle on the stage', () => {
     ThrottlingBurstLimit: 10,
   });
   assert.ok(route('POST /create-collections'));
+});
+
+// UA-709: an audit trail of who called which route, a stage-wide throttle,
+// and no browser origin allowed to read responses.
+test('the stage logs every call without bodies or query strings, to a log group that expires', () => {
+  const stage = Object.values<any>(apiTemplate.Resources).find((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+  const settings = stage.Properties.AccessLogSettings;
+  assert.ok(settings?.DestinationArn, JSON.stringify(stage.Properties));
+  const format = JSON.parse(settings.Format);
+  assert.equal(format.requestId, '$context.requestId');
+  assert.equal(format.routeKey, '$context.routeKey');
+  assert.equal(format.status, '$context.status');
+  assert.equal(format.sub, '$context.authorizer.claims.sub');
+  assert.doesNotMatch(settings.Format, /\$input|querystring|requestOverride|\$context\.path/i);
+  const groupId = settings.DestinationArn['Fn::GetAtt'][0];
+  assert.equal(apiTemplate.Resources[groupId].Type, 'AWS::Logs::LogGroup');
+  assert.equal(apiTemplate.Resources[groupId].Properties.RetentionInDays, 90);
+});
+
+test('every route is throttled by the stage default', () => {
+  const stage = Object.values<any>(apiTemplate.Resources).find((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+  assert.deepEqual(stage.Properties.DefaultRouteSettings, { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 });
+});
+
+test('the API answers no CORS preflight and allows no origin', () => {
+  const apis = Object.values<any>(apiTemplate.Resources).filter((r) => r.Type === 'AWS::ApiGatewayV2::Api');
+  assert.equal(apis.length, 1);
+  assert.equal(apis[0].Properties.CorsConfiguration, undefined);
+  assert.equal(routes.filter((r) => String(r.RouteKey).startsWith('OPTIONS')).length, 0);
+});
+
+test('the lambdas that resolve a caller map its azp with the proxy client ids', () => {
+  for (const name of ['ingest-notes', 'create-collections']) {
+    const variables = functionResource(name).Properties.Environment.Variables;
+    assert.equal(variables.AUTH0_REACT_APP_CLIENT_IDS, 'web-client-id', name);
+    assert.equal(variables.AUTH0_ADMIN_PANEL_CLIENT_IDS, 'admin-client-id', name);
+    assert.equal(variables.CUSTOMER_PROFILE_TABLE_NAME, 'CustomerProfile', name);
+  }
 });

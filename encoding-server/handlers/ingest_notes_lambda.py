@@ -13,6 +13,7 @@ from handlers.http_metrics import track_http_status
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
 from services.content_source import is_source_backed, to_pointer_state
+from services.embedding_models import require_accepted_model
 from services.server_messages import DATA_TYPE_NOT_ACCEPTED, Refused
 
 setup_logging("encoding-server", level=default_log_level())
@@ -100,6 +101,10 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 # from a source table may enter the pipeline.
                 if not isinstance(item_data_type, str) or not is_source_backed(item_data_type):
                     raise Refused(DATA_TYPE_NOT_ACCEPTED, "This data type is not indexed")
+                require_accepted_model(
+                    item_data.get('modelType', item_data.get('model_type')),
+                    item_data.get('modelName', item_data.get('model_name')),
+                )
 
                 # Build typed internal state directly from the envelope — no flattening
                 # Accept both camelCase (MemoryRequest aliases) and snake_case keys.
@@ -176,8 +181,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             return {
                 'statusCode': 400,
                 'headers': {
-                    'Content-Type': 'application/json',
-                    'Access-Control-Allow-Origin': '*'
+                    'Content-Type': 'application/json'
                 },
                 'body': json.dumps(body)
             }
@@ -186,8 +190,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 202,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
                 'message': f'Processed {processed_count} item(s) for ingestion',
@@ -203,8 +206,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 400,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
                 'error': 'Invalid JSON format'
@@ -216,8 +218,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {
             'statusCode': 500,
             'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                'Content-Type': 'application/json'
             },
             'body': json.dumps({
                 'error': 'Internal server error'
