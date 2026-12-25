@@ -37,14 +37,23 @@ env:
 jobs:
   deploy:
     name: Production
+    # A run by hand from another branch would deploy code main doesn't have.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -65,7 +74,7 @@ jobs:
         run: npm test
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -104,15 +113,25 @@ jobs:
           flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
+      - name: Install CDK
+        run: npm install -g aws-cdk@2.1152.0
+
+      # OIDC once the AWS_DEPLOY_ROLE_ARN variable names the deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Install CDK
-        run: npm install -g aws-cdk
 
       - name: Deploy KMS stack
         working-directory: ${{ env.CDK_APP_PATH }}
@@ -148,7 +167,7 @@ jobs:
           fi
 
       - name: Set up Fly.io CLI
-        uses: superfly/flyctl-actions/setup-flyctl@master
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
       # Each app runs as its own IAM user (UA-580): only the retrieval app may open keys sealed
       # on a device. Both apps get ENGINE_SERVICE_KEY, which the proxy signs its engine requests
