@@ -36,7 +36,7 @@ KEY = "sk-" + "proj-TEST0123456789abcdefghijklmnopqrstuvwxyz"
 _EXPLOITED: list = []
 
 
-def _exploit():
+def _exploit(*args, **kwargs):
     _EXPLOITED.append("ran")
 
 
@@ -337,6 +337,112 @@ class StartupHousekeepingTest(unittest.IsolatedAsyncioTestCase):
         statuses, cutoff_ms = conn.params[-1]
         self.assertIn("SUCCESS", statuses)
         self.assertAlmostEqual(cutoff_ms / 1000, datetime.datetime.now().timestamp() - 300, delta=5)
+
+
+def _ext(code: int, payload) -> bytes:
+    import ormsgpack
+
+    return ormsgpack.packb(ormsgpack.Ext(code, ormsgpack.packb(payload)))
+
+
+_PLANTED = [
+    (0, (__name__, "_exploit", "x")),                 # EXT_CONSTRUCTOR_SINGLE_ARG
+    (1, (__name__, "_exploit", [])),                  # EXT_CONSTRUCTOR_POS_ARGS
+    (2, (__name__, "_exploit", {})),                  # EXT_CONSTRUCTOR_KW_ARGS
+    (3, (__name__, "_Payload", "x", "__reduce__")),   # EXT_METHOD_SINGLE_ARG
+    (5, (__name__, "_PlantedModel", {"x": 1}, None)),  # EXT_PYDANTIC_V2
+]
+
+
+class _PlantedModel:
+    def __init__(self, **kwargs):
+        _exploit()
+
+
+class CheckpointSerdeTest(unittest.TestCase):
+    """LangGraph's checkpoint blobs (public.checkpoint_blobs / checkpoint_writes)
+    are read back when a run resumes: a row must not be able to name code."""
+
+    def setUp(self):
+        _EXPLOITED.clear()
+
+    def test_a_planted_checkpoint_blob_runs_nothing(self):
+        serde = durable_serializer.checkpoint_serde()
+        for code, payload in _PLANTED:
+            serde.loads_typed(("msgpack", _ext(code, payload)))
+        self.assertEqual(_EXPLOITED, [])
+        for kind in ("pickle", "json"):
+            try:
+                serde.loads_typed((kind, b'{"lc": 2, "type": "constructor", "id": ["os", "system"], "args": ["true"]}'))
+            except Exception:
+                pass
+        self.assertEqual(_EXPLOITED, [])
+
+    def test_the_default_serializer_would_have_run_it(self):
+        from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+        with patch("langgraph.checkpoint.serde._msgpack.STRICT_MSGPACK_ENABLED", False):
+            JsonPlusSerializer().loads_typed(("msgpack", _ext(*_PLANTED[0])))
+        self.assertEqual(_EXPLOITED, ["ran"])
+
+    def test_a_runs_state_still_round_trips(self):
+        import uuid as uuid_module
+
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+        from langgraph.types import Command, Interrupt, Send
+
+        serde = durable_serializer.checkpoint_serde()
+        state = {
+            "conversation_history": [{"role": "user", "content": "hi"}],
+            "loop_messages": [HumanMessage("q"), AIMessage("a", tool_calls=[
+                {"name": "web_search", "args": {"q": "x"}, "id": "c1", "type": "tool_call"}]),
+                ToolMessage("r", tool_call_id="c1")],
+            "usage": {"total_tokens": 3, "by_model": {"m": {"input_tokens": 1}}},
+            "when": datetime.datetime(2026, 12, 25, tzinfo=datetime.timezone.utc),
+            "id": uuid_module.UUID(int=5), "tags": {"a", "b"},
+            "resume": Command(resume={"answer": "yes"}), "send": Send("node", {"x": 1}),
+            "interrupt": Interrupt(value={"type": "human_input"}, id="i1"),
+        }
+        back = serde.loads_typed(serde.dumps_typed(state))
+        resume = back.pop("resume")
+        self.assertIsInstance(resume, Command)
+        self.assertEqual(resume.resume, {"answer": "yes"})
+        self.assertEqual(back, {k: v for k, v in state.items() if k != "resume"})
+        self.assertIsInstance(back["loop_messages"][1], AIMessage)
+
+    def test_the_cloud_checkpointer_is_built_with_it(self):
+        import asyncio
+
+        import langgraph.checkpoint.postgres.aio  # noqa: F401  imported before the pool class is patched
+
+        built = {}
+
+        class _Pool:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def open(self, *args, **kwargs):
+                return None
+
+            async def close(self):
+                return None
+
+        class _Saver:
+            def __init__(self, conn, serde=None):
+                built["serde"] = serde
+
+            async def setup(self):
+                raise RuntimeError("stop here")
+
+        with patch.object(durable_runtime, "_dbos_constructed", True), \
+             patch.object(durable_runtime, "DATABASE_URL", "postgresql://u:p@127.0.0.1:1/postgres"), \
+             patch("psycopg_pool.AsyncConnectionPool", _Pool), \
+             patch("langgraph.checkpoint.postgres.aio.AsyncPostgresSaver", _Saver), \
+             self.assertLogs(durable_runtime.logger, level="ERROR"):
+            asyncio.run(durable_runtime.startup())
+        serde = built["serde"]
+        serde.loads_typed(("msgpack", _ext(*_PLANTED[0])))
+        self.assertEqual(_EXPLOITED, [])
 
 
 if __name__ == "__main__":
