@@ -79,6 +79,10 @@ data class AppConfig(
      * provider ("voyage=voyage-4-large,openai=text-embedding-3-small"); EmbeddingConstants fills what is unset.
      */
     val embeddingDefaultModels: Map<String, String> = emptyMap(),
+    /** DEVICE_MAX_ACTIVE: the most Macs an account may hold registered and not revoked. */
+    val deviceMaxActive: Int = DEFAULT_DEVICE_MAX_ACTIVE,
+    /** DEVICE_REGISTRATIONS_PER_HOUR: the most new Macs an account may register in any hour. */
+    val deviceRegistrationsPerHour: Int = DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -101,6 +105,8 @@ data class AppConfig(
         const val DEFAULT_SYNC_BLOB_URL_SECONDS = 15L * 60
         const val CLIENT_ADMIN_PANEL = "ADMIN_PANEL"
         const val DEFAULT_SYNC_VECTORS_MAX_ROWS = 200
+        const val DEFAULT_DEVICE_MAX_ACTIVE = 10
+        const val DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR = 5
 
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
@@ -137,7 +143,11 @@ data class AppConfig(
             embeddingDefaultModels = envList("EMBEDDING_DEFAULT_MODELS").mapNotNull { entry ->
                 entry.split("=", limit = 2).takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0].trim().lowercase() to it[1].trim() }
             }.toMap(),
+            deviceMaxActive = positiveInt("DEVICE_MAX_ACTIVE") ?: DEFAULT_DEVICE_MAX_ACTIVE,
+            deviceRegistrationsPerHour = positiveInt("DEVICE_REGISTRATIONS_PER_HOUR") ?: DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
         )
+
+        private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {
             val domain = System.getenv("AUTH0_MGMT_DOMAIN")?.trim()?.removePrefix("https://")?.trimEnd('/')

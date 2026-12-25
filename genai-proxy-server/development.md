@@ -88,6 +88,7 @@ Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...
 
 - **Data-plane routes** should accept both methods: `authenticate("auth0", "apiKey") { ... }`. `requireAuthenticatedCustomerId` / `getAuthenticatedCustomerId` handle both principal types transparently.
 - **Web-app-only routes** (onboarding, profile, user search, notes, and the key-management endpoints themselves) stay `authenticate("auth0")` and should say "Web-app only" in their OpenAPI description.
+- **The Mac app's routes** (`/desktop/runners/**`, `/devices/**`, `/sync/**`) are declared through `desktopRunnerRoutes`, which takes an Auth0 JWT only: they hand out the account's vendor keys (sealed to a device), its Build data and coding jobs that run on the user's Mac. `DesktopAuthRouteTableTest` walks the route table and fails if a developer key is accepted there. A device registers a P-256 SPKI key once (`isP256PublicKey`); a live device's key is never replaced (409 `DEVICE_KEY_CHANGED`), a revoked device refuses its old key and comes back with a new one as a new registration, and new registrations are capped per account (`DEVICE_MAX_ACTIVE`, default 10, 409 `DEVICE_LIMIT_REACHED`; `DEVICE_REGISTRATIONS_PER_HOUR`, default 5, 429 `DEVICE_REGISTRATIONS_RATE_LIMITED`).
 - The key-management endpoints (`/api/v1/developer/api-keys`) are marked `hidden = true` — keep them out of the public spec.
 
 ### Resolving a token is cached

@@ -437,7 +437,7 @@ fun Application.configureRouting(
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
-        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys) }
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.activity.desktop.DeviceLimits.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null) {
             registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, appConfig.syncVectorsMaxRows, desktopReleases)
         }

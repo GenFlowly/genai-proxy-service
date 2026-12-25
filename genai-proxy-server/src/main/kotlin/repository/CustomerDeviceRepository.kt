@@ -4,6 +4,9 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_DEVICES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.DEVICE_AUDIT_PREFIX
 import com.genflowly.DynamoDBConstants.DEVICE_ID_KEY
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.DeviceMessage
+import com.genflowly.messages.conflict
 import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.KeyDelivery
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +19,7 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import java.security.SecureRandom
 import java.time.Instant
@@ -28,6 +32,9 @@ data class DeviceRegistration(
     val alg: String,
     val appVersion: String,
 )
+
+/** How many of an account's Macs are not revoked, and how many first registered in a recent window. */
+data class DeviceRegistrationCounts(val active: Int, val registeredSince: Int)
 
 /** A device row whole: the list's fields and the key the cloud seals to it with. */
 data class DeviceRecord(
@@ -49,8 +56,12 @@ class CustomerDeviceRepository(
     private val clock: () -> Instant = Instant::now,
 ) {
     /**
-     * Creates or refreshes the Mac's row: its name, key and app version as sent, lastSeenAt now,
-     * registeredAt kept from the first time. Null when the Mac was revoked: the row is left as it is.
+     * Creates or refreshes the Mac's row: its name and app version as sent, lastSeenAt now,
+     * registeredAt kept from the first time. The device key of a row that isn't revoked is set
+     * once: a refresh must send the key the row holds, else [ConflictException] DEVICE_KEY_CHANGED
+     * and the row is left as it is. A revoked row refuses the key it was revoked with (null, the
+     * row left as it is); a different key starts the row over as a new registration, which is how
+     * a Mac that had to make a new key comes back once the account removed its old registration.
      */
     suspend fun register(customerId: String, registration: DeviceRegistration): DeviceRecord? = withContext(Dispatchers.IO) {
         val now = clock().toString()
@@ -63,7 +74,8 @@ class CustomerDeviceRepository(
                         "SET #name = :name, publicKey = :publicKey, alg = :alg, appVersion = :appVersion, " +
                             "lastSeenAt = :now, registeredAt = if_not_exists(registeredAt, :now)"
                     )
-                    .conditionExpression("attribute_not_exists(revokedAt)")
+                    .conditionExpression("attribute_not_exists(revokedAt) AND (attribute_not_exists(publicKey) OR publicKey = :publicKey)")
+                    .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                     .expressionAttributeNames(mapOf("#name" to "name"))
                     .expressionAttributeValues(
                         mapOf(
@@ -80,8 +92,64 @@ class CustomerDeviceRepository(
             logger.info("Device ${registration.deviceId} registered for $customerId")
             itemToRecord(item)
         } catch (e: ConditionalCheckFailedException) {
+            val current = e.item().orEmpty()
+            val revokedAt = current["revokedAt"]?.s()
+            val registeredKey = current["publicKey"]?.s()
+            when {
+                current.isEmpty() -> null
+                revokedAt == null -> {
+                    logger.warn("Device ${registration.deviceId} of $customerId refused: its key differs from the registered one")
+                    conflict(DeviceMessage.DEVICE_KEY_CHANGED)
+                }
+                registeredKey == null || registeredKey == registration.publicKey -> null
+                else -> startOver(customerId, registration, revokedAt, registeredKey, now)
+            }
+        }
+    }
+
+    /** A revoked row registered again with a new key, as a new registration; null when the row changed meanwhile. */
+    private fun startOver(customerId: String, registration: DeviceRegistration, revokedAt: String, revokedKey: String, now: String): DeviceRecord? =
+        try {
+            val item = dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_DEVICES_TABLE)
+                    .key(key(customerId, registration.deviceId))
+                    .updateExpression(
+                        "SET #name = :name, publicKey = :publicKey, alg = :alg, appVersion = :appVersion, " +
+                            "lastSeenAt = :now, registeredAt = :now REMOVE revokedAt"
+                    )
+                    .conditionExpression("revokedAt = :revokedAt AND publicKey = :revokedKey")
+                    .expressionAttributeNames(mapOf("#name" to "name"))
+                    .expressionAttributeValues(
+                        mapOf(
+                            ":name" to s(registration.name),
+                            ":publicKey" to s(registration.publicKey),
+                            ":alg" to s(registration.alg),
+                            ":appVersion" to s(registration.appVersion),
+                            ":now" to s(now),
+                            ":revokedAt" to s(revokedAt),
+                            ":revokedKey" to s(revokedKey),
+                        )
+                    )
+                    .returnValues(ReturnValue.ALL_NEW)
+                    .build()
+            ).attributes()
+            logger.info("Device ${registration.deviceId} registered again with a new key for $customerId")
+            itemToRecord(item)
+        } catch (e: ConditionalCheckFailedException) {
             null
         }
+
+    /**
+     * The account's registrations that count against its limits: rows not revoked, and rows
+     * first registered at or after [since], revoked or not. One read of the account's devices.
+     */
+    suspend fun registrationCounts(customerId: String, since: Instant): DeviceRegistrationCounts {
+        val devices = list(customerId)
+        return DeviceRegistrationCounts(
+            active = devices.count { it.device.revokedAt == null },
+            registeredSince = devices.count { runCatching { !Instant.parse(it.device.registeredAt).isBefore(since) }.getOrDefault(true) },
+        )
     }
 
     suspend fun get(customerId: String, deviceId: String): DeviceRecord? = withContext(Dispatchers.IO) {

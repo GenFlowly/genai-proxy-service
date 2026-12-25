@@ -1,11 +1,17 @@
 package com.genflowly.activity
 
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
+import com.genflowly.activity.desktop.DeviceLimits
 import com.genflowly.activity.desktop.registerDeviceRoutes
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.DeviceMessage
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.KeyDelivery
 import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.DeviceRecord
+import com.genflowly.repository.DeviceRegistrationCounts
 import com.genflowly.repository.DeviceRegistration
 import com.genflowly.service.CustomerProfileService
 import io.ktor.client.request.bearerAuth
@@ -22,6 +28,7 @@ import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.bearer
+import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
@@ -36,31 +43,53 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The device routes over a mocked registry: the sign-in, the shapes, the current Mac, revoke and the audit. */
+/**
+ * The device routes over a mocked registry: the sign-in (an Auth0 JWT, never a developer API
+ * key), the shapes, the device key's curve, the key a live Mac keeps, the account's limits, the
+ * current Mac, revoke and the audit.
+ */
 class DeviceRoutesTest {
 
     private val macA = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
     private val macB = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-    private val publicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEabc123"
+    private val publicKey = ecPublicKey("secp256r1")
     private val devices = mockk<CustomerDeviceRepository>()
+    private val profiles = mockk<CustomerProfileService>(relaxed = true).also {
+        coEvery { it.getCustomerIdForToken(any(), any()) } answers { firstArg() }
+    }
 
-    private fun record(id: String, name: String = "Studio", revokedAt: String? = null) = DeviceRecord(
-        CustomerDevice(id, name, "0.4.0", "2026-12-24T10:00:00Z", "2026-12-24T11:00:00Z", revokedAt), publicKey, "P-256",
+    private fun record(id: String, name: String = "Studio", revokedAt: String? = null, key: String = publicKey) = DeviceRecord(
+        CustomerDevice(id, name, "0.4.0", "2026-12-24T10:00:00Z", "2026-12-24T11:00:00Z", revokedAt), key, "P-256",
     )
 
-    private fun ApplicationTestBuilder.setUp() {
+    /** As in production: "auth0" takes only JWTs, here any bearer that isn't a developer key; "apiKey" takes gfy_ keys. */
+    private fun ApplicationTestBuilder.setUp(limits: DeviceLimits = DeviceLimits()) {
         install(ContentNegotiation) { json() }
         install(Authentication) {
-            bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
-            bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
+            bearer("auth0") {
+                authenticate { credential ->
+                    credential.token.takeUnless { it.startsWith("gfy_") }?.let { sub ->
+                        JWTPrincipal(JWT.decode(JWT.create().withSubject(sub).withClaim("sub", sub).sign(Algorithm.none())))
+                    }
+                }
+            }
+            bearer("apiKey") { authenticate { credential -> credential.token.takeIf { it.startsWith("gfy_") }?.let { ApiKeyPrincipal("CU-A") } } }
         }
-        routing { registerDeviceRoutes(devices, mockk<CustomerProfileService>(relaxed = true)) }
+        routing { registerDeviceRoutes(devices, profiles, limits = limits) }
+    }
+
+    private fun newMac(active: Int = 0, recent: Int = 0) {
+        coEvery { devices.get("CU-A", any()) } returns null
+        coEvery { devices.registrationCounts("CU-A", any()) } returns DeviceRegistrationCounts(active, recent)
     }
 
     private suspend fun HttpResponse.json(): JsonObject = Json.parseToJsonElement(bodyAsText()).jsonObject
@@ -78,6 +107,84 @@ class DeviceRoutesTest {
         }
 
     @Test
+    fun `a developer API key is refused on every device route, and nothing is read`() = testApplication {
+        setUp()
+        val key = "gfy_" + "k".repeat(40)
+        val agent = "GenflowlyDesktop/9.9.9 runner/$macA"
+        listOf(
+            client.post("/api/v1/devices") { bearerAuth(key); header(HttpHeaders.UserAgent, agent); contentType(ContentType.Application.Json); setBody(registerBody()) },
+            client.get("/api/v1/devices") { bearerAuth(key) },
+            client.post("/api/v1/devices/$macA/revoke") { bearerAuth(key) },
+            client.get("/api/v1/devices/$macA/audit") { bearerAuth(key) },
+        ).forEach { assertEquals(HttpStatusCode.Unauthorized, it.status) }
+        coVerify(exactly = 0) { devices.register(any(), any()) }
+        coVerify(exactly = 0) { devices.list(any()) }
+    }
+
+    @Test
+    fun `a key on another curve, or not a key at all, is refused`() = testApplication {
+        setUp()
+        newMac()
+        val p256 = Base64.getDecoder().decode(publicKey)
+        val offCurve = p256.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 0x01).toByte() }
+        val withTrailingByte = p256 + byteArrayOf(0)
+        listOf(
+            ecPublicKey("secp384r1"),
+            SECP256K1_FROM_NODE,
+            Base64.getEncoder().encodeToString(KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().public.encoded),
+            Base64.getEncoder().encodeToString(offCurve),
+            Base64.getEncoder().encodeToString(withTrailingByte),
+            Base64.getEncoder().encodeToString("not a key at all".toByteArray()),
+        ).forEach { key ->
+            val response = register(registerBody(key = key))
+            assertEquals(HttpStatusCode.BadRequest to "DEVICE_INVALID", response.status to response.code(), key)
+        }
+        coVerify(exactly = 0) { devices.register(any(), any()) }
+    }
+
+    @Test
+    fun `the key the Mac app makes is accepted`() = testApplication {
+        setUp()
+        newMac()
+        coEvery { devices.register("CU-A", any()) } returns record(macA, key = P256_FROM_NODE)
+
+        assertEquals(HttpStatusCode.OK, register(registerBody(key = P256_FROM_NODE)).status)
+    }
+
+    @Test
+    fun `a live Mac's registered key can't be replaced`() = testApplication {
+        setUp()
+        coEvery { devices.get("CU-A", macA) } returns record(macA)
+        coEvery { devices.register("CU-A", any()) } throws ConflictException(DeviceMessage.DEVICE_KEY_CHANGED)
+
+        val response = register(registerBody(key = ecPublicKey("secp256r1")))
+
+        assertEquals(HttpStatusCode.Conflict to "DEVICE_KEY_CHANGED", response.status to response.code())
+    }
+
+    @Test
+    fun `a new Mac past the account's limits is refused, and a Mac refreshing its own row is not counted`() = testApplication {
+        setUp(DeviceLimits(maxActive = 2, registrationsPerHour = 3))
+
+        newMac(active = 2, recent = 0)
+        val tooMany = register(registerBody())
+        assertEquals(HttpStatusCode.Conflict to "DEVICE_LIMIT_REACHED", tooMany.status to tooMany.code())
+
+        newMac(active = 1, recent = 3)
+        val tooFast = register(registerBody())
+        assertEquals(HttpStatusCode.TooManyRequests to "DEVICE_REGISTRATIONS_RATE_LIMITED", tooFast.status to tooFast.code())
+        assertEquals("3600", tooFast.headers[HttpHeaders.RetryAfter])
+        coVerify(exactly = 0) { devices.register(any(), any()) }
+
+        coEvery { devices.get("CU-A", macA) } returns record(macA)
+        coEvery { devices.register("CU-A", any()) } returns record(macA)
+        assertEquals(HttpStatusCode.OK, register(registerBody()).status)
+
+        coEvery { devices.get("CU-A", macA) } returns record(macA, revokedAt = "2026-12-24T12:00:00Z", key = ecPublicKey("secp256r1"))
+        assertEquals(HttpStatusCode.TooManyRequests, register(registerBody()).status, "a revoked Mac with a new key is a new registration")
+    }
+
+    @Test
     fun `every route needs a sign-in`() = testApplication {
         setUp()
         assertEquals(HttpStatusCode.Unauthorized, client.post("/api/v1/devices").status)
@@ -90,6 +197,7 @@ class DeviceRoutesTest {
     fun `a Mac registers under its account and hears itself as current`() = testApplication {
         setUp()
         val saved = slot<DeviceRegistration>()
+        newMac()
         coEvery { devices.register("CU-A", capture(saved)) } returns record(macA)
 
         val response = register(registerBody(name = "  Studio  "), userAgent = "Mozilla/5.0 GenflowlyDesktop/0.4.0 runner/$macA")
@@ -122,6 +230,7 @@ class DeviceRoutesTest {
     @Test
     fun `a revoked Mac is told so`() = testApplication {
         setUp()
+        coEvery { devices.get("CU-A", macA) } returns record(macA, revokedAt = "2026-12-24T12:00:00Z")
         coEvery { devices.register("CU-A", any()) } returns null
         val response = register(registerBody())
         assertEquals(HttpStatusCode.Forbidden, response.status)
@@ -184,5 +293,16 @@ class DeviceRoutesTest {
         assertEquals("2026-12-24T12:00:00Z", deliveries[0]["at"]?.jsonPrimitive?.content)
 
         assertEquals("DEVICE_NOT_FOUND", client.get("/api/v1/devices/$macB/audit") { bearerAuth("CU-A") }.code())
+    }
+
+    private companion object {
+        /** The public half of a pair made with the Mac app's generateDeviceKeyPair (Node crypto, P-256, spki/der). */
+        const val P256_FROM_NODE = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEh4D5qFMWDksLKiJrwkFk+Q0+AvXV9lOPLuWfZmZzEcoPaSy/SBH0FX95oPSSymHhzUfaq4IiGz215JVTh3Rj1Q=="
+        /** The public half of a Node crypto pair on secp256k1, which the JDK can't read. */
+        const val SECP256K1_FROM_NODE = "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEqhTgRJi28Q83dAu3Ufp3aD5z9Pwx8fw0ZFulRBszBTMgAmECL9iHv0jLnpwZm+KWTS7nRjk7fmYTz18V70AzVA=="
+
+        fun ecPublicKey(curve: String): String = Base64.getEncoder().encodeToString(
+            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair().public.encoded
+        )
     }
 }

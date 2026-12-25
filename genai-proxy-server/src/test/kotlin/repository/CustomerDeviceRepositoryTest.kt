@@ -2,6 +2,8 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.CUSTOMER_DEVICES_TABLE
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.DeviceMessage
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
@@ -11,6 +13,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -27,8 +30,8 @@ class CustomerDeviceRepositoryTest {
     private val macA = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
     private val macB = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
-    private fun registration(id: String, name: String = "Studio", version: String = "0.4.0") =
-        DeviceRegistration(id, name, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE$id", "P-256", version)
+    private fun registration(id: String, name: String = "Studio", version: String = "0.4.0", key: String = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE$id") =
+        DeviceRegistration(id, name, key, "P-256", version)
 
     @BeforeEach
     fun setUp() {
@@ -110,5 +113,49 @@ class CustomerDeviceRepositoryTest {
         devices.recordDelivery("CU1", macA, "llm", "openai")
         devices.recordDelivery("CU1", macA, "search", "tavily")
         assertEquals(setOf("openai", "tavily"), devices.deliveries("CU1", macA).map { it.vendor }.toSet())
+    }
+
+    @Test
+    fun `a live Mac keeps the key it registered, another one is refused and the same one refreshes it`() = runTest {
+        devices.register("CU1", registration(macA, key = "key-one"))
+
+        val refused = assertFailsWith<ConflictException> {
+            devices.register("CU1", registration(macA, name = "Attacker", key = "key-two"))
+        }
+        assertEquals(DeviceMessage.DEVICE_KEY_CHANGED, refused.serverMessage)
+        val kept = devices.get("CU1", macA)!!
+        assertEquals("key-one" to "Studio", kept.publicKey to kept.device.name)
+
+        clock = clock.plus(Duration.ofHours(1))
+        val again = assertNotNull(devices.register("CU1", registration(macA, name = "Studio Pro", key = "key-one")))
+        assertEquals("key-one" to "2026-12-24T11:00:00Z", again.publicKey to again.device.lastSeenAt)
+    }
+
+    @Test
+    fun `a revoked Mac refuses its old key and comes back as a new registration with a new one`() = runTest {
+        devices.register("CU1", registration(macA, key = "key-one"))
+        devices.revoke("CU1", macA)
+
+        assertNull(devices.register("CU1", registration(macA, key = "key-one")))
+        assertNotNull(devices.get("CU1", macA)!!.device.revokedAt)
+
+        clock = clock.plus(Duration.ofDays(1))
+        val restarted = assertNotNull(devices.register("CU1", registration(macA, key = "key-new")))
+        assertNull(restarted.device.revokedAt)
+        assertEquals("key-new" to "2026-12-25T10:00:00Z", restarted.publicKey to restarted.device.registeredAt)
+        assertFailsWith<ConflictException> { devices.register("CU1", registration(macA, key = "key-one")) }
+    }
+
+    @Test
+    fun `the limits count Macs not revoked and Macs first registered in the window`() = runTest {
+        devices.register("CU1", registration(macA))
+        clock = clock.plus(Duration.ofHours(2))
+        devices.register("CU1", registration(macB))
+        devices.revoke("CU1", macB)
+        devices.recordDelivery("CU1", macA, "llm", "openai")
+
+        val counts = devices.registrationCounts("CU1", clock.minus(Duration.ofHours(1)))
+        assertEquals(DeviceRegistrationCounts(active = 1, registeredSince = 1), counts)
+        assertEquals(DeviceRegistrationCounts(0, 0), devices.registrationCounts("CU2", clock))
     }
 }

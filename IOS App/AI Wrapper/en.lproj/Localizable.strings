@@ -2754,6 +2754,9 @@
 "serverMessages.DEVICE_REVOKED" = "This Mac was removed from {{account}}. Its keys for that account were deleted.";
 "serverMessages.DEVICE_NOT_FOUND" = "No Mac '{{deviceId}}' is registered on this account.";
 "serverMessages.DEVICE_INVALID" = "A Mac registers with its name (at most {{maxName}} characters), its P-256 public key and the app's version.";
+"serverMessages.DEVICE_KEY_CHANGED" = "This Mac is registered with a different device key. Remove it from the account's Macs, then sign in on it again.";
+"serverMessages.DEVICE_LIMIT_REACHED" = "This account already has {{max}} Macs signed in. Remove one from the account's Macs first.";
+"serverMessages.DEVICE_REGISTRATIONS_RATE_LIMITED" = "Too many new Macs were added to this account in the last hour. Try again later.";
 
 "serverMessages.SYNC_BAD_ID" = "'{{id}}' in {{table}} isn't an id the Mac app makes (a UUID).";
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
