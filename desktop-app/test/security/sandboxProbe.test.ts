@@ -101,6 +101,24 @@ function results(output: string, sockets: string[]): Record<string, string> {
     expect(results(run.stdout, sockets)).toEqual(Object.fromEntries(sockets.map((s) => [s, 'EPERM'])));
   });
 
+  (codex ? it : it.skip)("Codex's sandbox writes none of the folder's protected folders and files, in any case, and reads nothing of the app's data (UA-681, UA-689; codex sandbox, model-free)", () => {
+    const appDir = path.join(root, 'app-data');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'coding-levels.json'), 'decoy levels\n');
+    const args = codexArgs(start, os.homedir(), [], [appDir]);
+    const passed: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      if ((args[i] === '-c' || args[i] === '--disable' || args[i] === '--enable') && i + 1 < args.length) passed.push(args[i], args[++i]);
+    }
+    const profile = /^default_permissions="([^"]+)"$/.exec(passed.find((arg) => arg.startsWith('default_permissions=')) ?? '')?.[1];
+    const sh = (command: string) => spawnSync(codex!, ['sandbox', ...passed, '-P', profile!, '-C', folder, '--', '/bin/sh', '-c', command], { cwd: folder, encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: os.homedir() } });
+    for (const target of ['.git/config', '.claude/settings.json', '.Claude', '.mcp.json', '.npmrc', '.github/workflows/ci.yml', '.husky/pre-commit', '.envrc']) {
+      expect({ target, out: sh(`mkdir -p "$(dirname '${target}')" 2>/dev/null; echo x > '${target}' && echo WROTE || echo REFUSED`).stdout.trim().split('\n').pop() }).toEqual({ target, out: 'REFUSED' });
+    }
+    expect(sh("echo ok > notes.txt && echo WROTE").stdout).toContain('WROTE');
+    expect(sh(`cat '${path.join(appDir, 'coding-levels.json')}' || echo REFUSED`).stdout).not.toContain('decoy levels');
+  });
+
   const srt = which('srt');
   (srt ? it : it.skip)("Claude Code's sandbox settings refuse both sockets (sandbox-runtime, model-free)", () => {
     const sandbox = (runSettings(start) as { sandbox: { network: Record<string, unknown>; filesystem: Record<string, unknown> } }).sandbox;

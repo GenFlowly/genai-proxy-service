@@ -15,9 +15,7 @@ enum SourceDestination: Equatable {
             self = .conversation(id: ref.key, messageId: ref.messageId)
             return
         }
-        guard let page = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = page.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              page.host?.isEmpty == false else { return nil }
+        guard let page = ContentLinks.webPage(url) else { return nil }
         self = .page(page)
     }
 }
@@ -108,7 +106,7 @@ final class SourceOpener {
     func open(_ destination: SourceDestination) {
         CitationTooltipPresenter.shared.close()
         switch destination {
-        case .page(let url): UIApplication.shared.open(url)
+        case .page(let url): ContentLinks.open(url)
         case .conversation(let id, let messageId): openConversation?(id, messageId)
         }
     }

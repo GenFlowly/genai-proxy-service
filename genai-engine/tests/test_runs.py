@@ -455,13 +455,16 @@ class CancelRouteTest(unittest.IsolatedAsyncioTestCase):
         def sync_cancel_refused(*args, **kwargs):
             raise AssertionError("sync cancel_workflow raises inside an event loop")
 
+        from tests.service_auth_support import signed_request
+
         with patch.object(runs_route, "_require_ready", lambda: None), \
+             patch.object(runs_route, "_owner", AsyncMock(return_value="CU1")), \
              patch.object(runs_route, "_status", fake_status), \
              patch.object(run_events, "delete_run", fake_delete), \
              patch.object(DBOS, "cancel_workflow_async", fake_cancel, create=True), \
              patch.object(DBOS, "cancel_workflow", sync_cancel_refused, create=True), \
              patch.object(runs, "signal_cancel") as signalled:
-            body = await runs_route.cancel_run("run_x")
+            body = await runs_route.cancel_run("run_x", signed_request("CU1"))
 
         # Subagents run as child workflows; Stop must cancel them too.
         self.assertEqual(cancelled, [("run_x", {"cancel_children": True})])
@@ -507,6 +510,11 @@ if __name__ == "__main__":
 class _ConnectedRequest:
     headers: dict = {}
 
+    def __init__(self):
+        import service_auth
+
+        self.scope = {"state": {service_auth.STATE_KEY: service_auth.ServiceIdentity("CU1", signed=True)}}
+
     async def is_disconnected(self):
         return False
 
@@ -524,6 +532,7 @@ class StreamRouteClockTest(unittest.IsolatedAsyncioTestCase):
             return [{"seq": 7, "event": {"status": "success", "run_id": run_id}, "terminal": True}]
 
         with patch.object(runs_route, "_require_ready", lambda: None), \
+             patch.object(runs_route, "_owner", AsyncMock(return_value="CU1")), \
              patch.object(run_events, "elapsed_ms", fake_elapsed), \
              patch.object(run_events, "awaiting_input", AsyncMock(return_value=False)), \
              patch.object(run_events, "read_since", fake_read_since):

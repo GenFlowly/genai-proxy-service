@@ -5,7 +5,7 @@ import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
 import os from 'os';
 import { appProfilesPrefix, credentialPaths, personalPaths } from '../commandRules';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, FOLDER_CLAUDE_MD_ENV, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, shellSnapshots } from './index';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, FOLDER_CLAUDE_MD_ENV, guardedPathRules, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, protectedFileRules, shellSnapshots } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -34,12 +34,14 @@ const parse = (scenario: string) => {
 
 describe('Claude Code: the command line', () => {
   const adapter = createClaudeCodeAdapter({ isPackaged: true });
+  /** The deny rules a run gets: saved credentials and the app's data at every level, the folder's protected files at the levels that edit. */
+  const deny = (folder: string, edits: boolean) => [...guardedPathRules(os.homedir()), ...(edits ? protectedFileRules(folder) : [])];
 
   it("leaves out the person's own settings and MCP servers, and keeps no session", () => {
     const args = adapter.args({ prompt: 'Do it.', folder: '/tmp', level: 'edit', model: 'haiku', maxTurns: 6, maxBudgetUsd: 0.5 });
     expect(args).toEqual(['-p', 'Do it.', '--output-format', 'stream-json', '--verbose',
       '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
-      ...LEVEL_FLAGS.edit, '--settings', '{"autoMemoryEnabled":false}', '--add-dir', '/tmp',
+      ...LEVEL_FLAGS.edit, '--settings', JSON.stringify({ permissions: { deny: deny('/tmp', true) }, autoMemoryEnabled: false }), '--add-dir', '/tmp',
       '--append-system-prompt', LEVEL_NOTES.edit, '--model', 'haiku', '--max-turns', '6', '--max-budget-usd', '0.5']);
   });
 
@@ -102,7 +104,7 @@ describe('Claude Code: the command line', () => {
     expect(args.slice(args.indexOf('--tools'), args.indexOf('--tools') + 4)).toEqual(['--tools', 'Read,Edit,Write,Glob,Grep', '--permission-mode', 'dontAsk']);
     expect(args[args.indexOf('--allowedTools') + 1]).toBe(`Edit(/${learned}/**),Write(/${learned}/**)`);
     expect(args.slice(args.indexOf('--add-dir'), args.indexOf('--add-dir') + 3)).toEqual(['--add-dir', '/tmp', learned]);
-    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ autoMemoryDirectory: learned });
+    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ permissions: { deny: deny('/tmp', true) }, autoMemoryDirectory: learned });
     expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('write only in your notes folder');
     expect(adapter.reviews).toBe(true);
     // Without the folder there is nothing to review into: a plain Read only run.
@@ -115,10 +117,10 @@ describe('Claude Code: the command line', () => {
     const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
     const read = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', learnedDir: learned });
     expect(read.slice(read.indexOf('--add-dir'), read.indexOf('--add-dir') + 2)).toEqual(['--add-dir', '/tmp']);
-    expect(JSON.parse(read[read.indexOf('--settings') + 1])).toEqual({ autoMemoryEnabled: false });
+    expect(JSON.parse(read[read.indexOf('--settings') + 1])).toEqual({ permissions: { deny: deny('/tmp', false) }, autoMemoryEnabled: false });
     const edit = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', learnedDir: learned });
     expect(edit.slice(edit.indexOf('--add-dir'), edit.indexOf('--add-dir') + 3)).toEqual(['--add-dir', '/tmp', learned]);
-    expect(JSON.parse(edit[edit.indexOf('--settings') + 1])).toEqual({ autoMemoryDirectory: learned });
+    expect(JSON.parse(edit[edit.indexOf('--settings') + 1])).toEqual({ permissions: { deny: deny('/tmp', true) }, autoMemoryDirectory: learned });
     const run = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run', learnedDir: learned });
     const settings = JSON.parse(run[run.indexOf('--settings') + 1]) as { autoMemoryDirectory: string; sandbox: { filesystem: { allowWrite: string[]; allowRead: string[] } } };
     expect(settings.autoMemoryDirectory).toBe(learned);
@@ -148,7 +150,7 @@ describe('Claude Code: the command line', () => {
   it('runs every command in the sandbox at "Edit files and run commands", and none can leave it', () => {
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
-    expect(settings).toEqual({ ...commandSandbox(os.homedir(), '/tmp'), autoMemoryEnabled: false });
+    expect(settings).toEqual({ ...commandSandbox(os.homedir(), '/tmp'), permissions: { deny: deny('/tmp', true) }, autoMemoryEnabled: false });
     expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
     expect(settings.sandbox.network.allowedDomains).toEqual(COMMAND_DOMAINS);
     expect(settings.sandbox.network.allowedDomains).not.toContain('*');
@@ -211,7 +213,87 @@ describe('Claude Code: the command line', () => {
   });
 
   it('adds no sandbox at the levels without commands', () => {
-    for (const level of ['read', 'edit'] as const) expect(JSON.parse(adapter.args({ prompt: 'p', folder: '/tmp', level })[adapter.args({ prompt: 'p', folder: '/tmp', level }).indexOf('--settings') + 1])).toEqual({ autoMemoryEnabled: false });
+    const settings = (level: 'read' | 'edit') => JSON.parse(adapter.args({ prompt: 'p', folder: '/tmp', level })[adapter.args({ prompt: 'p', folder: '/tmp', level }).indexOf('--settings') + 1]);
+    expect(settings('read')).toEqual({ permissions: { deny: deny('/tmp', false) }, autoMemoryEnabled: false });
+    expect(settings('edit')).toEqual({ permissions: { deny: deny('/tmp', true) }, autoMemoryEnabled: false });
+  });
+
+  it("denies edits of the folder's git data, Claude Code's and the editor's settings, its MCP setup, .envrc and CI workflows at every level that edits (UA-689)", () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'deny-')));
+    const linked = `${folder}-link`;
+    fs.symlinkSync(folder, linked);
+    try {
+      for (const level of ['edit', 'edit_and_run'] as const) {
+        const args = adapter.args({ prompt: 'p', folder, level });
+        const deny = (JSON.parse(args[args.indexOf('--settings') + 1]) as { permissions: { deny: string[] } }).permissions.deny;
+        for (const file of ['.git', '.git/**', '.claude/**', '.mcp.json', '.vscode/**', '.envrc', '.github/workflows/**']) {
+          for (const tool of ['Edit', 'Write']) {
+            expect(deny).toContain(`${tool}(/${folder}/${file})`);
+            expect(deny).toContain(`${tool}(/${folder}/**/${file})`);
+          }
+        }
+        // An allow rule never covers them: only the job's MCP tools, the level's commands and the review folder are allowed.
+        const allowed = args.includes('--allowedTools') ? args[args.indexOf('--allowedTools') + 1] : '';
+        expect(allowed).not.toMatch(/\.git|\.claude|\.mcp\.json/);
+      }
+      // A folder reached through a link is denied by its link and by its real path.
+      const viaLink = protectedFileRules(linked);
+      expect(viaLink).toContain(`Edit(/${linked}/.git/**)`);
+      expect(viaLink).toContain(`Edit(/${folder}/.git/**)`);
+      expect(protectedFileRules(`${folder}/`)).toContain(`Edit(/${folder}/.mcp.json)`);
+      // Read only has no edit tools at all: it gets only the rules for credentials and the app's data.
+      const read = adapter.args({ prompt: 'p', folder, level: 'read' });
+      expect(JSON.parse(read[read.indexOf('--settings') + 1]).permissions).toEqual({ deny: guardedPathRules(os.homedir()) });
+    } finally {
+      fs.rmSync(linked, { force: true });
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("denies the protected folders themselves, so none can be renamed, removed or swapped for a link, and the hook managers', Codex's, Cursor's and the package managers' files too", () => {
+    const rules = protectedFileRules('/Users/someone/site');
+    for (const dir of ['.git', '.claude', '.vscode', '.github/workflows', '.husky', '.githooks', '.codex', '.cursor']) {
+      for (const tool of ['Edit', 'Write']) {
+        expect(rules).toContain(`${tool}(//Users/someone/site/${dir})`);
+        expect(rules).toContain(`${tool}(//Users/someone/site/${dir}/**)`);
+        expect(rules).toContain(`${tool}(//Users/someone/site/**/${dir})`);
+      }
+    }
+    for (const file of ['.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pre-commit-config.yaml']) expect(rules).toContain(`Edit(//Users/someone/site/**/${file})`);
+  });
+
+  it('escapes the glob characters of the folder\'s path, and adds each rule in any case, as macOS finds files', () => {
+    const rules = protectedFileRules('/Users/someone/my [repo] (v2)*?{x}');
+    expect(rules).toContain('Edit(//Users/someone/my \\[repo\\] \\(v2\\)\\*\\?\\{x\\}/.git)');
+    expect(rules.some((rule) => rule.includes('/my [repo]'))).toBe(false);
+    const anyCase = protectedFileRules('/Users/a/b');
+    expect(anyCase).toContain('Write(//[uU][sS][eE][rR][sS]/[aA]/[bB]/.[cC][lL][aA][uU][dD][eE]/**)');
+    expect(anyCase).toContain('Edit(//[uU][sS][eE][rR][sS]/[aA]/[bB]/**/.[gG][iI][tT])');
+  });
+
+  it("refuses reading or changing saved credentials and the app's own data at every level, for the app profiles and the run's own data folder (UA-681)", () => {
+    const home = '/Users/someone';
+    const rules = guardedPathRules(home, ['/tmp/unbiase-e2e-x']);
+    for (const tool of ['Read', 'Edit', 'Write']) {
+      expect(rules).toContain(`${tool}(//Users/someone/.ssh/**)`);
+      expect(rules).toContain(`${tool}(//Users/someone/.aws/**)`);
+      expect(rules).toContain(`${tool}(//Users/someone/Library/Application Support/Unbiase Code*/*.json)`);
+      expect(rules).toContain(`${tool}(//Users/someone/Library/Application Support/Unbiase Code*/agent-data/*.sqlite*)`);
+      expect(rules).toContain(`${tool}(//tmp/unbiase-e2e-x/*.json)`);
+      expect(rules).toContain(`${tool}(//tmp/unbiase-e2e-x/engine-data/**)`);
+    }
+    // The agent data folder's workspaces, where a run's learned notes folder is, stay open.
+    expect(rules.some((rule) => /agent-data\/(\*\*|workspaces)/.test(rule))).toBe(false);
+    const args = createClaudeCodeAdapter({ isPackaged: true, appDirs: ['/tmp/unbiase-e2e-x'] }).args({ prompt: 'p', folder: '/tmp', level: 'read' });
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.deny).toContain('Read(//tmp/unbiase-e2e-x/*.json)');
+  });
+
+  it("lets commands connect only to the deployment's domains when it names them (UA-689)", () => {
+    const own = createClaudeCodeAdapter({ isPackaged: true, commandDomains: ['registry.npmjs.org'] });
+    const args = own.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.network.allowedDomains).toEqual(['registry.npmjs.org']);
+    const none = createClaudeCodeAdapter({ isPackaged: true, commandDomains: [] }).args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
+    expect(JSON.parse(none[none.indexOf('--settings') + 1]).sandbox.network.allowedDomains).toEqual([]);
   });
 
   it("with somewhere to send questions, the person can be asked: AskUserQuestion exists, the prompt tool is named, and Read only asks instead of refusing (UA-480)", () => {

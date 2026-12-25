@@ -89,8 +89,12 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       await mcpSecrets(vault).set('lms_1', 'TOKEN', 'x');
       t.store.putConnector('local', { id: 'github', kind: 'mcp', label: 'GitHub', ref: 'https://github.example/mcp', credentialRef: 'GITHUB', tools: [{ name: 'a', description: '' }] });
       await connectorKeys(vault).set('GITHUB', { token: 'x' });
+      const forgotten: string[] = [];
+      handlers = build({ forgetApproval: (id) => forgotten.push(id) });
       expect(await send('connectors.delete', { method: 'DELETE', path: '/v1/connectors/lms_1' }, { id: 'lms_1' })).toEqual({ status: 200, body: { id: 'lms_1', removed: 0, rowsDeleted: 1 } });
       expect(t.store.localServer('local', 'lms_1')).toBeNull();
+      // Its "Always allow" on this Mac goes with it (UA-681).
+      expect(forgotten).toEqual(['lms_1']);
       expect(await mcpSecrets(vault).has('lms_1', 'TOKEN')).toBe(false);
       expect(await send('connectors.delete', { method: 'DELETE', path: '/v1/connectors/github' }, { id: 'github' })).toEqual({ status: 200, body: { id: 'github', removed: 1, rowsDeleted: 1 } });
       expect(connectorKeys(vault).has('GITHUB')).toBe(false);

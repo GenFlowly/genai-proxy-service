@@ -36,6 +36,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     localServers: async () => [SERVER],
     secrets: mcpSecretNames(vault),
     askSecret: jest.fn(async () => 'ghp_typed_in_the_mac_window'),
+    confirm: jest.fn(async () => true),
     test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
     workspaces,
     chooseFolder: jest.fn(async () => '/Users/someone/site'),
@@ -386,9 +387,12 @@ describe("the main window's page", () => {
     const prefs = mainWindowPreferences('/app/dist/main/preload.js', ['https://genflowly.com', 'https://www.genflowly.com']);
     expect(prefs).toEqual({
       ...WEB_PREFERENCES,
+      devTools: false,
       preload: '/app/dist/main/preload.js',
       additionalArguments: [`${APP_ORIGINS_SWITCH}https://genflowly.com,https://www.genflowly.com`],
     });
+    // DevTools only in an unpackaged app (UA-711).
+    expect(mainWindowPreferences('/p.js', [], true).devTools).toBe(true);
   });
 
   it("uses the preload's own copy of the channels", () => {

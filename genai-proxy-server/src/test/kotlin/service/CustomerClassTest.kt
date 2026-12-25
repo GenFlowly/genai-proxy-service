@@ -36,6 +36,7 @@ class CustomerClassTest {
         every { it.clientAppForAzp("panel") } returns AppConfig.CLIENT_ADMIN_PANEL
         every { it.clientAppForAzp(null) } returns null
         every { it.paygoEnabled } returns paygoEnabled
+        every { it.adminEmailDomain } returns "genflowly.com"
     }
     private val appConfig = appConfig(paygoEnabled = true)
     private val service = CustomerProfileService(profileRepo, mockk(relaxed = true), mockk(relaxed = true), appConfig, mockk(relaxed = true))
@@ -43,14 +44,15 @@ class CustomerClassTest {
     private val offService = CustomerProfileService(profileRepo, mockk(relaxed = true), mockk(relaxed = true), offConfig, mockk(relaxed = true))
 
     private fun s(v: String): AttributeValue = AttributeValue.builder().s(v).build()
+    private val staffInfo = com.genflowly.providers.Auth0UserInfo("auth0|staff", "s@genflowly.com", "S", null)
 
     @Test
     fun `a new web-app sign-up is PAYGO FREE and an admin-panel account PAYGO PAID`() = runTest {
         coEvery { profileRepo.getCustomerProfile(any(), any()) } returns null
         coEvery { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) } returns "user-abc123"
 
-        val web = service.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, "a@example.com", "A", null)
-        val panel = service.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, "s@genflowly.com", "S", null)
+        val web = service.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, "A", null)
+        val panel = service.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, "S", null) { staffInfo }
 
         assertEquals("PAYGO" to "FREE", web.accountClass to web.tier)
         assertEquals("PAYGO" to "PAID", panel.accountClass to panel.tier)
@@ -63,8 +65,8 @@ class CustomerClassTest {
         coEvery { profileRepo.getCustomerProfile(any(), any()) } returns null
         coEvery { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) } returns "user-abc123"
 
-        val web = offService.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, "a@example.com", "A", null)
-        val panel = offService.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, "s@genflowly.com", "S", null)
+        val web = offService.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, "A", null)
+        val panel = offService.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, "S", null) { staffInfo }
 
         assertEquals(null to null, web.accountClass to web.tier)
         assertEquals(null to null, panel.accountClass to panel.tier)
@@ -93,7 +95,7 @@ class CustomerClassTest {
         assertEquals(CustomerAccount.UNCLASSIFIED, off.accountOf("CU-free"))
         assertEquals(CustomerAccount(null, null, adminPanel = true), off.accountOf("CU-staff"))
         assertEquals(CustomerAccount.UNCLASSIFIED, off.accountOf("CU-other"))
-        val onboard = off.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val onboard = off.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null)
         assertEquals(Triple(null, null, null), Triple(onboard.accountClass, onboard.tier, onboard.usage))
         coVerify(exactly = 0) { caps.usageFor(any(), any()) }
     }
@@ -104,8 +106,8 @@ class CustomerClassTest {
         coEvery { profileRepo.getCustomerProfile("auth0|keyed", any()) } returns
             mapOf("customerId" to s("CU-keyed"), "accountClass" to s("BYOK"))
 
-        val old = service.onboardCustomer("auth0|old", AppConfig.CLIENT_REACT_APP, null, null, null)
-        val keyed = service.onboardCustomer("auth0|keyed", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val old = service.onboardCustomer("auth0|old", AppConfig.CLIENT_REACT_APP, null, null)
+        val keyed = service.onboardCustomer("auth0|keyed", AppConfig.CLIENT_REACT_APP, null, null)
 
         assertNull(old.accountClass)
         assertEquals("BYOK" to null, keyed.accountClass to keyed.tier)
@@ -170,8 +172,8 @@ class CustomerClassTest {
         coEvery { profileRepo.getCustomerProfile("auth0|byok", any()) } returns
             mapOf("customerId" to s("CU-byok"), "accountClass" to s("BYOK"))
 
-        val free = withCaps.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null, null)
-        val byok = withCaps.onboardAndBootstrap("auth0|byok", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val free = withCaps.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null)
+        val byok = withCaps.onboardAndBootstrap("auth0|byok", AppConfig.CLIENT_REACT_APP, null, null)
 
         assertEquals("PAYGO" to "FREE", free.accountClass to free.tier)
         assertEquals(usage, free.usage)

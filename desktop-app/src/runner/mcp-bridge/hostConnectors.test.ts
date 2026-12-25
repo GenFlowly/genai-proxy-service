@@ -10,6 +10,7 @@ import { PERMISSION_LEVELS, type McpStdioServer } from '../../adapters/types';
 import { HeldConnectors } from '../../connectors/held';
 import { BuildStore } from '../../store/buildStore';
 import { plant, scan } from '../../../test/helpers/secretScan';
+import { answeringGate } from '../../../test/helpers/localServerGate';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
@@ -53,7 +54,7 @@ function setup(overrides: Partial<McpHostOptions> = {}) {
     runnerId: RUNNER, jobId: 'job_1', servers: [], api, secrets,
     askSecret: jest.fn(async () => null),
     reported: { has: () => true, add: () => undefined },
-    env: { PATH: process.env.PATH ?? '' }, log, tempDir,
+    env: { PATH: process.env.PATH ?? '' }, log, tempDir, gate: answeringGate().gate,
     connectors: { held: new HeldConnectors(store, keys), partition: 'local', remote: { allowLoopbackHttp: true, timeoutMs: 5_000 } },
     recordCall: (record) => recorded.push(record),
     ...overrides,

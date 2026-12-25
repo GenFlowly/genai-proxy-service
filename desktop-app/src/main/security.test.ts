@@ -1,3 +1,4 @@
+import { resolveConfig, SIGN_IN_ORIGINS } from './config';
 import { canOpenOutside, guardNavigation, GuardedContents, isAllowedUrl, originOf, permissionHandler, WEB_PREFERENCES } from './security';
 
 const ALLOWED = ['http://localhost:3000', 'https://auth.genflowly.com', 'unbiase-app://app'];
@@ -210,6 +211,22 @@ describe('permissionHandler', () => {
   it('falls back to the page URL when the request has none', () => {
     const callback = jest.fn();
     handler(page('http://localhost:3000/'), 'notifications', callback);
+    expect(callback).toHaveBeenCalledWith(true);
+  });
+
+  it("grants nothing to a sign-in page the live site's window may show, given the app's own origins (UA-711)", () => {
+    const live = resolveConfig({ target: 'production', isPackaged: true, env: {} });
+    const onLive = permissionHandler(live.appOrigins);
+    for (const origin of SIGN_IN_ORIGINS) {
+      for (const permission of ['media', 'clipboard-read', 'notifications', 'clipboard-sanitized-write', 'fullscreen']) {
+        const callback = jest.fn();
+        onLive(page(`${origin}/`), permission, callback, { requestingUrl: `${origin}/login` });
+        expect(callback).toHaveBeenCalledWith(false);
+      }
+      expect(isAllowedUrl(`${origin}/`, live.allowedOrigins)).toBe(true);
+    }
+    const callback = jest.fn();
+    onLive(page('https://genflowly.com/chat'), 'media', callback, { requestingUrl: 'https://genflowly.com/chat' });
     expect(callback).toHaveBeenCalledWith(true);
   });
 });

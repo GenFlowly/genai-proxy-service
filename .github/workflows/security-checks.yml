@@ -1,0 +1,231 @@
+name: Security checks
+
+# The commit hook's checks, again on the server where they cannot be skipped
+# (AGENTS.md section 5). Results go to the job log, annotations and the step
+# summary; nothing here needs code scanning (the repo has no GitHub Code
+# Security). semgrep, bandit and the OSS packs block only on findings the
+# change introduces against its base; zizmor, actionlint and the workflow
+# policy hold the whole .github tree.
+#
+# What decides an exemption comes from the base: diff-findings.py runs the
+# base's .semgrep rules beside the head's and skips only the paths the base's
+# .semgrepignore names, and the base's workflow policy script runs beside the
+# head's. A pull request can add checks to itself, never remove one. A base
+# the clone lacks (a new branch, a force push) falls back to the merge base
+# with origin/development.
+on:
+  pull_request:
+  push:
+    branches: [development, main]
+
+permissions: {}
+
+# A newer commit on a pull request cancels the older run; every push to
+# development or main is scanned to the end.
+concurrency:
+  group: security-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: '3.12'
+  ACTIONLINT_VERSION: v1.7.12
+
+jobs:
+  semgrep-repo-rules:
+    name: semgrep repo rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_SEMGREP_BIN=$RUNNER_TEMP/tools/bin/semgrep" >> "$GITHUB_ENV"
+      - name: Fetch development (the fallback base)
+        run: |
+          git rev-parse -q --verify origin/development >/dev/null ||
+            git fetch --no-tags --quiet origin +refs/heads/development:refs/remotes/origin/development
+      - name: Rule fixtures (semgrep --test .semgrep)
+        run: '"$GPS_SEMGREP_BIN" --metrics=off --disable-version-check --test .semgrep'
+      - name: New findings against the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set +e
+          python3 tools/security/diff-findings.py semgrep --base "$BASE_SHA" --required \
+            --config .semgrep --label "semgrep repo rules" | tee "$RUNNER_TEMP/report.txt"
+          status=${PIPESTATUS[0]}
+          { echo '### semgrep repo rules'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  guardrails:
+    name: suppressions, public routes and guardrail tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_SEMGREP_BIN=$RUNNER_TEMP/tools/bin/semgrep" >> "$GITHUB_ENV"
+      - name: Fetch development (the fallback base)
+        run: |
+          git rev-parse -q --verify origin/development >/dev/null ||
+            git fetch --no-tags --quiet origin +refs/heads/development:refs/remotes/origin/development
+      # A suppression the change adds needs `-- <reason> (<Linear id>)` on its line.
+      - name: Suppression comments added
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set +e
+          python3 tools/security/diff-findings.py suppressions --base "$BASE_SHA" --strict | tee "$RUNNER_TEMP/report.txt"
+          status=${PIPESTATUS[0]}
+          { echo '### Suppressions added'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Public-route table
+        run: python3 tools/security/check-public-routes.py .
+      - name: Guardrail tests
+        run: |
+          "$RUNNER_TEMP/tools/bin/python" -m unittest discover -s tools/security/tests -t .
+          "$RUNNER_TEMP/tools/bin/python" -m unittest discover -s .claude/hooks/tests
+
+  semgrep-oss-packs:
+    name: semgrep OSS packs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_SEMGREP_BIN=$RUNNER_TEMP/tools/bin/semgrep" >> "$GITHUB_ENV"
+      - name: Fetch development (the fallback base)
+        run: |
+          git rev-parse -q --verify origin/development >/dev/null ||
+            git fetch --no-tags --quiet origin +refs/heads/development:refs/remotes/origin/development
+      # Registry packs; only new ERROR-severity findings block.
+      - name: New ERROR findings against the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set +e
+          python3 tools/security/diff-findings.py semgrep --base "$BASE_SHA" --required --severity ERROR \
+            --config p/owasp-top-ten --config p/secrets --config p/kotlin --config p/python \
+            --config p/typescript --config p/react --config p/github-actions \
+            --label "semgrep OSS packs" | tee "$RUNNER_TEMP/report.txt"
+          status=${PIPESTATUS[0]}
+          { echo '### semgrep OSS packs'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  bandit:
+    name: bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          echo "GPS_BANDIT_BIN=$RUNNER_TEMP/tools/bin/bandit" >> "$GITHUB_ENV"
+      - name: Fetch development (the fallback base)
+        run: |
+          git rev-parse -q --verify origin/development >/dev/null ||
+            git fetch --no-tags --quiet origin +refs/heads/development:refs/remotes/origin/development
+      - name: New findings against the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 tools/security/diff-findings.py bandit --base "$BASE_SHA" --required
+
+  workflows:
+    name: zizmor, actionlint and workflow policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install the pinned security tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r tools/security/requirements.lock
+          GOBIN="$RUNNER_TEMP/tools/bin" go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      # Online audits (impostor commits, known-vulnerable actions) read public
+      # GitHub data with the job's read-only token.
+      - name: zizmor (medium and above)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --min-severity medium .github
+      - name: actionlint
+        run: actionlint -shellcheck= -pyflakes= -config-file .github/actionlint.yaml
+      - name: Fetch development (the fallback base)
+        run: |
+          git rev-parse -q --verify origin/development >/dev/null ||
+            git fetch --no-tags --quiet origin +refs/heads/development:refs/remotes/origin/development
+      # The base's policy script and the head's, both on the head's .github tree.
+      - name: Workflow policy
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set +e
+          base=$BASE_SHA
+          if ! git rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+            base=$(git merge-base origin/development HEAD)
+          fi
+          status=0
+          if git show "$base:.github/scripts/workflow_policy_check.py" > "$RUNNER_TEMP/base_policy.py" 2>/dev/null; then
+            echo "base ($base) workflow_policy_check.py:" | tee "$RUNNER_TEMP/policy.txt"
+            "$RUNNER_TEMP/tools/bin/python" "$RUNNER_TEMP/base_policy.py" . | tee -a "$RUNNER_TEMP/policy.txt"
+            [ "${PIPESTATUS[0]}" = 0 ] || status=1
+          fi
+          echo "head workflow_policy_check.py:" | tee -a "$RUNNER_TEMP/policy.txt"
+          "$RUNNER_TEMP/tools/bin/python" .github/scripts/workflow_policy_check.py . | tee -a "$RUNNER_TEMP/policy.txt"
+          [ "${PIPESTATUS[0]}" = 0 ] || status=1
+          { echo '### Workflow policy'; echo '```'; cat "$RUNNER_TEMP/policy.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

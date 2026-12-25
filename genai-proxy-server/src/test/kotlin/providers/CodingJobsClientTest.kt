@@ -9,6 +9,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -91,5 +92,39 @@ class CodingJobsClientTest {
             assertFailsWith<IllegalStateException> { client.deleteRunJobs("CU-1", listOf("r")) }
             assertFailsWith<IllegalStateException> { client.deleteCustomer("CU-1") }
         }
+    }
+
+    @Test
+    fun `every call names the account, and a runner's calls name the runner, as the signed headers`() = runTest {
+        val seen = mutableListOf<io.ktor.client.request.HttpRequestData>()
+        val client = CodingJobsClient(
+            KotlinLogging.logger("CodingJobsClientTest"),
+            Json { ignoreUnknownKeys = true },
+            HttpClient(MockEngine { request ->
+                seen += request
+                respond("""{"deleted":0,"jobs":0,"runners":0}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }),
+            "http://retrieval-server:5001",
+        )
+        client.registerRunner("CU-1", "R1", body("{}"))
+        client.heartbeat("CU-1", "R1", body("{}"))
+        client.nextJob("CU-1", "R1", 0)
+        client.job("CU-1", "R1", "job_1")
+        client.events("CU-1", "R1", "job_1", JsonArray(emptyList()))
+        client.finish("CU-1", "R1", "job_1", body("{}"))
+        client.fail("CU-1", "R1", "job_1", "X", null)
+        client.start("CU-1", "R1", "job_1")
+        client.askQuestion("CU-1", "R1", "job_1", body("{}"))
+        client.questionAnswer("CU-1", "R1", "job_1", "q1", 0)
+        client.allowServers("CU-1", "R1", "job_1", emptyList())
+        client.mcpCall("CU-1", "R1", "job_1", body("{}"))
+        val runnerCalls = seen.size
+        client.mcpTools("CU-1", listOf("c"))
+        client.deleteConversationJobs("CU-1", listOf("C1"))
+        client.deleteRunJobs("CU-1", listOf("r"))
+        client.deleteCustomer("CU-1")
+        seen.forEach { assertEquals("CU-1", it.headers["X-Customer-Id"], it.url.encodedPath) }
+        seen.take(runnerCalls).forEach { assertEquals("R1", it.headers["X-Runner-Id"], it.url.encodedPath) }
+        seen.drop(runnerCalls).forEach { assertEquals(null, it.headers["X-Runner-Id"], it.url.encodedPath) }
     }
 }

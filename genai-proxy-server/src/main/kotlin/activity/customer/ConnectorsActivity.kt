@@ -35,7 +35,7 @@ fun Route.registerConnectorsRoutes(
     connectorsService: ConnectorsService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
 
         get(Routes.CONNECTORS, {
             tags("Connectors")

@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
-import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
+import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths, protectedWorkspacePaths } from '../commandRules';
 import type { AgentEvent } from '../types';
 import { ASK_TOOL_TIMEOUT_SEC, codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
@@ -176,6 +176,8 @@ describe('Codex: the permission mapping', () => {
   const folder = '/Users/someone/code/site';
   const profiles = appProfilesPrefix(home);
   const denied = Object.fromEntries([...credentialPaths(home), `${profiles}*`, `${profiles}*/**`, ...personalPaths(home)].map((target) => [target, 'deny']));
+  /** The folder's protected folders and files, read only inside it (UA-689). */
+  const guarded = Object.fromEntries(protectedWorkspacePaths(folder).map((target) => [target, 'read']));
 
   it.each(['read', 'edit', 'edit_and_run'] as const)("%s: denies our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", (level) => {
     const filesystem = permissionProfile(level, home, folder).filesystem as Record<string, string>;
@@ -195,7 +197,7 @@ describe('Codex: the permission mapping', () => {
   });
 
   it('Edit files: no command tools at all, and patches only in the folder', () => {
-    expect(permissionProfile('edit', home, folder)).toEqual({ extends: ':workspace', filesystem: { ':slash_tmp': 'read', ...denied, [folder]: 'write', ':tmpdir': 'read' } });
+    expect(permissionProfile('edit', home, folder)).toEqual({ extends: ':workspace', filesystem: { ':slash_tmp': 'read', ...denied, [folder]: 'write', ...guarded, ':tmpdir': 'read' } });
     expect(LEVEL_FLAGS.edit).toEqual(['--disable', 'shell_tool', '--disable', 'unified_exec']);
   });
 
@@ -203,13 +205,31 @@ describe('Codex: the permission mapping', () => {
     const profile = permissionProfile('edit_and_run', home, folder);
     expect(profile).toEqual({
       extends: ':workspace',
-      filesystem: { ':slash_tmp': 'read', ...denied, [folder]: 'write', [commandCacheFolder(home)]: 'write' },
+      filesystem: { ':slash_tmp': 'read', ...denied, [folder]: 'write', ...guarded, [commandCacheFolder(home)]: 'write' },
       network: { enabled: true, domains: Object.fromEntries(COMMAND_DOMAINS.map((d) => [d, 'allow'])) },
     });
     expect(Object.values((profile.network as { domains: Record<string, string> }).domains)).not.toContain('deny');
     expect(Object.keys((profile.network as { domains: Record<string, string> }).domains)).not.toContain('*');
     // Without the proxy, an enabled network would be open to everything.
     expect(LEVEL_FLAGS.edit_and_run).toEqual(['-c', 'features.network_proxy=true']);
+  });
+
+  it("keeps the folder's protected folders and files read only and the app's own data folders closed, at the levels that write (UA-681, UA-689)", () => {
+    const profile = permissionProfile('edit_and_run', home, folder, undefined, false, COMMAND_DOMAINS, ['/tmp/unbiase-e2e-x']);
+    const filesystem = profile.filesystem as Record<string, string>;
+    for (const name of ['.git', '.claude', '.vscode', '.github/workflows', '.husky', '.githooks', '.codex', '.cursor', '.mcp.json', '.envrc', '.npmrc', '.yarnrc', '.pre-commit-config.yaml']) {
+      expect(filesystem[path.join(folder, name)]).toBe('read');
+    }
+    expect(filesystem['/tmp/unbiase-e2e-x']).toBe('deny');
+    expect(filesystem['/tmp/unbiase-e2e-x/**']).toBe('deny');
+  });
+
+  it("connects commands only to the deployment's domains when it names them (UA-689)", () => {
+    expect(permissionProfile('edit_and_run', home, folder, undefined, false, ['pypi.org']).network).toEqual({ enabled: true, domains: { 'pypi.org': 'allow' } });
+    const args = createCodexAdapter({ isPackaged: true, commandDomains: [] }).args({ prompt: 'p', folder, level: 'edit_and_run' });
+    const profile = args[args.findIndex((arg) => arg.startsWith(`permissions.${PROFILE}=`))];
+    expect(profile).not.toContain('github.com');
+    expect(profile).not.toContain('registry.npmjs.org');
   });
 
   it.each(['read', 'edit', 'edit_and_run'] as const)('%s: a workspace inside ~/Documents stays usable, and the rest of Documents stays denied', (level) => {

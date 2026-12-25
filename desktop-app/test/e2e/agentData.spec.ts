@@ -3,7 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { FakeHome, layClaudeCodeHome } from '../agent-data/fakeHomes';
 import { FakeServer } from '../fake-server/fakeServer';
-import { closeApp, launchApp, LaunchedApp, LIVE, screenshotOnFailure } from './app';
+import { NOT_CONFIRMED } from '../../src/main/bridge';
+import { closeApp, launchApp, LaunchedApp, LIVE, screenshotOnFailure, windowTitled } from './app';
 
 /** A call of the Settings bridge, made by the page as our web app makes it. */
 function bridge(page: Page, call: string, ...args: unknown[]): Promise<unknown> {
@@ -37,6 +38,11 @@ test.describe('the agent data folder, CI mode', () => {
     const { folderA } = layClaudeCodeHome(home);
     launched = await launchApp({ startUrl: `${server.url}/`, env: { GENFLOWLY_AGENT_SOURCES_HOME: home.root } });
     const page = launched.window;
+    // UA-719: the agent data calls are Settings' own; from any other page of our site they are refused.
+    await expect(bridge(page, 'agentDataSources')).rejects.toThrow('Refused');
+    await expect(bridge(page, 'importedConversations', {})).rejects.toThrow('Refused');
+    expect(await bridge(page, 'importStatus')).toMatchObject({ running: false });
+    await page.goto(`${server.url}/settings`);
 
     const sources = (await bridge(page, 'agentDataSources')) as { vendor: string; found: boolean; counts: Record<string, number>; note?: string }[];
     expect(sources.map((s) => [s.vendor, s.found])).toEqual([['claude-code', true], ['codex', false], ['opencode', false], ['cursor', false]]);
@@ -66,9 +72,24 @@ test.describe('the agent data folder, CI mode', () => {
     expect(proposals.map((p) => p.name)).toEqual(['grafana', 'docs']);
     expect(JSON.stringify(proposals)).not.toContain('glsa_FAKE_TOKEN');
 
+    // UA-719: moving the originals to the Trash asks in the Mac app's own window first, naming what goes; Cancel leaves them.
+    const plan = (await bridge(page, 'planRemoveOriginals', 'claude-code')) as { id: string; goes: { path: string }[] };
+    expect(plan.goes.length).toBeGreaterThan(0);
+    const removing = bridge(page, 'removeOriginals', 'claude-code', plan.id);
+    const confirm = await windowTitled(launched.app, "Move Claude Code's originals to the Trash?");
+    await expect(confirm.getByTestId('confirm-details')).toContainText(plan.goes[0].path);
+    if (process.env.E2E_SHOT_DIR) await confirm.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'ua719-1-remove-originals-confirm.png') });
+    await confirm.getByRole('link', { name: 'Cancel' }).click();
+    await expect(removing).rejects.toThrow(NOT_CONFIRMED);
+    for (const file of plan.goes) expect(fs.existsSync(file.path)).toBe(true);
+
     const notes = (await bridge(page, 'folderNotes', website.id)) as { memory: { name: string; path: string }[] };
     expect(notes.memory.map((n) => n.name)).toEqual(['MEMORY', 'dev-ports']);
-    expect(await bridge(page, 'deleteNote', notes.memory[1].path)).toBe(true);
+    const deleting = bridge(page, 'deleteNote', notes.memory[1].path);
+    const confirmDelete = await windowTitled(launched.app, `Delete ${path.basename(notes.memory[1].path)}?`);
+    if (process.env.E2E_SHOT_DIR) await confirmDelete.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'ua719-2-delete-note-confirm.png') });
+    await confirmDelete.getByRole('button', { name: 'Delete' }).click();
+    expect(await deleting).toBe(true);
 
     // Nothing the import read was a sign-in, and nothing of it reached the folder.
     const everything = fs.readdirSync(summary.root, { recursive: true }).map(String)
@@ -80,7 +101,9 @@ test.describe('the agent data folder, CI mode', () => {
     await expect.poll(async () => ((await bridge(page, 'importStatus')) as Status).running, { timeout: 30_000 }).toBe(false);
     expect(((await bridge(page, 'importStatus')) as Status).lastSummaries[0].counts.conversations).toBe(0);
 
-    expect(await bridge(page, 'removeImported', 'claude-code')).toEqual({ files: 7, conversations: 3 });
+    const removing2 = bridge(page, 'removeImported', 'claude-code');
+    await (await windowTitled(launched.app, 'Remove what was imported from Claude Code?')).getByRole('button', { name: 'Remove' }).click();
+    expect(await removing2).toEqual({ files: 7, conversations: 3 });
     expect(((await bridge(page, 'agentDataSummary')) as { totals: Record<string, number> }).totals.conversations).toBe(0);
     await expect(bridge(page, 'importAgentData', ['vim'])).rejects.toThrow('Not a list of coding tools.');
   });

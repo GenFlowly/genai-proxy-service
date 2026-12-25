@@ -1,0 +1,27 @@
+# Paths semgrep never scans (gitignore syntax). Files ignored by .gitignore are skipped too.
+
+# The rules' own fixtures contain each violation on purpose.
+.semgrep/
+
+# Dependencies and build output
+node_modules/
+build/
+dist/
+cdk.out/
+.venv/
+DerivedData/
+*.min.js
+
+# Tests: the rules target shipped code; gitleaks still scans tests for secrets.
+test/
+tests/
+__tests__/
+*.test.ts
+*.test.tsx
+*.spec.ts
+**/src/test/
+**/AI WrapperTests/
+**/AI WrapperUITests/
+
+# Dead local leftover, never committed.
+/retrieval-server/

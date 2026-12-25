@@ -65,12 +65,12 @@ class EngineTurnRelayTest {
     @Test
     fun `only the owner can stop it, by response id or generation id`() = runTest {
         answers()
-        coEvery { runs.cancelRun(any()) } returns true
+        coEvery { runs.cancelRun(any(), any()) } returns true
         relay.start(identity, "{}", config, "GEN-1")
         assertFalse(relay.cancel("CU-2", "RESP-1"))
         assertFalse(relay.cancel("CU-1", "unknown"))
         assertTrue(relay.cancel("CU-1", "GEN-1"))
-        coVerify(exactly = 1) { runs.cancelRun("eng_CU-1_x") }
+        coVerify(exactly = 1) { runs.cancelRun("CU-1", "eng_CU-1_x") }
     }
 
     @Test

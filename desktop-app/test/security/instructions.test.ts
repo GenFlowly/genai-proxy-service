@@ -197,9 +197,9 @@ describe('the renderer never evaluates text, and the CLI gets it as data (probe 
 });
 
 describe('the page policy, the scheme guard and the public routes are as they were (probe 10)', () => {
-  it("connect-src is still 'self' alone, and the policy is the one the offline-first review passed, to the character", () => {
+  it("connect-src is 'self' and the attachments bucket alone, and the policy is pinned to the character", () => {
     expect(CONTENT_SECURITY_POLICY).toBe([
-      "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "connect-src 'self'", "img-src 'self' data: blob: https:", "font-src 'self' data:",
+      "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "connect-src 'self' https://*.s3.amazonaws.com", "img-src 'self' data: blob: https:", "font-src 'self' data:",
       "media-src 'self' data: blob:", "worker-src 'self' blob:", "manifest-src 'self'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
     ].join('; '));
   });

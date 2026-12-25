@@ -1,0 +1,72 @@
+# Security-relevant paths need the owner's review (UA-734). Later lines win.
+# nkirit is the organization's only member and admin; a second identity is
+# needed before "Require review from Code Owners" can be turned on.
+
+# Guardrails: the checks themselves and the contract they enforce
+/.github/                                   @nkirit
+/.semgrep/                                  @nkirit
+/.semgrepignore                             @nkirit
+/.pre-commit-config.yaml                    @nkirit
+/.husky/                                    @nkirit
+/.claude/                                   @nkirit
+/tools/security/                            @nkirit
+/.gitleaks.toml                             @nkirit
+/.gitleaksignore                            @nkirit
+/.gitignore                                 @nkirit
+AGENTS.md                                   @nkirit
+/CLAUDE.md                                  @nkirit
+/SECURITY.md                                @nkirit
+
+# Infrastructure, IAM and keys
+/genai-proxy-server-cdk/                    @nkirit
+/encoding-server-cdk/                       @nkirit
+/cloudflare/                                @nkirit
+Dockerfile*                                 @nkirit
+fly*.toml                                   @nkirit
+
+# Authentication, authorization, secrets and redaction (any surface)
+**/auth*                                    @nkirit
+**/Auth*                                    @nkirit
+**/*Authorization*                          @nkirit
+**/*security*                               @nkirit
+**/*Security*                               @nkirit
+**/*secret*                                 @nkirit
+**/*Secret*                                 @nkirit
+**/*credential*                             @nkirit
+**/*Credential*                             @nkirit
+**/*Redaction*                              @nkirit
+**/*redaction*                              @nkirit
+**/*sealing*                                @nkirit
+**/*Sealing*                                @nkirit
+**/*sandbox*                                @nkirit
+
+# Proxy: auth wiring, admin routes, CORS, KMS, the public-route marker
+/genai-proxy-server/src/main/kotlin/Application.kt            @nkirit
+/genai-proxy-server/src/main/kotlin/activity/admin/           @nkirit
+/genai-proxy-server/src/main/kotlin/config/                   @nkirit
+/genai-proxy-server/src/main/kotlin/providers/KMSProvider.kt  @nkirit
+/genai-proxy-server/src/main/kotlin/service/DeveloperApiKeyService.kt @nkirit
+
+# Engine: the cloud host (service identity), outbound HTTP, key handling
+/genai-engine/hosts/cloud/                                    @nkirit
+/genai-engine/engine/graph_tools/providers/safe_client.py     @nkirit
+/genai-engine/engine/graph/device_keys.py                     @nkirit
+/genai-engine/engine/graph/tools_runtime.py                   @nkirit
+
+# Mac app: the job runner, the bridge, the sandboxes, local connectors
+/desktop-app/src/runner/                    @nkirit
+/desktop-app/src/main/bridge.ts             @nkirit
+/desktop-app/src/main/preload.ts            @nkirit
+/desktop-app/src/main/jobDialogs.ts         @nkirit
+/desktop-app/src/main/appScheme.ts          @nkirit
+/desktop-app/src/connectors/safeClient.ts   @nkirit
+
+# iOS: auth, keychain, build settings (which backend a build talks to)
+# (a * stands for the space in the folder names)
+/IOS*App/AI*Wrapper/Auth/                   @nkirit
+/IOS*App/BuildSettings/                     @nkirit
+
+# Web: token storage and response headers
+/genai-react-app/src/App.tsx                @nkirit
+/genai-react-app/public/_headers            @nkirit
+/admin-panel/src/main.tsx                   @nkirit

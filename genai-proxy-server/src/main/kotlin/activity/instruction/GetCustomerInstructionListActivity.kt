@@ -1,6 +1,7 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.config.PublicRoute
 import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -21,6 +22,7 @@ import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("GetCustomerInstructionListRoute")
 
+@PublicRoute("Signed out, the instruction list and templates are the public (PUBLIC-shared) and System instructions only.")
 fun Route.registerGetCustomerInstructionListRoutes(
     instructionService: InstructionService,
     customerProfileService: CustomerProfileService

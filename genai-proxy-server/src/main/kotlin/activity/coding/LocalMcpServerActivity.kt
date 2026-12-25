@@ -40,7 +40,7 @@ fun Route.registerLocalMcpServerRoutes(
     localServers: LocalMcpServerService,
     customerProfileService: CustomerProfileService,
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.LOCAL_MCP_SERVERS, {
             tags("Coding")
             summary = "List the account's local MCP servers"

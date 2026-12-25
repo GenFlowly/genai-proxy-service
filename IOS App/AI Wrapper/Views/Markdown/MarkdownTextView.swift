@@ -188,7 +188,7 @@ final class MarkdownUITextView: UITextView {
 
     override func copy(_ sender: Any?) {
         guard let text = selectedPlainText else { return }
-        UIPasteboard.general.string = text
+        Clipboard.copy(text)
     }
 
     /// The selection as text: layout characters dropped, each citation chip as its markers.
@@ -344,12 +344,13 @@ struct MarkdownTextView: UIViewRepresentable, Equatable {
                     CitationTooltipPresenter.shared.toggle(url: url, range: range, in: textView, lookup: citations)
                 }
             }
-            return UIAction { _ in UIApplication.shared.open(url) }
+            guard ContentLinks.allows(url) else { return nil }
+            return UIAction { _ in ContentLinks.open(url) }
         }
 
         /// A citation's long press has no link preview or menu: its tap opens the source.
         func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
-            if case .link(let url) = textItem.content, CitationText.indexes(of: url) != nil { return nil }
+            if case .link(let url) = textItem.content, CitationText.indexes(of: url) != nil || !ContentLinks.allows(url) { return nil }
             return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
     }

@@ -90,6 +90,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
 
         get(Routes.ADMIN_SYSTEM_API_KEYS, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to list system API keys") {
+                call.auditRead("system API keys list ${call.request.queryParameters["kind"].orEmpty()}".trim())
                 val kind = call.request.queryParameters["kind"]?.takeIf { it.isNotBlank() }?.let { value ->
                     SystemKeyKind.parse(value) ?: return@get call.respondMessage(
                         HttpStatusCode.BadRequest, AdminMessage.ADMIN_KEY_KIND_UNKNOWN,
@@ -161,6 +162,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
 
         get(Routes.ADMIN_SYSTEM_API_KEY_USAGE, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to read system API key usage") {
+                call.auditRead("system API key usage")
                 val keyId = call.parameters["keyId"].orEmpty()
                 val days = call.request.queryParameters["days"]?.let { value ->
                     value.trim().toIntOrNull() ?: return@get call.respondMessage(
@@ -174,6 +176,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
 
         get(Routes.ADMIN_SYSTEM_API_KEY_MODELS, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to list models for system API key") {
+                call.auditRead("system API key models")
                 val vendorParam = call.request.queryParameters["aiVendor"]
                     ?: return@get call.respondMessage(
                         HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "aiVendor"

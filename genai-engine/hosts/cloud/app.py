@@ -42,6 +42,7 @@ from encoding_library.utils import secrets_cache
 from graph import allocator
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
 
+import service_auth
 from routes import validation
 from routes.connectors import router as connectors_router
 from routes.debug_memory import router as debug_memory_router
@@ -153,6 +154,9 @@ async def lifespan(app: FastAPI):
 # instantiated lazily per model in graph.nodes.retrieval — nothing to preload.
 app = FastAPI(lifespan=lifespan)
 validation.install(app)
+# Added first, so it runs innermost: the request id and the request metrics
+# also cover the requests it refuses.
+service_auth.install(app)
 
 # Per-endpoint request count / latency / status-code metrics + GET /metrics
 Instrumentator(excluded_handlers=["/health", "/metrics"]).instrument(app).expose(app)

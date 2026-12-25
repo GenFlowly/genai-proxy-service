@@ -175,7 +175,7 @@ class GenerationOrchestrator(
         // retrieval-server (or its retries) for the generation to be stopped here.
         durableRunId?.let { runId ->
             appScope.launch {
-                runCatching { runsClient.cancelRun(runId) }
+                runCatching { runsClient.cancelRun(customerId, runId) }
                     .onFailure { logger.warn("Failed to cancel durable run {}: {}", runId, it.message) }
             }
         }
@@ -1024,7 +1024,7 @@ class GenerationOrchestrator(
                                     runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
                                         .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
                                 }
-                                runsClient.streamRun(startedRunId)
+                                runsClient.streamRun(customerId, startedRunId)
                             } else {
                                 logger.warn("Durable run start failed for conversation {} — falling back to stateless stream", activeConversationId)
                                 statelessStream()

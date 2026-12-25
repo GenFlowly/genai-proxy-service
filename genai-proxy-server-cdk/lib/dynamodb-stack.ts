@@ -5,6 +5,7 @@ import {
     createDefaultDynamoDbTable,
     CreateTableProps,
 } from '@genflowly/cdk-commons';
+import { acknowledgeNag } from './nag';
 
 export interface DynamoDBStackProps extends cdk.StackProps {
 }
@@ -1241,6 +1242,29 @@ export class DynamoDBStack extends cdk.Stack {
             attributeName: 'expiresAt',
             enabled: true,
         };
+        // The proxy sets each report's expiresAt (CONTENT_REPORT_RETENTION_DAYS after it was filed or resolved).
+        (contentReportsTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
+            attributeName: 'expiresAt',
+            enabled: true,
+        };
+
+        // Every table: 35 days of point-in-time recovery, the account's AWS managed DynamoDB
+        // key (a customer managed key would need a KMS grant for every reader, the encoding
+        // service's Lambdas among them), and no DeleteTable. CloudFormation applies a property
+        // only when its template value changes, so a table recreated outside CloudFormation
+        // keeps its own settings until then; each value is therefore spelled out in full.
+        for (const construct of this.node.findAll()) {
+            if (construct instanceof dynamodb.CfnTable) {
+                construct.pointInTimeRecoverySpecification = {
+                    pointInTimeRecoveryEnabled: true,
+                    recoveryPeriodInDays: 35,
+                };
+                construct.sseSpecification = { sseEnabled: true, sseType: 'KMS' };
+                construct.deletionProtectionEnabled = true;
+                acknowledgeNag(construct, 'HIPAA.Security-DynamoDBInBackupPlan',
+                    'Point-in-time recovery keeps 35 days of every table; an AWS Backup plan with a locked vault is tracked in UA-692');
+            }
+        }
 
         // Append new tables at the end: FlyioIamStack grants this list in
         // fixed-size groups, one managed policy per group, so appending never

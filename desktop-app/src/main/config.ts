@@ -82,8 +82,9 @@ export function auth0Target(target: BuildTarget, env: Record<string, string | un
 
 /**
  * Sign-in pages the window may show: Auth0, and the providers its sign-in page offers (Google,
- * Apple, GitHub), which Auth0 redirects to. Used when the web app signs in inside the window; with
- * a browser sign-in they never load here.
+ * Apple, GitHub), which Auth0 redirects to. Only the live site signs in inside the window; the
+ * bundled web build signs in through the browser (browserSignIn.ts), so with it they never load
+ * here and aren't allowed (UA-711).
  */
 export const SIGN_IN_ORIGINS: readonly string[] = [
   AUTH0_ORIGIN,
@@ -100,7 +101,10 @@ export interface AppConfig {
    * menu changes page in place, and only they get the Settings bridge.
    */
   appOrigins: string[];
-  /** Origins the window may navigate to. Anything else opens in the default browser. */
+  /**
+   * Origins the window may navigate to: the app's own, and on the live site its sign-in pages.
+   * Anything else opens in the default browser. Only appOrigins get permissions.
+   */
   allowedOrigins: string[];
   /** Where a sign-in starts: our Auth0, or a test's own page. */
   signInOrigin: string;
@@ -175,7 +179,7 @@ export function resolveConfig(options: {
     target: options.target,
     startUrl: webBuildDir ? APP_START_URL : origins[0],
     appOrigins: [...origins],
-    allowedOrigins: [...origins, ...SIGN_IN_ORIGINS],
+    allowedOrigins: webBuildDir ? [...origins] : [...origins, ...SIGN_IN_ORIGINS],
     signInOrigin: AUTH0_ORIGIN,
     apiOrigin: apiOrigin(options),
     auth0: auth0Target(options.target, options.env),
