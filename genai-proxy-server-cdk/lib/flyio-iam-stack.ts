@@ -1,14 +1,31 @@
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import { IKey } from 'aws-cdk-lib/aws-kms';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { RESOURCE_NAMES } from './constants';
-import { STAGES } from '@genflowly/cdk-commons';
+import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
 
 // IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
 const DYNAMODB_TABLES_PER_POLICY = 40;
+
+// Raising a stage's number replaces both Fly users' access keys on that stage's next deploy:
+// CloudFormation creates the new keys, the secrets below take them, and the old keys are
+// deleted when the deploy finishes. 0 leaves the keys as first created (no Serial).
+export const FLY_ACCESS_KEY_SERIAL: Record<STAGES, number> = {
+    [STAGES.BETA]: 0,
+    [STAGES.GAMMA]: 0,
+    [STAGES.PROD]: 0,
+};
+
+// The Fly apps' credentials live only in these Secrets Manager secrets: never in a stack
+// output, which CloudFormation keeps and every `cdk deploy` prints (UA-678).
+export const flyioSecretNames = (stage: STAGES) => ({
+    proxyAwsAccessKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-proxy-aws-access-key`,
+    retrievalAwsAccessKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-retrieval-aws-access-key`,
+});
 
 export interface FlyioIamStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -17,6 +34,8 @@ export interface FlyioIamStackProps extends cdk.StackProps {
     sealingKey: IKey;
     attachmentsBucket: IBucket;
     desktopReleasesBucket: IBucket;
+    /** Defaults to FLY_ACCESS_KEY_SERIAL for the stage. */
+    accessKeySerial?: number;
 }
 
 export class FlyioIamStack extends cdk.Stack {
@@ -202,32 +221,50 @@ export class FlyioIamStack extends cdk.Stack {
             resources: ['*'], // Can be scoped down to specific lambda ARNs if known
         }));
 
-        // Create access keys for the users
-        const accessKey = new iam.AccessKey(this, 'FlyioUserAccessKey', { user: flyioUser });
-        const retrievalAccessKey = new iam.AccessKey(this, 'RetrievalServerAccessKey', { user: retrievalServerUser });
-
-        // Output the credentials so they can be securely added to Fly.io.
-        // The proxy deploy reads the FlyioAws* pair (the Proxy* pair is the
-        // same key under its per-app name); the retrieval deploy reads the
-        // Retrieval* pair.
-        new cdk.CfnOutput(this, 'FlyioAwsAccessKeyId', {
-            value: accessKey.accessKeyId,
-            description: 'Set this as AWS_ACCESS_KEY_ID in Fly.io secrets',
+        const serial = props.accessKeySerial ?? FLY_ACCESS_KEY_SERIAL[props.stage];
+        const accessKey = new iam.AccessKey(this, 'FlyioUserAccessKey', {
+            user: flyioUser,
+            serial: serial || undefined,
+        });
+        const retrievalAccessKey = new iam.AccessKey(this, 'RetrievalServerAccessKey', {
+            user: retrievalServerUser,
+            serial: serial || undefined,
         });
 
-        new cdk.CfnOutput(this, 'FlyioAwsSecretAccessKey', {
-            value: accessKey.secretAccessKey.unsafeUnwrap(), // Only outputs once at creation time
-            description: 'Set this as AWS_SECRET_ACCESS_KEY in Fly.io secrets',
+        const secretNames = flyioSecretNames(props.stage);
+        const proxyKeySecret = new secretsmanager.Secret(this, 'ProxyAwsAccessKeySecret', {
+            secretName: secretNames.proxyAwsAccessKey,
+            description: 'AWS access key of the proxy server Fly.io app',
+            secretObjectValue: {
+                accessKeyId: cdk.SecretValue.unsafePlainText(accessKey.accessKeyId),
+                secretAccessKey: accessKey.secretAccessKey,
+            },
+        });
+        const retrievalKeySecret = new secretsmanager.Secret(this, 'RetrievalAwsAccessKeySecret', {
+            secretName: secretNames.retrievalAwsAccessKey,
+            description: 'AWS access key of the retrieval server Fly.io app',
+            secretObjectValue: {
+                accessKeyId: cdk.SecretValue.unsafePlainText(retrievalAccessKey.accessKeyId),
+                secretAccessKey: retrievalAccessKey.secretAccessKey,
+            },
         });
 
+        // The deploy workflows read these two secrets, and only these, to set the Fly apps' keys.
+        new iam.ManagedPolicy(this, 'GitHubActionsFlyioSecretsRead', {
+            users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
+            statements: [
+                new iam.PolicyStatement({
+                    actions: ['secretsmanager:GetSecretValue'],
+                    resources: [proxyKeySecret.secretArn, retrievalKeySecret.secretArn],
+                }),
+            ],
+        });
+
+        // Not secret: the workflows find the secrets by these ARNs, and a changed key id
+        // tells the production deploy that this deploy replaced the keys.
         new cdk.CfnOutput(this, 'ProxyAwsAccessKeyId', {
             value: accessKey.accessKeyId,
             description: 'AWS_ACCESS_KEY_ID of the proxy server Fly.io app',
-        });
-
-        new cdk.CfnOutput(this, 'ProxyAwsSecretAccessKey', {
-            value: accessKey.secretAccessKey.unsafeUnwrap(),
-            description: 'AWS_SECRET_ACCESS_KEY of the proxy server Fly.io app',
         });
 
         new cdk.CfnOutput(this, 'RetrievalAwsAccessKeyId', {
@@ -235,9 +272,14 @@ export class FlyioIamStack extends cdk.Stack {
             description: 'AWS_ACCESS_KEY_ID of the retrieval server Fly.io app',
         });
 
-        new cdk.CfnOutput(this, 'RetrievalAwsSecretAccessKey', {
-            value: retrievalAccessKey.secretAccessKey.unsafeUnwrap(),
-            description: 'AWS_SECRET_ACCESS_KEY of the retrieval server Fly.io app',
+        new cdk.CfnOutput(this, 'ProxyAwsAccessKeySecretArn', {
+            value: proxyKeySecret.secretArn,
+            description: 'Secrets Manager secret holding the proxy server Fly.io app AWS key',
+        });
+
+        new cdk.CfnOutput(this, 'RetrievalAwsAccessKeySecretArn', {
+            value: retrievalKeySecret.secretArn,
+            description: 'Secrets Manager secret holding the retrieval server Fly.io app AWS key',
         });
     }
 }

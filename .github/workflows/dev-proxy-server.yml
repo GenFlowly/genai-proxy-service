@@ -146,12 +146,65 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
+      # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
       - name: Deploy FlyioIamStack
         working-directory: ${{ env.CDK_APP_PATH }}
         run: cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
       - name: Set up Fly.io CLI
         uses: superfly/flyctl-actions/setup-flyctl@master
+
+      # Each app runs as its own IAM user (UA-580): only the retrieval app may open keys sealed
+      # on a device. The keys are read from Secrets Manager and masked before any other use; a
+      # missing or empty value stops the job before any `flyctl secrets` call. Set right after
+      # the IAM stack, ahead of the builds, so replaced keys reach both apps within a restart.
+      - name: Set the Fly apps' AWS keys
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          require() { if [ -z "$2" ] || [ "$2" = "None" ]; then fail "$1 is missing or empty"; fi; }
+          # Masking guards against an accidental print. A job that can stop workflow commands can
+          # read these secrets with its own AWS credentials anyway: the environment's branch rules
+          # are what keep such a job from running.
+          masked() { require "$1" "$2"; printf '::add-mask::%s\n' "$2"; } # nosemgrep: unsafe-add-mask-workflow-command
+          output() {
+            aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack \
+              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+          }
+          # The stack deploy above creates this read grant, and IAM can take seconds to apply it.
+          secret() {
+            local arn
+            arn=$(output "$1") || fail "cannot read the $1 output"
+            require "$1" "$arn"
+            for _ in 1 2 3 4 5 6; do
+              aws secretsmanager get-secret-value --secret-id "$arn" --query SecretString --output text && return 0
+              sleep 10
+            done
+            fail "cannot read the secret $1 names"
+          }
+          field() { printf '%s' "$2" | jq -r --arg k "$1" '.[$k] // empty | strings' 2>/dev/null || true; }
+
+          PROXY_KEY=$(secret ProxyAwsAccessKeySecretArn) || fail "no proxy AWS key"
+          masked "the proxy AWS key" "$PROXY_KEY"
+          PROXY_SECRET_ACCESS_KEY=$(field secretAccessKey "$PROXY_KEY")
+          masked "the proxy secretAccessKey" "$PROXY_SECRET_ACCESS_KEY"
+          PROXY_ACCESS_KEY_ID=$(field accessKeyId "$PROXY_KEY")
+          require "the proxy accessKeyId" "$PROXY_ACCESS_KEY_ID"
+
+          RETRIEVAL_KEY=$(secret RetrievalAwsAccessKeySecretArn) || fail "no retrieval AWS key"
+          masked "the retrieval AWS key" "$RETRIEVAL_KEY"
+          RETRIEVAL_SECRET_ACCESS_KEY=$(field secretAccessKey "$RETRIEVAL_KEY")
+          masked "the retrieval secretAccessKey" "$RETRIEVAL_SECRET_ACCESS_KEY"
+          RETRIEVAL_ACCESS_KEY_ID=$(field accessKeyId "$RETRIEVAL_KEY")
+          require "the retrieval accessKeyId" "$RETRIEVAL_ACCESS_KEY_ID"
+
+          # From stdin, so no value is on a command line.
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" \
+            | flyctl secrets import --app "genai-retrieval-server-$STAGE"
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY" \
+            | flyctl secrets import --app "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
         working-directory: genai-engine
@@ -160,20 +213,12 @@ jobs:
         run: |
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
-          # Fetch AWS credentials from CDK outputs (now required since retrieval-server queries DynamoDB)
-          # The retrieval app runs as its own IAM user (UA-580): it alone may open
-          # keys sealed on a device, and the proxy's user can't.
-          FLY_AWS_ACCESS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='RetrievalAwsAccessKeyId'].OutputValue" --output text)
-          FLY_AWS_SECRET_ACCESS_KEY=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='RetrievalAwsSecretAccessKey'].OutputValue" --output text)
-          if [ -z "$FLY_AWS_ACCESS_KEY_ID" ] || [ "$FLY_AWS_ACCESS_KEY_ID" = "None" ] || [ -z "$FLY_AWS_SECRET_ACCESS_KEY" ] || [ "$FLY_AWS_SECRET_ACCESS_KEY" = "None" ]; then
-            echo "::error::FlyioIamStack has no Retrieval* access key outputs"; exit 1
-          fi
           ATTACHMENTS_BUCKET=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack --query "Stacks[0].Outputs[?OutputKey=='AttachmentsBucketName'].OutputValue" --output text)
           # The key that opens connector keys sealed on a device (Decrypt only).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
 
           # Set secrets and deploy
-          flyctl secrets set --app $APP_NAME AWS_ACCESS_KEY_ID=$FLY_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$FLY_AWS_SECRET_ACCESS_KEY AWS_REGION=${{ env.AWS_REGION }} ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID
+          flyctl secrets set --app $APP_NAME AWS_REGION=${{ env.AWS_REGION }} ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID
 
           # Supabase Postgres for durable agent runs (DBOS + LangGraph checkpointer;
           # see genai-engine/DURABLE_AGENTS_DBOS_PLAN.md), from the
@@ -206,9 +251,7 @@ jobs:
           APP_NAME="genai-proxy-server-${{ env.STAGE }}"
           RETRIEVAL_APP="genai-retrieval-server-${{ env.STAGE }}"
           
-          # Fetch AWS credentials and KMS key from CDK outputs using distinct variable names
-          FLY_AWS_ACCESS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='FlyioAwsAccessKeyId'].OutputValue" --output text)
-          FLY_AWS_SECRET_ACCESS_KEY=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-FlyioIamStack --query "Stacks[0].Outputs[?OutputKey=='FlyioAwsSecretAccessKey'].OutputValue" --output text)
+          # KMS keys from the CDK outputs; the AWS keys were set by an earlier step.
           KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='KmsKeyArnOutput'].OutputValue" --output text)
           # The public half seals connector keys on the device; the proxy only reads it (GetPublicKey).
           SEALING_KMS_KEY_ID=$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-KmsStack --query "Stacks[0].Outputs[?OutputKey=='SealingKmsKeyArnOutput'].OutputValue" --output text)
@@ -227,7 +270,7 @@ jobs:
           # Content reports are emailed through the support topic, named per stage by SupportStack.
           SUPPORT_TOPIC_ARN="arn:aws:sns:${{ env.AWS_REGION }}:$(aws sts get-caller-identity --query Account --output text):gen-ai-proxy-service-${{ env.STAGE }}-support-requests"
 
-          flyctl secrets set --app $APP_NAME AWS_ACCESS_KEY_ID=$FLY_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$FLY_AWS_SECRET_ACCESS_KEY AWS_REGION=${{ env.AWS_REGION }} KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN=${{ env.AUTH0_SPA_DOMAIN }} AUTH0_API_AUDIENCE=${{ env.AUTH0_API_AUDIENCE }} RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="${{ env.ADMIN_EMAILS }}" AUTH0_REACT_APP_CLIENT_IDS="${{ env.AUTH0_REACT_APP_CLIENT_IDS }}" AUTH0_ADMIN_PANEL_CLIENT_IDS="${{ env.AUTH0_ADMIN_PANEL_CLIENT_IDS }}"
+          flyctl secrets set --app $APP_NAME AWS_REGION=${{ env.AWS_REGION }} KMS_KEY_ID=$KMS_KEY_ID SEALING_KMS_KEY_ID=$SEALING_KMS_KEY_ID SUPPORT_TOPIC_ARN="$SUPPORT_TOPIC_ARN" AUTH0_SPA_DOMAIN=${{ env.AUTH0_SPA_DOMAIN }} AUTH0_API_AUDIENCE=${{ env.AUTH0_API_AUDIENCE }} RETRIEVAL_SERVER_URL="http://${RETRIEVAL_APP}.flycast" ENCODING_SERVER_URL=$ENCODING_SERVER_URL ATTACHMENTS_BUCKET=$ATTACHMENTS_BUCKET RELEASES_BUCKET=$RELEASES_BUCKET ADMIN_EMAILS="${{ env.ADMIN_EMAILS }}" AUTH0_REACT_APP_CLIENT_IDS="${{ env.AUTH0_REACT_APP_CLIENT_IDS }}" AUTH0_ADMIN_PANEL_CLIENT_IDS="${{ env.AUTH0_ADMIN_PANEL_CLIENT_IDS }}"
 
           # Auth0 Management API credentials (a machine-to-machine app granted
           # delete:users), so account deletion also removes the Auth0 login.
