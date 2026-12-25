@@ -12,8 +12,17 @@ import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAccount
 import com.genflowly.models.generateCustomerId
 import com.genflowly.observability.Metrics
+import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_LOWER_KEY
+import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.forbidden
+import com.genflowly.providers.Auth0UserInfo
 import com.genflowly.utils.isAdminProfile
+import com.genflowly.utils.profileName
+import com.genflowly.utils.profilePictureUrl
+import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Instant
 
 private val logger = KotlinLogging.logger {}
@@ -136,7 +145,9 @@ class CustomerProfileService(
             customerId = customerId,
             accountClass = item["accountClass"]?.s()?.takeIf { paygoEnabled },
             tier = item["tier"]?.s()?.takeIf { paygoEnabled },
-            isAdmin = isAdminProfile(customerId, item["email"]?.s(), appConfig)
+            isAdmin = isAdminProfile(
+                customerId, item["email"]?.s(), item[CustomerProfileRepository.EMAIL_VERIFIED]?.bool() == true, appConfig
+            )
         )
     }
 
@@ -174,21 +185,39 @@ class CustomerProfileService(
         return profile?.get("customerId")?.s()
     }
 
+    /**
+     * The (sub, client) profile, created on first sign-in. The email and admin
+     * status come from Auth0 alone: [userInfo] reads the caller's /userinfo,
+     * and is asked for a new profile and for one whose email isn't yet a
+     * verified one (it then replaces the row's email, name and picture with
+     * Auth0's). [displayName] and [displayPicture] are the request's display
+     * fields, used for a new profile only when Auth0 gives none. An admin-panel
+     * account needs a verified email on the admin domain, else
+     * [ForbiddenException] ADMIN_ACCOUNT_REQUIRED and nothing is written.
+     */
     suspend fun onboardCustomer(
         sub: String,
         client: String,
-        email: String?,
-        name: String?,
-        picture: String?,
-        authHeader: String? = null
+        displayName: String?,
+        displayPicture: String?,
+        authHeader: String? = null,
+        userInfo: suspend () -> Auth0UserInfo? = { null },
     ): com.genflowly.models.CustomerProfile {
-        // Check if customer exists
         val existingCustomer = customerProfileRepository.getCustomerProfile(sub, client)
+        val alreadyVerified = existingCustomer?.get(CustomerProfileRepository.EMAIL_VERIFIED)?.bool() == true
+        val info = if (alreadyVerified) null else userInfo()?.takeIf { it.sub == sub }
+
+        if (client == AppConfig.CLIENT_ADMIN_PANEL) {
+            val verifiedEmail = info?.verifiedEmail ?: existingCustomer?.get("email")?.s()?.takeIf { alreadyVerified }
+            requireAdminDomain(verifiedEmail)
+        }
+
         if (existingCustomer != null) {
             val existingCustomerId = existingCustomer["customerId"]?.s()
                 ?: error("Customer profile exists but missing customerId field")
 
             logger.info { "User already onboarded with customerId=$existingCustomerId" }
+            val current = info?.let { refreshedIdentity(sub, client, existingCustomer, it) } ?: existingCustomer
 
             customerCredentialsService.ensureCollectionsExistAsync(existingCustomerId, authHeader)
 
@@ -196,9 +225,9 @@ class CustomerProfileService(
                 customerId = existingCustomerId,
                 sub = sub,
                 client = client,
-                email = existingCustomer["email"]?.s(),
-                name = existingCustomer["name"]?.s(),
-                picture = existingCustomer["picture"]?.s(),
+                email = current["email"]?.s(),
+                name = current["name"]?.s(),
+                picture = current["picture"]?.s(),
                 username = existingCustomer["username"]?.s(),
                 isDiscoverable = existingCustomer["isDiscoverable"]?.bool() ?: false,
                 onboardingCompleted = existingCustomer["onboardingCompleted"]?.bool() ?: true,
@@ -209,14 +238,59 @@ class CustomerProfileService(
             )
         }
 
-        // New user path
-        return handleNewUserOnboarding(sub, client, email, name, picture, authHeader)
+        return handleNewUserOnboarding(
+            sub,
+            client,
+            verifiedEmail = info?.verifiedEmail,
+            name = profileName(info?.name) ?: profileName(displayName),
+            picture = profilePictureUrl(info?.picture) ?: profilePictureUrl(displayPicture),
+            authHeader = authHeader
+        )
+    }
+
+    private fun requireAdminDomain(verifiedEmail: String?) {
+        val domain = verifiedEmail?.trim()?.substringAfterLast('@', "")?.lowercase()
+        if (domain.isNullOrEmpty() || domain != appConfig.adminEmailDomain) {
+            forbidden(GeneralMessage.ADMIN_ACCOUNT_REQUIRED, "domain" to appConfig.adminEmailDomain)
+        }
+    }
+
+    /**
+     * The row's attributes after writing Auth0's email, name and picture to
+     * it, and forgetting its cached identity (its admin status may change).
+     * A failed write keeps the row as it was; the next sign-in tries again.
+     */
+    private suspend fun refreshedIdentity(
+        sub: String,
+        client: String,
+        existing: Map<String, AttributeValue>,
+        info: Auth0UserInfo,
+    ): Map<String, AttributeValue> {
+        val name = profileName(info.name)
+        val picture = profilePictureUrl(info.picture)
+        return try {
+            customerProfileRepository.refreshIdentity(sub, client, info.verifiedEmail, name, picture)
+            forgetIdentity(sub, client)
+            Metrics.count("profile_identity_refresh_total", 1.0, "status" to if (info.verifiedEmail != null) "verified" else "unverified")
+            buildMap {
+                putAll(existing - listOf("email", CUSTOMER_PROFILE_EMAIL_LOWER_KEY, CustomerProfileRepository.EMAIL_VERIFIED, "picture"))
+                info.verifiedEmail?.let { put("email", AttributeValue.builder().s(it).build()) }
+                name?.let { put("name", AttributeValue.builder().s(it).build()) }
+                picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Metrics.count("profile_identity_refresh_total", 1.0, "status" to "error")
+            logger.warn { "Profile identity not refreshed (${e.javaClass.simpleName})" }
+            existing
+        }
     }
 
     private suspend fun handleNewUserOnboarding(
         sub: String,
         client: String,
-        email: String?,
+        verifiedEmail: String?,
         name: String?,
         picture: String?,
         authHeader: String?
@@ -228,7 +302,7 @@ class CustomerProfileService(
             sub,
             client,
             newCustomerId,
-            email,
+            verifiedEmail,
             name,
             picture,
             accountClass,
@@ -252,7 +326,7 @@ class CustomerProfileService(
             customerId = newCustomerId,
             sub = sub,
             client = client,
-            email = email,
+            email = verifiedEmail,
             name = name,
             picture = picture,
             username = generatedUsername,
@@ -281,12 +355,12 @@ class CustomerProfileService(
     suspend fun onboardAndBootstrap(
         sub: String,
         client: String,
-        email: String?,
-        name: String?,
-        picture: String?,
-        authHeader: String? = null
+        displayName: String?,
+        displayPicture: String?,
+        authHeader: String? = null,
+        userInfo: suspend () -> Auth0UserInfo? = { null },
     ): OnboardCustomerResponse {
-        val customerProfile = onboardCustomer(sub, client, email, name, picture, authHeader)
+        val customerProfile = onboardCustomer(sub, client, displayName, displayPicture, authHeader, userInfo)
 
         // Fetch additional details — independent reads keyed only by
         // customerId, so run them concurrently

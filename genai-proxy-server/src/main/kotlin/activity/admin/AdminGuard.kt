@@ -49,6 +49,7 @@ import io.ktor.server.routing.PathSegmentParameterRouteSelector
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.RoutingNode
 import io.ktor.server.routing.RoutingPipelineCall
 import io.ktor.server.routing.RoutingResolveContext
@@ -244,6 +245,19 @@ fun ApplicationCall.auditRead(detail: String, targetId: String? = null) {
     attributes.put(AUDIT_READ, detail)
 }
 
+/**
+ * Records an admin action that [AdminGuard.decide] let through on a route outside
+ * [adminRoutes], after its response, as the row a guarded mutation gets. [bodySha256] is
+ * [AdminAuditService.redactedBodyHash] of its body. False, recording nothing, without [AdminGuard.audit].
+ */
+fun AdminGuard.recordAdminAction(call: ApplicationCall, adminCustomerId: String, bodySha256: String?): Boolean {
+    val audit = audit ?: return false
+    bodySha256?.let { call.attributes.put(AUDIT_BODY_SHA256, it) }
+    runCatching { audit.record(auditEntry(call, adminCustomerId, audit.now())) }
+        .onFailure { logger.error("Admin audit entry not built for {}", call.request.path(), it) }
+    return true
+}
+
 private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): AdminAuditEntry {
     val status = call.response.status()?.value ?: HttpStatusCode.OK.value
     return AdminAuditEntry(
@@ -264,7 +278,7 @@ private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): Admi
 
 /** The path the request matched, with its parameters as `{name}`, e.g. /api/v1/admin/system-api-keys/{aiVendor}. */
 private fun routeTemplate(call: ApplicationCall): String {
-    val node = (call as? RoutingPipelineCall)?.route ?: return call.request.path()
+    val node = (call as? RoutingPipelineCall)?.route ?: (call as? RoutingCall)?.route ?: return call.request.path()
     val segments = generateSequence<RoutingNode>(node) { it.parent }
         .mapNotNull { route ->
             when (val selector = route.selector) {
