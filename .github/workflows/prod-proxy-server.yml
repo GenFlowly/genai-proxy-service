@@ -185,17 +185,36 @@ jobs:
       - name: Set up Fly.io CLI
         uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
+      # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
+      # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
+      # sign yet would refuse every call until the new proxy is live (and for good if its deploy
+      # failed). The live proxy says on GET /health whether it signs; until it does, this deploy runs
+      # the engine in report mode and "Restore the engine's auth mode" sets the configured mode back.
+      # A configured report (variable ENGINE_SERVICE_AUTH) needs ENGINE_SERVICE_AUTH_REPORT_UNTIL, a
+      # date at most 7 days ahead. .github/scripts/engine_auth_mode.sh holds the logic
+      # (tools/security/tests/test_engine_auth_mode.py).
+      - name: Choose the engine's auth mode for this deploy
+        id: engine_auth
+        env:
+          CONFIGURED: ${{ vars.ENGINE_SERVICE_AUTH || 'enforce' }}
+          REPORT_UNTIL: ${{ vars.ENGINE_SERVICE_AUTH_REPORT_UNTIL }}
+          PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
+        run: bash .github/scripts/engine_auth_mode.sh choose
+
       # Each app runs as its own IAM user (UA-580): only the retrieval app may open keys sealed
       # on a device. Both apps get ENGINE_SERVICE_KEY, which the proxy signs its engine requests
       # with and the engine checks them by, and ENGINE_SERVICE_AUTH: enforce, or report while a
-      # rollout still lets unsigned requests through (variable ENGINE_SERVICE_AUTH, default
-      # enforce) (UA-679). Every value is read from Secrets Manager and masked before any other
-      # use; a missing or empty one stops the job before any `flyctl secrets` call.
+      # rollout still lets unsigned requests through (the engine gets the mode the step above
+      # chose, the proxy the configured one) (UA-679). Every value is read from Secrets Manager and
+      # masked before any other use; a missing or empty one stops the job before any `flyctl
+      # secrets` call.
       # Staged: each app's `flyctl deploy` below applies them in its release.
       - name: Set the Fly apps' AWS keys and service key
+        id: fly_secrets
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          ENGINE_SERVICE_AUTH: ${{ vars.ENGINE_SERVICE_AUTH || 'enforce' }}
+          ENGINE_SERVICE_AUTH: ${{ steps.engine_auth.outputs.configured }}
+          ENGINE_MODE: ${{ steps.engine_auth.outputs.mode }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1" >&2; exit 1; }
@@ -238,15 +257,18 @@ jobs:
 
           ENGINE_SERVICE_KEY=$(secret EngineServiceKeySecretArn) || fail "no engine service key"
           masked "the engine service key" "$ENGINE_SERVICE_KEY"
-          case "$ENGINE_SERVICE_AUTH" in
-            enforce | report) ;;
-            *) fail "ENGINE_SERVICE_AUTH must be enforce or report" ;;
-          esac
+          for mode in "$ENGINE_SERVICE_AUTH" "$ENGINE_MODE"; do
+            case "$mode" in
+              enforce | report) ;;
+              *) fail "ENGINE_SERVICE_AUTH must be enforce or report" ;;
+            esac
+          done
 
           # From stdin, so no value is on a command line.
           printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
-            "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_SERVICE_AUTH" \
+            "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_MODE" \
             | fly_import "genai-retrieval-server-$STAGE"
+          echo "engine_mode=$ENGINE_MODE" >> "$GITHUB_OUTPUT"
           printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
             "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_SERVICE_AUTH" \
             | fly_import "genai-proxy-server-$STAGE"
@@ -357,3 +379,17 @@ jobs:
           fi
 
           flyctl deploy --config fly.production.toml --app $APP_NAME --yes
+
+      # The engine ran this deploy in report mode because the live proxy didn't sign: once the new
+      # proxy is live and signs, the configured mode goes back on the engine (unstaged, so it
+      # applies now) and the job waits for the engine's health checks. Runs even when a step above
+      # failed; a proxy that still doesn't sign leaves report mode on and fails the job.
+      - name: Restore the engine's auth mode
+        if: ${{ always() && steps.fly_secrets.outputs.engine_mode == 'report' && steps.engine_auth.outputs.configured == 'enforce' }}
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          CONFIGURED: ${{ steps.engine_auth.outputs.configured }}
+          MODE: ${{ steps.fly_secrets.outputs.engine_mode }}
+          ENGINE_APP: genai-retrieval-server-${{ env.STAGE }}
+          PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
+        run: bash .github/scripts/engine_auth_mode.sh restore
