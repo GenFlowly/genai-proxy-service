@@ -5,6 +5,24 @@
     box-shadow: 0 0 24px rgba(0, 0, 0, 0.18);
 }
 
+// A drawer and its scrim share one stage, so the scrim dims what the drawer leaves uncovered
+.stage {
+    position: fixed;
+    inset: 0;
+}
+
+.scrim {
+    position: absolute;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.5);
+}
+
+.drawer {
+    right: auto;
+    width: 75vw;
+    box-shadow: 0 0 32px rgba(0, 0, 0, 0.35);
+}
+
 .l2 {
     z-index: 100; // Above page content and the MobileHeader overlay (z=50)
 }

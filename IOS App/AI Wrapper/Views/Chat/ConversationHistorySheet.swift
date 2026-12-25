@@ -237,17 +237,16 @@ struct ConversationHistoryPanel: View {
                     }
                 }
             }
-            .menuRowHairline(!isOpen)
 
             if isOpen {
                 VStack(alignment: .leading, spacing: 0) {
                     if !pinned.isEmpty {
                         MenuSectionLabel(title: L("conversation.conversationHistory.pinned"))
-                        treeRows(pinned, isPinned: true, lastId: recent.isEmpty && membersKnown ? pinned.last?.conversationId : nil)
+                        treeRows(pinned, isPinned: true)
                     }
                     if !recent.isEmpty || cursor != nil || !membersKnown {
                         MenuSectionLabel(title: L("conversation.conversationHistory.recent"))
-                        treeRows(recent, isPinned: false, lastId: membersKnown ? recent.last?.conversationId : nil)
+                        treeRows(recent, isPinned: false)
                         if !membersKnown {
                             plainRow(L("conversation.conversationHistory.loading")) { history.ensureProjectLoaded(project.projectId) }
                         }
@@ -365,9 +364,8 @@ struct ConversationHistoryPanel: View {
 
     /// Nests forks under their parent when it renders in the same list; otherwise a fork
     /// stays a flat root, so it never disappears just because its parent moved elsewhere.
-    /// `lastId` is the row that closes a project's tree, which draws no hairline.
     @ViewBuilder
-    private func treeRows(_ list: [ConversationSummary], isPinned: Bool, lastId: String? = nil) -> some View {
+    private func treeRows(_ list: [ConversationSummary], isPinned: Bool) -> some View {
         let ids = Set(list.map(\.conversationId))
         let roots = list.filter { c in
             guard let parent = c.parentConversationId, parent != c.conversationId else { return true }
@@ -377,7 +375,7 @@ struct ConversationHistoryPanel: View {
         // over when pinning moves it between the two
         ForEach(roots, id: \.conversationId) { root in
             TreeRow(conversation: root, all: list, isPinned: isPinned, row: { c in
-                AnyView(historyRow(c, isPinned: isPinned).menuRowHairline(c.conversationId != lastId))
+                AnyView(historyRow(c, isPinned: isPinned))
             })
             .id("\(isPinned)-\(root.conversationId)")
         }

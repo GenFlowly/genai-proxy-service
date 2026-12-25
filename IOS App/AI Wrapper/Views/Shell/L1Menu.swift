@@ -1,12 +1,18 @@
 import SwiftUI
 
 /// The app's root (L1Menu.tsx). Signed out it is the landing page: brand, headline, login and
-/// theme. Signed in it lists where to go, and each pick leads to that page's L2 Menu. There is
-/// no back or close: leaving means picking a destination.
+/// theme. Signed in it is a drawer over the page or L2 Menu that opened it: it lists where to
+/// go, and each pick leads to that page's L2 Menu. There is no close button: leaving means
+/// picking a destination, or a tap beside the drawer.
 struct L1Menu: View {
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var toasts: ToastCenter
+    /// Three quarters of the screen wide, beside a scrim; the navigation and footer fit the narrower column.
+    var isDrawer = false
+
+    /// SlidePanel.module.scss `.drawer { width: 75vw }`.
+    static func drawerWidth(windowWidth: CGFloat) -> CGFloat { (windowWidth * 0.75).rounded() }
 
     var body: some View {
         GeometryReader { proxy in
@@ -32,6 +38,8 @@ struct L1Menu: View {
         // The page stays mounted underneath; VoiceOver mustn't reach it.
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
+        // The scrim is hidden from VoiceOver; the escape gesture leaves the drawer instead.
+        .accessibilityAction(.escape) { if isDrawer { router.isAppMenuOpen = false } }
     }
 
     private var header: some View {
@@ -92,8 +100,8 @@ struct L1Menu: View {
                 } label: {
                     HStack(spacing: 14) {
                         Text(item.label)
-                            .webText(38, isActive ? 700 : 500, lineHeight: 38)
-                            .tracking(-0.76)
+                            .webText(isDrawer ? 32 : 38, isActive ? 700 : 500, lineHeight: isDrawer ? 32 : 38)
+                            .tracking(isDrawer ? -0.64 : -0.76)
                             .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textMuted)
                             .lineLimit(1)
                             // A destination keeps its line and shrinks to fit it, as the headline's phrases do.
@@ -106,7 +114,7 @@ struct L1Menu: View {
                         }
                     }
                     .padding(.horizontal, 24)
-                    .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: isDrawer ? 56 : 62, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(WebPressStyle())
@@ -117,22 +125,37 @@ struct L1Menu: View {
         .padding(.bottom, 8)
     }
 
+    /// The drawer is too narrow for the account and the theme side by side.
+    @ViewBuilder
     private var footer: some View {
-        HStack(spacing: 12) {
-            if auth.isAuthenticated {
-                accountButton
-            } else if auth.isOnboarding {
-                Capsule()
-                    .fill(AppTheme.surfaceInset)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .accessibilityLabel(L("layout.mobileMenu.signingIn"))
-            } else {
-                loginButton
+        if isDrawer {
+            VStack(alignment: .leading, spacing: 12) {
+                footerAccount
+                ThemeToggleView()
             }
-            ThemeToggleView()
+            .padding(.horizontal, 16)
+        } else {
+            HStack(spacing: 12) {
+                footerAccount
+                ThemeToggleView()
+            }
+            .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private var footerAccount: some View {
+        if auth.isAuthenticated {
+            accountButton
+        } else if auth.isOnboarding {
+            Capsule()
+                .fill(AppTheme.surfaceInset)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .accessibilityLabel(L("layout.mobileMenu.signingIn"))
+        } else {
+            loginButton
+        }
     }
 
     private var loginButton: some View {

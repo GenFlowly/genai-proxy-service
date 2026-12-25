@@ -119,6 +119,10 @@ final class AppRouter: ObservableObject {
         isAppMenuOpen = true
     }
 
+    /// Over a page (or its L2 Menu) the L1 Menu is a drawer three quarters wide beside a scrim;
+    /// signed out it is the landing page and takes the whole screen.
+    var l1MenuIsDrawer: Bool { hasEnteredPage }
+
     /// What the hamburger on a page opens: its L2 Menu, or the L1 Menu when it has none.
     var pageMenu: MenuLayer {
         switch route {
