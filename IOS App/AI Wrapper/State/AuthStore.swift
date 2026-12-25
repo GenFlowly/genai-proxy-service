@@ -211,7 +211,7 @@ final class AuthStore: ObservableObject {
         } catch Auth0Service.AuthError.loginRequired {
             // Already logged out by getAccessTokenSilently
         } catch {
-            AppObservability.captureMessage("onboard failed: \(error)")
+            AppObservability.capture(error, context: ["where": "onboard"])
             onboardFailed = true
             // Transient failure: keep the session on cached data and retry later.
             onboardRetryTask?.cancel()
