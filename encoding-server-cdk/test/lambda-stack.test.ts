@@ -48,7 +48,6 @@ const lambdaStack = new LambdaStack(app, 'Lambda', {
 const apiTemplate = Template.fromStack(
   new ApiGatewayStack(app, 'Api', {
     stage,
-    ingestEmailLambda: lambdaStack.ingestEmailLambda,
     ingestNotesLambda: lambdaStack.ingestNotesLambda,
     createCollectionsLambda: lambdaStack.createCollectionsLambda,
     purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
@@ -172,11 +171,12 @@ test('create-and-store may read and stamp Parts rows as it does Instructions row
   );
 });
 
+const routes = Object.values(apiTemplate.Resources as Record<string, { Type: string; Properties: Record<string, unknown> }>)
+  .filter((r) => r.Type === 'AWS::ApiGatewayV2::Route')
+  .map((r) => r.Properties);
+const route = (key: string) => routes.find((r) => r.RouteKey === key);
+
 test('POST /encode-parts reaches the ingest handler that takes instructions, behind the JWT authorizer', () => {
-  const routes = Object.values(apiTemplate.Resources as Record<string, { Type: string; Properties: Record<string, unknown> }>)
-    .filter((r) => r.Type === 'AWS::ApiGatewayV2::Route')
-    .map((r) => r.Properties);
-  const route = (key: string) => routes.find((r) => r.RouteKey === key);
   const parts = route('POST /encode-parts');
   assert.ok(parts, routes.map((r) => r.RouteKey).join(', '));
   assert.equal(parts.AuthorizationType, 'JWT');
@@ -217,4 +217,18 @@ test('no policy in the stack allows KMS on every key', () => {
     .flatMap((p) => p.Properties.PolicyDocument.Statement as Statement[]);
   const wide = kmsStatements(statements).filter((s) => list(resolve(s.Resource) as unknown).includes('*'));
   assert.deepEqual(wide, []);
+});
+
+// Email has no source table, so its text would ride SQS, the execution
+// history and the dead-letter queue (UA-695): nothing ingests it.
+test('no route or lambda ingests email', () => {
+  assert.equal(route('POST /encode-email'), undefined, routes.map((r) => r.RouteKey).join(', '));
+  const names = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .map((r) => String(r.Properties.FunctionName));
+  assert.deepEqual(names.filter((n) => n.includes('email')), []);
+  const commands = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .flatMap((r) => r.Properties.ImageConfig?.Command ?? []);
+  assert.deepEqual(commands.filter((c: string) => c.includes('ingest_email')), []);
 });

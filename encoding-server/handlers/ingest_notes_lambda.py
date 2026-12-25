@@ -12,7 +12,8 @@ from handlers.http_metrics import track_http_status
 # Trigger build - separated ECR repos
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
-from services.content_source import to_pointer_state
+from services.content_source import is_source_backed, to_pointer_state
+from services.server_messages import DATA_TYPE_NOT_ACCEPTED, Refused
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
@@ -38,7 +39,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     4. Sends to SQS.
     
     Supports both single object and batch (array) of objects.
-    Uses ProcessorFactory to handle different data types (e.g. Email).
+    Uses ProcessorFactory to handle the source-backed data types.
     """
     try:
         # Adopt the caller's X-Request-Id (or mint one) and carry it through
@@ -87,7 +88,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         failed_count = 0
         errors = []
         sqs_message_ids = []
-        entries = [] # For SQS batch sending
+        refusal_codes = []
         
         for idx, item_data in enumerate(items_to_process):
             item_data_type = item_data.get('dataType', item_data.get('data_type', 'NOTE')) \
@@ -95,6 +96,10 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             try:
                 if not all(k in item_data for k in ('client', 'data')):
                     raise ValueError(f"Payload must contain 'client' and 'data'. Got keys: {list(item_data.keys())}")
+                # Messages carry keys only, so only types whose text reloads
+                # from a source table may enter the pipeline.
+                if not isinstance(item_data_type, str) or not is_source_backed(item_data_type):
+                    raise Refused(DATA_TYPE_NOT_ACCEPTED, "This data type is not indexed")
 
                 # Build typed internal state directly from the envelope — no flattening
                 # Accept both camelCase (MemoryRequest aliases) and snake_case keys.
@@ -137,6 +142,12 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 processed_count += 1
                 count("ingest_item_total", status="ok", data_type=item_data_type)
 
+            except Refused as refused:
+                logger.warning(f"Item {idx}: refused: {refused.code}")
+                errors.append(f"Item {idx}: {refused.code}: {refused}")
+                refusal_codes.append(refused.code)
+                failed_count += 1
+                count("ingest_item_total", status="refused", data_type=item_data_type)
             except ValueError as ve:
                 error_msg = f"Item {idx}: Validation error: {str(ve)}"
                 logger.error(error_msg)
@@ -153,19 +164,22 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         
         # Return appropriate response
         if failed_count > 0 and processed_count == 0:
-            # All failed
+            body = {
+                'error': 'All items failed validation/processing',
+                'processed': processed_count,
+                'failed': failed_count,
+                'errors': errors
+            }
+            # The code every item was refused with, when they share one.
+            if len(refusal_codes) == failed_count and len(set(refusal_codes)) == 1:
+                body['code'] = refusal_codes[0]
             return {
                 'statusCode': 400,
                 'headers': {
                     'Content-Type': 'application/json',
                     'Access-Control-Allow-Origin': '*'
                 },
-                'body': json.dumps({
-                    'error': 'All items failed validation/processing',
-                    'processed': processed_count,
-                    'failed': failed_count,
-                    'errors': errors
-                })
+                'body': json.dumps(body)
             }
         
         # At least some succeeded

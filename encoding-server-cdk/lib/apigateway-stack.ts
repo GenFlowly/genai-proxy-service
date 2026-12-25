@@ -10,7 +10,6 @@ import { RESOURCE_NAMES } from './constants';
 
 export interface ApiGatewayStackProps extends cdk.StackProps {
     stage: STAGES;
-    ingestEmailLambda: lambda.IFunction;
     ingestNotesLambda: lambda.IFunction;
     createCollectionsLambda: lambda.IFunction;
     purgeVectorsLambda: lambda.IFunction;
@@ -32,7 +31,7 @@ export class ApiGatewayStack extends cdk.Stack {
         // We create the API first to get the endpoint URL for the audience
         this.api = new apigatewayv2.HttpApi(this, 'WorkflowApi', {
             apiName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-apigw`,
-            description: 'Email encoding service API with Auth0 JWT authentication',
+            description: 'Encoding service API with Auth0 JWT authentication',
             createDefaultStage: false, // We will create a named stage
             corsPreflight: {
                 allowOrigins: ['*'],
@@ -75,20 +74,6 @@ export class ApiGatewayStack extends cdk.Stack {
                 // on the proxy) — its absence 401'd every forwarded encode call.
                 'https://api.genflowly.com'
             ],
-        });
-
-        // Create Lambda integration
-        const emailIntegration = new HttpLambdaIntegration(
-            'IngestEmailIntegration',
-            props.ingestEmailLambda
-        );
-
-        // Add route with JWT authorization
-        this.api.addRoutes({
-            path: '/encode-email',
-            methods: [apigatewayv2.HttpMethod.POST],
-            integration: emailIntegration,
-            authorizer: authorizer,
         });
 
         const ingestNotesIntegration = new HttpLambdaIntegration(

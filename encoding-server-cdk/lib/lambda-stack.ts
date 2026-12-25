@@ -68,7 +68,6 @@ export interface LambdaStackProps extends cdk.StackProps {
 
 export class LambdaStack extends cdk.Stack {
 
-    public readonly ingestEmailLambda: lambda.Function;
     public readonly ingestNotesLambda: lambda.Function;
     public readonly parseAndChunkLambda: DockerImageFunction;
     public readonly createAndStoreLambda: DockerImageFunction;
@@ -212,29 +211,6 @@ export class LambdaStack extends cdk.Stack {
         // Drives each lambda's log level and user-content gating — see
         // genai-proxy-server/development.md "Logging policy".
         const appEnv = { APP_ENV: props.stage === STAGES.PROD ? 'production' : 'development' };
-
-        /**
-         * Ingest Email Lambda
-         * Validates payloads and pushes to SQS
-         */
-        this.ingestEmailLambda = new DockerImageFunction(this, `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-ingest-email-lambda`, {
-            functionName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-ingest-email-lambda`,
-            code: DockerImageCode.fromEcr(props.ingestionRepo, {
-                tagOrDigest: props.ingestionImageTag || 'ingestion-latest',
-                cmd: ['handlers.ingest_email_lambda.handler'],
-            }),
-            memorySize: 512,
-            timeout: cdk.Duration.seconds(900),
-            architecture: lambda.Architecture.X86_64,
-            environment: {
-                ...appEnv,
-                QUEUE_URL: props.ingestionQueue.queueUrl,
-                CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
-            },
-        });
-
-        props.ingestionQueue.grantSendMessages(this.ingestEmailLambda);
-        customerProfileTable.grantReadData(this.ingestEmailLambda);
 
         /**
          * Ingest Notes Lambda

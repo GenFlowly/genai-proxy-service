@@ -16,6 +16,5 @@ COPY --from=builder /tmp/python ${LAMBDA_TASK_ROOT}
 COPY handlers ${LAMBDA_TASK_ROOT}/handlers
 COPY services ${LAMBDA_TASK_ROOT}/services
 
-# Default handler only — the CDK stack overrides cmd per function
-# (handlers.ingest_email_lambda.handler / handlers.ingest_notes_lambda.handler)
+# The ingest-notes lambda's handler
 CMD [ "handlers.ingest_notes_lambda.handler" ]

@@ -1,8 +1,8 @@
 # Encoding Server
 
 Serverless embedding pipeline (Python + AWS Lambda). Takes customer content
-(notes, emails), chunks it, creates vector embeddings, and stores them in
-per-customer Zilliz/Milvus collections for retrieval.
+(notes, conversations, memories, instructions, parts), chunks it, creates
+vector embeddings, and stores them in Zilliz/Milvus collections for retrieval.
 
 Deployed via CDK from the sibling `encoding-server-cdk` package.
 
@@ -14,7 +14,6 @@ One collection per **customer × data type × embedding model**:
 
 ```
 {customerId}_notes_{modelName}     e.g. CU20EA760EBA18_notes_voyage_4_large
-{customerId}_email_{modelName}     e.g. CU20EA760EBA18_email_voyage_4_large
 ```
 
 Collections are created only by the `/create-collections` endpoint (called by
@@ -36,8 +35,8 @@ Resolved per request via `encoding_library.utils.model_registry`:
 | `voyage`               | `voyage-4-large`   | 1024 | Voyage API (needs `VOYAGE_API_KEY`) |
 
 The registry default is `sentence-transformer / all-MiniLM-L6-v2`, but the
-platform standard is **voyage / voyage-4-large** — clients (genai-proxy-server,
-EmailSyncMacApp) send it explicitly on every call. The model in an encode
+platform standard is **voyage / voyage-4-large** — genai-proxy-server sends it
+explicitly on every call. The model in an encode
 request must match the model the customer's collection was created with.
 
 ## The two processing modes
@@ -50,7 +49,6 @@ document:
 ```
 API Gateway (JWT auth)
   POST /encode-notes ─▶ ingest_notes_lambda ─┐
-  POST /encode-email ─▶ ingest_email_lambda ─┤
                                              ▼
                                         SQS queue
                                              ▼
@@ -72,14 +70,17 @@ API Gateway (JWT auth)
   duplicating). For notes it marks the note synced in the `CustomerNotes`
   DynamoDB table.
 
-**The pipeline carries ids, not text.** For notes, conversations, instructions
-and memories, the SQS message, the Step Functions input and state, and so the
-dead-letter queue, hold only the record's keys, the customer id, the model and
-the request id. Both steps load the text from the record's DynamoDB table
+**The pipeline carries ids, not text.** For notes, conversations, instructions,
+parts and memories, the SQS message, the Step Functions input and state, and so
+the dead-letter queue, hold only the record's keys, the customer id, the model
+and the request id. Both steps load the text from the record's DynamoDB table
 (`services/content_source.py`), and only when the record belongs to the
 message's customer. A deleted record embeds nothing. A batch whose record
 changed after planning is skipped, because the save that changed it queued its
-own run. Email has no source table and still carries its text.
+own run. A data type without a source table (email) would carry its text, so
+nothing accepts it: `/encode-notes` refuses it with 400
+`DATA_TYPE_NOT_ACCEPTED`, the trigger deletes such a message from the queue
+without starting an execution, and parse-and-chunk plans no batch for it.
 
 Use realtime when content must be searchable immediately. Cost profile: the
 full lambda/Step Functions machinery runs **per document**.
@@ -117,8 +118,6 @@ cost is flat regardless of volume (50 notes or 2,000 notes = one Voyage job),
 and the Voyage Batch API prices tokens at ~50% of the synchronous rate. The
 trade-off is latency — a note becomes searchable minutes-to-hours after
 saving (sweep interval + Voyage batch turnaround + poll interval).
-
-Emails currently have no batch path; they are realtime-only.
 
 ## API
 
@@ -162,9 +161,10 @@ are `[A-Za-z0-9-]` only (so the `{customerId}_` prefix never matches another
 customer), conversation ids too (so they cannot break out of the filter), and
 `System`/`PUBLIC` are refused.
 
-### POST /encode-notes and POST /encode-email
+### POST /encode-notes (and /encode-memories, /encode-conversations, /encode-instructions, /encode-parts)
 
-Accept a single envelope or an array of envelopes. snake_case key variants are
+Accept a single envelope or an array of envelopes; `dataType` (NOTE, MEMORY,
+CONVERSATION, INSTRUCTION, PART) picks the processor. snake_case key variants are
 also accepted.
 
 ```json
@@ -190,16 +190,14 @@ per-model row in the **EmbeddingModelRegistry** DynamoDB table
 `python scripts/seed_model_registry.py`, tune rows without a code deploy;
 values cache per lambda process) → code defaults (1000/200).
 
-Email `data` requires: `message_id`, `subject`, `body`, `from`, `to`, `date`,
-`folder`. Responses are 202-style: items are validated and queued; embedding
-happens asynchronously.
+Responses are 202-style: items are validated and queued; embedding happens
+asynchronously.
 
 ## Repository layout
 
 ```
 handlers/
-  ingest_notes_lambda.py           # /encode-notes → SQS
-  ingest_email_lambda.py           # /encode-email → SQS
+  ingest_notes_lambda.py           # /encode-notes (and the other /encode-* routes) → SQS
   create_collections_lambda.py     # /create-collections
   purge_vectors_lambda.py          # /purge-vectors (customer / conversation purge)
   zilliz_heartbeat_lambda.py       # daily one-row read per customer cluster (free-tier idle suspend)
@@ -271,7 +269,7 @@ matching `Dockerfile.*`):
 | Image | Dockerfile | Backs |
 |---|---|---|
 | milvus-base | `Dockerfile.milvus_base` | base layer (pymilvus etc.) |
-| ingestion | `Dockerfile.ingestion` | ingest notes/email lambdas |
+| ingestion | `Dockerfile.ingestion` | ingest-notes lambda |
 | parse-and-chunk | `Dockerfile.parse_and_chunk` | parse_and_chunk, trigger lambda |
 | create-embeddings | `Dockerfile.create_embeddings` | realtime embed step |
 | store-embeddings | `Dockerfile.store_embeddings` | store step + batch accumulator + poller |
