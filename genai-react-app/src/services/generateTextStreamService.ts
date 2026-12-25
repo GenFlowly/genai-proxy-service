@@ -11,7 +11,13 @@ import { isHostRefusal } from '../stores/hostRefusalStore';
 import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
 /** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
-export class StreamGenerationError extends Error {}
+export class StreamGenerationError extends Error {
+    constructor(message?: string) {
+        super(message);
+        // A name that survives minification: crash reports drop its text (observability/sentry.ts).
+        this.name = "StreamGenerationError";
+    }
+}
 
 /**
  * The stream ended without ever receiving a {"t":"done"} terminal frame — the

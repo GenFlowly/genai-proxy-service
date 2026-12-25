@@ -1,7 +1,7 @@
 import * as Sentry from '@sentry/react'
 import { setErrorBoundaryReporter } from '@genflowly/component-library'
 import { config } from '../config/env'
-import { reportRenderError, scrubBreadcrumb, startSentry, timeReply } from './sentry'
+import { reportRenderError, scrubBreadcrumb, startSentry, timeReply, webEvent } from './sentry'
 
 jest.mock('@sentry/react', () => ({
     init: jest.fn(),
@@ -59,6 +59,7 @@ describe('sentry', () => {
                     urlQueryParams: false,
                 },
                 beforeBreadcrumb: scrubBreadcrumb,
+                beforeSend: webEvent,
             }))
             expect(setErrorBoundaryReporter).toHaveBeenCalledWith(reportRenderError)
         })
@@ -90,6 +91,15 @@ describe('sentry', () => {
             const error = { category: 'console', level: 'error' as const, message: 'stream failed' }
             expect(scrubBreadcrumb(warning)).toEqual(warning)
             expect(scrubBreadcrumb(error)).toEqual(error)
+        })
+
+        test("keeps a console call's own line and drops the arguments after it", () => {
+            expect(scrubBreadcrumb({
+                category: 'console',
+                level: 'error',
+                message: 'Failed to save: Error: the prompt was about Jane Roe',
+                data: { arguments: ['Failed to save:', new Error('the prompt was about Jane Roe')], logger: 'console' },
+            })).toEqual({ category: 'console', level: 'error', message: 'Failed to save:', data: { logger: 'console' } })
         })
 
         test('strips query strings from request and navigation URLs', () => {
