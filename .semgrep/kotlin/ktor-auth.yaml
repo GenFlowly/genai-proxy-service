@@ -21,14 +21,23 @@ rules:
       finding: F-02, F-38
       category: security
       cwe: "CWE-306: Missing Authentication for Critical Function"
+    # Routes are registered in activity/ and the top-level Routing.kt/Application.kt
+    # (genai-proxy-server/AGENTS.md); services and repositories never route.
     paths:
       include:
-        - "genai-proxy-server/src/main/**/*.kt"
+        - "genai-proxy-server/src/main/kotlin/*.kt"
+        - "genai-proxy-server/src/main/kotlin/activity/**/*.kt"
     patterns:
-      - pattern: $HANDLER(...) { ... }
-      - metavariable-regex:
-          metavariable: $HANDLER
-          regex: ^(get|post|put|patch|delete|head|options|webSocket|sse)$
+      - pattern-either:
+          - pattern: get(...) { ... }
+          - pattern: post(...) { ... }
+          - pattern: put(...) { ... }
+          - pattern: patch(...) { ... }
+          - pattern: delete(...) { ... }
+          - pattern: head(...) { ... }
+          - pattern: options(...) { ... }
+          - pattern: webSocket(...) { ... }
+          - pattern: sse(...) { ... }
       - pattern-either:
           - patterns:
               - pattern-inside: |
@@ -49,10 +58,10 @@ rules:
       - pattern-not-inside: |
           @PublicRoute(...)
           fun $F(...) { ... }
-      - pattern-not: $HANDLER("/health", ...) { ... }
-      - pattern-not: $HANDLER("/metrics", ...) { ... }
-      - pattern-not: $HANDLER("/docs", ...) { ... }
-      - pattern-not: $HANDLER(Routes.API_ROOT, ...) { ... }
+      - pattern-not: get("/health", ...) { ... }
+      - pattern-not: get("/metrics", ...) { ... }
+      - pattern-not: get("/docs", ...) { ... }
+      - pattern-not: get(Routes.API_ROOT, ...) { ... }
 
   # F-10: an optional credential turns the route into a public one for
   # anyone who leaves the header off.
