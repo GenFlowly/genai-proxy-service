@@ -174,3 +174,39 @@ export function parseLocalServerAnswer(rawUrl: string): LocalServerAnswer | null
   const answer = new URL(rawUrl).searchParams.get('answer');
   return answer === 'once' || answer === 'always' ? answer : null;
 }
+
+/** Where the confirmation page's answers go; the window catches them. */
+export const CONFIRM_URL = 'https://confirm.unbiase.invalid/';
+
+/** A destructive call from the page, said as it will happen (UA-719): what goes, from where, and the button that does it. */
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  /** Paths, lines or names it touches, shown as they are, in a monospace block. */
+  details?: string[];
+  /** The button that does it, such as "Move to Trash". */
+  action: string;
+}
+
+/** Details shown at most; the rest are counted. */
+export const CONFIRM_DETAILS = 12;
+
+/** The page that asks before a destructive call from the web page goes ahead; Cancel has the focus. */
+export function confirmPage(request: ConfirmRequest): string {
+  const details = request.details ?? [];
+  const shown = details.slice(0, CONFIRM_DETAILS);
+  const more = details.length - shown.length;
+  const block = shown.length
+    ? `<pre class="command" data-testid="confirm-details">${escapeText(shown.join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>` : '';
+  return dataPage(page(request.title, `<h1>${escapeText(request.title)}</h1>
+<p data-testid="confirm-message">${escapeText(request.message)}</p>
+${block}
+<form method="get" action="${CONFIRM_URL}yes">
+<footer><a class="button" href="${CONFIRM_URL}cancel" autofocus>Cancel</a><button class="primary" type="submit">${escapeText(request.action)}</button></footer>
+</form>`, CONFIRM_URL));
+}
+
+/** Whether the confirmation page's answer was yes. */
+export function parseConfirm(rawUrl: string): boolean {
+  return rawUrl === `${CONFIRM_URL}yes` || rawUrl.startsWith(`${CONFIRM_URL}yes?`);
+}

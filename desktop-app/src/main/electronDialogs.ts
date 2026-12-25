@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from
 import path from 'path';
 import { JobDialogs } from '../runner/jobLoop';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
-import { APPROVE_URL, approvalPage, LOCAL_SERVER_URL, localServerPage, localServerTitle, parseApproval, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, CONFIRM_URL, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
@@ -113,6 +113,26 @@ export class ElectronJobDialogs implements JobDialogs {
       });
       window.on('closed', () => answer(null));
       void window.loadURL(secretPage(request, cancelLabel));
+    });
+  }
+
+  /** Whether a destructive call from the page may go ahead (UA-719): yes only for its button; closing the window is no. */
+  confirm(request: ConfirmRequest): Promise<boolean> {
+    const window = localWindow({ title: request.title, width: 520, height: 360 }, this.presence);
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: boolean) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+        if (!window.isDestroyed()) window.close();
+      };
+      window.webContents.on('will-navigate', (event, url) => {
+        event.preventDefault();
+        answer(url.startsWith(CONFIRM_URL) && parseConfirm(url));
+      });
+      window.on('closed', () => answer(false));
+      void window.loadURL(confirmPage(request));
     });
   }
 

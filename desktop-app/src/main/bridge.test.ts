@@ -36,6 +36,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     localServers: async () => [SERVER],
     secrets: mcpSecretNames(vault),
     askSecret: jest.fn(async () => 'ghp_typed_in_the_mac_window'),
+    confirm: jest.fn(async () => true),
     test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
     workspaces,
     chooseFolder: jest.fn(async () => '/Users/someone/site'),

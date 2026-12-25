@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, commandLine, LOCAL_SERVER_URL, localServerPage, parseApproval, parseLocalServerAnswer, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
+import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -174,5 +174,26 @@ describe('the run dialog for a level saved in the account (UA-689)', () => {
     expect(savedElsewhere({ level: 'edit', source: 'step' })).toContain('saved for this step');
     expect(savedElsewhere({ level: 'edit', source: 'other' })).toContain('saved for this run');
     expect(html(approvalPage(REQUEST))).not.toContain('saved-elsewhere');
+  });
+});
+
+describe('the confirmation before a destructive bridge call (UA-719)', () => {
+  it('says what will happen, escaped, lists what it touches in a monospace block, and has Cancel focused', () => {
+    const details = Array.from({ length: 15 }, (_, i) => `/Users/someone/.claude/projects/<p>/${i}.jsonl`);
+    const page = html(confirmPage({ title: 'Move <them> to the Trash?', message: 'Files & folders go.', details, action: 'Move to Trash' }));
+    expect(page).toContain('<title>Move &lt;them&gt; to the Trash?</title>');
+    expect(page).toContain('Files &amp; folders go.');
+    expect(page).toContain('/Users/someone/.claude/projects/&lt;p&gt;/11.jsonl\n… and 3 more</pre>');
+    expect(page).not.toContain('/12.jsonl');
+    expect(page).toMatch(/href="https:\/\/confirm\.unbiase\.invalid\/cancel" autofocus>Cancel</);
+    expect(page).toContain('<button class="primary" type="submit">Move to Trash</button>');
+    expect(html(confirmPage({ title: 't', message: 'm', action: 'Remove' }))).not.toContain('confirm-details');
+  });
+
+  it('reads yes only from its own button', () => {
+    expect(parseConfirm(`${CONFIRM_URL}yes`)).toBe(true);
+    expect(parseConfirm(`${CONFIRM_URL}yes?`)).toBe(true);
+    expect(parseConfirm(`${CONFIRM_URL}cancel`)).toBe(false);
+    expect(parseConfirm('https://example.com/yes')).toBe(false);
   });
 });

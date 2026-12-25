@@ -97,6 +97,9 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     expect(listed.status).toBe(200);
     expect(connectorsOf(listed)).toEqual([expect.objectContaining({ id, kind: 'local', label: 'Fake local', cloud: false, macs: [] })]);
 
+    // Secrets are set and servers tested from Settings, where the web app does it (UA-719).
+    await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
+    await pageReady(window);
     const setting = bridge(window, 'setLocalSecret', id, 'FAKE_TOKEN');
     const dialog = await windowTitled(app, 'FAKE_TOKEN for Fake local');
     await dialog.locator('#secret').fill(decoys.password);

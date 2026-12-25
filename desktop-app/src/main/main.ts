@@ -77,7 +77,7 @@ import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { Connectivity } from './connectivity';
-import { announcedIdentity, fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
+import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
 import { readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
@@ -936,6 +936,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
+    confirm: (request) => dialogs.confirm(request),
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
@@ -991,7 +992,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       send: (envelope) => crashReporter.forward(envelope, 'page'),
     },
     log: (event, fields) => log.write(event, fields),
-  }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
+  }), (event, call) => bridgeCallAllowed(event, call, mainWindow?.webContents ?? null, config.appOrigins));
   connectivity.onChange((state) => sendConnectivity(mainWindow?.webContents ?? null, state, config.appOrigins));
   connectivity.start();
   engine?.supervisor.onState((state) => sendEngineState(mainWindow?.webContents ?? null, state, config.appOrigins));

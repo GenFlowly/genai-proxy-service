@@ -289,8 +289,9 @@ test.describe('Updates, CI mode', () => {
     home = new FakeHome();
     layClaudeCodeHome(home);
     server.publishRelease({ currentRelease: NEXT });
+    // The import starts from Settings, where the web app starts it (UA-719).
     launched = await launchApp({
-      startUrl: `${server.url}/`,
+      startUrl: `${server.url}/settings`,
       env: { ...FAKE_UPDATER, GENFLOWLY_AGENT_SOURCES_HOME: home.root, GENFLOWLY_TEST_IMPORT_DELAY_MS: '6000' },
     });
     const { app, window } = launched;

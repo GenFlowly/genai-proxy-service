@@ -333,6 +333,7 @@ test.describe('Coding jobs, CI mode', () => {
     await expect.poll(async () => (await runnerState(launched!.app)).kind, { timeout: CLAIM_MS }).toBe('connected');
     const page = launched.window;
     expect(await bridge(page, 'localSecrets')).toEqual({ lms_fake: [{ name: 'FAKE_TOKEN', set: false }] });
+    await page.goto(`${server.url}/settings`);
 
     const setting = bridge(page, 'setLocalSecret', 'lms_fake', 'FAKE_TOKEN');
     const dialog = await windowTitled(launched.app, 'FAKE_TOKEN for Fake local');
@@ -351,7 +352,9 @@ test.describe('Coding jobs, CI mode', () => {
     // Allowed always: the next Test asks nothing.
     expect(await bridge(page, 'testLocalServer', 'lms_fake')).toEqual({ tools: ['secret_present', 'echo', 'fail'], reported: true });
 
-    await bridge(page, 'forgetLocalSecret', 'lms_fake', 'FAKE_TOKEN');
+    const forgetting = bridge(page, 'forgetLocalSecret', 'lms_fake', 'FAKE_TOKEN');
+    await (await windowTitled(launched.app, 'Remove FAKE_TOKEN from this Mac?')).getByRole('button', { name: 'Remove' }).click();
+    await forgetting;
     expect(await bridge(page, 'localSecrets')).toEqual({ lms_fake: [{ name: 'FAKE_TOKEN', set: false }] });
     await expect(bridge(page, 'setLocalSecret', 'lms_fake', 'OTHER_TOKEN')).rejects.toThrow('Not a secret of a local server.');
     expect(server.requests.some((r) => r.body.includes(secret) || r.path.includes(secret))).toBe(false);
@@ -403,6 +406,10 @@ test.describe('Coding jobs, CI mode', () => {
     await jobEnded(job, 'finished');
     const page = launched.window;
     expect(await bridge(page, 'folders')).toEqual([{ name: 'demo', folder: repo, exists: true }]);
+    // UA-719: pointing a workspace at another folder is Settings' own call; the stub's home page is refused.
+    await expect(bridge(page, 'changeFolder', 'demo')).rejects.toThrow('Refused');
+    await expect(bridge(page, 'forgetFolder', 'demo')).rejects.toThrow('Refused');
+    await page.goto(`${server.url}/settings`);
     // The folder picker is answered with GENFLOWLY_TEST_FOLDER in tests.
     expect(await bridge(page, 'changeFolder', 'demo')).toBe(true);
     await expect(bridge(page, 'changeFolder', 'not-here')).rejects.toThrow('Not a folder on this Mac.');
