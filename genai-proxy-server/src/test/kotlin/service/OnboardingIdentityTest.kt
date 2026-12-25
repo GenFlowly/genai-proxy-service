@@ -36,7 +36,9 @@ class OnboardingIdentityTest {
         reactAppAuth0ClientIds = setOf("web-azp"), adminPanelAuth0ClientIds = setOf("panel-azp"),
         adminEmailDomain = "genflowly.com", environment = "development",
     )
-    private val profileRepo = mockk<CustomerProfileRepository>()
+    private val profileRepo = mockk<CustomerProfileRepository>().also {
+        coEvery { it.removePictureNotFromUserinfo(any(), any()) } returns true
+    }
     private val service = CustomerProfileService(profileRepo, mockk(relaxed = true), mockk(relaxed = true), appConfig, mockk(relaxed = true))
 
     private fun s(v: String): AttributeValue = AttributeValue.builder().s(v).build()
@@ -229,6 +231,45 @@ class OnboardingIdentityTest {
         service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { info(null, picture = "http://tracker.example/p.gif") }
         service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, "Ada") { null }
         coVerify(exactly = 2) { profileRepo.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, any(), null, "Ada", null, any(), any()) }
+    }
+
+    @Test
+    fun `a stored picture Auth0 didn't give is removed at the next sign-in, one it gave stays`() = runTest {
+        val sent = mapOf("customerId" to s("CU-1"), "email" to s("ada@example.com"), CustomerProfileRepository.EMAIL_VERIFIED to b(true),
+            "picture" to s("https://tracker.example/p.gif"))
+        coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns sent
+
+        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        coVerify(exactly = 1) { profileRepo.removePictureNotFromUserinfo(sub, AppConfig.CLIENT_REACT_APP) }
+
+        coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns
+            sent + (CustomerProfileRepository.PICTURE_FROM_USERINFO to b(true))
+        assertEquals("https://tracker.example/p.gif", service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        coVerify(exactly = 1) { profileRepo.removePictureNotFromUserinfo(any(), any()) }
+    }
+
+    @Test
+    fun `an unverified profile whose Auth0 lookup fails still loses the picture it sent, and a failed removal hides it`() = runTest {
+        val legacy = mapOf("customerId" to s("CU-1"), "picture" to s("https://tracker.example/p.gif"))
+        coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns legacy
+
+        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+        coVerify(exactly = 1) { profileRepo.removePictureNotFromUserinfo(sub, AppConfig.CLIENT_REACT_APP) }
+
+        coEvery { profileRepo.removePictureNotFromUserinfo(any(), any()) } throws RuntimeException("throttled")
+        assertNull(service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { null }.picture)
+    }
+
+    @Test
+    fun `a picture refreshed from Auth0 is kept and not removed`() = runTest {
+        val legacy = mapOf("customerId" to s("CU-1"), "picture" to s("https://tracker.example/p.gif"))
+        coEvery { profileRepo.getCustomerProfile(sub, AppConfig.CLIENT_REACT_APP) } returns legacy
+        coEvery { profileRepo.refreshIdentity(any(), any(), any(), any(), any()) } returns Unit
+
+        val profile = service.onboardCustomer(sub, AppConfig.CLIENT_REACT_APP, null, null) { info(null, picture = "https://cdn.example.com/a.png") }
+
+        assertEquals("https://cdn.example.com/a.png", profile.picture)
+        coVerify(exactly = 0) { profileRepo.removePictureNotFromUserinfo(any(), any()) }
     }
 
     @Test
