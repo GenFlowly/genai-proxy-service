@@ -31,7 +31,7 @@ export function startEnv(server: Pick<LocalServer, 'secretNames'>, env: Record<s
 export async function connectLocal(approved: ApprovedServer, env: Record<string, string>): Promise<Client> {
   const { server } = approved;
   const client = new Client({ name: 'unbiase-code', version: '0.1.0' });
-  await client.connect(new StdioClientTransport({ command: server.command, args: [...server.args], env: startEnv(server, env), stderr: 'ignore' }));
+  await client.connect(new StdioClientTransport({ command: server.command, args: [...server.args], env: startEnv(server, env), stderr: 'ignore' })); // nosemgrep: electron-spawn-from-payload -- the gate's own sink: an ApprovedServer exists only after the person allowed this exact command line on this Mac (UA-681)
   return client;
 }
 

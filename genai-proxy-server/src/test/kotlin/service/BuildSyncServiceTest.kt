@@ -764,6 +764,31 @@ class BuildSyncServiceTest {
     }
 
     @Test
+    fun `a refused agent's detail is a coded failure's text or a fixed one, never an exception's (UA-715)`() {
+        val parser = kotlinx.serialization.SerializationException("Unexpected JSON token at offset 3 in com.genflowly.models.api.EditorGraph: JSON input: {secret}")
+        assertEquals("it is not an agent this server can read", rejectionDetail(parser))
+        assertEquals("it is not an agent this server can read", rejectionDetail(IllegalArgumentException("node 'x' is missing a seeded nodeId")))
+        val coded = com.genflowly.messages.InvalidInputException(SyncMessage.SYNC_BAD_ROW, mapOf("table" to "agents", "field" to "spec"))
+        assertEquals("A agents row is missing spec or carries it in a shape the server doesn't read.", rejectionDetail(coded))
+    }
+
+    @Test
+    fun `a refused agent's reply never quotes a parser's or an exception's text (UA-715)`() = runBlocking {
+        val result = service.push(cid, body("agents" to listOf(
+            """{"id":"$a1","updatedAt":"${at(1)}","spec":{"specVersion":1,"name":"Odd","steps":"kotlinx-probe","routes":7}}""",
+            """{"id":"$a2","updatedAt":"${at(1)}","spec":"{\"specVersion\":1,\"name\":\"Odd\",\"steps\":[{\"id\":3,\"type\":{}}]}","format":"json"}""",
+            """{"id":"$c2","updatedAt":"${at(1)}","spec":"specVersion: 1\nname: Broken\nsteps: 12\n"}""",
+        )))
+        assertEquals(3, result.rejected.size, "${result.rejected}")
+        result.rejected.forEach { rejection ->
+            val detail = rejection.params["detail"].orEmpty()
+            listOf("kotlinx", "com.genflowly", "Exception", "probe", "JSON input", "at path").forEach { leak ->
+                assertFalse(leak in detail, "${rejection.id}: $detail")
+            }
+        }
+    }
+
+    @Test
     fun `an agent with steps of every kind syncs, a Coding agent step makes it a Code agent, and one that doesn't parse is refused`() = runBlocking {
         val talker = """{"specVersion":1,"name":"Talker","category":"conversation","steps":[{"id":"answer","type":"RESPONSE_GENERATOR","name":"Answer","config":{"output_key":"generated_response","input_template":"{original_query}"}}],"routes":[{"from":"START","to":"answer"},{"from":"answer","to":"END"}]}"""
         val result = service.push(cid, body("agents" to listOf(

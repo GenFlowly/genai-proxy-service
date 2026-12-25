@@ -107,8 +107,14 @@ data class AppConfig(
      * can't be reached flags the job vectors_unreachable and tells support; the job keeps retrying.
      */
     val vectorPurgeEscalationDays: Long = DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
+
+    /** How the API answers browsers and callers (ServingConfig.fromEnv). */
+    val serving: ServingConfig = ServingConfig(),
 ) {
     val isProduction: Boolean get() = environment == "production"
+
+    /** Whether user content may be logged: LOG_CONTENT=true, outside production only (ServingConfig). */
+    val logContent: Boolean get() = serving.logContent
 
     /**
      * Maps a JWT azp claim (the Auth0 application the token was issued to) to
@@ -156,8 +162,7 @@ data class AppConfig(
             adminConnections = envList("AUTH0_ADMIN_CONNECTIONS"),
             adminEmailDomain = System.getenv("ADMIN_EMAIL_DOMAIN")?.trim()?.removePrefix("@")?.lowercase()
                 ?.takeIf { it.isNotEmpty() } ?: "genflowly.com",
-            environment = System.getenv("APP_ENV")?.trim()?.lowercase()
-                ?.takeIf { it.isNotEmpty() } ?: "development",
+            environment = ServingConfig.environmentOf(System.getenv("APP_ENV")),
             customerDocumentsBucket = System.getenv("CUSTOMER_DOCUMENTS_BUCKET")?.trim()?.takeIf { it.isNotEmpty() },
             auth0Management = auth0ManagementFromEnv(),
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
@@ -181,6 +186,8 @@ data class AppConfig(
             contentReportRetentionDays = System.getenv("CONTENT_REPORT_RETENTION_DAYS")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
                 ?: DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
             vectorPurgeEscalationDays = positiveInt("VECTOR_PURGE_ESCALATION_DAYS")?.toLong() ?: DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
+
+            serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }

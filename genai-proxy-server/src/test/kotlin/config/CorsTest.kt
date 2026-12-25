@@ -20,43 +20,91 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The web app calls api.genflowly.com cross-origin, so every API call it makes
- * is gated on a preflight. A preflight that names a header we didn't list used
- * to be a 403, and the browser then dropped the call: a whole session's sidebar,
- * models and agents came back empty.
+ * The web app calls api.genflowly.com cross-origin, so every API call it makes is gated on a
+ * preflight. Only the configured origins (F-37, UA-721) get one answered, with their own origin
+ * echoed and no credentials. A preflight that names a header we didn't list used to be a 403,
+ * and the browser then dropped the call: a whole session's sidebar, models and agents came back
+ * empty, so any request header passes.
  */
 class CorsTest {
+    private val web = "https://genflowly.com"
 
     @Test
     fun `the web app's own headers pass the preflight`() = testApplication {
-        application { configureCors() }
+        application { configureCors(allowedOrigins = setOf(web)) }
         val response = client.options("/api/v1/conversations/pinned") {
-            header(HttpHeaders.Origin, "https://genflowly.com")
+            header(HttpHeaders.Origin, web)
             header(HttpHeaders.AccessControlRequestMethod, "GET")
-            header(HttpHeaders.AccessControlRequestHeaders, "authorization,content-type")
+            header(HttpHeaders.AccessControlRequestHeaders, "authorization,content-type,sentry-trace,baggage")
         }
         assertEquals(HttpStatusCode.OK, response.status)
-        assertEquals("https://genflowly.com", response.headers[HttpHeaders.AccessControlAllowOrigin])
+        assertEquals(web, response.headers[HttpHeaders.AccessControlAllowOrigin])
+        assertNull(response.headers[HttpHeaders.AccessControlAllowCredentials])
+    }
+
+    @Test
+    fun `a disallowed origin gets no CORS headers, preflight and call alike`() = testApplication {
+        install(ContentNegotiation) { json() }
+        application { configureCors(allowedOrigins = setOf(web)) }
+        routing { get("/api/v1/conversations") { call.respondText("ok") } }
+        val preflight = client.options("/api/v1/conversations") {
+            header(HttpHeaders.Origin, "https://evil.example")
+            header(HttpHeaders.AccessControlRequestMethod, "GET")
+            header(HttpHeaders.AccessControlRequestHeaders, "authorization")
+        }
+        val call = client.get("/api/v1/conversations") { header(HttpHeaders.Origin, "https://genflowly.com.evil.example") }
+        listOf(preflight, call).forEach { response ->
+            assertEquals(HttpStatusCode.Forbidden, response.status)
+            assertNull(response.headers[HttpHeaders.AccessControlAllowOrigin])
+            assertNull(response.headers[HttpHeaders.AccessControlAllowCredentials])
+        }
+        assertEquals("ok", client.get("/api/v1/conversations").bodyAsText(), "a caller without an Origin is not a browser page")
     }
 
     @Test
     fun `a header added by something other than the app still passes the preflight`() = testApplication {
-        application { configureCors() }
+        application { configureCors(allowedOrigins = setOf(web)) }
         val response = client.options("/api/v1/conversations/pinned") {
-            header(HttpHeaders.Origin, "https://genflowly.com")
+            header(HttpHeaders.Origin, web)
             header(HttpHeaders.AccessControlRequestMethod, "GET")
             header(HttpHeaders.AccessControlRequestHeaders, "authorization,x-client-extension")
         }
         assertEquals(HttpStatusCode.OK, response.status)
-        val allowed = response.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().lowercase()
-        assertTrue("x-client-extension" in allowed, "Access-Control-Allow-Headers was: $allowed")
+        assertEquals(web, response.headers[HttpHeaders.AccessControlAllowOrigin])
+        assertTrue("x-client-extension" in response.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().lowercase())
+        assertNull(response.headers[HttpHeaders.AccessControlAllowCredentials])
+    }
+
+    @Test
+    fun `a header added by something other than the app does not open another origin`() = testApplication {
+        application { configureCors(allowedOrigins = setOf(web)) }
+        val response = client.options("/api/v1/conversations/pinned") {
+            header(HttpHeaders.Origin, "https://evil.example")
+            header(HttpHeaders.AccessControlRequestMethod, "GET")
+            header(HttpHeaders.AccessControlRequestHeaders, "authorization,x-client-extension")
+        }
+        assertEquals(HttpStatusCode.Forbidden, response.status)
+        assertNull(response.headers[HttpHeaders.AccessControlAllowOrigin])
+    }
+
+    @Test
+    fun `an origin is matched exactly, with its scheme and port`() = testApplication {
+        application { configureCors(allowedOrigins = setOf("http://localhost:3000")) }
+        suspend fun allowOrigin(origin: String) = client.options("/api/v1/models") {
+            header(HttpHeaders.Origin, origin)
+            header(HttpHeaders.AccessControlRequestMethod, "GET")
+        }.headers[HttpHeaders.AccessControlAllowOrigin]
+        assertEquals("http://localhost:3000", allowOrigin("http://localhost:3000"))
+        assertNull(allowOrigin("https://localhost:3000"))
+        assertNull(allowOrigin("http://localhost:3001"))
+        assertNull(allowOrigin("null"))
     }
 
     private val panel = "https://admin.genflowly.com"
 
     private fun ApplicationTestBuilder.adminApp(origins: Set<String> = setOf(panel)) {
         install(ContentNegotiation) { json() }
-        application { configureCors(origins) }
+        application { configureCors(origins, setOf(web)) }
         routing {
             get("/api/v1/admin/system-api-keys") { call.respondText("ok") }
             get("/api/v1/conversations") { call.respondText("ok") }
@@ -114,11 +162,16 @@ class CorsTest {
     }
 
     @Test
-    fun `customer routes keep accepting any origin`() = testApplication {
-        adminApp()
-        val response = client.get("/api/v1/conversations") { header(HttpHeaders.Origin, "https://genflowly.com") }
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertEquals("https://genflowly.com", response.headers[HttpHeaders.AccessControlAllowOrigin])
-        assertTrue(response.exposed().containsAll(setOf("x-conversation-id", "x-request-id", "etag")), "exposed: ${response.exposed()}")
+    fun `customer routes accept the admin panel and the configured origins, nothing else`() = testApplication {
+        install(ContentNegotiation) { json() }
+        application { configureCors(setOf(panel), setOf(web)) }
+        routing { get("/api/v1/conversations") { call.respondText("ok") } }
+        listOf(web, panel).forEach { origin ->
+            val response = client.get("/api/v1/conversations") { header(HttpHeaders.Origin, origin) }
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals(origin, response.headers[HttpHeaders.AccessControlAllowOrigin])
+            assertTrue(response.exposed().containsAll(setOf("x-conversation-id", "x-request-id", "etag")), "exposed: ${response.exposed()}")
+        }
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/conversations") { header(HttpHeaders.Origin, "https://evil.example") }.status)
     }
 }

@@ -335,6 +335,23 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `a legacy tool loop with no tools list exports the engine's default tools, which leave out generate_pdf`() = runTest {
+        val legacy = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+            name = "Legacy default",
+            maxIterations = 10,
+            entryPoint = "a",
+            edges = """{"edges":[{"from":"t","to":"a"}],"conditional_edges":[{"from":"a",""" +
+                """"routes":{"builtin":"t","caller":"__end__","none":"__end__"},"condition_type":"tool_route"}]}""",
+            nodes = listOf(
+                NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response","input_template":"{original_query}"}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"max_web_searches":3}"""),
+            ),
+        ))
+        val agentConfig = specs.export("A", legacy.graphId)["steps"]!!.jsonArray.single().jsonObject["config"]!!.jsonObject
+        assertEquals(JsonArray(listOf(JsonPrimitive("web_search"), JsonPrimitive("search_knowledge_base"))), agentConfig["tools"])
+    }
+
+    @Test
     fun `a legacy tool loop exports as the answering step's tools and imports as its own list`() = runTest {
         val legacy = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
             name = "Legacy",

@@ -289,9 +289,10 @@ const NO_SERVER_YET = 'http://127.0.0.1:<port>';
  * another's environment. The server's only way to the network is our proxy for the run.
  *
  * `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture); `commandDomains`: where
- * commands may connect besides OpenCode's model service, COMMAND_DOMAINS by default.
+ * commands may connect besides OpenCode's model service, COMMAND_DOMAINS by default; `appDirs`: the
+ * app's own data folders, never a run's.
  */
-export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; tempDir?: string; commandDomains?: readonly string[] }): Adapter {
+export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; tempDir?: string; commandDomains?: readonly string[]; appDirs?: readonly string[] }): Adapter {
   const passEnv = options.passEnv ?? [];
   try {
     sweepRunFolders(options.tempDir);
@@ -370,7 +371,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         const profile = path.join(runDir, 'opencode.sb');
         fs.writeFileSync(profile, openCodeProfile({
           folder: start.folder, runDir, home, linkedOutside, proxyPort: proxy.port, serverPort: port,
-          socketDirs: start.mcp ? [start.mcp.dir] : [], commandCache: commandCacheFolder(home),
+          socketDirs: start.mcp ? [start.mcp.dir] : [], commandCache: commandCacheFolder(home), appDirs: [...(options.appDirs ?? [])],
         }), { mode: 0o600 });
         const clientSandbox = path.join(runDir, 'client.sb');
         fs.writeFileSync(clientSandbox, clientProfile({ clientDir: path.join(runDir, CLIENT_FOLDER), home, serverPort: port }), { mode: 0o600 });

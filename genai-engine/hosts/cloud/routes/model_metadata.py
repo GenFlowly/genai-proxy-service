@@ -27,6 +27,7 @@ from encoding_library.utils.retry import is_transient_http_error, retry
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from graph import messages
 from graph.credentials import resolve_api_key
 import service_auth
 from routes.body_keys import refuse_body_key
@@ -277,7 +278,7 @@ _FETCHERS = {
 }
 
 
-def _describe_failure(e: Exception) -> tuple[str, bool]:
+def _describe_failure(e: Exception, api_key: str | None = None) -> tuple[str, bool]:
     """(error message, auth_failed) for a failed vendor fetch.
 
     str(HTTPStatusError) is unusable here: it drops the vendor's reason
@@ -286,7 +287,7 @@ def _describe_failure(e: Exception) -> tuple[str, bool]:
     URL — query string included, where a credential must never surface.
     """
     if not isinstance(e, httpx.HTTPStatusError):
-        return str(e), False
+        return type(e).__name__, False
     resp = e.response
     reason = None
     try:
@@ -297,8 +298,9 @@ def _describe_failure(e: Exception) -> tuple[str, bool]:
         pass
     url = e.request.url.copy_with(query=None)
     message = f"{resp.status_code} {resp.reason_phrase} from {url}"
-    if reason:
-        message += f": {str(reason)[:300]}"
+    shown = messages.vendor_reason(reason, *([api_key] if api_key else [])) if reason else None
+    if shown:
+        message += f": {shown}"
     return message, resp.status_code in (401, 403)
 
 
@@ -324,7 +326,7 @@ async def _fetch_for_vendor(
         )
         return VendorModelMetadata(provider=vendor.provider, models=models)
     except Exception as e:
-        error, auth_failed = _describe_failure(e)
+        error, auth_failed = _describe_failure(e, api_key)
         # The vendor's reason can quote the key, so the log keeps only the
         # status (or error type); the proxy redacts the full text.
         status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
@@ -339,6 +341,8 @@ async def model_metadata(req: ModelMetadataRequest, request: Request) -> ModelMe
     for vendor in req.vendors:
         refuse_body_key(vendor.api_key, source="model_metadata", vendor=vendor.provider)
         vendor.customer_id = service_auth.claimed_customer(request, vendor.customer_id)
+        if vendor.platform_key_id:
+            service_auth.require_admin(request)
     async with httpx.AsyncClient(timeout=_VENDOR_TIMEOUT_S) as client:
         price_map = await _get_price_map(client)
         results = await asyncio.gather(

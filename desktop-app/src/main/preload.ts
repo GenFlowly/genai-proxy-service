@@ -10,6 +10,8 @@ export const PRELOAD_CHANNELS = {
   setLocalSecret: 'unbiase:set-local-secret',
   forgetLocalSecret: 'unbiase:forget-local-secret',
   testLocalServer: 'unbiase:test-local-server',
+  localServerApprovals: 'unbiase:local-server-approvals',
+  forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',

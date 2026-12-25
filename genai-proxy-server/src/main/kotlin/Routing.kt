@@ -402,34 +402,32 @@ fun Application.configureRouting(
             call.respondText("Hello World!")
         }
 
-        // Liveness probe for docker-compose / ECS healthchecks.
-        get("/health") {
-            call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
+        registerHealthRoute(com.genflowly.providers.EngineServiceAuth.signs(appConfig.engineServiceKey?.value))
+
+        // The generated OpenAPI spec, Swagger UI and the Scalar docs page: public when served,
+        // and served only when API_DOCS_ENABLED=true (off by default on every stage).
+        if (appConfig.serving.apiDocsEnabled) {
+            route("/api.json") {
+                openApi()
+            }
+            route("/swagger") {
+                swaggerUI("/api.json")
+            }
+            val scalarDocsHtml = object {}.javaClass.getResource("/docs/index.html")!!.readText()
+            get("/docs", { hidden = true }) {
+                call.respondText(scalarDocsHtml, ContentType.Text.Html)
+            }
         }
 
-        // Generated OpenAPI specification + interactive Swagger UI
-        route("/api.json") {
-            openApi()
-        }
-        route("/swagger") {
-            swaggerUI("/api.json")
-        }
-
-        // Customer-facing API docs (Scalar), reading the generated spec at /api.json
-        val scalarDocsHtml = object {}.javaClass.getResource("/docs/index.html")!!.readText()
-        get("/docs", { hidden = true }) {
-            call.respondText(scalarDocsHtml, ContentType.Text.Html)
-        }
-
-        // Request payloads carry user content (prompts, tool results) — logged
-        // outside production only, same convention as MemoryExtractionService.
+        // Request payloads carry user content (prompts, tool results): logged only when
+        // LOG_CONTENT=true outside production (AppConfig.logContent).
         registerGenerateTextRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
+            logContent = appConfig.logContent, enginePath = enginePath, engineRelay = engineRelay,
         )
         registerGenerateTextStreamRoutes(
             generationOrchestrator, customerProfileService, exchangeSideEffects,
-            logContent = !appConfig.isProduction, enginePath = enginePath, engineRelay = engineRelay,
+            logContent = appConfig.logContent, enginePath = enginePath, engineRelay = engineRelay,
             conversationTitles = conversationManagementService,
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
@@ -468,7 +466,7 @@ fun Application.configureRouting(
         partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService) }
         registerCreateConversationTitleRoutes(
             conversationManagementService, customerProfileService,
-            logContent = !appConfig.isProduction
+            logContent = appConfig.logContent
         )
         registerGetAIUsageActivityRoutes(conversationService, customerProfileService)
         registerGetCustomerConversationsPaginatedRoutes(customerProfileService, conversationManagementService)
@@ -526,5 +524,19 @@ fun Application.configureRouting(
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)
         registerVoiceCallControlRoutes(customerProfileService, voiceSessionService)
+    }
+}
+
+/**
+ * Liveness probe. A proxy that signs its engine calls says so in
+ * X-Engine-Calls-Signed: the deploy workflows keep the engine in report mode
+ * until the live proxy does (UA-679).
+ */
+fun Route.registerHealthRoute(signsEngineCalls: Boolean) {
+    get("/health") {
+        if (signsEngineCalls) {
+            call.response.header(com.genflowly.providers.EngineServiceAuth.SIGNS_HEADER, com.genflowly.providers.EngineServiceAuth.SIGNS_VERSION)
+        }
+        call.respondText("""{"status":"healthy"}""", ContentType.Application.Json)
     }
 }

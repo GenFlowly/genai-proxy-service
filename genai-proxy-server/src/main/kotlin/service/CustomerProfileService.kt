@@ -195,7 +195,8 @@ class CustomerProfileService(
      * stops being admin). [displayName] is the request's display name, used
      * for a new profile only when Auth0 gives none; the picture comes from
      * Auth0 alone, so a request can't put a URL of its choosing in front of
-     * other people (a token without `openid` gets no /userinfo answer). An
+     * other people (a token without `openid` gets no /userinfo answer), and a
+     * stored one Auth0 didn't give (an older app sent it) is removed. An
      * admin-panel account needs Auth0 to answer with a verified email on the
      * admin domain, else [ForbiddenException] ADMIN_ACCOUNT_REQUIRED: a new
      * one is not written, an existing one keeps what Auth0 said.
@@ -211,7 +212,8 @@ class CustomerProfileService(
         val adminPanel = client == AppConfig.CLIENT_ADMIN_PANEL
         val alreadyVerified = existingCustomer?.get(CustomerProfileRepository.EMAIL_VERIFIED)?.bool() == true
         val info = if (alreadyVerified && !adminPanel) null else userInfo()?.takeIf { it.sub == sub }
-        val current = if (existingCustomer != null && info != null) refreshedIdentity(sub, client, existingCustomer, info) else existingCustomer
+        val current = (if (existingCustomer != null && info != null) refreshedIdentity(sub, client, existingCustomer, info) else existingCustomer)
+            ?.let { withoutRequestPicture(sub, client, it) }
 
         if (adminPanel) requireAdminDomain(info?.verifiedEmail)
 
@@ -275,10 +277,14 @@ class CustomerProfileService(
             forgetIdentity(sub, client)
             Metrics.count("profile_identity_refresh_total", 1.0, "status" to if (info.verifiedEmail != null) "verified" else "unverified")
             buildMap {
-                putAll(existing - listOf("email", CUSTOMER_PROFILE_EMAIL_LOWER_KEY, CustomerProfileRepository.EMAIL_VERIFIED, "picture"))
+                putAll(existing - listOf("email", CUSTOMER_PROFILE_EMAIL_LOWER_KEY, CustomerProfileRepository.EMAIL_VERIFIED, "picture",
+                    CustomerProfileRepository.PICTURE_FROM_USERINFO))
                 info.verifiedEmail?.let { put("email", AttributeValue.builder().s(it).build()) }
                 name?.let { put("name", AttributeValue.builder().s(it).build()) }
-                picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
+                picture?.let {
+                    put("picture", AttributeValue.builder().s(it).build())
+                    put(CustomerProfileRepository.PICTURE_FROM_USERINFO, AttributeValue.builder().bool(true).build())
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -287,6 +293,29 @@ class CustomerProfileService(
             logger.warn { "Profile identity not refreshed (${e.javaClass.simpleName})" }
             existing
         }
+    }
+
+    /**
+     * [row] without a picture Auth0 didn't give ([CustomerProfileRepository.PICTURE_FROM_USERINFO]),
+     * which is removed from the row too: one an older app sent in its sign-up request. A failed
+     * removal is tried again at the next sign-in.
+     */
+    private suspend fun withoutRequestPicture(
+        sub: String,
+        client: String,
+        row: Map<String, AttributeValue>,
+    ): Map<String, AttributeValue> {
+        if (row["picture"] == null || row[CustomerProfileRepository.PICTURE_FROM_USERINFO]?.bool() == true) return row
+        try {
+            if (customerProfileRepository.removePictureNotFromUserinfo(sub, client)) {
+                Metrics.count("profile_request_picture_removed_total", 1.0)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn { "Profile picture not removed (${e.javaClass.simpleName})" }
+        }
+        return row - "picture"
     }
 
     private suspend fun handleNewUserOnboarding(

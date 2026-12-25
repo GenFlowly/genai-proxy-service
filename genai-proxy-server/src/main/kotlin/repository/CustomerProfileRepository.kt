@@ -106,7 +106,10 @@ class CustomerProfileRepository(
             // The emailIndex key; never blank, since DynamoDB refuses an empty index key.
             emailLowerOf(verifiedEmail)?.let { put(CUSTOMER_PROFILE_EMAIL_LOWER_KEY, AttributeValue.builder().s(it).build()) }
             name?.let { put("name", AttributeValue.builder().s(it).build()) }
-            picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
+            picture?.let {
+                put("picture", AttributeValue.builder().s(it).build())
+                put(PICTURE_FROM_USERINFO, AttributeValue.builder().bool(true).build())
+            }
 
             put("username", AttributeValue.builder().s(generatedUsername).build())
             put("isDiscoverable", AttributeValue.builder().bool(false).build())
@@ -471,7 +474,7 @@ class CustomerProfileRepository(
         picture: String?,
     ): Unit = withContext(Dispatchers.IO) {
         val names = mutableMapOf("#sub" to SUB_PARTITION_KEY, "#email" to "email", "#emailLower" to CUSTOMER_PROFILE_EMAIL_LOWER_KEY,
-            "#verified" to EMAIL_VERIFIED, "#picture" to "picture")
+            "#verified" to EMAIL_VERIFIED, "#picture" to "picture", "#fromUserinfo" to PICTURE_FROM_USERINFO)
         val values = mutableMapOf<String, AttributeValue>()
         val set = mutableListOf<String>()
         val remove = mutableListOf<String>()
@@ -490,10 +493,11 @@ class CustomerProfileRepository(
             values[":name"] = AttributeValue.builder().s(name).build()
         }
         if (picture != null) {
-            set += "#picture = :picture"
+            set += listOf("#picture = :picture", "#fromUserinfo = :fromUserinfo")
             values[":picture"] = AttributeValue.builder().s(picture).build()
+            values[":fromUserinfo"] = AttributeValue.builder().bool(true).build()
         } else {
-            remove += "#picture"
+            remove += listOf("#picture", "#fromUserinfo")
         }
         val expression = listOfNotNull(
             set.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "SET "),
@@ -513,6 +517,31 @@ class CustomerProfileRepository(
                 .build()
         )
         Unit
+    }
+
+    /**
+     * Removes the (sub, client) row's picture unless Auth0's /userinfo gave it
+     * ([PICTURE_FROM_USERINFO]), as one an older app sent at sign-up. True when
+     * one was removed; a picture written from /userinfo meanwhile stays.
+     */
+    suspend fun removePictureNotFromUserinfo(sub: String, client: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_PROFILE_TABLE)
+                    .key(mapOf(
+                        SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                        CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                    ))
+                    .updateExpression("REMOVE #picture")
+                    .conditionExpression("attribute_exists(#picture) AND attribute_not_exists(#fromUserinfo)")
+                    .expressionAttributeNames(mapOf("#picture" to "picture", "#fromUserinfo" to PICTURE_FROM_USERINFO))
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
     }
 
     suspend fun updateDiscoverability(
@@ -1371,6 +1400,8 @@ class CustomerProfileRepository(
         internal const val CUSTOMER_CLASS_BACKFILL_ITEM_ID = "SYSTEM#MIGRATION#CUSTOMER_CLASS"
         /** Profile attribute: true when the stored email is one Auth0 marked verified. Admin status needs it. */
         const val EMAIL_VERIFIED = "emailVerified"
+        /** True on a row whose picture Auth0's /userinfo gave; a picture without it came from an older app's sign-up request. */
+        const val PICTURE_FROM_USERINFO = "pictureFromUserinfo"
         /** Profile attributes: [AccountClass] and, for PAYGO, [AccountTier]. */
         const val ACCOUNT_CLASS = "accountClass"
         const val ACCOUNT_TIER = "tier"

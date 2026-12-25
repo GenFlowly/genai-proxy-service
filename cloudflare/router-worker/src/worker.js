@@ -14,15 +14,29 @@
  * ones 403 and keep the generic title.
  *
  * The API answers its own CORS, preflights included: the worker passes /api
- * requests and responses through untouched. A conversation page is never
- * indexed, and the log names the path only (a query string can carry search
- * terms).
+ * requests and responses through untouched, but for the client-address headers
+ * the API's own edge sets (Fly-*, X-Forwarded-*, X-Real-IP, Forwarded), which a
+ * client's request never carries on to it: the API keys its per-client budget by
+ * them. A conversation page is never indexed, and the log names the path only (a
+ * query string can carry search terms).
  */
 
 const CHAT_PATH_RE =
   /^\/chat\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 const NOT_INDEXED_RE = /^\/(chat|build)(\/|$)/;
+
+/** Request headers that name the client's address; only the API's own edge may set them. */
+const CLIENT_ADDRESS_HEADER_RE = /^(fly-|x-forwarded-)|^(x-real-ip|forwarded)$/i;
+
+/** [headers] without any a client sent to name its own address ([CLIENT_ADDRESS_HEADER_RE]). */
+function withoutClientAddressHeaders(headers) {
+  const out = new Headers(headers);
+  for (const name of [...out.keys()]) {
+    if (CLIENT_ADDRESS_HEADER_RE.test(name)) out.delete(name);
+  }
+  return out;
+}
 
 /**
  * The path as the app's router reads it: escapes decoded, repeated slashes
@@ -114,7 +128,7 @@ export default {
     const response = await fetch(
       new Request(targetUrl.toString(), {
         method: request.method,
-        headers: request.headers,
+        headers: isApi ? withoutClientAddressHeaders(request.headers) : request.headers,
         body: request.body,
         redirect: "manual",
       })

@@ -60,7 +60,16 @@ class DescribeFailureTest(unittest.TestCase):
             "boom", request=request, response=httpx.Response(502, text="<html>", request=request)
         )
         self.assertEqual(_describe_failure(e), ("502 Bad Gateway from https://api.openai.com/v1/models", False))
-        self.assertEqual(_describe_failure(httpx.ConnectTimeout("timed out")), ("timed out", False))
+        self.assertEqual(_describe_failure(httpx.ConnectTimeout("timed out to 10.0.0.5:443")), ("ConnectTimeout", False))
+
+    def test_a_vendor_reason_quoting_the_key_is_redacted(self):
+        key = "sk-ant-" + "api03-" + "Q1w2E3r4T5y6U7i8O9p0" * 2
+        e = _status_error(401, "https://api.anthropic.com/v1/models",
+                          {"error": {"message": f"invalid x-api-key {key}"}})
+        message, auth_failed = _describe_failure(e, key)
+        self.assertTrue(auth_failed)
+        self.assertNotIn(key, message)
+        self.assertIn("invalid x-api-key", message)
 
 
 class FetchForVendorTest(unittest.IsolatedAsyncioTestCase):
