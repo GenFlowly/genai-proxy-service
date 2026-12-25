@@ -45,8 +45,8 @@ fun Route.registerThingRoutes(service: ThingService, customerProfileService: Cus
   enums in `messages/AllServerMessages.kt` and add the text to
   `genai-react-app/src/i18n/locales/en/translation.json` (`serverMessages`) and
   `IOS App/AI Wrapper/en.lproj/Localizable.strings`.
-- Tokens come from the `Authorization` header. Do not widen the `access_token` query fallback in
-  `Application.kt` (semgrep `access-token-query-param`, F-28).
+- Tokens come from the `Authorization` header only; no route reads one from the URL (semgrep
+  `access-token-query-param`, F-28; `config/AccessTokenQueryTest.kt`).
 - CORS (`config/Cors.kt`): origins come from config; no `anyHost()` (semgrep `cors-anyhost`).
 
 ## Public routes (no credential, or optional credential)

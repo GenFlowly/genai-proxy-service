@@ -1,6 +1,7 @@
 package com.genflowly
 
 
+import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
 import com.genflowly.activity.admin.respondJwtChallenge
 import com.genflowly.config.configureCors
@@ -25,11 +26,11 @@ import io.github.smiley4.ktoropenapi.config.AuthScheme
 import io.github.smiley4.ktoropenapi.config.AuthType
 import com.genflowly.service.ConversationService
 import io.ktor.http.HttpHeaders
-import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.server.auth.parseAuthorizationHeader
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.AuthenticationConfig
 import io.ktor.server.auth.jwt.JWTCredential
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
@@ -65,6 +66,25 @@ fun validateCredentials(credential: JWTCredential, auth0Audience: String): JWTPr
     }
 
     return null
+}
+
+/**
+ * The "auth0" provider: an Auth0 JWT from the Authorization header only, never from the URL,
+ * where edge logs, proxies and browser history would keep it.
+ */
+internal fun AuthenticationConfig.auth0Jwt(jwkProvider: JwkProvider, issuer: String, audience: String) {
+    jwt("auth0") {
+        authHeader { call ->
+            try {
+                call.request.parseAuthorizationHeader()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        verifier(jwkProvider, issuer)
+        validate { credential -> validateCredentials(credential, audience) }
+        challenge { scheme, realm -> call.respondJwtChallenge(scheme, realm) }
+    }
 }
 
 fun Application.module() {
@@ -344,23 +364,8 @@ fun Application.module() {
     val developerApiKeyService = get<DeveloperApiKeyService>()
 
     install(Authentication) {
-        jwt("auth0") {
-            logger.info("jwkProvider {}", jwkProvider)
-            // Browsers cannot set headers on WebSocket connections (voice
-            // sessions), so fall back to an access_token query parameter.
-            authHeader { call ->
-                try {
-                    call.request.parseAuthorizationHeader()
-                } catch (_: Exception) {
-                    null
-                } ?: call.request.queryParameters["access_token"]?.let {
-                    HttpAuthHeader.Single("Bearer", it)
-                }
-            }
-            verifier(jwkProvider, issuer)
-            validate { credential -> validateCredentials(credential, auth0Audience) }
-            challenge { scheme, realm -> call.respondJwtChallenge(scheme, realm) }
-        }
+        logger.info("jwkProvider {}", jwkProvider)
+        auth0Jwt(jwkProvider, issuer, auth0Audience)
         // Developer API keys (gfy_...) sent as a bearer token; routes opt in via
         // authenticate("auth0", "apiKey") so both JWTs and API keys are accepted
         bearer("apiKey") {
