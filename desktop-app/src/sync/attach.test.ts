@@ -1,4 +1,5 @@
 import { LOCAL_PARTITION, PUSHED_TABLES } from '../store/buildStore';
+import { STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER } from '../../test/sync/harness';
 import type { EngineCounts, EnginePartitions } from '../engine/partitions';
 import { AttachOffer, SyncError } from './syncEngine';
@@ -105,6 +106,75 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     expect(h.server.messages.get(message.id)?.text).toBe('hello');
     expect(h.store.pendingCount(P, PUSHED_TABLES)).toBe(0);
     expect(h.log).toHaveBeenCalledWith('local data attached', { account: P, rows: moved.rows });
+  });
+
+  describe('the vendor keys This Mac holds (UA-666)', () => {
+    async function withKeys(): Promise<Harness> {
+      const h = await harness({ identity: LOCAL, mac: true });
+      h.store.createConversation(LOCAL_PARTITION, { title: 'Done as This Mac' });
+      await h.vault.set('llm', 'local/openai', 'sk-local-openai');
+      await h.vault.set('llm', `local/openai${STAGED_KEY_SUFFIX}`, 'sk-local-staged');
+      await h.vault.set('embedding', 'local/voyage', 'pa-local');
+      await h.vault.set('search', 'local/tavily', 'tvly-local');
+      return h;
+    }
+
+    it('the offer names them by vendor after the connector keys, flagging one the account already has here', async () => {
+      h = await withKeys();
+      await h.vault.set('llm', `${P}/openai`, 'sk-account-openai');
+      const offers: AttachOffer[] = [];
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(offers[0].keys).toEqual([
+        { name: 'OpenAI', replaces: true, vendorKey: { namespace: 'llm', vendor: 'openai' } },
+        { name: 'Voyage', replaces: false, vendorKey: { namespace: 'embedding', vendor: 'voyage' } },
+        { name: 'Tavily', replaces: false, vendorKey: { namespace: 'search', vendor: 'tavily' } },
+      ]);
+    });
+
+    it('Attach moves them, staged twins too, to the account; the one the offer flagged replaces the account\'s, as the dialog had it confirmed', async () => {
+      h = await withKeys();
+      await h.vault.set('llm', `${P}/openai`, 'sk-account-openai');
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect(h.vault.names('llm').sort()).toEqual([`${P}/openai`, `${P}/openai${STAGED_KEY_SUFFIX}`]);
+      expect(await h.vault.get('llm', `${P}/openai`)).toBe('sk-local-openai');
+      expect(await h.vault.get('llm', `${P}/openai${STAGED_KEY_SUFFIX}`)).toBe('sk-local-staged');
+      expect(h.vault.names('embedding')).toEqual([`${P}/voyage`]);
+      expect(h.vault.names('search')).toEqual([`${P}/tavily`]);
+      expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ account: P, keys: 4 }));
+    });
+
+    it("a key the account got after the offer was raised is not replaced: the account's stays and the local one goes", async () => {
+      h = await withKeys();
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys.map((key) => key.replaces)).toEqual([false, false, false]);
+      await h.vault.set('llm', `${P}/openai`, 'sk-account-openai');
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect(await h.vault.get('llm', `${P}/openai`)).toBe('sk-account-openai');
+      expect(h.vault.names('llm').sort()).toEqual([`${P}/openai`, `${P}/openai${STAGED_KEY_SUFFIX}`]);
+      expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ keys: 3 }));
+    });
+
+    it('Not now moves no key', async () => {
+      h = await withKeys();
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      h.engine.dismissAttachOffer();
+      await settle();
+      expect(h.vault.names('llm').sort()).toEqual(['local/openai', `local/openai${STAGED_KEY_SUFFIX}`]);
+      expect(h.vault.names('embedding')).toEqual(['local/voyage']);
+      expect(h.vault.names('search')).toEqual(['local/tavily']);
+    });
   });
 
   it('Keep apart changes nothing, and the question comes back on the next sign-in', async () => {

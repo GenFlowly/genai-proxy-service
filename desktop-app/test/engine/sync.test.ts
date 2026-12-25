@@ -5,6 +5,7 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { accountBody, EngineSync, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
+import { attachableVendorKeys, MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
 import type { HostIdentity } from '../../src/facade/types';
@@ -118,11 +119,14 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const signOut = jest.fn(async () => undefined);
     const log = jest.fn();
     const who = { identity };
+    const vault = new MemoryVault();
+    const vendorKeys = attachableVendorKeys(vault);
     const client = new EngineSync({
       request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
       partitions, store, signOut, attachKeys: async () => [{ name: 'GitHub', replaces: false }],
+      vendorKeys: { list: vendorKeys.list, move: async (from, to, replace) => { calls.push(`vault move ${from} ${to}`); return vendorKeys.move(from, to, replace); } },
     });
-    return { client, calls, store, partitions, engine, signOut, log, who, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; } };
+    return { client, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; } };
   }
 
   it("a sign-in from This Mac raises the offer from the sidecar's counts, carried in the status the page sees, until Not now or the attach", async () => {
@@ -165,14 +169,52 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await h.client.identityChanged();
     expect(h.client.status().offer).not.toBeNull();
     expect(await h.client.attachLocalData()).toEqual({ rows: 7 });
-    expect(h.calls).toEqual(['engine attach local cus_1', 'store attach']);
+    expect(h.calls).toEqual(['engine attach local cus_1', 'vault move local cus_1', 'store attach']);
     expect(h.store.upsertAccount).toHaveBeenCalledWith({ id: 'local', kind: 'local', displayName: 'This Mac' });
     expect(h.client.status().offer).toBeNull();
     expect(h.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH, SYNC_ACCOUNT_PATH]);
 
     h.refuseWith('PARTITION_BUSY');
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect(h.calls).toEqual(['engine attach local cus_1', 'store attach', 'engine attach local cus_1']);
+    expect(h.calls).toEqual(['engine attach local cus_1', 'vault move local cus_1', 'store attach', 'engine attach local cus_1']);
+  });
+
+  it("This Mac's vendor keys are named in the offer after the connectors' and move to the account right after the sidecar's rows; a refusal or Not now moves none (UA-666)", async () => {
+    const h = fakes(LOCAL);
+    await h.vault.set('llm', 'local/openai', 'sk-local-openai');
+    await h.vault.set('llm', `local/openai${STAGED_KEY_SUFFIX}`, 'sk-local-staged');
+    await h.vault.set('vectordb', 'local/zilliz', 'zilliz-local');
+    await h.vault.set('llm', 'cus_1/openai', 'sk-account-openai');
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect(h.client.status().offer?.keys).toEqual([
+      { name: 'GitHub', replaces: false },
+      { name: 'OpenAI', replaces: true, vendorKey: { namespace: 'llm', vendor: 'openai' } },
+      { name: 'Zilliz', replaces: false, vendorKey: { namespace: 'vectordb', vendor: 'zilliz' } },
+    ]);
+
+    h.client.dismissAttachOffer();
+    expect(h.calls).toEqual([]);
+    expect(h.vault.names('llm').sort()).toEqual(['cus_1/openai', 'local/openai', `local/openai${STAGED_KEY_SUFFIX}`]);
+
+    h.who.identity = LOCAL;
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    h.refuseWith('PARTITION_BUSY');
+    await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
+    expect(h.calls).toEqual(['engine attach local cus_1']);
+    expect(h.vault.names('vectordb')).toEqual(['local/zilliz']);
+
+    h.refuseWith('');
+    await h.client.attachLocalData();
+    expect(h.calls).toEqual(['engine attach local cus_1', 'engine attach local cus_1', 'vault move local cus_1', 'store attach']);
+    expect(h.vault.names('llm').sort()).toEqual(['cus_1/openai', `cus_1/openai${STAGED_KEY_SUFFIX}`]);
+    // The offer flagged OpenAI as replaced, which the dialog had confirmed before Sync: this Mac's key wins.
+    expect(await h.vault.get('llm', 'cus_1/openai')).toBe('sk-local-openai');
+    expect(h.vault.names('vectordb')).toEqual(['cus_1/zilliz']);
+    expect(h.log).toHaveBeenCalledWith('local data attached', { account: 'cus_1', rows: 7, keys: 3 });
   });
 
   it("the accounts with data on this Mac carry the sidecar's counts; Remove goes to the sidecar first, signs the account in use out, then clears the store", async () => {

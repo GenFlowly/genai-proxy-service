@@ -54,7 +54,7 @@ import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { engineSearcher, memoryRecall } from '../runner/mcp-bridge/recallSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { after, ConnectorKeys, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
+import { after, attachableVendorKeys, ConnectorKeys, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -635,6 +635,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       for (const name of names) await secrets.delete(serverId, name);
     },
     keys,
+    vendorKeys: attachableVendorKeys(vault),
   });
   secretsChanged = () => (engineSync ? engineSync.localChanged() : sync.secretsChanged());
   const { service: agentData, store: agentDataStore, job: importJob, search, feed: searchFeed, useEngine: searchUsesEngine } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath));
@@ -794,6 +795,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       }
       return [...named.values()].map((name) => ({ name, replaces: false }));
     },
+    vendorKeys: attachableVendorKeys(vault),
   });
   engineSync = sidecarSync;
   const syncBridge: SyncBridge = sidecarSync ?? sync;

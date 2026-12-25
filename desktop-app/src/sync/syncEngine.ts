@@ -4,7 +4,7 @@ import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
 import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
-import type { ConnectorKeys } from '../runner/secrets';
+import { type AttachableVendorKeys, type ConnectorKeys, type VendorKeyNamespace, vendorKeyLabel } from '../runner/secrets';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
 import { shownActivity } from '../facade/orchestrator/activity';
 import {
@@ -48,11 +48,24 @@ export interface AttachOffer {
   keys: AttachKey[];
 }
 
-/** A key the attach would send up: the connector it is for, and whether it replaces one the account holds. */
+/** A key the attach would send up: the connector or vendor it is for, and whether it replaces one the account holds. */
 export interface AttachKey {
   name: string;
   /** True when the account already holds a key of that name: Sync replaces it with this Mac's. */
   replaces: boolean;
+  /** A vendor key's place in the vault (UA-666); a connector key has none. */
+  vendorKey?: { namespace: VendorKeyNamespace; vendor: string };
+}
+
+/** The vendor keys the offer flagged as replacing the account's: the person confirmed those, and only those, before Sync (I-9 rule 9). */
+export function confirmedReplacements(offer: AttachOffer | null): (key: { namespace: VendorKeyNamespace; vendor: string }) => boolean {
+  const confirmed = new Set((offer?.keys ?? []).filter((key) => key.replaces && key.vendorKey).map((key) => `${key.vendorKey!.namespace}/${key.vendorKey!.vendor}`));
+  return (key) => confirmed.has(`${key.namespace}/${key.vendor}`);
+}
+
+/** The local partition's vendor keys as the offer names them, after the connector keys. */
+export function vendorKeysToAttach(keys: Pick<AttachableVendorKeys, 'list'> | undefined, from: string, to: string): AttachKey[] {
+  return (keys?.list(from, to) ?? []).map(({ namespace, vendor, replaces }) => ({ name: vendorKeyLabel(namespace, vendor), replaces, vendorKey: { namespace, vendor } }));
 }
 
 export interface SyncStatus {
@@ -98,6 +111,8 @@ export interface ThisMac {
   holdsSecrets(server: LocalMcpServer): Promise<boolean>;
   forgetSecrets(serverId: string, names: string[]): Promise<void>;
   keys: Pick<ConnectorKeys, 'get' | 'has' | 'delete'>;
+  /** The vault's vendor keys, named in the attach offer and moved to the account with Sync (UA-666); without it none moves. */
+  vendorKeys?: AttachableVendorKeys;
 }
 
 export interface SyncEngineDeps {
@@ -362,10 +377,12 @@ export class SyncEngine {
     const partition = this.accountPartition();
     if (!partition) throw new Error('Not signed in.');
     if (this.engine) await this.engine.attach(LOCAL_PARTITION, partition);
+    // The vendor keys follow their rows at once (UA-666), else the account's turns find none and no key goes up.
+    const keys = await this.deps.mac?.vendorKeys?.move(LOCAL_PARTITION, partition, confirmedReplacements(this.offer));
     this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
     const moved = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
     this.offer = null;
-    this.deps.log('local data attached', { account: partition, rows: moved.rows });
+    this.deps.log('local data attached', { account: partition, rows: moved.rows, ...(keys && { keys: keys.moved }) });
     this.emit();
     void this.run('attach');
     return moved;
@@ -444,16 +461,17 @@ export class SyncEngine {
     const { conversations, agents, instructions, parts, connectors } = engine ?? { ...store, agents: store.localAgents };
     const counts = { conversations, agents, jobs: store.jobs, instructions, parts, connectors };
     if (conversations + store.jobs + agents + instructions + parts + connectors === 0) return;
-    this.offer = { account: user, ...counts, keys: this.keysToAttach() };
+    this.offer = { account: user, ...counts, keys: this.keysToAttach(user) };
     this.deps.log('attach offered', { ...counts, from: engine ? 'engine' : 'store' });
     for (const listener of this.offerListeners) listener(this.offer);
   }
 
   /**
-   * The keys the local partition's connectors hold on this Mac, one per key name. None replaces a
-   * key of the account: a key goes up only for a connector the cloud holds without one.
+   * The keys the local partition holds on this Mac: its connectors' keys, one per key name (none
+   * replaces a key of the account: a key goes up only for a connector the cloud holds without one),
+   * then its vendor keys, flagged where the account already has that vendor's (UA-666).
    */
-  private keysToAttach(): AttachKey[] {
+  private keysToAttach(user: HostUser): AttachKey[] {
     const keys = this.deps.mac?.keys;
     if (!keys) return [];
     const named = new Map<string, string>();
@@ -462,7 +480,7 @@ export class SyncEngine {
       if (!ref || BUILT_IN_TOOL_TYPES.has(ref) || named.has(ref) || !keys.has(ref)) continue;
       named.set(ref, connector.label || ref);
     }
-    return [...named.values()].map((name) => ({ name, replaces: false }));
+    return [...[...named.values()].map((name) => ({ name, replaces: false })), ...vendorKeysToAttach(this.deps.mac?.vendorKeys, LOCAL_PARTITION, user.id)];
   }
 
   /** A Mac-run server's secret was kept or removed here: which servers this Mac holds every secret of may have changed. */
