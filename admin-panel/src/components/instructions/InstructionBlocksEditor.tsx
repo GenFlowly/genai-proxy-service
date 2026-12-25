@@ -1,4 +1,8 @@
-import { InputSelectWithHint, InputTextWithHint, PillButton, StatusPill, TextEditor } from '@genflowly/component-library'
+import { createContext, useContext, useMemo } from 'react'
+import {
+    BlockEditor, InputSelectWithHint, InputTextWithHint, PartBox, PillButton,
+    type Block, type BlockEditorPartApi, type BlockEditorProps, type BoxBlock, type PartBoxPart,
+} from '@genflowly/component-library'
 import { InstructionBlock, InstructionPart } from '../../models/instructions.models'
 import styles from './InstructionBlocksEditor.module.css'
 
@@ -19,31 +23,61 @@ interface Props {
     onDelete: () => void
 }
 
-/** "Follows latest · v3", "Pinned to v2". */
-function owner(part?: InstructionPart): string {
-    if (part?.deleted) return 'No longer available'
-    if (part?.unavailable) return part.creatorName ? `@${part.creatorName} · not shared with this account` : 'Not shared with this account'
-    return part?.creatorName ? `@${part.creatorName}` : 'Owner unknown'
+/** What the boxes read while the editor draws them: the parts, and whether edits are allowed. */
+const BoxContext = createContext<{ parts: Record<string, InstructionPart>; editable: boolean }>({ parts: {}, editable: true })
+
+const BOX_LABELS = { notShared: 'not shared with this account' }
+
+/** A part box's row, from what the instruction says of the part; the admin's own parts read as theirs. */
+function boxPart(partId: string, part: InstructionPart | undefined): PartBoxPart {
+    return {
+        id: partId,
+        name: part?.name ?? '',
+        creatorName: part?.creatorName ?? '',
+        visibility: part?.role === 'OWNER' ? 'yours' : part?.visibility === 'public' ? 'public' : 'shared',
+        latestVersion: part?.latestVersion ?? null,
+        unavailable: part?.deleted ? 'deleted' : part?.unavailable === true,
+    }
 }
 
-function placement(block: Extract<InstructionBlock, { type: 'part' }>, part?: InstructionPart): string {
-    if (block.version != null) return `Pinned to v${block.version}`
-    return part?.renderedVersion != null ? `Follows latest · v${part.renderedVersion}` : 'Follows latest'
+/** A box: the library's PartBox for a placed part; a part written in a draft only reads. */
+function AdminPartBox({ block, index, api }: { block: BoxBlock; index: number; api: BlockEditorPartApi }) {
+    const { parts, editable } = useContext(BoxContext)
+    const testId = `part-box-${index}`
+    if (block.type === 'newpart') {
+        return <PartBox newPart={{ name: block.name, text: block.text, onChange: () => undefined, onCreate: () => undefined }} readOnly data-testid={testId} />
+    }
+    const part = parts[block.partId]
+    const text = part?.text ?? ''
+    return (
+        <PartBox
+            part={boxPart(block.partId, part)}
+            labels={BOX_LABELS}
+            mode={{ version: block.version }}
+            savedText={text}
+            onModeChange={(mode) => api.update({ ...block, version: mode.version })}
+            onUpdateToLatest={() => api.update({ ...block, version: null })}
+            onRemove={() => api.replaceWithText(text)}
+            editable={editable}
+            data-testid={testId}
+        />
+    )
 }
+
+const renderPart: BlockEditorProps['renderPart'] = (block, index, api) => <AdminPartBox block={block} index={index} api={api} />
 
 /**
- * An instruction that places parts: its text blocks edited in place and each part as a read-only
- * box (name, owner, how it is placed, the text it rendered with). A part's text is its owner's to
- * change; here a box can only be removed, which turns it into a text block holding that text.
+ * An instruction that places parts, in the library's block editor as on the website: its text
+ * edited in place, each part a box that follows the part's latest version or pins one. A part's
+ * text is its owner's to change; here a box can be re-pinned or removed, which turns it into a
+ * text block holding that text.
  */
 export default function InstructionBlocksEditor({
     name, onNameChange, blocks, onBlocksChange, parts, versions, selectedVersion, onSelectVersion,
     saving, canDelete, saveLabel, onSave, onDelete,
 }: Props) {
-    const setText = (index: number, text: string) =>
-        onBlocksChange(blocks.map((block, i) => (i === index ? { type: 'text', text } : block)))
-    const removePart = (index: number, text: string) =>
-        onBlocksChange(blocks.map((block, i) => (i === index ? { type: 'text', text } : block)))
+    const context = useMemo(() => ({ parts, editable: !saving }), [parts, saving])
+    const partText = (block: BoxBlock) => (block.type === 'part' ? parts[block.partId]?.text ?? '' : block.text)
 
     return (
         <div className={styles.editor} data-testid="instruction-blocks-editor">
@@ -67,46 +101,23 @@ export default function InstructionBlocksEditor({
                     />
                 )}
             </div>
-            <div className={styles.blocks}>
-                {blocks.map((block, index) => {
-                    if (block.type === 'text') {
-                        return (
-                            <TextEditor
-                                key={`text-${index}`}
-                                id={`admin-instruction-block-${index}`}
-                                value={block.text}
-                                onChange={(text) => setText(index, text)}
-                                readOnly={saving}
-                                disableCache
-                                data-testid={`instruction-block-text-${index}`}
-                            />
-                        )
-                    }
-                    if (block.type !== 'part') return null
-                    const part = parts[block.partId]
-                    const text = part?.text ?? ''
-                    return (
-                        <section key={`part-${block.partId}`} className={styles.part} data-testid={`instruction-part-${block.partId}`}>
-                            <div className={styles.partHead}>
-                                <div className={styles.partTitle}>
-                                    <span className={styles.partName}>{part?.name || 'Part'}</span>
-                                    <span className={styles.partMeta} data-testid={`instruction-part-owner-${block.partId}`}>{owner(part)}</span>
-                                </div>
-                                <StatusPill kind="locked" data-testid={`instruction-part-placement-${block.partId}`}>{placement(block, part)}</StatusPill>
-                                <PillButton
-                                    label="Remove"
-                                    variant="secondary"
-                                    size="sm"
-                                    disabled={saving}
-                                    onClick={() => removePart(index, text)}
-                                    data-testid={`instruction-part-remove-${block.partId}`}
-                                />
-                            </div>
-                            <div className={styles.partText} data-testid={`instruction-part-text-${block.partId}`}>{text}</div>
-                        </section>
-                    )
-                })}
-            </div>
+            <BoxContext.Provider value={context}>
+                <BlockEditor
+                    id="admin-instruction-blocks"
+                    className={styles.sheet}
+                    value={blocks as Block[]}
+                    onChange={(next) => onBlocksChange(next as InstructionBlock[])}
+                    renderPart={renderPart}
+                    partText={partText}
+                    onRemoveRequest={(index) => {
+                        const block = blocks[index]
+                        if (block?.type === 'part') onBlocksChange(blocks.map((b, i) => (i === index ? { type: 'text', text: parts[block.partId]?.text ?? '' } : b)))
+                    }}
+                    readOnly={saving}
+                    labels={{ editor: 'Instruction text' }}
+                    data-testid="instruction-blocks-text"
+                />
+            </BoxContext.Provider>
             <div className={styles.actions}>
                 {canDelete && (
                     <PillButton label="Delete instruction" variant="danger" size="sm" disabled={saving} onClick={onDelete} data-testid="instruction-blocks-delete" />

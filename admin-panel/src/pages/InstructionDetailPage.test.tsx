@@ -60,19 +60,20 @@ describe('the instruction editor', () => {
         expect(screen.queryByTestId('instruction-discard')).not.toBeInTheDocument()
     })
 
-    it('opens an instruction with parts block by block, each part a read-only box, and saves its blocks', async () => {
+    it('opens an instruction with parts in the block editor, each part a box as on the website, and saves its blocks', async () => {
         const fetchMock = mockApi(routes(withParts))
         const { user } = renderApp('/instructions/INS9')
 
         expect(await screen.findByTestId('instruction-blocks-editor')).toBeInTheDocument()
         expect(screen.getByTestId('instruction-blocks-name')).toHaveValue('Analyst')
-        const following = screen.getByTestId('instruction-part-PRT-1')
-        expect(following).toHaveTextContent('Citations')
-        expect(following).toHaveTextContent('@maria')
-        expect(within(following).getByTestId('instruction-part-placement-PRT-1')).toHaveTextContent('Follows latest · v3')
-        expect(within(following).getByTestId('instruction-part-text-PRT-1')).toHaveTextContent('Cite every source.')
-        expect(within(following).queryByRole('textbox')).not.toBeInTheDocument()
-        expect(screen.getByTestId('instruction-part-placement-PRT-2')).toHaveTextContent('Pinned to v1')
+        const following = await screen.findByTestId('part-box-1')
+        expect(within(following).getByTestId('part-box-1-name')).toHaveTextContent('Citations')
+        expect(within(following).getByTestId('part-box-1-owner')).toHaveTextContent('by maria')
+        expect(within(following).getByTestId('part-box-1-follow-latest')).toBeChecked()
+        expect(within(following).getByTestId('part-box-1-text')).toHaveTextContent('Cite every source.')
+        const pinned = screen.getByTestId('part-box-2')
+        expect(within(pinned).getByTestId('part-box-2-pin-version')).toBeChecked()
+        expect(within(pinned).getByTestId('part-box-2-text')).toHaveTextContent('Use bullet points.')
 
         await user.click(screen.getByTestId('instruction-blocks-save'))
 
@@ -107,27 +108,28 @@ describe('the instruction editor', () => {
         }))
         renderApp('/instructions/INS9')
 
-        expect(await screen.findByTestId('instruction-part-owner-PRT-1')).toHaveTextContent('@sam · not shared with this account')
-        expect(screen.getByTestId('instruction-part-owner-PRT-2')).toHaveTextContent('No longer available')
-        expect(screen.getByTestId('instruction-part-PRT-2')).not.toHaveTextContent('@')
-        expect(screen.getByTestId('instruction-part-PRT-2')).toHaveTextContent('Output format')
-        expect(screen.getByTestId('instruction-part-text-PRT-2')).toHaveTextContent('Use bullet points.')
+        expect(await screen.findByTestId('part-box-1-owner')).toHaveTextContent('by sam · not shared with this account')
+        expect(screen.getByTestId('part-box-2-owner')).toHaveTextContent(/^no longer available$/)
+        expect(screen.getByTestId('part-box-2-name')).toHaveTextContent('Output format')
+        expect(screen.getByTestId('part-box-2-text')).toHaveTextContent('Use bullet points.')
     })
 
     it('turns a removed part into a text block holding the text it had', async () => {
         const fetchMock = mockApi(routes(withParts))
         const { user } = renderApp('/instructions/INS9')
 
-        await user.click(await screen.findByTestId('instruction-part-remove-PRT-2'))
-        expect(screen.queryByTestId('instruction-part-PRT-2')).not.toBeInTheDocument()
+        await user.click(await screen.findByTestId('part-box-2-menu'))
+        await user.click(await screen.findByTestId('part-box-2-remove'))
+        await waitFor(() => expect(screen.queryByTestId('part-box-2')).not.toBeInTheDocument())
         expect(screen.getByTestId('instruction-discard')).toBeInTheDocument()
         await user.click(screen.getByTestId('instruction-blocks-save'))
 
         await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/instruction')).toHaveLength(1))
+        // The box sat on a line of its own; its text keeps that line's breaks, which the renderer trims.
         expect(callsTo(fetchMock, 'POST', '/api/v1/instruction')[0].body).toEqual({
             instructionName: 'Analyst',
             existingInstructionId: 'INS9',
-            blocks: [partBlocks[0], partBlocks[1], { type: 'text', text: 'Use bullet points.' }],
+            blocks: [partBlocks[0], partBlocks[1], { type: 'text', text: expect.stringMatching(/^\s*Use bullet points\.\s*$/) }],
         })
     })
 
