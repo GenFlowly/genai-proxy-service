@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { HostIdentity, HostUser } from '../../src/facade/types';
-import { connectorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
+import { attachableVendorKeys, connectorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
 import { SyncClient } from '../../src/sync/syncClient';
 import { SyncEngine, SyncEngineDeps, SyncStatus, ThisMac } from '../../src/sync/syncEngine';
@@ -135,6 +135,7 @@ export function thisMac(vault: MemoryVault, device = DEVICE): ThisMac {
       for (const name of names) await secrets.delete(serverId, name);
     },
     keys: connectorKeys(vault),
+    vendorKeys: attachableVendorKeys(vault),
   };
 }
 

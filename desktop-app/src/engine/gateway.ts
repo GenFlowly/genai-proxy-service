@@ -2,7 +2,7 @@ import http from 'http';
 import https from 'https';
 import type net from 'net';
 import type { LogFields } from '../runner/log';
-import type { CredentialMap } from '../runner/secrets';
+import { type CredentialMap, STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
 
 /** The vault namespaces a vendor key is kept in (I-9 rule 2), each keyed `<partition>/<vendor>`. */
@@ -100,7 +100,7 @@ export interface GatewayOptions {
 /** The header that sends a call on the staged key (`staged`) instead of the one in use. */
 export const KEY_SLOT_HEADER = 'x-engine-key-slot';
 /** The vendor name a staged key is asked for under: the keys port keeps it as `<partition>/<vendor>#staged`. */
-export const STAGED_KEY_SUFFIX = '#staged';
+export { STAGED_KEY_SUFFIX };
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host']);
 /** What the sidecar's request never carries on: our own headers. */
 const OURS = new Set(['x-identity']);

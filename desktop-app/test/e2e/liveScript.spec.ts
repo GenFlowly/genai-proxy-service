@@ -20,7 +20,7 @@ import { MAC_TOAST, ProbeTarget } from './connectivityProbe';
 import { ACCOUNT_PAGE, mountApi, syncNow } from './syncApi';
 import { bridge, updateKind, updates } from './updates';
 import {
-  approveRun, bundledAgent, contractProblems, engineRows, facadeCalls, facadeJson, fakeCliEnv, hasWebBuild, identityOf, launchLog, pageReady, recordFrames, startTurn, suiteEngineEnv,
+  approveRun, bundledAgent, contractProblems, engineRows, facadeCalls, fakeCliEnv, hasWebBuild, identityOf, launchLog, pageReady, recordFrames, startTurn, suiteEngineEnv,
   syncStatus, testSignIn, turnFrames, WEB_BUILD, WEB_BUILD_HELP, WITH_ENGINE,
 } from './webBuild';
 
@@ -345,9 +345,14 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(dialog).toContainText('2');
     expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 2 });
     expect(sync.conversations.size).toBe(0);
+    // The offer names the key set on this Mac (I-9 rule 9): it goes to the account with the data (UA-666).
+    await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.');
+    expect((await syncStatus(app())).offer?.keys).toEqual([{ name: 'OpenAI', replaces: false, vendorKey: { namespace: 'llm', vendor: 'openai' } }]);
     await shot('07-attach-offer');
     await page().getByTestId('attach-local-data-attach').click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
+    // The vault's value moved with the sidecar's rows: the account's turns have their key, This Mac keeps none.
+    expect(vaultNames(profile, 'llm')).toEqual([`${USER.id}/openai`]);
     await expect.poll(() => sync.conversations.size, { timeout: 60_000 }).toBe(2);
     expect(sync.conversations.has(chatId)).toBe(true);
     // The pushed row names its space, so the cloud files the conversation under Chat, not Build.
@@ -363,13 +368,11 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await shot('08-account-synced');
   });
 
-  test('6. a key set on this Mac as the account goes up sealed, never in the clear', async () => {
+  test('6. the key that came with the attach goes up sealed, never in the clear, and is never typed again', async () => {
     test.setTimeout(120_000);
-    // The vault keeps This Mac's key under This Mac; the account's turns need the account's own (UA-634: this is where a key set here starts from).
-    expect(vaultNames(profile, 'llm')).toEqual(['local/openai']);
-    const saved = await facadeJson<{ apiKeyStatus: { updateSuccessful: boolean } }>(app(), 'POST', '/api/v1/store-api-key', { aiVendor: 'OPENAI', apiKey: KEY });
-    expect(saved).toMatchObject({ status: 200, body: { apiKeyStatus: { updateSuccessful: true } } });
-    expect(vaultNames(profile, 'llm').sort()).toEqual([`${USER.id}/openai`, 'local/openai']);
+    // Nobody re-enters the key (UA-666): the attach moved it to the account, and the sidecar's keys-up finds it there.
+    expect(vaultNames(profile, 'llm')).toEqual([`${USER.id}/openai`]);
+    expect(server.requestsTo('/api/v1/store-api-key')).toHaveLength(0);
     await syncNow(app(), page());
     await expect.poll(() => sync.openVendorKey(USER.id, 'OPENAI'), { timeout: 60_000 }).toBe(KEY);
     expect(sync.plainKeys).toEqual([]);
@@ -424,7 +427,7 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     expect(device).not.toBeNull();
     cloudKeys.push({ kind: 'llm', vendor: 'CLAUDE', updatedAt: new Date().toISOString(), setOn: 'website', blob: wrapForDevice(CLOUD_KEY, device!.publicKey, USER.id, device!.id, 'llm', 'CLAUDE') });
     await syncNow(app(), page());
-    await expect.poll(() => vaultNames(profile, 'llm').sort(), { timeout: 60_000 }).toEqual([`${USER.id}/anthropic`, `${USER.id}/openai`, 'local/openai']);
+    await expect.poll(() => vaultNames(profile, 'llm').sort(), { timeout: 60_000 }).toEqual([`${USER.id}/anthropic`, `${USER.id}/openai`]);
     const row = engineRows(profile, `select json_extract(body, '$.setOn') as set_on from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%anthropic%'`);
     expect(row).toEqual([{ set_on: 'website' }]);
     const logs = ['runner.log', 'engine.log'].map((name) => fs.readFileSync(path.join(profile, 'logs', name), 'utf8')).join('\n');
@@ -451,7 +454,8 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(page().getByText(`Your keys for ${USER.name} were removed from this Mac.`)).toBeVisible({ timeout: 15_000 });
     await shot('11-signed-out-toast');
     await expect.poll(async () => (await identityOf(app())).mode).toBe('local');
-    expect(vaultNames(profile, 'llm')).toEqual(['local/openai']);
+    // The attach moved This Mac's key to the account (UA-666): with the account's keys gone, none is left here.
+    expect(vaultNames(profile, 'llm')).toEqual([]);
     expect(engineRows(profile, `select count(*) as n from items where tbl = 'Conversation' and account_id = '${USER.id}'`)).toEqual([{ n: 3 }]);
     const log = await launchLog(app());
     expect(log.some((line) => line.event === 'signed out' && line.keysRemoved === 2)).toBe(true);
@@ -462,7 +466,7 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await testSignIn(app(), TOKEN, USER);
     await expect.poll(async () => (await identityOf(app())).mode).toBe('signedIn');
     await syncNow(app(), page());
-    await expect.poll(() => vaultNames(profile, 'llm').sort(), { timeout: 60_000 }).toEqual([`${USER.id}/anthropic`, 'local/openai']);
+    await expect.poll(() => vaultNames(profile, 'llm').sort(), { timeout: 60_000 }).toEqual([`${USER.id}/anthropic`]);
     await page().goto(`${APP_SCHEME_ORIGIN}/settings/profile/account`);
     await pageReady(page());
     await page().getByTestId(`device-revoke-${device!.id}`).click({ timeout: 30_000 });
@@ -473,7 +477,7 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     // The next connection (the next sign-in's registration) learns of it: the keys go, the page hears.
     await testSignIn(app(), TOKEN, USER);
     await expect(page().getByText(`This Mac was removed from ${USER.name}.`, { exact: false })).toBeVisible({ timeout: 30_000 });
-    await expect.poll(() => vaultNames(profile, 'llm'), { timeout: 15_000 }).toEqual(['local/openai']);
+    await expect.poll(() => vaultNames(profile, 'llm'), { timeout: 15_000 }).toEqual([]);
     const log = await launchLog(app());
     expect(log.some((line) => line.event === 'device revoked: the account’s keys left this Mac')).toBe(true);
   });
