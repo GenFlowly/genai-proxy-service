@@ -1,8 +1,12 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.providers.SealingUnavailableException
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.models.GetCustomerEmbeddingKeysResponse
 import com.genflowly.models.GetEmbeddingModelsResponse
@@ -91,13 +95,21 @@ fun Route.registerEmbeddingKeyRoutes(
 
             logger.info("Received StoreCustomerEmbeddingKeyRequest from customerId {} for vendor {}", customerId, request.vendor)
 
-            val keyStatus = customerCredentialsService.validateAndStoreEmbeddingKey(
-                customerId = customerId,
-                vendor = request.vendor,
-                apiKey = request.apiKey,
-                sealed = request.sealed,
-                setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
-            )
+            val keyStatus = try {
+                customerCredentialsService.validateAndStoreEmbeddingKey(
+                    customerId = customerId,
+                    vendor = request.vendor,
+                    apiKey = request.apiKey,
+                    sealed = request.sealed,
+                    setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
+                )
+            } catch (e: IllegalArgumentException) {
+                return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            } catch (e: ConflictException) {
+                return@post call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_SEALING_KEY_CHANGED)
+            } catch (e: SealingUnavailableException) {
+                return@post call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
+            }
             call.respond(StoreCustomerEmbeddingKeyResponse(keyStatus = keyStatus))
         }
 

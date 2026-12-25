@@ -11,6 +11,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.models.api.SealedCredential
+import com.genflowly.observability.Metrics
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
@@ -34,6 +35,8 @@ import io.ktor.server.auth.bearer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import io.micrometer.prometheusmetrics.PrometheusConfig
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -167,6 +170,24 @@ class SealedVendorKeysTest {
         storedJson(endpoint.captured)
         assertNull(token.captured)
         assertFalse("zillizcloud" in endpoint.captured)
+        coVerify(exactly = 0) { kms.encrypt(any(), any()) }
+    }
+
+    @Test
+    fun `sealed values pass with the plaintext refusal on, and are never counted as plaintext`() = runTest {
+        val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT).also { Metrics.init(it, service = "test-svc") }
+        val refusing = CustomerCredentialsService(
+            kms, repository, mockk(relaxed = true), mockk(relaxed = true), retrieval,
+            mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true),
+            sealingKeys = SealingKeyProvider(kmsClient, keyArn), refusePlaintextVendorKeys = true,
+        )
+
+        assertTrue(refusing.validateAndStoreVendorKey("CU1", AIVendor.CLAUDE, apiKey = null, sealed = seal(secret, "gfy-vendor-key:v1\nCU1\nCLAUDE")).updateSuccessful)
+        assertTrue(refusing.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, apiKey = null, sealed = seal(secret, "gfy-vendor-key:v1\nCU1\nVOYAGE")).updateSuccessful)
+        assertTrue(refusing.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = null, token = null, sealed = seal("{}", "gfy-vectordb:v1\nCU1\nZilliz")))
+
+        storedJson(staged.captured)
+        assertNull(registry.find("key_plaintext_received_total").counter())
         coVerify(exactly = 0) { kms.encrypt(any(), any()) }
     }
 

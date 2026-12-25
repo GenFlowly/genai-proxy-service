@@ -1,8 +1,12 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.providers.SealingUnavailableException
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpHeaders
@@ -58,13 +62,21 @@ fun Route.registerStoreApiKeyRoutes(
             val aiVendor = com.genflowly.models.AIVendor.valueOf(request.aiVendor)
 
             // Validate against the vendor before storing; invalid keys are rejected
-            val apiKeyStatus = customerCredentialsService.validateAndStoreVendorKey(
-                customerId = customerId,
-                vendor = aiVendor,
-                apiKey = request.apiKey,
-                sealed = request.sealed,
-                setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
-            )
+            val apiKeyStatus = try {
+                customerCredentialsService.validateAndStoreVendorKey(
+                    customerId = customerId,
+                    vendor = aiVendor,
+                    apiKey = request.apiKey,
+                    sealed = request.sealed,
+                    setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
+                )
+            } catch (e: IllegalArgumentException) {
+                return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            } catch (e: ConflictException) {
+                return@post call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_SEALING_KEY_CHANGED)
+            } catch (e: SealingUnavailableException) {
+                return@post call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
+            }
 
             call.respond(StoreCustomerVendorApiKeyResponse(apiKeyStatus = apiKeyStatus))
         }
