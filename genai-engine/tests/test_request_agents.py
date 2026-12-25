@@ -200,6 +200,18 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sk-proj", json.dumps(failed.exception.detail))
         self.assertNotIn("Jane Doe", json.dumps(failed.exception.detail))
 
+    async def test_the_plain_path_resolves_instructions_for_the_signed_customer(self):
+        graph = _FakeGraph()
+        with (
+            patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
+            patch.object(retrieve_module.durable_runtime, "is_ready", return_value=False),
+            patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
+            patch.object(retrieve_module, "_prepare_agent_node_configs",
+                         wraps=retrieve_module._prepare_agent_node_configs) as prepare,
+        ):
+            await signed_call(execute_agent_graph, _request(durable=False))
+        self.assertEqual(prepare.call_args.args[2], _request().customer_id)
+
     async def test_non_durable_never_touches_the_workflow(self):
         graph = _FakeGraph()
         workflow = AsyncMock()

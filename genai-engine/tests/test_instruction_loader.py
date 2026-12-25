@@ -302,6 +302,39 @@ class VisibilityTests(unittest.TestCase):
         self.assertIsNotNone(_profile_persona(profile, "victim"))
 
 
+class HelperInstructionScopeTests(unittest.TestCase):
+    """A helper in the customer's own library may name any instruction id; a step
+    that runs as it gets that instruction's text only on the same terms."""
+
+    def setUp(self):
+        VisibilityTests.setUp(self)
+
+    def _attach(self, customer_id: str, instruction_id: str) -> dict:
+        from graph import helper_loader
+
+        row = {"customerId": customer_id, "helperId": "HLP1", "name": "researcher",
+               "instructionId": instruction_id, "instructionVersion": 1}
+        node_type_map = {"NODanswer": "RESPONSE_GENERATOR"}
+        node_configs = {"NODanswer": {"helper": "HLP1", "output_key": "generated_response"}}
+        with patch.object(helper_loader, "_rows", return_value={"HLP1": row}):
+            helper_loader.attach_helpers(customer_id, node_type_map, node_configs)
+        return node_configs["NODanswer"]
+
+    def test_a_helper_naming_another_customers_instruction_runs_without_its_text(self):
+        config = self._attach("attacker", "inst-victim")
+        self.assertNotIn("system_prompt", config)
+        self.assertEqual(config.get("helper_name"), "researcher")
+
+    def test_a_helper_on_its_owners_or_a_system_instruction_gets_the_text(self):
+        self.assertEqual(self._attach("victim", "inst-victim")["system_prompt"],
+                         "Patient intake persona: secret clinic notes.")
+        self.assertEqual(self._attach("anyone", "inst-system")["system_prompt"], "You are helpful.")
+
+    def test_a_helper_on_an_instruction_shared_with_the_customer_gets_the_text(self):
+        self.shares.put("friend", "inst-victim")
+        self.assertIn("system_prompt", self._attach("friend", "inst-victim"))
+
+
 class EmptyReferenceTests(unittest.TestCase):
     def test_empty_id_resolves_to_none_without_touching_ddb(self):
         db = MagicMock()

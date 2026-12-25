@@ -174,7 +174,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
 
     graph_record, nodes = graph_data
     graph, max_iterations = get_or_build_graph(f"graph#{req.graph_id}", graph_record, nodes)
-    node_configs, response_prompt = _prepare_agent_node_configs(nodes, req.variables)
+    node_configs, response_prompt = _prepare_agent_node_configs(nodes, req.variables, req.customer_id)
     state = _build_agent_graph_state(req, node_configs, response_prompt)
 
     logger.info(
