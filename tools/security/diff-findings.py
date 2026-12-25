@@ -283,7 +283,12 @@ def main():
             with open(merge_head) as handle:
                 old_revs += [line.strip() for line in handle if line.strip()]
     else:
-        base = git("merge-base", options.base, "HEAD", check=False).stdout.decode().strip() or options.base
+        base = options.base
+        if git("rev-parse", "-q", "--verify", f"{base}^{{commit}}", check=False).returncode != 0:
+            print(f"{label}: base {base} is not in this clone (a new branch or a force push); "
+                  "comparing with HEAD's first parent instead.", file=sys.stderr)
+            base = "HEAD~1"
+        base = git("merge-base", base, "HEAD", check=False).stdout.decode().strip() or base
         diff_args, new_rev, old_revs = [base, "HEAD"], "HEAD", [base]
 
     entries = [(new, old) for new, old in changed_files(diff_args) if wanted(options.tool, new)]

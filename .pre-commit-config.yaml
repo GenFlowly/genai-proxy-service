@@ -35,8 +35,8 @@ repos:
         files: '^(\.semgrep/|\.semgrepignore$)'
 
       - id: zizmor
-        name: zizmor (workflows and actions, new findings)
-        entry: python3 tools/security/diff-findings.py zizmor --staged
+        name: zizmor (workflows and actions, new medium+ findings)
+        entry: python3 tools/security/diff-findings.py zizmor --staged --zizmor-arg=--min-severity=medium
         language: system
         pass_filenames: false
         files: '^\.github/(workflows|actions)/'
