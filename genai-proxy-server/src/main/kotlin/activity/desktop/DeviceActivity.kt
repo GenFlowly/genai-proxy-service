@@ -1,7 +1,6 @@
 package com.genflowly.activity.desktop
 
 import com.genflowly.Routes
-import com.genflowly.config.AppConfig
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.DeviceMessage
 import com.genflowly.messages.GeneralMessage
@@ -14,6 +13,8 @@ import com.genflowly.models.api.GetDeviceAuditResponse
 import com.genflowly.models.api.GetDevicesResponse
 import com.genflowly.models.api.RegisterDeviceRequest
 import com.genflowly.repository.CustomerDeviceRepository
+import com.genflowly.repository.DeviceLimitException
+import com.genflowly.repository.DeviceLimits
 import com.genflowly.repository.DeviceRecord
 import com.genflowly.repository.DeviceRegistration
 import com.genflowly.service.CustomerProfileService
@@ -22,7 +23,6 @@ import com.genflowly.service.DeviceKeyDeliveryService
 import com.genflowly.service.KeyDeliveryUnavailableException
 import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.canonicalP256PublicKey
-import com.genflowly.utils.sameDeviceKey
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -36,7 +36,6 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.json.Json
-import java.time.Duration
 import java.time.Instant
 
 /** A Mac's name, as long as a host name gets. */
@@ -49,24 +48,6 @@ private const val MAX_APP_VERSION_CHARS = 64
 /** The one curve a device key is made on. */
 const val DEVICE_KEY_ALG = "P-256"
 
-/**
- * How many Macs an account may hold: [maxActive] registrations not revoked, and
- * [registrationsPerHour] new ones in any hour (DEVICE_MAX_ACTIVE, DEVICE_REGISTRATIONS_PER_HOUR).
- * A Mac refreshing its own registration counts against neither.
- */
-data class DeviceLimits(
-    val maxActive: Int = AppConfig.DEFAULT_DEVICE_MAX_ACTIVE,
-    val registrationsPerHour: Int = AppConfig.DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
-) {
-    companion object {
-        fun of(appConfig: AppConfig) = DeviceLimits(
-            appConfig.deviceMaxActive.takeIf { it > 0 } ?: AppConfig.DEFAULT_DEVICE_MAX_ACTIVE,
-            appConfig.deviceRegistrationsPerHour.takeIf { it > 0 } ?: AppConfig.DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
-        )
-    }
-}
-
-private val REGISTRATION_WINDOW: Duration = Duration.ofHours(1)
 
 private val deviceJson = Json { ignoreUnknownKeys = true }
 
@@ -84,7 +65,6 @@ fun Route.registerDeviceRoutes(
     releases: DesktopReleaseService? = null,
     keyDelivery: DeviceKeyDeliveryService? = null,
     limits: DeviceLimits = DeviceLimits(),
-    clock: () -> Instant = Instant::now,
 ) {
     desktopRunnerRoutes(releases) {
         post(Routes.DEVICES, {
@@ -105,23 +85,17 @@ fun Route.registerDeviceRoutes(
             }
             val publicKey = body.canonicalPublicKey()
                 ?: return@post call.respondMessage(HttpStatusCode.BadRequest, DeviceMessage.DEVICE_INVALID, "maxName" to MAX_DEVICE_NAME_CHARS)
-            val existing = devices.get(customerId, body.deviceId)
-            val newRegistration = existing == null || (existing.device.revokedAt != null && !sameDeviceKey(existing.publicKey, publicKey))
-            if (newRegistration) {
-                val counts = devices.registrationCounts(customerId, clock().minus(REGISTRATION_WINDOW))
-                if (counts.active >= limits.maxActive) {
-                    return@post call.respondMessage(HttpStatusCode.Conflict, DeviceMessage.DEVICE_LIMIT_REACHED, "max" to limits.maxActive)
-                }
-                if (counts.registeredSince >= limits.registrationsPerHour) {
-                    call.response.header(HttpHeaders.RetryAfter, REGISTRATION_WINDOW.seconds.toString())
-                    return@post call.respondMessage(HttpStatusCode.TooManyRequests, DeviceMessage.DEVICE_REGISTRATIONS_RATE_LIMITED)
-                }
-            }
             val registration = DeviceRegistration(body.deviceId, body.name.trim(), publicKey, body.alg, body.appVersion.trim())
             val record = try {
-                devices.register(customerId, registration)
+                devices.register(customerId, registration, limits)
             } catch (e: ConflictException) {
                 return@post call.respond(HttpStatusCode.Conflict, errorResponse(e.serverMessage, e.params))
+            } catch (e: DeviceLimitException) {
+                if (!e.rateLimited) {
+                    return@post call.respondMessage(HttpStatusCode.Conflict, DeviceMessage.DEVICE_LIMIT_REACHED, "max" to e.max)
+                }
+                call.response.header(HttpHeaders.RetryAfter, e.retryAfterSeconds.toString())
+                return@post call.respondMessage(HttpStatusCode.TooManyRequests, DeviceMessage.DEVICE_REGISTRATIONS_RATE_LIMITED)
             } ?: return@post call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_REVOKED)
             call.respond(record.shown(call))
         }

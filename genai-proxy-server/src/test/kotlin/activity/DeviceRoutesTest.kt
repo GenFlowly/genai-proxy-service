@@ -2,7 +2,6 @@ package com.genflowly.activity
 
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
-import com.genflowly.activity.desktop.DeviceLimits
 import com.genflowly.activity.desktop.registerDeviceRoutes
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.DeviceMessage
@@ -11,7 +10,8 @@ import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.KeyDelivery
 import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.DeviceRecord
-import com.genflowly.repository.DeviceRegistrationCounts
+import com.genflowly.repository.DeviceLimitException
+import com.genflowly.repository.DeviceLimits
 import com.genflowly.repository.DeviceRegistration
 import com.genflowly.service.CustomerProfileService
 import io.ktor.client.request.bearerAuth
@@ -87,9 +87,8 @@ class DeviceRoutesTest {
         routing { registerDeviceRoutes(devices, profiles, limits = limits) }
     }
 
-    private fun newMac(active: Int = 0, recent: Int = 0) {
+    private fun newMac() {
         coEvery { devices.get("CU-A", any()) } returns null
-        coEvery { devices.registrationCounts("CU-A", any()) } returns DeviceRegistrationCounts(active, recent)
     }
 
     private suspend fun HttpResponse.json(): JsonObject = Json.parseToJsonElement(bodyAsText()).jsonObject
@@ -117,7 +116,7 @@ class DeviceRoutesTest {
             client.post("/api/v1/devices/$macA/revoke") { bearerAuth(key) },
             client.get("/api/v1/devices/$macA/audit") { bearerAuth(key) },
         ).forEach { assertEquals(HttpStatusCode.Unauthorized, it.status) }
-        coVerify(exactly = 0) { devices.register(any(), any()) }
+        coVerify(exactly = 0) { devices.register(any(), any(), any()) }
         coVerify(exactly = 0) { devices.list(any()) }
     }
 
@@ -139,14 +138,14 @@ class DeviceRoutesTest {
             val response = register(registerBody(key = key))
             assertEquals(HttpStatusCode.BadRequest to "DEVICE_INVALID", response.status to response.code(), key)
         }
-        coVerify(exactly = 0) { devices.register(any(), any()) }
+        coVerify(exactly = 0) { devices.register(any(), any(), any()) }
     }
 
     @Test
     fun `the key the Mac app makes is accepted`() = testApplication {
         setUp()
         newMac()
-        coEvery { devices.register("CU-A", any()) } returns record(macA, key = P256_FROM_NODE)
+        coEvery { devices.register("CU-A", any(), any()) } returns record(macA, key = P256_FROM_NODE)
 
         assertEquals(HttpStatusCode.OK, register(registerBody(key = P256_FROM_NODE)).status)
     }
@@ -159,21 +158,20 @@ class DeviceRoutesTest {
         assertTrue(variant != publicKey && Base64.getDecoder().decode(variant).contentEquals(Base64.getDecoder().decode(publicKey)))
         coEvery { devices.get("CU-A", macA) } returns record(macA, revokedAt = "2026-12-24T12:00:00Z")
         val saved = mutableListOf<DeviceRegistration>()
-        coEvery { devices.register("CU-A", capture(saved)) } returns null
+        coEvery { devices.register("CU-A", capture(saved), any()) } returns null
 
         listOf(variant, unpadded).forEach { spelling ->
             val response = register(registerBody(key = spelling))
             assertEquals(HttpStatusCode.Forbidden to "DEVICE_REVOKED", response.status to response.code(), spelling)
         }
         assertEquals(listOf(publicKey, publicKey), saved.map { it.publicKey })
-        coVerify(exactly = 0) { devices.registrationCounts(any(), any()) }
     }
 
     @Test
     fun `a live Mac's registered key can't be replaced`() = testApplication {
         setUp()
         coEvery { devices.get("CU-A", macA) } returns record(macA)
-        coEvery { devices.register("CU-A", any()) } throws ConflictException(DeviceMessage.DEVICE_KEY_CHANGED)
+        coEvery { devices.register("CU-A", any(), any()) } throws ConflictException(DeviceMessage.DEVICE_KEY_CHANGED)
 
         val response = register(registerBody(key = ecPublicKey("secp256r1")))
 
@@ -181,25 +179,20 @@ class DeviceRoutesTest {
     }
 
     @Test
-    fun `a new Mac past the account's limits is refused, and a Mac refreshing its own row is not counted`() = testApplication {
-        setUp(DeviceLimits(maxActive = 2, registrationsPerHour = 3))
+    fun `a new Mac past the account's limits is refused with the configured limits`() = testApplication {
+        val limits = DeviceLimits(maxActive = 2, registrationsPerHour = 3)
+        setUp(limits)
+        newMac()
 
-        newMac(active = 2, recent = 0)
+        coEvery { devices.register("CU-A", any(), limits) } throws DeviceLimitException(rateLimited = false, max = 2, retryAfterSeconds = 0)
         val tooMany = register(registerBody())
         assertEquals(HttpStatusCode.Conflict to "DEVICE_LIMIT_REACHED", tooMany.status to tooMany.code())
+        assertEquals("2", tooMany.json()["params"]!!.jsonObject["max"]?.jsonPrimitive?.content)
 
-        newMac(active = 1, recent = 3)
+        coEvery { devices.register("CU-A", any(), limits) } throws DeviceLimitException(rateLimited = true, max = 3, retryAfterSeconds = 1234)
         val tooFast = register(registerBody())
         assertEquals(HttpStatusCode.TooManyRequests to "DEVICE_REGISTRATIONS_RATE_LIMITED", tooFast.status to tooFast.code())
-        assertEquals("3600", tooFast.headers[HttpHeaders.RetryAfter])
-        coVerify(exactly = 0) { devices.register(any(), any()) }
-
-        coEvery { devices.get("CU-A", macA) } returns record(macA)
-        coEvery { devices.register("CU-A", any()) } returns record(macA)
-        assertEquals(HttpStatusCode.OK, register(registerBody()).status)
-
-        coEvery { devices.get("CU-A", macA) } returns record(macA, revokedAt = "2026-12-24T12:00:00Z", key = ecPublicKey("secp256r1"))
-        assertEquals(HttpStatusCode.TooManyRequests, register(registerBody()).status, "a revoked Mac with a new key is a new registration")
+        assertEquals("1234", tooFast.headers[HttpHeaders.RetryAfter])
     }
 
     @Test
@@ -216,7 +209,7 @@ class DeviceRoutesTest {
         setUp()
         val saved = slot<DeviceRegistration>()
         newMac()
-        coEvery { devices.register("CU-A", capture(saved)) } returns record(macA)
+        coEvery { devices.register("CU-A", capture(saved), any()) } returns record(macA)
 
         val response = register(registerBody(name = "  Studio  "), userAgent = "Mozilla/5.0 GenflowlyDesktop/0.4.0 runner/$macA")
 
@@ -242,14 +235,14 @@ class DeviceRoutesTest {
         assertEquals("DEVICE_INVALID", register(registerBody(alg = "RSA")).code())
         assertEquals("DEVICE_INVALID", register(registerBody(key = "not base64!")).code())
         assertEquals(HttpStatusCode.BadRequest, register(registerBody(name = "")).status)
-        coVerify(exactly = 0) { devices.register(any(), any()) }
+        coVerify(exactly = 0) { devices.register(any(), any(), any()) }
     }
 
     @Test
     fun `a revoked Mac is told so`() = testApplication {
         setUp()
         coEvery { devices.get("CU-A", macA) } returns record(macA, revokedAt = "2026-12-24T12:00:00Z")
-        coEvery { devices.register("CU-A", any()) } returns null
+        coEvery { devices.register("CU-A", any(), any()) } returns null
         val response = register(registerBody())
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("DEVICE_REVOKED", response.code())
