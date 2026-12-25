@@ -34,6 +34,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertNull
 
 class ContentReportServiceTest {
     private val reports = mockk<ContentReportRepository>(relaxed = true)
@@ -208,6 +209,31 @@ class ContentReportServiceTest {
         assertEquals("mara", response.ownerUsername)
         assertTrue(response.canBlock)
         assertTrue(response.alreadyReported)
+    }
+
+    @Test
+    fun `a public-link reader learns no owner id or username, only the display name (F-10 follow-up)`() = runTest {
+        stubConversation(ShareRole.VIEW)
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf(
+            "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("Mara").build()
+        )
+        coEvery { shares.getConversationShare(conv, reporter) } returns null
+        val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
+        assertNull(response.ownerCustomerId)
+        assertNull(response.ownerUsername)
+        assertEquals("Mara", response.ownerName)
+        assertTrue(response.canBlock)
+        assertFalse(response.canRemove)
+    }
+
+    @Test
+    fun `blocking from a shared item resolves its owner server-side, for readers who may see it only (F-10 follow-up)`() = runTest {
+        stubConversation(ShareRole.VIEW)
+        assertEquals(owner, service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv))
+        stubConversation(null)
+        assertFailsWith<ReportNotAllowedException> { service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv) }
+        stubConversation(ShareRole.OWNER)
+        assertFailsWith<ReportNotAllowedException> { service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv) }
     }
 
     @Test

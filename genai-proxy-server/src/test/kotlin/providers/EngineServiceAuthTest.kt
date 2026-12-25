@@ -3,8 +3,10 @@ package providers
 import com.genflowly.providers.EngineRequestSigner
 import com.genflowly.providers.EngineServiceAuth
 import com.genflowly.providers.EngineSigning
+import com.genflowly.providers.engineAdminScope
 import com.genflowly.providers.engineCustomer
 import com.genflowly.providers.engineRunner
+import com.genflowly.providers.retryServerErrorsButEngineRefusals
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -21,6 +23,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
+import io.ktor.http.headersOf
 import io.ktor.http.fullPath
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
@@ -32,6 +35,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -188,11 +193,53 @@ class EngineServiceAuthTest {
     }
 
     @Test
-    fun `no key, or one that is too short, signs nothing`() {
-        assertNull(EngineRequestSigner.fromConfig(null, engineUrl, production = true))
-        assertNull(EngineRequestSigner.fromConfig("", engineUrl, production = false))
-        assertNull(EngineRequestSigner.fromConfig("short", engineUrl, production = true))
+    fun `outside production no key, or one that is too short, signs nothing`() {
+        assertNull(EngineRequestSigner.fromConfig(null, engineUrl, production = false))
+        assertNull(EngineRequestSigner.fromConfig("short", engineUrl, production = false))
         assertTrue(EngineRequestSigner.fromConfig(key, engineUrl, production = true) != null)
+        assertTrue(EngineServiceAuth.signs(key))
+        assertFalse(EngineServiceAuth.signs("short"))
+        assertFalse(EngineServiceAuth.signs(null))
+    }
+
+    @Test
+    fun `a production proxy without a usable key refuses to start`() {
+        assertFailsWith<IllegalStateException> { EngineRequestSigner.fromConfig(null, engineUrl, production = true) }
+        assertFailsWith<IllegalStateException> { EngineRequestSigner.fromConfig("short", engineUrl, production = true) }
+    }
+
+    private fun retryingClient(vararg replies: Pair<HttpStatusCode, String?>): HttpClient {
+        val queue = replies.iterator()
+        return HttpClient(MockEngine { request ->
+            seen += request
+            val (status, refused) = if (queue.hasNext()) queue.next() else (HttpStatusCode.OK to null)
+            respond("{}", status, if (refused == null) headersOf() else headersOf(EngineServiceAuth.REFUSED_HEADER, refused))
+        }) {
+            install(HttpRequestRetry) {
+                retryServerErrorsButEngineRefusals(maxRetries = 3)
+                constantDelay(millis = 1)
+            }
+        }
+    }
+
+    @Test
+    fun `an engine refusal is not retried and an engine failure is`() = runBlocking {
+        retryingClient(HttpStatusCode.ServiceUnavailable to "SERVICE_AUTH_NOT_CONFIGURED").get("$engineUrl/providers")
+        assertEquals(1, seen.size)
+        seen.clear()
+        retryingClient(HttpStatusCode.ServiceUnavailable to null, HttpStatusCode.OK to null).get("$engineUrl/providers")
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun `the platform-secret calls carry the admin scope it signs`() = runBlocking {
+        client().post("$engineUrl/vector-db/clusters/check") {
+            engineAdminScope()
+            setBody("{}")
+        }
+        val request = seen.single()
+        assertEquals("admin", request.headers[EngineServiceAuth.SCOPE_HEADER])
+        assertEquals(expectedSignature(request), request.headers[EngineServiceAuth.SIGNATURE_HEADER])
     }
 
     @Test

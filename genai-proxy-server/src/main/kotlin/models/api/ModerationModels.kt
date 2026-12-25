@@ -1,6 +1,8 @@
 package com.genflowly.models.api
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 @Serializable
 enum class ReportedEntityType { CONVERSATION, INSTRUCTION, PART }
@@ -32,10 +34,15 @@ data class CreateContentReportResponse(
     val created: Boolean
 )
 
-/** Who owns an item shared with the caller, which the Report and Block actions name. */
+/**
+ * Who owns an item shared with the caller, which the Report and Block actions name.
+ * [ownerCustomerId] and [ownerUsername] go only to someone it is shared with directly;
+ * a public-link reader gets the display name, and blocks by the item
+ * ([CreateBlockRequest.entityType] and [CreateBlockRequest.entityId]).
+ */
 @Serializable
 data class SharedItemOwnerResponse(
-    val ownerCustomerId: String,
+    val ownerCustomerId: String? = null,
     val ownerUsername: String? = null,
     val ownerName: String? = null,
     /** False for items with no person behind them, such as System instructions. */
@@ -45,8 +52,17 @@ data class SharedItemOwnerResponse(
     val alreadyReported: Boolean
 )
 
+/**
+ * POST /blocks: the person to block ([targetCustomerId]; installed apps send it as
+ * `customerId`), or an item the caller can see whose owner the server blocks.
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class CreateBlockRequest(val customerId: String)
+data class CreateBlockRequest(
+    @JsonNames("customerId") val targetCustomerId: String? = null,
+    val entityType: ReportedEntityType? = null,
+    val entityId: String? = null,
+)
 
 @Serializable
 data class BlockedUserResponse(

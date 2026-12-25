@@ -1,6 +1,8 @@
 package com.genflowly.utils
 
+import com.genflowly.models.ApiKeyPrincipal
 import io.ktor.http.HttpHeaders
+import io.ktor.server.auth.principal
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
@@ -105,6 +107,12 @@ val DEVELOPER_API_ROUTES: Set<String> = setOf(
     "PUT /api/v1/versioning/{type}/{entityId}/draft",
 )
 
+/** The data types a developer API key's search may return: conversations, never notes, memories or emails. */
+val DEVELOPER_SEARCH_TYPES: Set<String> = setOf("conversation")
+
+/** Whether a developer API key, not a signed-in session, authenticated this call. */
+fun ApplicationCall.isDeveloperApiKey(): Boolean = principal<ApiKeyPrincipal>() != null
+
 /** Whether this call's route is one a developer API key may call ([DEVELOPER_API_ROUTES]). */
 fun ApplicationCall.developerApiRouteAllowed(): Boolean =
     "${request.httpMethod.value} ${routeTemplateOf(this)}" in DEVELOPER_API_ROUTES
@@ -130,4 +138,4 @@ fun routeTemplateOf(call: ApplicationCall): String {
  * for a developer API key, which must not queue work on someone's Mac.
  */
 fun ApplicationCall.turnRunnerId(): String? =
-    if (developerApiKeyId() != null) null else desktopRunnerId(request.headers[HttpHeaders.UserAgent])
+    if (isDeveloperApiKey()) null else desktopRunnerId(request.headers[HttpHeaders.UserAgent])

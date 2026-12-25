@@ -247,6 +247,22 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
         self.assertEqual(out.params, {"host": "10.0.0.1"})
 
+    async def test_a_server_that_rebinds_after_the_check_is_refused_at_connect(self):
+        import socket
+
+        answers = iter([["93.184.216.34"], ["169.254.169.254"]])
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in next(answers)]
+
+        with patch.object(socket, "getaddrinfo", side_effect=getaddrinfo):
+            out = await signed_call(discover_mcp, McpDiscoverRequest(
+                customer_id="c1", server_url="https://mcp.rebind.example/mcp",
+            ))
+
+        self.assertFalse(out.ok)
+        self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+
     async def test_missing_credentials_tell_the_user_to_save_the_key_first(self):
         with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {}}):
             out = await signed_call(discover_mcp, McpDiscoverRequest(

@@ -2586,6 +2586,7 @@
 "serverMessages.AGENT_NODE_TYPE_UNKNOWN" = "Node '{{node}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.";
 "serverMessages.AGENT_NODE_HELPER_UNKNOWN" = "Node '{{nodeId}}' lists unknown helper '{{helperId}}'.";
 "serverMessages.AGENT_NODE_PRESET_TYPE_UNKNOWN" = "Preset '{{name}}' has unknown node type '{{nodeType}}'. Allowed types: {{allowed}}.";
+"serverMessages.AGENT_CODING_STEP_NEEDS_SESSION" = "Step '{{nodeId}}' is a Coding step, which runs on your Mac: add or change it, or make its agent the default, while signed in to the app, not with an API key.";
 "serverMessages.AGENT_SPEC_FORMAT_INVALID" = "format is yaml or json.";
 "serverMessages.AGENT_SPEC_NOT_JSON" = "The spec isn't valid JSON";
 "serverMessages.AGENT_SPEC_NOT_YAML" = "The spec isn't valid YAML";
@@ -3036,6 +3037,12 @@
 "serverMessages.VOICE_NO_OPENAI_KEY" = "No OpenAI API key stored for this account — store one before minting voice client secrets.";
 "serverMessages.VOICE_CLIENT_SECRET_FAILED" = "Failed to mint client secret";
 "serverMessages.VOICE_CALL_FAILED" = "The voice call couldn't be started. Try again.";
+"serverMessages.VOICE_WEBHOOK_UNSUPPORTED" = "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.";
+"serverMessages.ENGINE_REQUEST_FAILED" = "The request couldn't be completed. Try again.";
+"serverMessages.ENGINE_GRAPH_FAILED" = "The agent couldn't finish this request. Try again.";
+"serverMessages.SEARCH_EMBEDDING_KEY_MISSING" = "Search needs an embedding provider key. Add one in Settings.";
+"serverMessages.SEARCH_VECTOR_DB_NOT_CONFIGURED" = "Search needs a vector database. Set one up in Settings.";
+"serverMessages.VECTOR_DB_ENDPOINT_REFUSED" = "Your vector database's address ({{host}}) can't be used: it must be a public https address on port 443 or 19530.";
 "serverMessages.VOICE_AI_DATA_CONSENT_REQUIRED" = "Agree to how your data is shared in the app to continue.";
 "serverMessages.VOICE_INIT_NOT_TEXT" = "Expected a session.init text frame";
 "serverMessages.VOICE_INIT_NOT_JSON" = "session.init is not valid JSON";

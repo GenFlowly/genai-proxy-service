@@ -4,16 +4,104 @@ Pure-Python pipeline (markdown -> HTML -> xhtml2pdf) so the package installs
 anywhere without system dependencies. The stylesheet lives here, not in the
 model's hands — every PDF gets the same typography regardless of which LLM
 wrote the content.
+
+The markdown is model output, so it is hostile (AGENTS.md section 0, rule 5).
+xhtml2pdf fetches whatever an <img>, <link>, @import, @font-face or background
+names and reads bare paths from disk, so the render reaches nothing outside
+the document: raw HTML in the markdown is escaped into text, an image is kept
+only as an inline data: image under _MAX_INLINE_IMAGE_BYTES, a link keeps its
+href only for _LINK_SCHEMES, and both the link_callback and the resource
+policy refuse every URI that is not such an image.
 """
 import asyncio
+import base64
 import html as html_escape
 import io
 import logging
 import re
+from urllib.parse import urlsplit
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
+
+_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
+_DATA_IMAGE_RE = re.compile(r"^data:image/(?:png|jpeg|gif);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
+_MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
+# Not a scheme any fetcher knows: xhtml2pdf treats it as a local path, which the
+# resource policy (no readable directory) refuses before any read.
+_REFUSED_URI = "refused:"
+
+
+def _allowed_inline_image(uri) -> bool:
+    if not isinstance(uri, str):
+        return False
+    match = _DATA_IMAGE_RE.match(uri.strip())
+    if match is None:
+        return False
+    payload = re.sub(r"\s+", "", match.group(1))
+    if len(payload) * 3 // 4 > _MAX_INLINE_IMAGE_BYTES:
+        return False
+    try:
+        base64.b64decode(payload, validate=True)
+    except ValueError:
+        return False
+    return True
+
+
+def _link_callback(uri, rel=None):
+    """Every resource the renderer asks for passes here: an inline data: image is
+    allowed, anything else (http, file:, a bare path, a font, a stylesheet) is
+    turned into a URI the resource policy refuses."""
+    if _allowed_inline_image(uri):
+        return uri
+    logger.warning("generate_pdf: refused a resource the document asked for")
+    return _REFUSED_URI
+
+
+def _resource_policy():
+    """No network, no local file, only inline data: images under the size cap."""
+    from xhtml2pdf.config.resources import ResourceAccessPolicy
+
+    return ResourceAccessPolicy.server(
+        base_dir=None,
+        allow_remote=False,
+        allowed_hosts=frozenset(),
+        max_local_bytes=_MAX_INLINE_IMAGE_BYTES,
+        max_resource_bytes=_MAX_INLINE_IMAGE_BYTES,
+    )
+
+
+def _sanitizing_extension():
+    """A markdown extension that escapes raw HTML (block and inline) into text and
+    keeps only safe link schemes and inline data: images."""
+    from markdown.extensions import Extension
+    from markdown.treeprocessors import Treeprocessor
+
+    class _SafeElements(Treeprocessor):
+        def run(self, root):
+            for element in root.iter():
+                if element.tag == "img":
+                    if not _allowed_inline_image(element.get("src")):
+                        alt = element.get("alt") or ""
+                        element.attrib.clear()
+                        element.tag = "span"
+                        element.text = alt
+                elif element.tag == "a":
+                    href = (element.get("href") or "").strip()
+                    if urlsplit(href).scheme.lower() not in _LINK_SCHEMES:
+                        element.attrib.pop("href", None)
+            return None
+
+    class _NoRawHtml(Extension):
+        def extendMarkdown(self, md):
+            md.preprocessors.deregister("html_block")
+            md.inlinePatterns.deregister("html")
+            # After "inline" (20), which builds the <a> and <img> elements.
+            md.treeprocessors.register(_SafeElements(md), "safe_elements", 5)
+
+    return _NoRawHtml()
+
 
 _CSS = """
 @page {
@@ -62,7 +150,7 @@ def render_markdown_pdf(content_markdown: str, title: str | None = None) -> byte
 
     body = markdown.markdown(
         content_markdown,
-        extensions=["tables", "fenced_code", "sane_lists"],
+        extensions=["tables", "fenced_code", "sane_lists", _sanitizing_extension()],
         output_format="html5",
     )
     title_html = f"<h1>{html_escape.escape(title)}</h1>" if title else ""
@@ -77,7 +165,13 @@ def render_markdown_pdf(content_markdown: str, title: str | None = None) -> byte
     )
 
     buffer = io.BytesIO()
-    result = pisa.CreatePDF(document, dest=buffer, encoding="utf-8")
+    result = pisa.CreatePDF(
+        document,
+        dest=buffer,
+        encoding="utf-8",
+        link_callback=_link_callback,
+        resource_policy=_resource_policy(),
+    )
     if result.err:
         raise RuntimeError(f"PDF rendering failed with {result.err} error(s)")
     return buffer.getvalue()

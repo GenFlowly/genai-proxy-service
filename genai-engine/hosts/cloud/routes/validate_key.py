@@ -12,12 +12,15 @@ from pydantic import BaseModel
 
 from encoding_library.observability import redact
 from graph.credentials import platform_key_plaintext, stored_customer_key
+from graph_tools.providers import safe_client
 import service_auth
 from routes.body_keys import refuse_body_key
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_PROBE_TIMEOUT_SECONDS = 15.0
 
 
 class ValidateKeyRequest(BaseModel):
@@ -118,32 +121,32 @@ async def _check_via_litellm(provider: str, api_key: str) -> None:
 
     base = _openai_compat_base(provider)
     if base:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-            url = f"{base.rstrip('/')}/models"
-            response = await client.get(
-                url, headers={"Authorization": f"Bearer {api_key}"}
+        # The base comes from the provider the request names, so it goes through
+        # safe_client: https, public addresses only, no redirects (the key rides
+        # in the header). A refused base is not probed another way either.
+        url = f"{base.rstrip('/')}/models"
+        response = await safe_client.request(
+            "GET", url, headers={"Authorization": f"Bearer {api_key}"}, timeout=_PROBE_TIMEOUT_SECONDS,
+        )
+        if response.status_code in (401, 403):
+            raise PermissionError(f"{response.status_code} from {provider}'s list-models API")
+        if response.ok:
+            # Success only proves the key if the endpoint actually checks
+            # auth — some providers serve /models publicly (OpenRouter).
+            anonymous = await safe_client.request("GET", url, timeout=_PROBE_TIMEOUT_SECONDS)
+            if not anonymous.ok:
+                return
+            logger.info(
+                "list-models endpoint for provider=%s is public; trying completion",
+                provider,
             )
-            if response.status_code in (401, 403):
-                response.raise_for_status()
-            if response.is_success:
-                # Success only proves the key if the endpoint actually checks
-                # auth — some providers serve /models publicly (OpenRouter).
-                anonymous = await client.get(url)
-                if not anonymous.is_success:
-                    return
-                logger.info(
-                    "list-models endpoint for provider=%s is public; trying completion",
-                    provider,
-                )
-            else:
-                # Any other status = endpoint quirk (404, 405, ...) — the probe
-                # is inconclusive about the KEY, fall through to the completion.
-                logger.info(
-                    "list-models probe inconclusive for provider=%s (%s); trying completion",
-                    provider, response.status_code,
-                )
+        else:
+            # Any other status = endpoint quirk (404, 405, 3xx, ...) — the probe
+            # is inconclusive about the KEY, fall through to the completion.
+            logger.info(
+                "list-models probe inconclusive for provider=%s (%s); trying completion",
+                provider, response.status_code,
+            )
 
     # Cheapest reasonable probe: prefer the model with the lowest input cost
     model = min(
@@ -185,6 +188,8 @@ def _key_to_check(req: ValidateKeyRequest) -> str | None:
 @router.post("/validate-key")
 async def validate_key(req: ValidateKeyRequest, request: Request) -> ValidateKeyResponse:
     req.customer_id = service_auth.claimed_customer(request, req.customer_id)
+    if req.platform_key_id:
+        service_auth.require_admin(request)
     refuse_body_key(req.api_key, source="validate_key", vendor=req.provider)
     checker = _CHECKERS.get(req.provider)
     if checker is None:
