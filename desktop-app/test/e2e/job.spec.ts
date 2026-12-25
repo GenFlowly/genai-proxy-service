@@ -351,8 +351,8 @@ test.describe('Coding jobs, CI mode', () => {
       text: "Jira is left out of this run: its command wasn't allowed on this Mac.", params: { name: 'Jira' },
     })]);
     expect(fs.existsSync(marker)).toBe(false);
-    // The definition allowed before stays the allowed one.
-    expect(JSON.parse(fs.readFileSync(path.join(launched.userDataDir, LOCAL_SERVER_APPROVALS_FILE), 'utf8'))).toEqual(approvals);
+    // The account changed it: what was allowed before is no longer allowed either.
+    expect(JSON.parse(fs.readFileSync(path.join(launched.userDataDir, LOCAL_SERVER_APPROVALS_FILE), 'utf8'))).toEqual({ version: 1, servers: {} });
     expect(server.localToolReports).toEqual([]);
     await keepScreenshot(launched.window, 'ua681-2-after-deny');
     fs.rmSync(path.dirname(marker), { recursive: true, force: true });

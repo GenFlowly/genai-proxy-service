@@ -625,8 +625,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const attended = (): boolean => (attendedTest !== undefined ? attendedTest === '1' : powerMonitor.getSystemIdleState(ATTENDED_IDLE_SEC) === 'active');
   const dialogMs = !app.isPackaged && process.env.GENFLOWLY_TEST_DIALOG_MS ? Number(process.env.GENFLOWLY_TEST_DIALOG_MS) : undefined;
   // A Mac-run server's definition comes from the account; its command line starts only once the person allowed it here (UA-681).
+  const serverApprovals = new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE));
   const localServerGate = new LocalServerGate({
-    approvals: new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE)),
+    approvals: serverApprovals,
     ask: (request, signal) => dialogs.approveLocalServer(request, signal),
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
@@ -649,8 +650,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const sync = startSync(config, identityService, syncClient, log, store, {
     device: () => device,
     holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
+    // A server removed in the account is no longer allowed here either (UA-681).
     forgetSecrets: async (serverId, names) => {
       for (const name of names) await secrets.delete(serverId, name);
+      serverApprovals.forget(serverId);
     },
     keys,
     vendorKeys: attachableVendorKeys(vault),
@@ -843,7 +846,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     sidecarSync.onKeys(({ account, removedKeys, removedServers }) => {
       void (async () => {
         for (const ref of removedKeys) if (!BUILT_IN_TOOL_TYPES.has(ref) && keys.has(ref)) await keys.delete(ref);
-        for (const server of removedServers) for (const name of server.secretNames) await secrets.delete(server.id, name);
+        for (const server of removedServers) {
+          for (const name of server.secretNames) await secrets.delete(server.id, name);
+          serverApprovals.forget(server.id);
+        }
         uploader.forget(account);
         await uploadKeys(account);
       })();
@@ -951,6 +957,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
     confirm: (request) => dialogs.confirm(request),
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
+    approvals: serverApprovals,
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
@@ -1214,6 +1221,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     device,
     keys,
     localSecrets: secrets,
+    forgetApproval: (serverId) => void serverApprovals.forget(serverId),
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     remote,
     fetch: specFetch,
@@ -1379,7 +1387,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

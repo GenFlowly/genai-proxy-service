@@ -6,6 +6,7 @@ import {
 } from '../../src/main/bridge';
 import { APP_SCHEME_ORIGIN, resolveConfig } from '../../src/main/config';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
+import { definitionHash, LocalServerApprovals } from '../../src/runner/mcp-bridge/localApproval';
 import { MemoryVault, mcpSecretNames, mcpSecrets } from '../../src/runner/secrets';
 import { Workspaces } from '../../src/runner/workspaces';
 
@@ -23,7 +24,7 @@ const GUARDED: BridgeCall[] = [
   'setLocalSecret', 'forgetLocalSecret', 'testLocalServer', 'changeFolder', 'forgetFolder', 'chooseFolder',
   'agentDataSources', 'importAgentData', 'agentDataSummary', 'importedConversations', 'importedConversation', 'mcpProposals', 'folderNotes',
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
-  'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel',
+  'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
 ];
 /** Calls every page of our site makes or may make: who the app is, the update toast, the sync status, read-only listings. */
 const OPEN: BridgeCall[] = ['identity', 'signIn', 'signOut', 'updateState', 'updateAction', 'syncStatus', 'engineState', 'connectivity', 'codingModels', 'device', 'takeHandoff', 'exportDiagnostics', 'sendCrashReport', 'localSecrets', 'folders'];
@@ -236,5 +237,28 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
     expect(no.deps.agentData.deleteNote).not.toHaveBeenCalled();
     expect(no.deps.agentData.removeImported).not.toHaveBeenCalled();
     expect(no.deps.models.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings lists and takes back the local servers allowed always on this Mac (UA-681)", () => {
+  it('lists them, forgetting first any the account no longer has, and removes one by its id', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'approvals-bridge-'));
+    try {
+      const approvals = new LocalServerApprovals(path.join(dir, 'a.json'), () => new Date('2026-12-24T10:00:00Z'));
+      const kept = { kind: 'local' as const, id: 'lms_1', name: 'Jira', command: 'npx', args: ['-y', 'jira-mcp'], secretNames: [] };
+      approvals.approve('lms_1', definitionHash(kept), kept);
+      approvals.approve('lms_gone', definitionHash(kept), kept);
+      const log = jest.fn();
+      const bridge = settingsBridge({ localServers: async () => [kept], approvals, log } as unknown as SettingsBridgeDeps);
+      expect(await bridge.localServerApprovals()).toEqual([{ serverId: 'lms_1', name: 'Jira', command: 'npx', args: ['-y', 'jira-mcp'], approvedAt: '2026-12-24T10:00:00.000Z' }]);
+      expect(approvals.has('lms_gone')).toBe(false);
+      expect(await bridge.forgetLocalServerApproval('lms_1')).toBe(true);
+      expect(approvals.has('lms_1')).toBe(false);
+      expect(await bridge.forgetLocalServerApproval('lms_1')).toBe(false);
+      await expect(bridge.forgetLocalServerApproval('')).rejects.toThrow('Not a local server.');
+      expect(log).toHaveBeenCalledWith('local server approval removed', { server: 'lms_1', forgotten: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

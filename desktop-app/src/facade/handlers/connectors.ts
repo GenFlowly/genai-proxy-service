@@ -186,6 +186,8 @@ export interface ConnectorHandlerDeps {
   keys?: ConnectorKeys;
   /** Local MCP servers' secrets, by server and name: whether this Mac holds them all, and removing them with the server. Never read. */
   localSecrets?: Pick<SecretStore, 'has' | 'delete'>;
+  /** Forgets a removed local server's "Always allow" on this Mac (UA-681). */
+  forgetApproval?: (serverId: string) => void;
   /** Our API with the account's token, while signed in: the cloud's list, a removal, a sealed key and the key that seals it. */
   server?: ServerCall;
   /** How an MCP server is reached from this Mac. */
@@ -440,6 +442,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       } else {
         store.deleteLocalServer(partition, id);
         for (const name of server!.secretNames) await localSecrets.delete(server!.id, name);
+        deps.forgetApproval?.(server!.id);
         answer = { id, removed: server!.tools.length, rowsDeleted: 1 };
       }
       log('connector removed', { connector: id });

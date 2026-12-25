@@ -9,6 +9,7 @@ import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
+import type { ListedApproval } from '../runner/mcp-bridge/localApproval';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
@@ -31,6 +32,8 @@ export const BRIDGE_CHANNELS = {
   setLocalSecret: 'unbiase:set-local-secret',
   forgetLocalSecret: 'unbiase:forget-local-secret',
   testLocalServer: 'unbiase:test-local-server',
+  localServerApprovals: 'unbiase:local-server-approvals',
+  forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
@@ -176,6 +179,8 @@ export interface SettingsBridgeDeps {
    */
   confirm(request: ConfirmRequest): Promise<boolean>;
   test(server: LocalServer): Promise<TestOutcome>;
+  /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
+  approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): string[] };
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
@@ -366,6 +371,19 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const outcome = await deps.test(server).catch((error: unknown): TestOutcome => ({ error: (error as Error).message || String(error) }));
       deps.log('mcp server tested', { server: server.id, ok: !('error' in outcome) });
       return outcome;
+    },
+    // What is allowed always is only ever a server the account still has: the rest is forgotten as it is listed.
+    localServerApprovals: async () => {
+      if (!deps.approvals) return [];
+      const servers = await deps.localServers();
+      deps.approvals.prune(new Set(servers.map((server) => server.id)));
+      return deps.approvals.list();
+    },
+    forgetLocalServerApproval: async (serverId) => {
+      if (typeof serverId !== 'string' || !serverId || serverId.length > MAX_ID) throw new Error('Not a local server.');
+      const forgotten = deps.approvals?.forget(serverId) ?? false;
+      deps.log('local server approval removed', { server: serverId, forgotten });
+      return forgotten;
     },
     folders: async () => deps.workspaces.list().map((w) => ({ ...w, exists: deps.folderExists(w.folder) })),
     changeFolder: async (workspaceName) => {
@@ -738,6 +756,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   setLocalSecret: [SETTINGS_ROUTE],
   forgetLocalSecret: [SETTINGS_ROUTE],
   testLocalServer: [SETTINGS_ROUTE],
+  forgetLocalServerApproval: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
   forgetFolder: [SETTINGS_ROUTE],
   chooseFolder: [AGENT_EDITOR_ROUTE],
