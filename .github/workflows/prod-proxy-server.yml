@@ -189,10 +189,11 @@ jobs:
       # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
       # sign yet would refuse every call until the new proxy is live (and for good if its deploy
       # failed). The live proxy says on GET /health whether it signs; until it does, this deploy runs
-      # the engine in report mode and "Restore the engine's auth mode" sets the configured mode back.
+      # the engine in report mode, which it ends by itself 2 hours on (ENGINE_SERVICE_AUTH_REPORT_UNTIL),
+      # and "Restore the engine's auth settings" sets the configured mode back once the new proxy signs.
       # A configured report (variable ENGINE_SERVICE_AUTH) needs ENGINE_SERVICE_AUTH_REPORT_UNTIL, a
-      # date at most 7 days ahead. .github/scripts/engine_auth_mode.sh holds the logic
-      # (tools/security/tests/test_engine_auth_mode.py).
+      # date at most 7 days ahead, which the engine gets too. .github/scripts/engine_auth_mode.sh holds
+      # the logic (tools/security/tests/test_engine_auth_mode.py).
       - name: Choose the engine's auth mode for this deploy
         id: engine_auth
         env:
@@ -215,6 +216,7 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           ENGINE_SERVICE_AUTH: ${{ steps.engine_auth.outputs.configured }}
           ENGINE_MODE: ${{ steps.engine_auth.outputs.mode }}
+          REPORT_UNTIL: ${{ steps.engine_auth.outputs.report_until }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1" >&2; exit 1; }
@@ -263,12 +265,45 @@ jobs:
               *) fail "ENGINE_SERVICE_AUTH must be enforce or report" ;;
             esac
           done
+          if [ "$ENGINE_MODE" = report ] \
+            && ! [[ "$REPORT_UNTIL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$ ]]; then
+            fail "report mode needs its end, ENGINE_SERVICE_AUTH_REPORT_UNTIL"
+          fi
 
-          # From stdin, so no value is on a command line.
-          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
-            "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_MODE" \
-            | fly_import "genai-retrieval-server-$STAGE"
+          # A key replaced in Secrets Manager within 7 days: the engine also verifies with the one it
+          # replaced (nothing signs with it), for 2 hours, since the live proxy signs with that one
+          # until its own deploy; "Restore the engine's auth settings" removes it once that is live.
+          KEY_ARN=$(output EngineServiceKeySecretArn) || fail "cannot read the EngineServiceKeySecretArn output"
+          KEY_SINCE=$(aws secretsmanager get-secret-value --secret-id "$KEY_ARN" --query CreatedDate --output text) || KEY_SINCE=""
+          PREVIOUS_UNTIL=$(KEY_SINCE="$KEY_SINCE" bash .github/scripts/engine_auth_mode.sh grace)
+          ENGINE_SERVICE_KEY_PREVIOUS=""
+          if [ -n "$PREVIOUS_UNTIL" ]; then
+            ENGINE_SERVICE_KEY_PREVIOUS=$(aws secretsmanager get-secret-value --secret-id "$KEY_ARN" \
+              --version-stage AWSPREVIOUS --query SecretString --output text 2>/dev/null) || ENGINE_SERVICE_KEY_PREVIOUS=""
+            if [ -z "$ENGINE_SERVICE_KEY_PREVIOUS" ] || [ "$ENGINE_SERVICE_KEY_PREVIOUS" = "None" ] \
+              || [ "$ENGINE_SERVICE_KEY_PREVIOUS" = "$ENGINE_SERVICE_KEY" ]; then
+              echo "the engine service key replaced no other within 7 days"
+              ENGINE_SERVICE_KEY_PREVIOUS=""
+              PREVIOUS_UNTIL=""
+            else
+              masked "the replaced engine service key" "$ENGINE_SERVICE_KEY_PREVIOUS"
+            fi
+          fi
+
+          # From stdin, so no value is on a command line. Only the engine gets the replaced key.
+          {
+            printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
+              "$RETRIEVAL_ACCESS_KEY_ID" "$RETRIEVAL_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_MODE"
+            if [ "$ENGINE_MODE" = report ]; then
+              printf 'ENGINE_SERVICE_AUTH_REPORT_UNTIL=%s\n' "$REPORT_UNTIL"
+            fi
+            if [ -n "$PREVIOUS_UNTIL" ]; then
+              printf 'ENGINE_SERVICE_KEY_PREVIOUS=%s\nENGINE_SERVICE_KEY_PREVIOUS_UNTIL=%s\n' \
+                "$ENGINE_SERVICE_KEY_PREVIOUS" "$PREVIOUS_UNTIL"
+            fi
+          } | fly_import "genai-retrieval-server-$STAGE"
           echo "engine_mode=$ENGINE_MODE" >> "$GITHUB_OUTPUT"
+          if [ -n "$PREVIOUS_UNTIL" ]; then echo "previous_key=set"; else echo "previous_key=none"; fi >> "$GITHUB_OUTPUT"
           printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nENGINE_SERVICE_KEY=%s\nENGINE_SERVICE_AUTH=%s\n' \
             "$PROXY_ACCESS_KEY_ID" "$PROXY_SECRET_ACCESS_KEY" "$ENGINE_SERVICE_KEY" "$ENGINE_SERVICE_AUTH" \
             | fly_import "genai-proxy-server-$STAGE"
@@ -278,6 +313,7 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
         run: |
           APP_NAME="genai-retrieval-server-${{ env.STAGE }}"
           
@@ -299,6 +335,21 @@ jobs:
           # stays inactive.
           if [ -n "$SUPABASE_URL" ]; then
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_URL="$SUPABASE_URL"
+          fi
+
+          # The CA that verifies the database's certificate, as PEM text, from the environment's
+          # SUPABASE_CA_CERT secret (Supabase: Database settings, SSL configuration). The server reads
+          # it as DATABASE_SSL_ROOT_CERT; production keeps durable runs off unless DATABASE_URL has
+          # sslmode=verify-full and a CA (genai-engine/hosts/cloud/durable_runtime.py).
+          if [ -n "$SUPABASE_CA_CERT" ]; then
+            flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
+          fi
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "::warning::SUPABASE_URL is not set: durable runs are off on $APP_NAME."
+          elif [[ "$SUPABASE_URL" != *sslmode=verify-full* ]]; then
+            echo "::warning::SUPABASE_URL lacks sslmode=verify-full: durable runs are off on $APP_NAME (DATABASE_TLS_UNVERIFIED)."
+          elif [ -z "$SUPABASE_CA_CERT" ] && [[ "$SUPABASE_URL" != *sslrootcert=* ]]; then
+            echo "::warning::SUPABASE_CA_CERT is not set: durable runs are off on $APP_NAME (DATABASE_TLS_UNVERIFIED)."
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
@@ -336,6 +387,7 @@ jobs:
           exit 1
 
       - name: Deploy Proxy Server to Fly.io
+        id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -380,16 +432,18 @@ jobs:
 
           flyctl deploy --config fly.production.toml --app $APP_NAME --yes
 
-      # The engine ran this deploy in report mode because the live proxy didn't sign: once the new
-      # proxy is live and signs, the configured mode goes back on the engine (unstaged, so it
-      # applies now) and the job waits for the engine's health checks. Runs even when a step above
-      # failed; a proxy that still doesn't sign leaves report mode on and fails the job.
-      - name: Restore the engine's auth mode
-        if: ${{ always() && steps.fly_secrets.outputs.engine_mode == 'report' && steps.engine_auth.outputs.configured == 'enforce' }}
+      # After the proxy deploy, even when a step above failed: the configured mode goes back on the
+      # engine once the new proxy is live and signs, the replaced key comes off it once the proxy
+      # deploy succeeded, and the job waits for the engine's health checks. What it cannot undo fails
+      # the job, and the engine's own deadlines (2 hours) end it.
+      - name: Restore the engine's auth settings
+        if: ${{ always() && (steps.fly_secrets.outputs.previous_key == 'set' || (steps.fly_secrets.outputs.engine_mode == 'report' && steps.engine_auth.outputs.configured == 'enforce')) }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           CONFIGURED: ${{ steps.engine_auth.outputs.configured }}
           MODE: ${{ steps.fly_secrets.outputs.engine_mode }}
+          PREVIOUS_KEY: ${{ steps.fly_secrets.outputs.previous_key }}
+          PROXY_DEPLOYED: ${{ steps.deploy_proxy.outcome }}
           ENGINE_APP: genai-retrieval-server-${{ env.STAGE }}
           PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
         run: bash .github/scripts/engine_auth_mode.sh restore
