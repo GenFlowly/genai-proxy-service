@@ -52,7 +52,11 @@ _ATTACHMENT_KEY_TEMPLATE = "customers/{customer_id}/attachments/{artifact_id}"
 # node gone, the tool is the only knowledge-search path, so every graph with
 # an unscoped TOOL_EXECUTOR gets it by default — retrieval is model-triggered
 # now, the same shift web search made.
+#
+# generate_pdf renders model-written markdown (F-08): a graph gets it only by
+# naming it, and in production only while PDF_TOOL_ENABLED says so.
 _EXPLICIT_ONLY_TOOLS = {
+    "generate_pdf",
     "search_memories",
     "write_todos",
     "fs_write",
@@ -73,6 +77,21 @@ _EXPLICIT_ONLY_TOOLS = {
 # profile lists the tool.
 MEMORY_CONSENT_TOOLS = frozenset({"search_memories"})
 
+PDF_TOOL = "generate_pdf"
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
+
+
+def pdf_tool_enabled() -> bool:
+    """PDF_TOOL_ENABLED decides; unset, the tool is off in production (APP_ENV)
+    and on everywhere else."""
+    flag = (os.getenv("PDF_TOOL_ENABLED") or "").strip().lower()
+    if flag in _TRUE:
+        return True
+    if flag in _FALSE:
+        return False
+    return (os.getenv("APP_ENV") or "development").strip().lower() != "production"
+
 
 def get_registry() -> ToolRegistry:
     """The process-wide registry of BUILT-IN tools.
@@ -90,6 +109,8 @@ def get_registry() -> ToolRegistry:
     global _registry
     if _registry is None:
         registry = default_registry()
+        if not pdf_tool_enabled():
+            registry.remove(PDF_TOOL)
         from graph.fs_tools import FsListTool, FsReadTool, FsWriteTool
         from graph.knowledge_tool import SearchKnowledgeBaseTool
         from graph.memory_tool import SearchMemoriesTool

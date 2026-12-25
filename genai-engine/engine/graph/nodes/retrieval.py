@@ -16,9 +16,12 @@ logger = logging.getLogger(__name__)
 
 def _vector_db():
     """encoding_library's Zilliz helpers, imported on first use (boto3, pymilvus)."""
+    from graph import vector_db_endpoints
     from ports.cloud.lazy import cloud_module
 
-    return cloud_module("encoding_library.utils.vector_db", "knowledge search")
+    module = cloud_module("encoding_library.utils.vector_db", "knowledge search")
+    vector_db_endpoints.install()
+    return module
 
 
 def get_milvus_client(*args, **kwargs):
