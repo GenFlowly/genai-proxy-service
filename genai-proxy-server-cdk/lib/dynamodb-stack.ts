@@ -1242,6 +1242,22 @@ export class DynamoDBStack extends cdk.Stack {
             enabled: true,
         };
 
+        // Every table: 35 days of point-in-time recovery, the account's AWS managed DynamoDB
+        // key (a customer managed key would need a KMS grant for every reader, the encoding
+        // service's Lambdas among them), and no DeleteTable. CloudFormation applies a property
+        // only when its template value changes, so a table recreated outside CloudFormation
+        // keeps its own settings until then; each value is therefore spelled out in full.
+        for (const construct of this.node.findAll()) {
+            if (construct instanceof dynamodb.CfnTable) {
+                construct.pointInTimeRecoverySpecification = {
+                    pointInTimeRecoveryEnabled: true,
+                    recoveryPeriodInDays: 35,
+                };
+                construct.sseSpecification = { sseEnabled: true, sseType: 'KMS' };
+                construct.deletionProtectionEnabled = true;
+            }
+        }
+
         // Append new tables at the end: FlyioIamStack grants this list in
         // fixed-size groups, one managed policy per group, so appending never
         // moves a table between policies.
