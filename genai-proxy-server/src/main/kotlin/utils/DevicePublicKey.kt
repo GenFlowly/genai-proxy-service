@@ -19,10 +19,28 @@ private val P256: ECParameterSpec = AlgorithmParameters.getInstance("EC")
  * SubjectPublicKeyInfo holding an EC key on P-256 (secp256r1), encoded exactly as the JDK
  * encodes it (the Mac app's Node `spki`/`der` export is), whose point lies on the curve.
  */
-fun isP256PublicKey(base64: String): Boolean = runCatching { onP256(base64) }.getOrDefault(false)
+fun isP256PublicKey(base64: String): Boolean = canonicalP256PublicKey(base64) != null
 
-private fun onP256(base64: String): Boolean {
-    val der = Base64.getDecoder().decode(base64).takeIf { it.isNotEmpty() } ?: return false
+/**
+ * [base64] as the one form a device key is stored and compared in: standard, padded base64 of
+ * its DER. Null when it isn't a device key ([isP256PublicKey]). Base64 has more than one
+ * spelling of the same bytes (unused trailing bits, missing padding), so a key is never
+ * compared as the text it arrived in.
+ */
+fun canonicalP256PublicKey(base64: String): String? =
+    runCatching { derOf(base64)?.takeIf(::onP256) }.getOrNull()?.let { Base64.getEncoder().encodeToString(it) }
+
+/** Whether two stored or presented device keys are the same key: the same DER whatever their base64, or the same text when either isn't base64. */
+fun sameDeviceKey(a: String?, b: String?): Boolean {
+    if (a == null || b == null) return false
+    val left = runCatching { derOf(a) }.getOrNull()
+    val right = runCatching { derOf(b) }.getOrNull()
+    return if (left == null || right == null) a == b else left.contentEquals(right)
+}
+
+private fun derOf(base64: String): ByteArray? = Base64.getDecoder().decode(base64.trim()).takeIf { it.isNotEmpty() }
+
+private fun onP256(der: ByteArray): Boolean {
     val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der)) as? ECPublicKey ?: return false
     val params = key.params
     if (params.curve != P256.curve || params.generator != P256.generator || params.order != P256.order || params.cofactor != P256.cofactor) {

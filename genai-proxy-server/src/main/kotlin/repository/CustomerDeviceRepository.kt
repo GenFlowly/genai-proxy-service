@@ -9,6 +9,7 @@ import com.genflowly.messages.DeviceMessage
 import com.genflowly.messages.conflict
 import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.KeyDelivery
+import com.genflowly.utils.sameDeviceKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mu.KLogger
@@ -97,15 +98,51 @@ class CustomerDeviceRepository(
             val registeredKey = current["publicKey"]?.s()
             when {
                 current.isEmpty() -> null
+                revokedAt == null && registeredKey != null && sameDeviceKey(registeredKey, registration.publicKey) ->
+                    refreshSpelledDifferently(customerId, registration, registeredKey, now)
                 revokedAt == null -> {
                     logger.warn("Device ${registration.deviceId} of $customerId refused: its key differs from the registered one")
                     conflict(DeviceMessage.DEVICE_KEY_CHANGED)
                 }
-                registeredKey == null || registeredKey == registration.publicKey -> null
+                registeredKey == null || sameDeviceKey(registeredKey, registration.publicKey) -> null
                 else -> startOver(customerId, registration, revokedAt, registeredKey, now)
             }
         }
     }
+
+    /**
+     * A refresh of a live row whose stored key is the same key in another base64 spelling (a row
+     * written before keys were stored canonically): the refresh, with the key's stored form. Null
+     * when the row changed meanwhile.
+     */
+    private fun refreshSpelledDifferently(customerId: String, registration: DeviceRegistration, storedKey: String, now: String): DeviceRecord? =
+        try {
+            val item = dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_DEVICES_TABLE)
+                    .key(key(customerId, registration.deviceId))
+                    .updateExpression(
+                        "SET #name = :name, publicKey = :publicKey, alg = :alg, appVersion = :appVersion, lastSeenAt = :now"
+                    )
+                    .conditionExpression("attribute_not_exists(revokedAt) AND publicKey = :storedKey")
+                    .expressionAttributeNames(mapOf("#name" to "name"))
+                    .expressionAttributeValues(
+                        mapOf(
+                            ":name" to s(registration.name),
+                            ":publicKey" to s(registration.publicKey),
+                            ":alg" to s(registration.alg),
+                            ":appVersion" to s(registration.appVersion),
+                            ":now" to s(now),
+                            ":storedKey" to s(storedKey),
+                        )
+                    )
+                    .returnValues(ReturnValue.ALL_NEW)
+                    .build()
+            ).attributes()
+            itemToRecord(item)
+        } catch (e: ConditionalCheckFailedException) {
+            null
+        }
 
     /** A revoked row registered again with a new key, as a new registration; null when the row changed meanwhile. */
     private fun startOver(customerId: String, registration: DeviceRegistration, revokedAt: String, revokedKey: String, now: String): DeviceRecord? =

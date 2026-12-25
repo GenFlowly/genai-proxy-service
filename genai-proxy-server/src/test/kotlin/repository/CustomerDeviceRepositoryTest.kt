@@ -158,4 +158,33 @@ class CustomerDeviceRepositoryTest {
         assertEquals(DeviceRegistrationCounts(active = 1, registeredSince = 1), counts)
         assertEquals(DeviceRegistrationCounts(0, 0), devices.registrationCounts("CU2", clock))
     }
+
+    @Test
+    fun `a revoked Mac's key is refused in any base64 spelling, and a legacy spelling of a live key still refreshes`() = runTest {
+        val canonical = p256()
+        devices.register("CU1", registration(macA, key = canonical))
+        devices.revoke("CU1", macA)
+
+        assertNull(devices.register("CU1", registration(macA, key = otherSpelling(canonical))))
+        assertNull(devices.register("CU1", registration(macA, key = canonical.trimEnd('='))))
+        assertNotNull(devices.get("CU1", macA)!!.device.revokedAt)
+
+        val legacy = p256()
+        devices.register("CU1", registration(macB, key = otherSpelling(legacy)))
+        val refreshed = assertNotNull(devices.register("CU1", registration(macB, name = "Air", key = legacy)))
+        assertEquals(legacy to "Air", refreshed.publicKey to refreshed.device.name)
+    }
+
+    private fun p256(): String = java.util.Base64.getEncoder().encodeToString(
+        java.security.KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair().public.encoded
+    )
+
+    private fun otherSpelling(canonical: String): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val body = canonical.trimEnd('=')
+        val padding = canonical.length - body.length
+        val last = alphabet.indexOf(body.last())
+        return body.dropLast(1) + alphabet[last or (if (padding == 2) 0x0F else 0x03)] + "=".repeat(padding)
+    }
 }

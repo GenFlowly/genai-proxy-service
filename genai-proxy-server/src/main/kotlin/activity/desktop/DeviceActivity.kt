@@ -21,7 +21,8 @@ import com.genflowly.service.DesktopReleaseService
 import com.genflowly.service.DeviceKeyDeliveryService
 import com.genflowly.service.KeyDeliveryUnavailableException
 import com.genflowly.utils.desktopRunnerId
-import com.genflowly.utils.isP256PublicKey
+import com.genflowly.utils.canonicalP256PublicKey
+import com.genflowly.utils.sameDeviceKey
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -102,9 +103,10 @@ fun Route.registerDeviceRoutes(
             if (!isRunnerId(body.deviceId)) {
                 return@post call.respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_RUNNER_ID_INVALID, "runnerId" to body.deviceId)
             }
-            if (!body.isValid()) return@post call.respondMessage(HttpStatusCode.BadRequest, DeviceMessage.DEVICE_INVALID, "maxName" to MAX_DEVICE_NAME_CHARS)
+            val publicKey = body.canonicalPublicKey()
+                ?: return@post call.respondMessage(HttpStatusCode.BadRequest, DeviceMessage.DEVICE_INVALID, "maxName" to MAX_DEVICE_NAME_CHARS)
             val existing = devices.get(customerId, body.deviceId)
-            val newRegistration = existing == null || (existing.device.revokedAt != null && existing.publicKey != body.publicKey)
+            val newRegistration = existing == null || (existing.device.revokedAt != null && !sameDeviceKey(existing.publicKey, publicKey))
             if (newRegistration) {
                 val counts = devices.registrationCounts(customerId, clock().minus(REGISTRATION_WINDOW))
                 if (counts.active >= limits.maxActive) {
@@ -115,7 +117,7 @@ fun Route.registerDeviceRoutes(
                     return@post call.respondMessage(HttpStatusCode.TooManyRequests, DeviceMessage.DEVICE_REGISTRATIONS_RATE_LIMITED)
                 }
             }
-            val registration = DeviceRegistration(body.deviceId, body.name.trim(), body.publicKey, body.alg, body.appVersion.trim())
+            val registration = DeviceRegistration(body.deviceId, body.name.trim(), publicKey, body.alg, body.appVersion.trim())
             val record = try {
                 devices.register(customerId, registration)
             } catch (e: ConflictException) {
@@ -193,13 +195,14 @@ fun Route.registerDeviceRoutes(
     }
 }
 
-private fun RegisterDeviceRequest.isValid(): Boolean {
+/** The registration's device key in its stored form ([canonicalP256PublicKey]), or null when the registration isn't valid. */
+private fun RegisterDeviceRequest.canonicalPublicKey(): String? {
     val trimmedName = name.trim()
-    if (trimmedName.isEmpty() || trimmedName.length > MAX_DEVICE_NAME_CHARS) return false
-    if (alg != DEVICE_KEY_ALG) return false
-    if (appVersion.isBlank() || appVersion.length > MAX_APP_VERSION_CHARS) return false
-    if (publicKey.isBlank() || publicKey.length > MAX_PUBLIC_KEY_CHARS) return false
-    return isP256PublicKey(publicKey)
+    if (trimmedName.isEmpty() || trimmedName.length > MAX_DEVICE_NAME_CHARS) return null
+    if (alg != DEVICE_KEY_ALG) return null
+    if (appVersion.isBlank() || appVersion.length > MAX_APP_VERSION_CHARS) return null
+    if (publicKey.isBlank() || publicKey.length > MAX_PUBLIC_KEY_CHARS) return null
+    return canonicalP256PublicKey(publicKey)
 }
 
 /** The device as the caller sees it: current when the caller is that Mac. */

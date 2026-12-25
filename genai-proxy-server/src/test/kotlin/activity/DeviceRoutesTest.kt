@@ -152,6 +152,24 @@ class DeviceRoutesTest {
     }
 
     @Test
+    fun `a revoked Mac's key in another base64 spelling is still that key, and every key is stored in one spelling`() = testApplication {
+        setUp()
+        val variant = otherSpelling(publicKey)
+        val unpadded = publicKey.trimEnd('=')
+        assertTrue(variant != publicKey && Base64.getDecoder().decode(variant).contentEquals(Base64.getDecoder().decode(publicKey)))
+        coEvery { devices.get("CU-A", macA) } returns record(macA, revokedAt = "2026-12-24T12:00:00Z")
+        val saved = mutableListOf<DeviceRegistration>()
+        coEvery { devices.register("CU-A", capture(saved)) } returns null
+
+        listOf(variant, unpadded).forEach { spelling ->
+            val response = register(registerBody(key = spelling))
+            assertEquals(HttpStatusCode.Forbidden to "DEVICE_REVOKED", response.status to response.code(), spelling)
+        }
+        assertEquals(listOf(publicKey, publicKey), saved.map { it.publicKey })
+        coVerify(exactly = 0) { devices.registrationCounts(any(), any()) }
+    }
+
+    @Test
     fun `a live Mac's registered key can't be replaced`() = testApplication {
         setUp()
         coEvery { devices.get("CU-A", macA) } returns record(macA)
@@ -300,6 +318,16 @@ class DeviceRoutesTest {
         const val P256_FROM_NODE = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEh4D5qFMWDksLKiJrwkFk+Q0+AvXV9lOPLuWfZmZzEcoPaSy/SBH0FX95oPSSymHhzUfaq4IiGz215JVTh3Rj1Q=="
         /** The public half of a Node crypto pair on secp256k1, which the JDK can't read. */
         const val SECP256K1_FROM_NODE = "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEqhTgRJi28Q83dAu3Ufp3aD5z9Pwx8fw0ZFulRBszBTMgAmECL9iHv0jLnpwZm+KWTS7nRjk7fmYTz18V70AzVA=="
+
+        /** The same bytes as [canonical], spelled with the unused bits of its last base64 digit set. */
+        fun otherSpelling(canonical: String): String {
+            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            val body = canonical.trimEnd('=')
+            val padding = canonical.length - body.length
+            val last = alphabet.indexOf(body.last())
+            val unused = if (padding == 2) 0x0F else 0x03
+            return body.dropLast(1) + alphabet[last or unused] + "=".repeat(padding)
+        }
 
         fun ecPublicKey(curve: String): String = Base64.getEncoder().encodeToString(
             KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair().public.encoded
