@@ -3,6 +3,8 @@ package com.genflowly.utils
 import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
+import java.security.SecureRandom
+import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECFieldFp
 import java.security.spec.ECGenParameterSpec
@@ -55,3 +57,27 @@ private fun onP256(der: ByteArray): Boolean {
     val right = x.modPow(BigInteger.valueOf(3), p).add(P256.curve.a.multiply(x)).add(P256.curve.b).mod(p)
     return left == right
 }
+
+/** What a Mac signs to prove it holds its device key: the context line, then the account, the device and the challenge. */
+const val DEVICE_PROOF_CONTEXT = "gfy-device-proof:v1"
+
+private val challengeRandom = SecureRandom()
+
+/** A one-use challenge: 32 random bytes, base64url without padding. */
+fun newDeviceChallenge(): String =
+    Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(challengeRandom::nextBytes))
+
+/** The text a Mac signs for [challenge]: "gfy-device-proof:v1\n<customerId>\n<deviceId>\n<challenge>". */
+fun deviceProofMessage(customerId: String, deviceId: String, challenge: String): String =
+    listOf(DEVICE_PROOF_CONTEXT, customerId, deviceId, challenge).joinToString("\n")
+
+/** Whether [signatureBase64] (ECDSA P-256 SHA-256, DER) over [message] (UTF-8) verifies with the device key [publicKeyBase64]. */
+fun verifyDeviceSignature(publicKeyBase64: String, message: String, signatureBase64: String): Boolean = runCatching {
+    val der = derOf(publicKeyBase64)?.takeIf(::onP256) ?: return false
+    val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
+    Signature.getInstance("SHA256withECDSA").run {
+        initVerify(key)
+        update(message.toByteArray(Charsets.UTF_8))
+        verify(Base64.getDecoder().decode(signatureBase64.trim()))
+    }
+}.getOrDefault(false)

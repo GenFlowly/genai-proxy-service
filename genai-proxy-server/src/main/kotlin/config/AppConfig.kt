@@ -29,6 +29,13 @@ data class AppConfig(
     val reactAppAuth0ClientIds: Set<String>,
     /** Auth0 application clientIds whose tokens belong to the admin panel (matched against azp). */
     val adminPanelAuth0ClientIds: Set<String>,
+    /**
+     * AUTH0_DESKTOP_CLIENT_IDS: the Mac app's own Auth0 applications. Their tokens act on the
+     * web-app account; when set, only they may register a Mac and receive its keys. Empty: any.
+     */
+    val desktopAuth0ClientIds: Set<String> = emptySet(),
+    /** DEVICE_KEY_PROOF_REQUIRED: key delivery needs the Mac's signed device challenge, not just its user agent. */
+    val deviceKeyProofRequired: Boolean = false,
     /** Email domain required for admin-panel accounts (no leading @). */
     val adminEmailDomain: String,
     /** Deployment environment from APP_ENV: "production" on the prod Fly app, "development" otherwise. */
@@ -97,6 +104,7 @@ data class AppConfig(
         val normalized = azp?.trim()?.lowercase() ?: return null
         return when (normalized) {
             in reactAppAuth0ClientIds -> CLIENT_REACT_APP
+            in desktopAuth0ClientIds -> CLIENT_REACT_APP
             in adminPanelAuth0ClientIds -> CLIENT_ADMIN_PANEL
             else -> null
         }
@@ -126,6 +134,8 @@ data class AppConfig(
             auth0Audience = System.getenv("AUTH0_API_AUDIENCE"),
             reactAppAuth0ClientIds = envList("AUTH0_REACT_APP_CLIENT_IDS"),
             adminPanelAuth0ClientIds = envList("AUTH0_ADMIN_PANEL_CLIENT_IDS"),
+            desktopAuth0ClientIds = envList("AUTH0_DESKTOP_CLIENT_IDS"),
+            deviceKeyProofRequired = System.getenv("DEVICE_KEY_PROOF_REQUIRED")?.trim().equals("true", ignoreCase = true),
             adminEmailDomain = System.getenv("ADMIN_EMAIL_DOMAIN")?.trim()?.removePrefix("@")?.lowercase()
                 ?.takeIf { it.isNotEmpty() } ?: "genflowly.com",
             environment = System.getenv("APP_ENV")?.trim()?.lowercase()

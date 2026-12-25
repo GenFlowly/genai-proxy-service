@@ -256,4 +256,28 @@ class CustomerDeviceRepositoryTest {
         val last = alphabet.indexOf(body.last())
         return body.dropLast(1) + alphabet[last or (if (padding == 2) 0x0F else 0x03)] + "=".repeat(padding)
     }
+
+    @Test
+    fun `a challenge is used once, only before it expires, only by a Mac not revoked, and a new one replaces it`() = runTest {
+        devices.register("CU1", registration(macA))
+        val expires = clock.plusSeconds(120)
+
+        assertTrue(devices.issueChallenge("CU1", macA, "c-1", expires))
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-other", clock))
+        assertFalse(devices.consumeChallenge("CU2", macA, "c-1", clock))
+        assertTrue(devices.consumeChallenge("CU1", macA, "c-1", clock))
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-1", clock))
+
+        devices.issueChallenge("CU1", macA, "c-2", expires)
+        devices.issueChallenge("CU1", macA, "c-3", expires)
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-2", clock))
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-3", expires))
+        assertTrue(devices.consumeChallenge("CU1", macA, "c-3", expires.minusMillis(1)))
+
+        devices.issueChallenge("CU1", macA, "c-4", expires)
+        devices.revoke("CU1", macA)
+        assertFalse(devices.consumeChallenge("CU1", macA, "c-4", clock))
+        assertFalse(devices.issueChallenge("CU1", macA, "c-5", expires))
+        assertFalse(devices.issueChallenge("CU1", macB, "c-6", expires))
+    }
 }

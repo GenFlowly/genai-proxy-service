@@ -301,6 +301,52 @@ class CustomerDeviceRepository(
             null
         }
 
+    /**
+     * Stores [challenge] on the Mac's row until [expiresAt], replacing an earlier one. False when
+     * the Mac isn't registered or was revoked.
+     */
+    suspend fun issueChallenge(customerId: String, deviceId: String, challenge: String, expiresAt: Instant): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(CUSTOMER_DEVICES_TABLE)
+                        .key(key(customerId, deviceId))
+                        .updateExpression("SET #challenge = :challenge, #challengeExpires = :expires")
+                        .conditionExpression("attribute_exists(#d) AND attribute_not_exists(revokedAt)")
+                        .expressionAttributeNames(mapOf("#d" to DEVICE_ID_KEY, "#challenge" to CHALLENGE, "#challengeExpires" to CHALLENGE_EXPIRES))
+                        .expressionAttributeValues(mapOf(":challenge" to s(challenge), ":expires" to n(expiresAt.toEpochMilli())))
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
+    /**
+     * Uses up the Mac's challenge: true when [challenge] is the one stored, not expired at [now]
+     * and the Mac isn't revoked, and then it is gone, so a proof is good for one key delivery.
+     */
+    suspend fun consumeChallenge(customerId: String, deviceId: String, challenge: String, now: Instant): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(CUSTOMER_DEVICES_TABLE)
+                        .key(key(customerId, deviceId))
+                        .updateExpression("REMOVE #challenge, #challengeExpires")
+                        .conditionExpression("#challenge = :challenge AND #challengeExpires > :now AND attribute_not_exists(revokedAt)")
+                        .expressionAttributeNames(mapOf("#challenge" to CHALLENGE, "#challengeExpires" to CHALLENGE_EXPIRES))
+                        .expressionAttributeValues(mapOf(":challenge" to s(challenge), ":now" to n(now.toEpochMilli())))
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
     suspend fun get(customerId: String, deviceId: String): DeviceRecord? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(CUSTOMER_DEVICES_TABLE).key(key(customerId, deviceId)).consistentRead(true).build()
@@ -443,7 +489,7 @@ class CustomerDeviceRepository(
 
     private fun s(v: String) = AttributeValue.builder().s(v).build()
 
-    private fun n(v: Int) = AttributeValue.builder().n(v.toString()).build()
+    private fun n(v: Number) = AttributeValue.builder().n(v.toString()).build()
 
     private fun itemToRecord(item: Map<String, AttributeValue>): DeviceRecord? {
         val id = item[DEVICE_ID_KEY]?.s() ?: return null
@@ -472,6 +518,9 @@ class CustomerDeviceRepository(
         private const val ACTIVE = "active"
         private const val WINDOW_START = "windowStart"
         private const val WINDOW_COUNT = "windowCount"
+        /** On a device row: the challenge it may sign once, and when that stops being usable (epoch millis). */
+        private const val CHALLENGE = "keyChallenge"
+        private const val CHALLENGE_EXPIRES = "keyChallengeExpiresAt"
         /** A transaction cancelled for these reasons met a condition or another writer: read again and retry. */
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
         private val RETRYABLE_CANCELLATIONS = setOf(CONDITIONAL_CHECK_FAILED, "TransactionConflict")

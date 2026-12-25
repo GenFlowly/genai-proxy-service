@@ -86,6 +86,7 @@ class DesktopAuthRouteTableTest {
             "POST /api/v1/devices/{deviceId}/revoke",
             "GET /api/v1/devices/{deviceId}/audit",
             "GET /api/v1/devices/{deviceId}/keys",
+            "POST /api/v1/devices/{deviceId}/challenge",
             "POST /api/v1/sync/build",
             "POST /api/v1/sync/blobs",
             "POST /api/v1/developer/api-keys",
