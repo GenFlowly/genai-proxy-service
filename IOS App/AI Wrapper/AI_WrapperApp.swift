@@ -19,6 +19,10 @@ struct AI_WrapperApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // `AsyncImage` and the app's other `URLSession.shared` loads (attachment thumbnails among
+        // them) keep responses in memory only. First, before anything creates the shared session.
+        URLCache.shared.removeAllCachedResponses()
+        URLCache.shared = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 0)
         LegacyDefaults.removeStaleValues()
         KeychainVault().migrateLegacyItems()
         #if DEBUG
@@ -322,6 +326,7 @@ struct AI_WrapperApp: App {
                 }
                 .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { previous, phase in
+                    if phase == .active { CacheStore.shared.reopenIfNeeded() }
                     if phase == .active, previous == .background {
                         Task { await auth.checkSessionOnReturn() }
                         // Replies that finished while away show as unread.
