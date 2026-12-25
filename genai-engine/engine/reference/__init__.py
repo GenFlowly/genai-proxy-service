@@ -2,9 +2,10 @@
 sees read-only and none can change, copied from where the proxy and the Mac
 app keep theirs (those copies stay where they are).
 
-- agents/: the System agents, each the proxy's AgentResponse JSON (the Mac
-  app's bundled Code agents, and the proxy's agent templates as their
-  committed graphs; agent_templates/ holds their spec files).
+- agents/: the System agents, each the proxy's AgentResponse JSON (the
+  default Chat agent as the cloud's admin published it, the Mac app's bundled
+  Code agents, and the proxy's agent templates as their committed graphs;
+  agent_templates/ holds their spec files).
 - helpers/builtin-helpers.json: the built-in helpers (HelperService.builtIns).
 - request_agents/: the default actions (RequestType) and the proxy's
   request-agent defaults.

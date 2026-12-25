@@ -262,6 +262,10 @@ def build_fake_host(token: bytes, script: Script):
     async def openai_models(request: Request):
         return _checked("openai", "llm", request)
 
+    @app.get("/vendor/anthropic/v1/models")
+    async def anthropic_models(request: Request):
+        return _checked("anthropic", "llm", request)
+
     @app.post("/vendor/voyage/v1/embeddings")
     async def voyage_embed(request: Request):
         return _checked("voyage", "embedding", request)

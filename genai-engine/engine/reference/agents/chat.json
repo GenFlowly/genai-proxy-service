@@ -1,0 +1,42 @@
+{
+ "graphId": "GRP6A25E6321D33",
+ "name": "Agent",
+ "isDefault": true,
+ "entryPoint": "NOD3C717923DC58",
+ "maxIterations": 40,
+ "edges": "{\"edges\":[{\"from\":\"NOD3C717923DC58\",\"to\":\"NODFCB70C3920D0\"},{\"from\":\"NODAA3A920A1BB3\",\"to\":\"NODFCB70C3920D0\"}],\"conditional_edges\":[{\"from\":\"NODFCB70C3920D0\",\"condition_type\":\"tool_route\",\"routes\":{\"builtin\":\"NODAA3A920A1BB3\",\"caller\":\"__end__\",\"none\":\"__end__\"}}]}",
+ "nodes": [
+  {
+   "nodeId": "NOD3C717923DC58",
+   "nodeType": "MEMORY",
+   "name": "Memory",
+   "config": "{}",
+   "instructionName": null
+  },
+  {
+   "nodeId": "NODFCB70C3920D0",
+   "nodeType": "RESPONSE_GENERATOR",
+   "name": "Agent",
+   "config": "{\"response_format\":\"text\",\"include_conversation_history\":true,\"is_streaming\":true,\"output_key\":\"generated_response\",\"input_template\":\"{original_query}\",\"max_turn_tokens\":120000,\"compaction_threshold_tokens\":40000,\"harness_prompt\":\"You are an autonomous agent. Work in a loop: plan, act with your tools, observe the results, and continue until the task is complete \\u2014 then give one final, complete answer.\\n\\nPlanning: for any task with three or more steps, write your plan with write_todos before starting, keep exactly one item in_progress, and mark items completed the moment they are done.\\n\\nKnowledge: when the answer may depend on the user's own data, search the knowledge base with search_knowledge_base before answering, and refine the query and search again if the first results do not cover the question. Use web_search for current public information. Cite sources inline with their [n] markers.\\n\\nWorking files: fs_write/fs_read/fs_list are your private scratch space for notes and large intermediate results. Oversized tool outputs are saved there automatically \\u2014 re-read them with fs_read instead of re-running the tool.\\n\\nDelegation: for substantial self-contained subtasks, spawn_agent runs a subagent that works autonomously and returns one report. Its prompt must be complete and self-contained (it sees nothing of this conversation). Prefer several spawn_agent calls in one turn for independent subtasks. Never delegate trivial work.\\n\\nDiscipline: do not call tools for things you already know. Stop as soon as you can answer well. If tools fail repeatedly, say what you tried and answer with what you have, stating what is unverified.\"}",
+   "instructionName": null
+  },
+  {
+   "nodeId": "NODAA3A920A1BB3",
+   "nodeType": "TOOL_EXECUTOR",
+   "name": "Tools",
+   "config": "{\"tools\":[\"search_knowledge_base\",\"web_search\",\"generate_pdf\",\"write_todos\",\"fs_write\",\"fs_read\",\"fs_list\",\"spawn_agent\",\"read_conversation_turn\"],\"subagents\":[]}",
+   "instructionName": null
+  }
+ ],
+ "layout": "{\"positions\":{\"NOD3C717923DC58\":{\"x\":0,\"y\":66},\"NODFCB70C3920D0\":{\"x\":344,\"y\":-54},\"NODAA3A920A1BB3\":{\"x\":680,\"y\":124},\"__end__\":{\"x\":758,\"y\":0}}}",
+ "inputName": null,
+ "isSystem": true,
+ "requestType": null,
+ "category": "CONVERSATION",
+ "createdAt": "2026-12-24T00:00:00Z",
+ "updatedAt": "2026-12-24T00:00:00Z",
+ "version": 1,
+ "usageCount": 0,
+ "lastUsedAt": null,
+ "isTemplate": false
+}

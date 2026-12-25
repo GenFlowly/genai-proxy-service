@@ -103,8 +103,21 @@ function enginePackage(version: string): FakeEnginePackage {
 }
 
 /**
- * The Models card as a person leaves it before the first turn: the vendor whose key is on this Mac
- * switched on (the wizard keeps the key; the page picks no model by itself) and its first model chosen.
+ * The Models card as the wizard leaves it (UA-667): the vendor whose key is on this Mac is switched on
+ * with its default model chosen by the key save itself, so nobody toggles anything before the first turn.
+ */
+async function modelIsOn(window: Page, vendor: string): Promise<void> {
+  const toggle = window.getByTestId(`vendor-toggle-${vendor}`);
+  await expect(toggle).toBeVisible({ timeout: 30_000 });
+  await expect(toggle).toBeChecked({ timeout: 30_000 });
+  const model = window.getByTestId(`model-select-${vendor}`);
+  await expect(model).toBeVisible({ timeout: 15_000 });
+  expect(await model.inputValue()).not.toBe('');
+}
+
+/**
+ * The Models card before a turn: as This Mac it is already on (step 1 checks that); as the account the card
+ * follows the cloud's preferences, which know nothing of this Mac's key save, so the switch is turned on here.
  */
 async function modelOn(window: Page, vendor: string): Promise<void> {
   const toggle = window.getByTestId(`vendor-toggle-${vendor}`);
@@ -269,6 +282,11 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(page().getByTestId('generate-button')).toBeVisible({ timeout: 30_000 });
     expect(vaultNames(profile, 'llm')).toEqual(['local/openai']);
     if (!LIVE_KEYS) expect(vendor.calls.map((call) => [call.url.split('?')[0], call.authorization === `Bearer ${KEY}`])).toEqual([['/v1/models', true]]);
+    // The key's vendor is on with a model chosen, and the Agent card shows the seeded default Chat agent (UA-667).
+    await modelIsOn(page(), 'OPENAI');
+    const picker = page().getByTestId('agent-picker-select');
+    await expect(picker).toBeVisible({ timeout: 30_000 });
+    await expect(picker.locator('option:checked')).toHaveText('Agent (System, Default)');
     await shot('03-chat-home');
   });
 

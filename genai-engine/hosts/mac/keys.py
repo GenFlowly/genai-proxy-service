@@ -224,6 +224,41 @@ async def keep(partition: str, namespace: str, vendor: str, value: str, *, check
     return verdict
 
 
+def default_model(vendor: str) -> Optional[str]:
+    """The model a vendor's key starts on: the engine's default for it, else
+    the first of its catalog, which is what the page's switch picks."""
+    from graph.llm_factory import _DEFAULTS
+    from hosts.mac import models
+
+    catalog = models.catalog_id(vendor)
+    return _DEFAULTS.get(catalog) or next(iter(models._chat_models(catalog)), None)
+
+
+def select_on_first_key(partition: str, vendor: str, ai_vendor: str) -> None:
+    """A vendor's first key switches it on: its default model is selected and
+    it takes the next place in the failover order, mirrored into the profile's
+    preferredModels as a Settings save would be. The cloud ranks keys by
+    priority, then by the one added first (getPrimaryProvider), so the first
+    vendor stays primary when a second is added; a vendor set up before keeps
+    its model and place, and a model the profile already prefers is kept."""
+    from hosts.mac import onboard
+
+    row = meta(partition, "llm", vendor)
+    if row.get("selectedModel"):
+        return
+    preferred = next((m.get("model") for m in onboard.preferences(partition).get("preferredModels") or []
+                      if isinstance(m, dict) and m.get("aiVendor") == ai_vendor and m.get("model")), None)
+    model = preferred or default_model(vendor)
+    if not model:
+        return
+    taken = [meta(partition, "llm", other).get("priority") or 0 for ns, other in stored(partition)
+             if ns == "llm" and other != vendor]
+    _write_meta(partition, "llm", vendor, aiVendor=ai_vendor, selectedModel=model,
+                priority=row.get("priority") or max(taken, default=0) + 1)
+    if not preferred:
+        onboard.mirror_preferred_model(partition, ai_vendor, model, None)
+
+
 # --- the page's shapes ------------------------------------------------------------
 
 def _refusal(verdict: str) -> str:
@@ -309,6 +344,7 @@ async def store_api_key(request: Request):
     if verdict != "valid":
         return {"apiKeyStatus": {"aiVendor": ai_vendor, "isAPIKeyValid": False, "status": _STATUS_INVALID,
                                  "updateSuccessful": False, "code": _refusal(verdict)}}
+    await asyncio.to_thread(select_on_first_key, ident.partition, vendor, ai_vendor)
     names = await stored_async(ident.partition)
     status = await asyncio.to_thread(api_key_status, ident.partition, vendor, names, ai_vendor)
     return {"apiKeyStatus": {**status, "updateSuccessful": True}}
