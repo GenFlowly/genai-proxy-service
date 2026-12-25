@@ -1593,7 +1593,7 @@
         "settingsTitle": "AI data sharing",
         "agreedOn": "You agreed on {{date}}.",
         "manageServices": "Manage your connected services",
-        "macNote": "On this Mac, your conversations and keys stay on this Mac. Signing in syncs them to your account."
+        "macNote": "On this Mac, your keys stay on your Mac, encrypted, and your messages go from it straight to each provider. With no account, nothing goes to Unbiase AI except crash reports, which you can switch off in Settings. When you sign in, your conversations, agents, instructions, memories and connectors sync to your account, and your keys sync to your other Macs, still encrypted."
     },
     "onboarding": {
         "stepLabel": "Step {{current}} of {{total}}",
@@ -4186,7 +4186,7 @@
         },
         "privacy": {
             "eyebrow": "Privacy",
-            "title": "Your prompts, your keys, your server if you want.",
+            "title": "Your prompts, your keys, your Mac if you want.",
             "cards": {
                 "openSource": {
                     "title": "Open source",
@@ -4194,7 +4194,11 @@
                 },
                 "keys": {
                     "title": "Your own API keys",
-                    "text": "Connect keys from each provider and pay them directly."
+                    "text": "Add a key from each provider and pay them directly. In the Mac app, keys stay on your Mac, encrypted. Signing in syncs them to your other Macs, still encrypted."
+                },
+                "onYourMac": {
+                    "title": "Everything on your Mac",
+                    "text": "Without an account, the Mac app runs chat, agents, memory and search on your Mac. Nothing goes to Unbiase AI except crash reports, which you can switch off. Sign in and your conversations, agents, instructions and memories sync to your account."
                 },
                 "noAds": {
                     "title": "No ads",
