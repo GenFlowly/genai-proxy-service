@@ -1,10 +1,13 @@
 package com.genflowly.activity.desktop
 
 import com.genflowly.Routes
+import com.genflowly.config.AppConfig
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.DeviceMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.errorResponse
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.GetDeviceAuditResponse
@@ -18,19 +21,22 @@ import com.genflowly.service.DesktopReleaseService
 import com.genflowly.service.DeviceKeyDeliveryService
 import com.genflowly.service.KeyDeliveryUnavailableException
 import com.genflowly.utils.desktopRunnerId
+import com.genflowly.utils.isP256PublicKey
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveText
 import io.ktor.server.request.userAgent
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.json.Json
+import java.time.Duration
 import java.time.Instant
-import java.util.Base64
 
 /** A Mac's name, as long as a host name gets. */
 const val MAX_DEVICE_NAME_CHARS = 128
@@ -42,20 +48,42 @@ private const val MAX_APP_VERSION_CHARS = 64
 /** The one curve a device key is made on. */
 const val DEVICE_KEY_ALG = "P-256"
 
+/**
+ * How many Macs an account may hold: [maxActive] registrations not revoked, and
+ * [registrationsPerHour] new ones in any hour (DEVICE_MAX_ACTIVE, DEVICE_REGISTRATIONS_PER_HOUR).
+ * A Mac refreshing its own registration counts against neither.
+ */
+data class DeviceLimits(
+    val maxActive: Int = AppConfig.DEFAULT_DEVICE_MAX_ACTIVE,
+    val registrationsPerHour: Int = AppConfig.DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
+) {
+    companion object {
+        fun of(appConfig: AppConfig) = DeviceLimits(
+            appConfig.deviceMaxActive.takeIf { it > 0 } ?: AppConfig.DEFAULT_DEVICE_MAX_ACTIVE,
+            appConfig.deviceRegistrationsPerHour.takeIf { it > 0 } ?: AppConfig.DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR,
+        )
+    }
+}
+
+private val REGISTRATION_WINDOW: Duration = Duration.ofHours(1)
+
 private val deviceJson = Json { ignoreUnknownKeys = true }
 
 /**
  * The Macs signed in to an account (UA-633). A Mac registers its device key at an interactive
  * sign-in; the web app lists the account's Macs, revokes one, and reads which keys the cloud
- * handed it. Signed in like the runner's routes: the Mac app's bearer or the web app's, with the
- * Mac app's minimum version gate ([DesktopVersionGate]) for the Mac app alone. The Mac that
- * asks is `current` in the list, known by the runner id in its user agent.
+ * handed it. Signed in like the runner's routes: an Auth0 JWT only (the Mac app's or the web
+ * app's, never a developer API key), with the Mac app's minimum version gate
+ * ([DesktopVersionGate]) for the Mac app alone. The Mac that asks is `current` in the list,
+ * known by the runner id in its user agent. A new registration counts against [limits].
  */
 fun Route.registerDeviceRoutes(
     devices: CustomerDeviceRepository,
     customerProfileService: CustomerProfileService,
     releases: DesktopReleaseService? = null,
     keyDelivery: DeviceKeyDeliveryService? = null,
+    limits: DeviceLimits = DeviceLimits(),
+    clock: () -> Instant = Instant::now,
 ) {
     desktopRunnerRoutes(releases) {
         post(Routes.DEVICES, {
@@ -63,7 +91,10 @@ fun Route.registerDeviceRoutes(
             summary = "Register this Mac on the account"
             description = "Body { deviceId (the Mac app's runner id), name (at most $MAX_DEVICE_NAME_CHARS characters), " +
                 "publicKey (P-256 SPKI, base64), alg (\"$DEVICE_KEY_ALG\"), appVersion }. Creates the Mac's row or " +
-                "refreshes it: a Mac registers again at every sign-in. 403 DEVICE_REVOKED once the account revoked it."
+                "refreshes it: a Mac registers again at every sign-in, with the key it registered first " +
+                "(409 DEVICE_KEY_CHANGED for another). 403 DEVICE_REVOKED once the account revoked it; a revoked Mac " +
+                "that made a new key registers anew. A new Mac is refused past the account's limits: 409 " +
+                "DEVICE_LIMIT_REACHED, 429 DEVICE_REGISTRATIONS_RATE_LIMITED."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val body = runCatching { deviceJson.decodeFromString<RegisterDeviceRequest>(call.receiveText()) }.getOrNull()
@@ -72,9 +103,24 @@ fun Route.registerDeviceRoutes(
                 return@post call.respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_RUNNER_ID_INVALID, "runnerId" to body.deviceId)
             }
             if (!body.isValid()) return@post call.respondMessage(HttpStatusCode.BadRequest, DeviceMessage.DEVICE_INVALID, "maxName" to MAX_DEVICE_NAME_CHARS)
+            val existing = devices.get(customerId, body.deviceId)
+            val newRegistration = existing == null || (existing.device.revokedAt != null && existing.publicKey != body.publicKey)
+            if (newRegistration) {
+                val counts = devices.registrationCounts(customerId, clock().minus(REGISTRATION_WINDOW))
+                if (counts.active >= limits.maxActive) {
+                    return@post call.respondMessage(HttpStatusCode.Conflict, DeviceMessage.DEVICE_LIMIT_REACHED, "max" to limits.maxActive)
+                }
+                if (counts.registeredSince >= limits.registrationsPerHour) {
+                    call.response.header(HttpHeaders.RetryAfter, REGISTRATION_WINDOW.seconds.toString())
+                    return@post call.respondMessage(HttpStatusCode.TooManyRequests, DeviceMessage.DEVICE_REGISTRATIONS_RATE_LIMITED)
+                }
+            }
             val registration = DeviceRegistration(body.deviceId, body.name.trim(), body.publicKey, body.alg, body.appVersion.trim())
-            val record = devices.register(customerId, registration)
-                ?: return@post call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_REVOKED)
+            val record = try {
+                devices.register(customerId, registration)
+            } catch (e: ConflictException) {
+                return@post call.respond(HttpStatusCode.Conflict, errorResponse(e.serverMessage, e.params))
+            } ?: return@post call.respondMessage(HttpStatusCode.Forbidden, DeviceMessage.DEVICE_REVOKED)
             call.respond(record.shown(call))
         }
 
@@ -153,7 +199,7 @@ private fun RegisterDeviceRequest.isValid(): Boolean {
     if (alg != DEVICE_KEY_ALG) return false
     if (appVersion.isBlank() || appVersion.length > MAX_APP_VERSION_CHARS) return false
     if (publicKey.isBlank() || publicKey.length > MAX_PUBLIC_KEY_CHARS) return false
-    return runCatching { Base64.getDecoder().decode(publicKey) }.getOrNull()?.isNotEmpty() == true
+    return isP256PublicKey(publicKey)
 }
 
 /** The device as the caller sees it: current when the caller is that Mac. */

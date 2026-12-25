@@ -56,7 +56,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
         }) {
             val principal = call.principal<JWTPrincipal>()
             val sub = principal?.payload?.subject ?: return@post call.respond(HttpStatusCode.Unauthorized)
-            val client = "REACT_APP"
+            val client = call.profileClient(customerProfileService)
             
             val request = call.receive<UpdateUsernameRequest>()
             
@@ -103,7 +103,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
         }) {
             val principal = call.principal<JWTPrincipal>()
             val sub = principal?.payload?.subject ?: return@post call.respond(HttpStatusCode.Unauthorized)
-            val client = "REACT_APP"
+            val client = call.profileClient(customerProfileService)
             
             val request = call.receive<UpdateDiscoverabilityRequest>()
             
@@ -133,7 +133,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
         }) {
             val principal = call.principal<JWTPrincipal>()
             val sub = principal?.payload?.subject ?: return@post call.respond(HttpStatusCode.Unauthorized)
-            val client = "REACT_APP"
+            val client = call.profileClient(customerProfileService)
 
             try {
                 customerProfileService.completeOnboarding(sub, client)
@@ -162,7 +162,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
         }) {
             val principal = call.principal<JWTPrincipal>()
             val sub = principal?.payload?.subject ?: return@post call.respond(HttpStatusCode.Unauthorized)
-            val client = "REACT_APP"
+            val client = call.profileClient(customerProfileService)
 
             try {
                 val acceptedAt = customerProfileService.acceptAiDataConsent(sub, client)

@@ -437,7 +437,7 @@ fun Application.configureRouting(
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
-        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys) }
+        devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.activity.desktop.DeviceLimits.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null) {
             registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, appConfig.syncVectorsMaxRows, desktopReleases)
         }
@@ -447,7 +447,7 @@ fun Application.configureRouting(
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)
-        registerOnboardCustomerRoutes(customerProfileService, appConfig)
+        registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain))
         registerGetTextGenerationModelsRoutes(aiModelsService, customerProfileService, vendorAllowlistService)
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService)
@@ -486,7 +486,7 @@ fun Application.configureRouting(
         registerGetAgentRoutes(graphService, customerProfileService)
         registerAgentSpecRoutes(agentSpecService, customerProfileService)
         registerProviderStatsRoutes(providerStatsService, customerProfileService)
-        registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
+        registerUpdateAgentRoutes(graphService, customerProfileService, adminGuard)
         registerVersioningRoutes(versioningService, customerProfileService)
         registerAgentTestRunRoutes(agentTestRuns, customerProfileService)
         registerForkAgentRoutes(graphService, customerProfileService)

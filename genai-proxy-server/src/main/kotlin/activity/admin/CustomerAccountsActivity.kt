@@ -23,7 +23,9 @@ private val logger = LoggerFactory.getLogger("CustomerAccountsActivity")
  * customer id, and change their class (BYOK, PAYGO) and tier (FREE, PAID).
  * Behind [adminRoutes], hidden from the public spec; the PATCH is audited
  * with the customer id as its target, and answers 409 PAYGO_DISABLED while
- * PAYGO is off. Nothing here is cached by the browser.
+ * PAYGO is off. A lookup reads people's identities, so it is audited too,
+ * refused or not: what kind of query it was and the customer ids it found,
+ * never the query itself. Nothing here is cached by the browser.
  */
 fun Route.registerCustomerAccountRoutes(
     customerAccounts: CustomerAccountAdminService,
@@ -33,8 +35,14 @@ fun Route.registerCustomerAccountRoutes(
         get(Routes.ADMIN_CUSTOMERS_LOOKUP, { hidden = true }) {
             call.respondingAdminErrors(logger, "Customer lookup failed") {
                 val query = call.request.queryParameters["q"]
-                    ?: invalidInput(PaygoMessage.PAYGO_LOOKUP_QUERY_INVALID, "max" to CustomerAccountAdminService.MAX_QUERY_LENGTH)
+                val kind = if (query != null && '@' in query) "email" else "id or username"
+                call.auditRead("customer lookup by $kind")
+                if (query == null) invalidInput(PaygoMessage.PAYGO_LOOKUP_QUERY_INVALID, "max" to CustomerAccountAdminService.MAX_QUERY_LENGTH)
                 val customers = customerAccounts.lookup(query)
+                call.auditRead(
+                    "customer lookup by $kind: ${customers.size} found ${customers.joinToString(",") { it.customerId }}".trim(),
+                    customers.singleOrNull()?.customerId,
+                )
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respond(AdminCustomerLookupResponse(customers))
             }

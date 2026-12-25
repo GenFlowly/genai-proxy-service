@@ -662,26 +662,34 @@ class GraphService(
         graphId: String,
         req: UpdateAgentRequest,
         /**
-         * True when the caller passed the admin allowlist: admins edit
-         * System-owned agents in place (they ARE the System operator);
-         * for everyone else System agents are strictly read-only.
+         * True when the caller is the System operator: server-side seeding,
+         * or an admin the caller's route authorized. For everyone else
+         * System agents are strictly read-only.
          */
         isAdmin: Boolean = false,
+    ): AgentResponse = updateAgent(customerId, graphId, req) { isAdmin }
+
+    /**
+     * [updateAgent], asking [mayEditSystemAgent] only when [graphId] is a
+     * System agent: true edits it in place as the System operator.
+     */
+    suspend fun updateAgent(
+        customerId: String,
+        graphId: String,
+        req: UpdateAgentRequest,
+        mayEditSystemAgent: suspend () -> Boolean,
     ): AgentResponse {
         val currentGraph = graphRepository.getCustomerGraph(graphId)
             ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         val owner = currentGraph["customerId"]?.s()
 
-        if (owner == SYSTEM_GRAPH_OWNER && isAdmin) {
-            // isDefault is left untouched (null): the System default graph
-            // must stay default, and request-type agents must stay non-default.
-            return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
-        }
-
         // System agents are read-only for customers; deriving an editable copy
         // happens only through the explicit [forkAgent] flow.
         if (owner == SYSTEM_GRAPH_OWNER) {
-            throw SystemAgentEditForbiddenException(graphId)
+            if (!mayEditSystemAgent()) throw SystemAgentEditForbiddenException(graphId)
+            // isDefault is left untouched (null): the System default graph
+            // must stay default, and request-type agents must stay non-default.
+            return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
         }
 
         requireInput(owner == customerId, AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
