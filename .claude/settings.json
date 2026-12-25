@@ -29,7 +29,8 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/scan-edit.sh\"",
-            "timeout": 60
+            "timeout": 30,
+            "async": true
           }
         ]
       }
