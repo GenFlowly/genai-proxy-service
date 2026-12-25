@@ -124,9 +124,9 @@ private struct CitationCard: View {
                 .padding(.bottom, offset == sources.count - 1 ? 0 : 8)
             }
         }
-        .environment(\.openURL, OpenURLAction { _ in
+        .environment(\.openURL, OpenURLAction { url in
             onOpen()
-            return .systemAction
+            return ContentLinks.allows(url) ? .systemAction : .discarded
         })
     }
 }

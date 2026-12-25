@@ -10,6 +10,12 @@ enum AppEnvironment: String {
         let raw = (try? AppConfig.reader.requiredString("APP_ENV")) ?? "development"
         return AppEnvironment(rawValue: raw) ?? .development
     }
+
+    /// Tokens from launch arguments (Debug builds only) sign in on the development stage only,
+    /// never on a stage the build doesn't name.
+    static func acceptsLaunchTokens(appEnv: String?) -> Bool {
+        appEnv == AppEnvironment.development.rawValue
+    }
 }
 
 /// App configuration — read from Info.plist, which takes each value from the stage file in

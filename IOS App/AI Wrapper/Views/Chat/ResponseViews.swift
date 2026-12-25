@@ -986,7 +986,7 @@ struct AttachmentCard: View {
             do {
                 let token = try await auth.getAccessTokenSilently()
                 let url = try await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId)
-                await UIApplication.shared.open(url)
+                ContentLinks.open(url)
             } catch {
                 failed = true
             }
@@ -1008,7 +1008,7 @@ struct ResolvedAttachmentThumbnails: View {
         WebFlowLayout(spacing: 8) {
             ForEach(images.filter { urls[$0.attachmentId] != nil }, id: \.attachmentId) { attachment in
                 if let url = urls[attachment.attachmentId] {
-                    Button { UIApplication.shared.open(url) } label: {
+                    Button { ContentLinks.open(url) } label: {
                         AsyncImage(url: url) { phase in
                             switch phase {
                             case .success(let image): image.resizable().scaledToFill()
