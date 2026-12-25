@@ -11,7 +11,9 @@ import { LayoutProvider } from "./context/LayoutContext";
 import * as serviceWorkerRegistration from './serviceWorkerRegistration';
 import { config } from './config/env';
 import { installFakeIdentityBridge } from './utils/hostIdentityDev';
+import { forgetDeviceContent } from './utils/contentStorage';
 
+forgetDeviceContent();
 startSentry();
 installFakeIdentityBridge(config.host.identity);
 
