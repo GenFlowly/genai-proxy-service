@@ -9,8 +9,10 @@
 # same checks by hand.
 #
 # The checks run in parallel; each prints its report under its name. The semgrep
-# repo rules and their fixtures fail closed. zizmor, actionlint and bandit only
-# warn when the tool cannot run here; CI runs them blocking (security-checks.yml).
+# repo rules and their fixtures, the workflow policy and the public-route table
+# fail closed. zizmor, actionlint and bandit only warn when the tool cannot run
+# here; CI runs them blocking (security-checks.yml). A suppression comment the
+# commit adds is a warning here and blocks in CI without a reason and a Linear id.
 set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -51,6 +53,33 @@ rule_fixtures() {
   "$tools/run-tool.sh" semgrep --metrics=off --disable-version-check --quiet --test "$tmp/rules/.semgrep"
 }
 
+with_yaml() {
+  if python3 -c 'import yaml' 2>/dev/null; then
+    python3 "$@"
+  elif command -v uv >/dev/null 2>&1; then
+    uv run --quiet --no-project --with 'pyyaml==6.0.5' python3 "$@"
+  else
+    echo "workflow policy: skipped here (needs PyYAML or uv); CI runs it on the pull request."
+  fi
+}
+
+# HEAD's policy script and the staged one, on the staged workflows and actions: a change to
+# the script can add checks to its own commit, never drop one.
+workflow_policy() {
+  local tree="$tmp/policy" status=0 script
+  export_staged "$tree" .github/workflows .github/actions || return 2
+  for rev in HEAD ""; do
+    script="$tmp/policy-${rev:-index}.py"
+    git -c core.fsmonitor=false show "$rev:.github/scripts/workflow_policy_check.py" >"$script" 2>/dev/null || continue
+    if [ -z "$rev" ] && cmp -s "$script" "$tmp/policy-HEAD.py"; then
+      continue
+    fi
+    echo "${rev:-staged} .github/scripts/workflow_policy_check.py:"
+    with_yaml "$script" "$tree" || status=1
+  done
+  return "$status"
+}
+
 if has '\.(kt|kts|py|ts|tsx|js|jsx|mjs|cjs|swift|ya?ml)$|(^|/)Dockerfile[^/]*$|\.dockerfile$'; then
   start "semgrep repo rules" python3 "$tools/diff-findings.py" semgrep --staged --required \
     --config .semgrep --label "semgrep repo rules"
@@ -67,13 +96,22 @@ fi
 if has '^(genai-engine|encoding-server|encoding-library)/.*\.py$'; then
   start "bandit" python3 "$tools/diff-findings.py" bandit --staged
 fi
+if has '^\.github/(workflows|actions|scripts)/'; then
+  start "workflow policy" workflow_policy
+fi
+if has '^genai-proxy-server/(src/main/.*\.kt|AGENTS\.md)$'; then
+  start "public-route table" python3 "$tools/check-public-routes.py" --staged
+fi
+start "suppressions" python3 "$tools/diff-findings.py" suppressions --staged
 
 wait
 
 failed=0
 for name in ${names[@]+"${names[@]}"}; do
   status=$(cat "$tmp/$name.status" 2>/dev/null || echo 2)
-  if [ "$status" = 0 ]; then
+  if [ "$status" = 0 ] && grep -q '^warning:' "$tmp/$name.log" 2>/dev/null; then
+    echo "security check: $name passed, with warnings"
+  elif [ "$status" = 0 ]; then
     echo "security check: $name passed"
   else
     echo "security check: $name FAILED"

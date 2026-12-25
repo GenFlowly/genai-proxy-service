@@ -56,3 +56,24 @@ repos:
         language: system
         pass_filenames: false
         files: '^(genai-engine|encoding-server|encoding-library)/.*\.py$'
+
+      - id: workflow-policy
+        name: workflow policy (.github/scripts/workflow_policy_check.py)
+        entry: python3 .github/scripts/workflow_policy_check.py .
+        language: system
+        pass_filenames: false
+        files: '^\.github/(workflows|actions|scripts)/'
+
+      - id: public-route-table
+        name: public-route table (tools/security/check-public-routes.py)
+        entry: python3 tools/security/check-public-routes.py --staged
+        language: system
+        pass_filenames: false
+        files: '^genai-proxy-server/(src/main/.*\.kt|AGENTS\.md)$'
+
+      - id: suppressions
+        name: suppression comments the change adds (warnings)
+        entry: python3 tools/security/diff-findings.py suppressions --staged
+        language: system
+        pass_filenames: false
+        always_run: true
