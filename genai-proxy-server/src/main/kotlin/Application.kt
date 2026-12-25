@@ -4,9 +4,11 @@ package com.genflowly
 import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
 import com.genflowly.activity.admin.respondJwtChallenge
+import com.genflowly.config.RequestBodyBudget
 import com.genflowly.config.configureCors
 import com.genflowly.config.configureRateLimits
 import com.genflowly.config.configureRequestBodyLimits
+import com.genflowly.config.configureWebSockets
 import com.genflowly.config.configureRequestErrors
 import com.genflowly.config.configureRequestIds
 import com.genflowly.di.AppScope
@@ -122,11 +124,6 @@ fun Application.module() {
                 call.respondText(meterRegistry.scrape())
             }
         }
-    }
-
-    install(io.ktor.server.websocket.WebSockets) {
-        pingPeriodMillis = 30_000
-        timeoutMillis = 60_000
     }
 
     install(OpenApi) {
@@ -358,6 +355,7 @@ fun Application.module() {
     }
 
     val auth0Config = get<com.genflowly.config.AppConfig>()
+    configureWebSockets(auth0Config.serving.webSocketMaxFrameBytes)
     if (auth0Config.isProduction && System.getenv("LOG_CONTENT")?.trim().equals("true", ignoreCase = true)) {
         logger.warn("LOG_CONTENT=true is refused in production: no user content is logged")
     }
@@ -385,11 +383,14 @@ fun Application.module() {
         }
     }
 
-    configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins, auth0Config.serving.corsExtraHeaders)
+    configureCors(auth0Config.adminPanelOrigins, auth0Config.serving.corsAllowedOrigins)
     // After CORS, so a refused browser call still carries its CORS headers.
     configureRequestBodyLimits(
         auth0Config.serving.requestBodyLimitBytes,
         mapOf(Routes.SYNC_VECTORS to auth0Config.serving.syncVectorsBodyLimitBytes),
+        RequestBodyBudget(
+            maxOf(auth0Config.serving.requestBodyBudgetBytes, auth0Config.serving.requestBodyLimitBytes, auth0Config.serving.syncVectorsBodyLimitBytes),
+        ),
     )
     configureRateLimits(auth0Config.serving.rateLimitPerIpPerMinute)
 

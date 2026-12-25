@@ -43,17 +43,20 @@ class FakeHTMLRewriter {
 }
 
 let calls;
+let sentHeaders;
 let logs;
 let upstream;
 
 beforeEach(() => {
   calls = [];
+  sentHeaders = [];
   logs = [];
   upstream = () => new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
   globalThis.HTMLRewriter = FakeHTMLRewriter;
   globalThis.fetch = async (input) => {
     const request = input instanceof Request ? input : new Request(input);
     calls.push({ url: request.url, method: request.method });
+    sentHeaders.push(Object.fromEntries(request.headers));
     return upstream(request);
   };
   console.log = (entry) => logs.push(entry);
@@ -88,6 +91,28 @@ describe("the router worker", () => {
     assert.deepEqual(calls, [{ url: "https://api.example.test/api/v1/chat", method: "OPTIONS" }]);
     assert.equal(response.status, 204);
     assert.equal(response.headers.get("access-control-allow-origin"), "https://genflowly.test");
+  });
+
+  test("an API request reaches the API without the client's own address headers", async () => {
+    await run("https://genflowly.test/api/v1/models", {
+      headers: {
+        authorization: "Bearer t",
+        "fly-client-ip": "203.0.113.9",
+        "Fly-Forwarded-Port": "443",
+        "x-forwarded-for": "198.51.100.1",
+        "X-Forwarded-Proto": "http",
+        "x-real-ip": "192.0.2.4",
+        forwarded: "for=192.0.2.5",
+        "x-request-id": "rid-1",
+      },
+    });
+    assert.equal(calls.length, 1);
+    const sent = sentHeaders[0];
+    for (const name of ["fly-client-ip", "fly-forwarded-port", "x-forwarded-for", "x-forwarded-proto", "x-real-ip", "forwarded"]) {
+      assert.ok(!(name in sent), `${name} was forwarded: ${JSON.stringify(sent)}`);
+    }
+    assert.equal(sent.authorization, "Bearer t");
+    assert.equal(sent["x-request-id"], "rid-1");
   });
 
   test("adds no CORS header of its own to an API response", async () => {

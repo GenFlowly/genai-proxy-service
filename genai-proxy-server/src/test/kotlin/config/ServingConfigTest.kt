@@ -10,22 +10,20 @@ class ServingConfigTest {
         ServingConfig.fromEnv(environment) { name -> vars.toMap()[name] }
 
     @Test
-    fun `production serves no docs unless asked to`() {
+    fun `docs are served only when API_DOCS_ENABLED is true, whatever APP_ENV says`() {
         assertFalse(config("production").apiDocsEnabled)
-        assertTrue(config("production", "API_DOCS_ENABLED" to "true").apiDocsEnabled)
-        assertTrue(config("development").apiDocsEnabled)
-        assertFalse(config("development", "API_DOCS_ENABLED" to "false").apiDocsEnabled)
+        assertFalse(config("development").apiDocsEnabled)
+        assertFalse(config(ServingConfig.environmentOf(null)).apiDocsEnabled)
+        assertFalse(config("prodution").apiDocsEnabled)
+        assertFalse(config("development", "API_DOCS_ENABLED" to "yes").apiDocsEnabled)
+        assertTrue(config("development", "API_DOCS_ENABLED" to "true").apiDocsEnabled)
+        assertTrue(config("production", "API_DOCS_ENABLED" to "TRUE").apiDocsEnabled)
     }
 
     @Test
-    fun `origins and headers are read lowercase, without trailing slashes`() {
-        val serving = config(
-            "production",
-            "CORS_ALLOWED_ORIGINS" to " https://GenFlowly.com/, https://www.genflowly.com ,",
-            "CORS_ALLOWED_HEADERS_EXTRA" to "X-Extension",
-        )
+    fun `origins are read lowercase, without trailing slashes`() {
+        val serving = config("production", "CORS_ALLOWED_ORIGINS" to " https://GenFlowly.com/, https://www.genflowly.com ,")
         assertEquals(setOf("https://genflowly.com", "https://www.genflowly.com"), serving.corsAllowedOrigins)
-        assertEquals(setOf("x-extension"), serving.corsExtraHeaders)
         assertEquals(emptySet(), config("production").corsAllowedOrigins)
     }
 
@@ -44,6 +42,8 @@ class ServingConfigTest {
         val defaults = config("production")
         assertEquals(ServingConfig.DEFAULT_REQUEST_BODY_LIMIT_BYTES, defaults.requestBodyLimitBytes)
         assertEquals(ServingConfig.DEFAULT_RATE_LIMIT_PER_IP_PER_MINUTE, defaults.rateLimitPerIpPerMinute)
+        assertEquals(64L * 1024 * 1024, defaults.requestBodyBudgetBytes)
+        assertEquals(256L * 1024, defaults.webSocketMaxFrameBytes)
         val set = config("production", "REQUEST_BODY_LIMIT_BYTES" to "1024", "RATE_LIMIT_PER_IP_PER_MINUTE" to "0", "SYNC_VECTORS_BODY_LIMIT_BYTES" to "-5")
         assertEquals(1024L, set.requestBodyLimitBytes)
         assertEquals(0, set.rateLimitPerIpPerMinute)

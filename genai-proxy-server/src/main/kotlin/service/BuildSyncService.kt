@@ -412,7 +412,7 @@ class BuildSyncService(
             } catch (e: AgentSpecInvalidException) {
                 context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { it.message }); continue
             } catch (e: IllegalArgumentException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.message.orEmpty()); continue
+                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e)); continue
             }
             // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
             val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
@@ -446,7 +446,7 @@ class BuildSyncService(
                     },
                 )
             } catch (e: IllegalArgumentException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.message.orEmpty())
+                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e))
             }
         }
     }
@@ -1544,3 +1544,10 @@ class BuildSyncService(
         private val serverRefsSerializer = ListSerializer(McpServerRef.serializer())
     }
 }
+
+/**
+ * What a refused agent's sync reply says: a coded failure's own text (the server wrote it), never
+ * an uncoded exception's message, which can quote the spec (a parser's) or name server classes.
+ */
+internal fun rejectionDetail(e: Throwable): String =
+    if (e is com.genflowly.messages.HasServerMessage) e.serverMessage.text(e.params) else "it is not an agent this server can read"

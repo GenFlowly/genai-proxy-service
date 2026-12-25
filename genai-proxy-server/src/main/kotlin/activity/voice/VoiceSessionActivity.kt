@@ -116,6 +116,9 @@ fun voiceSessionSpecPath(): io.swagger.v3.oas.models.PathItem =
         }
     )
 
+/** session.init names a model, a persona and a conversation: a few kilobytes at most. */
+internal const val MAX_INIT_FRAME_BYTES = 64 * 1024
+
 /**
  * Authenticated WebSocket API for realtime voice conversations — the voice
  * counterpart of the generate-text-stream API. Same concepts, same persistence:
@@ -189,9 +192,10 @@ fun Route.registerVoiceSessionRoutes(
                     return@webSocket reject(VoiceMessage.VOICE_AI_DATA_CONSENT_REQUIRED)
                 }
 
-                val initText = (clientSession.incoming.receiveCatching().getOrNull() as? Frame.Text)
-                    ?.readText()
+                val initFrame = clientSession.incoming.receiveCatching().getOrNull() as? Frame.Text
                     ?: return@webSocket reject(VoiceMessage.VOICE_INIT_NOT_TEXT)
+                if (initFrame.data.size > MAX_INIT_FRAME_BYTES) return@webSocket reject(GeneralMessage.REQUEST_TOO_LARGE)
+                val initText = initFrame.readText()
 
                 val session = when (val result = voiceSessionService.initSession(customerId, initText)) {
                     is VoiceSessionService.SessionInitResult.Rejected -> return@webSocket reject(result.message, result.params, result.detail)

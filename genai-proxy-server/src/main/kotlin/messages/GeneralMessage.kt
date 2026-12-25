@@ -17,4 +17,5 @@ enum class GeneralMessage(override val english: String) : ServerMessage {
     AI_DATA_CONSENT_REQUIRED("Reload the app and agree to how your data is shared to continue."),
     REQUEST_TOO_LARGE("The request is too large."),
     RATE_LIMITED("Too many requests. Try again shortly."),
+    SERVER_BUSY("The server is busy. Try again shortly."),
 }

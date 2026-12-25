@@ -2,6 +2,7 @@ package com.genflowly.config
 
 import com.genflowly.messages.respondInternalError
 import io.ktor.client.request.get
+import io.ktor.client.request.options
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -24,6 +25,7 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.async
 import kotlinx.serialization.Serializable
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -131,5 +133,79 @@ class RequestLimitsTest {
         assertNull(limiter.tryAcquire("b"))
         assertNull(limiter.tryAcquire("c"))
         assertNull(limiter.tryAcquire("a"))
+    }
+
+    @Test
+    fun `preflights never spend the budget`() = testApplication {
+        var now = 0L
+        app(ClientRateLimiter(3, nanoTime = { now }))
+        repeat(5) {
+            val preflight = client.options("/api/v1/models") {
+                header("Fly-Client-IP", "203.0.113.8")
+                header(HttpHeaders.Origin, web)
+                header(HttpHeaders.AccessControlRequestMethod, "GET")
+            }
+            assertEquals(HttpStatusCode.OK, preflight.status)
+        }
+        repeat(3) { assertEquals(HttpStatusCode.OK, client.get("/api/v1/models") { header("Fly-Client-IP", "203.0.113.8") }.status) }
+        assertEquals(HttpStatusCode.TooManyRequests, client.get("/api/v1/models") { header("Fly-Client-IP", "203.0.113.8") }.status)
+    }
+
+    @Test
+    fun `an IPv6 client is one bucket per 64-bit prefix`() = testApplication {
+        var now = 0L
+        app(ClientRateLimiter(2, nanoTime = { now }))
+        suspend fun from(address: String) = client.get("/api/v1/models") { header("Fly-Client-IP", address) }.status
+        assertEquals(HttpStatusCode.OK, from("2001:db8:1:2::1"))
+        assertEquals(HttpStatusCode.OK, from("2001:db8:1:2:ffff:ffff:ffff:fffe"))
+        assertEquals(HttpStatusCode.TooManyRequests, from("2001:0db8:0001:0002:abcd::9"))
+        assertEquals(HttpStatusCode.OK, from("2001:db8:1:3::1"))
+    }
+
+    @Test
+    fun `addresses are keyed without a name lookup`() {
+        assertEquals("2001:db8:1:2::/64", rateLimitKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"))
+        assertEquals("2001:db8:1:2::/64", rateLimitKey("[2001:db8:1:2::7]"))
+        assertEquals("fe80:0:0:0::/64", rateLimitKey("fe80::1%eth0"))
+        assertEquals("203.0.113.9", rateLimitKey("203.0.113.9"))
+        assertEquals("192.0.2.1", rateLimitKey("::ffff:192.0.2.1"))
+        assertEquals("example.com", rateLimitKey("example.com"))
+        assertEquals("not:an:address:zz", rateLimitKey("not:an:address:zz"))
+    }
+
+    @Test
+    fun `bodies in flight past the budget are 503 with Retry-After, and the budget comes back`() = testApplication {
+        val budget = RequestBodyBudget(1500)
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        install(ContentNegotiation) { json() }
+        application {
+            configureRequestErrors()
+            configureRequestBodyLimits(1024, budget = budget)
+        }
+        routing {
+            post("/slow") {
+                val text = call.receiveText()
+                entered.complete(Unit)
+                release.await()
+                call.respondText(text.length.toString())
+            }
+            post("/fast") { call.respondText(call.receiveText().length.toString()) }
+        }
+        val first = kotlinx.coroutines.coroutineScope {
+            val slow = async { client.post("/slow") { setBody("a".repeat(1000)) } }
+            entered.await()
+            assertEquals(1000L, budget.inUse)
+            val busy = client.post("/fast") { setBody("b".repeat(1000)) }
+            assertEquals(HttpStatusCode.ServiceUnavailable, busy.status)
+            assertEquals("1", busy.headers[HttpHeaders.RetryAfter])
+            assertTrue("\"code\":\"SERVER_BUSY\"" in busy.bodyAsText())
+            assertEquals("300", client.post("/fast") { setBody("c".repeat(300)) }.bodyAsText())
+            release.complete(Unit)
+            slow.await()
+        }
+        assertEquals("1000", first.bodyAsText())
+        assertEquals(0L, budget.inUse)
+        assertEquals("1000", client.post("/fast") { setBody("d".repeat(1000)) }.bodyAsText())
     }
 }

@@ -291,12 +291,6 @@ class GenerationOrchestrator(
     }
 
     /**
-     * Validates an explicitly requested agent (graph): it must exist, not be
-     * deleted, and be owned by the customer or published by System. Same
-     * access rule as GraphService.getAgent. Returns its live row, or null
-     * for no agent (server-side default resolution).
-     */
-    /**
      * The checks every turn passes before any work, for a turn the engine path takes (UA-718),
      * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
      * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
@@ -320,6 +314,12 @@ class GenerationOrchestrator(
         paygoCaps?.requireWithinCaps(customerId)
     }
 
+    /**
+     * Validates an explicitly requested agent (graph): it must exist, not be
+     * deleted, and be owned by the customer or published by System. Same
+     * access rule as GraphService.getAgent. Returns its live row, or null
+     * for no agent (server-side default resolution).
+     */
     private suspend fun validateAgentAccess(agentId: String?, customerId: String): Map<String, AttributeValue>? {
         if (agentId.isNullOrBlank()) return null
         val item = graphRepository.getCustomerGraph(agentId)

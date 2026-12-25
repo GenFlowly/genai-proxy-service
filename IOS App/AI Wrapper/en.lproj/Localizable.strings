@@ -2769,6 +2769,9 @@
 "serverMessages.SYNC_TOO_LARGE" = "A sync push can carry at most {{maxRows}} rows per table and {{maxBytes}} MB in all.";
 "serverMessages.SYNC_EMBEDDING_MODEL_MISMATCH" = "These vectors were made with {{model}}, but the account embeds with {{expected}}. The Mac re-embeds and pushes again.";
 "serverMessages.SYNC_VECTORS_TOO_MANY" = "A vectors push can carry at most {{maxRows}} rows.";
+"serverMessages.VECTORS_TOO_MANY_ROWS" = "A vectors push or delete can carry at most {{max}} rows.";
+"serverMessages.VECTOR_DB_NOT_CONFIGURED" = "Connect a vector database in Settings first.";
+"serverMessages.EMBEDDING_KEY_MISSING" = "Add an embedding key in Settings first.";
 "serverMessages.VECTORS_COLLECTION_STALE" = "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
@@ -2796,6 +2799,7 @@
 "serverMessages.AI_DATA_CONSENT_REQUIRED" = "Reload the app and agree to how your data is shared to continue.";
 "serverMessages.REQUEST_TOO_LARGE" = "The request is too large.";
 "serverMessages.RATE_LIMITED" = "Too many requests. Try again shortly.";
+"serverMessages.SERVER_BUSY" = "The server is busy. Try again shortly.";
 "serverMessages.GENERATION_NO_AI_VENDOR" = "At least one AI vendor must be provided";
 "serverMessages.GENERATION_USAGE_NOT_FOUND" = "Message not found or usage not available";
 "serverMessages.GENERATION_RUN_NOT_ACTIVE" = "run is not active for this conversation";
