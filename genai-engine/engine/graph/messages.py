@@ -14,6 +14,8 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_CLI_MISSING": "{agent} isn't installed on this Mac.",
     "CODING_AGENT_CLI_SIGNED_OUT": "{agent} isn't signed in on this Mac.",
     "CODING_AGENT_NOT_APPROVED": "The coding agent's run wasn't approved on the Mac.",
+    # Nobody answered the run's dialog on the Mac (or the Mac is unattended), so nothing ran.
+    "CODING_AGENT_APPROVAL_NEEDED": "Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.",
     "CODING_AGENT_WORKSPACE_MISSING": "This Mac has no folder for the workspace '{workspace}'.",
     "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
     "CODING_AGENT_MODEL_UNKNOWN": "{agent} doesn't know the model '{model}'. Choose another model in the step.",
