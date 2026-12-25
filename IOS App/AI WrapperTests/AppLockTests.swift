@@ -5,7 +5,7 @@ import Foundation
 /// UA-696: the app switcher's snapshot shows no content, and coming back after a while asks for
 /// the device owner.
 struct AppLockGateTests {
-    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let start: TimeInterval = 1_000_000
 
     @Test func aWindowIsCoveredWheneverItsSceneIsNotActive() {
         let gate = AppLockGate(timeout: 300, lockedAtLaunch: false)
@@ -22,7 +22,7 @@ struct AppLockGateTests {
     @Test func aShortStayAwayDoesNotLock() {
         var gate = AppLockGate(timeout: 300, lockedAtLaunch: false)
         gate.enteredBackground(at: start)
-        let locked = gate.becameActive(at: start.addingTimeInterval(299), canLock: true)
+        let locked = gate.becameActive(at: start + 299, canLock: true)
         #expect(!locked)
         #expect(gate.cover(sceneIsActive: true) == .none)
     }
@@ -30,7 +30,7 @@ struct AppLockGateTests {
     @Test func theTimeoutLocks() {
         var gate = AppLockGate(timeout: 300, lockedAtLaunch: false)
         gate.enteredBackground(at: start)
-        let locked = gate.becameActive(at: start.addingTimeInterval(300), canLock: true)
+        let locked = gate.becameActive(at: start + 300, canLock: true)
         #expect(locked)
         #expect(gate.cover(sceneIsActive: true) == .lock)
         gate.unlock()
@@ -47,7 +47,7 @@ struct AppLockGateTests {
     /// Control Center, a system alert or the Face ID sheet only make the app inactive.
     @Test func goingInactiveWithoutLeavingDoesNotLock() {
         var gate = AppLockGate(timeout: 0, lockedAtLaunch: false)
-        let locked = gate.becameActive(at: start.addingTimeInterval(3_600), canLock: true)
+        let locked = gate.becameActive(at: start + 3_600, canLock: true)
         #expect(!locked)
         #expect(gate.cover(sceneIsActive: true) == .none)
     }
@@ -55,22 +55,24 @@ struct AppLockGateTests {
     @Test func theFirstMomentAwayCounts() {
         var gate = AppLockGate(timeout: 300, lockedAtLaunch: false)
         gate.enteredBackground(at: start)
-        gate.enteredBackground(at: start.addingTimeInterval(200))
-        let locked = gate.becameActive(at: start.addingTimeInterval(301), canLock: true)
+        gate.enteredBackground(at: start + 200)
+        let locked = gate.becameActive(at: start + 301, canLock: true)
         #expect(locked)
     }
 
+    /// The gate is fed `MonotonicClock` seconds: setting the device clock back into the timeout
+    /// changes nothing, and a monotonic reading that went back still locks.
     @Test func aClockSetBackLocks() {
         var gate = AppLockGate(timeout: 300, lockedAtLaunch: false)
         gate.enteredBackground(at: start)
-        let locked = gate.becameActive(at: start.addingTimeInterval(-86_400), canLock: true)
+        let locked = gate.becameActive(at: start - 86_400, canLock: true)
         #expect(locked)
     }
 
     @Test func signedOutOrWithoutAPasscodeNeverLocks() {
         var gate = AppLockGate(timeout: 0, lockedAtLaunch: true)
         gate.enteredBackground(at: start)
-        let locked = gate.becameActive(at: start.addingTimeInterval(600), canLock: false)
+        let locked = gate.becameActive(at: start + 600, canLock: false)
         #expect(!locked)
         #expect(gate.cover(sceneIsActive: true) == .none)
         #expect(gate.cover(sceneIsActive: false) == .brand)
@@ -79,10 +81,10 @@ struct AppLockGateTests {
     @Test func aReturnAfterTheTimeoutStartsAFreshCount() {
         var gate = AppLockGate(timeout: 300, lockedAtLaunch: false)
         gate.enteredBackground(at: start)
-        let locked = gate.becameActive(at: start.addingTimeInterval(10), canLock: true)
+        let locked = gate.becameActive(at: start + 10, canLock: true)
         #expect(!locked)
-        gate.enteredBackground(at: start.addingTimeInterval(400))
-        let locked2 = gate.becameActive(at: start.addingTimeInterval(450), canLock: true)
+        gate.enteredBackground(at: start + 400)
+        let locked2 = gate.becameActive(at: start + 450, canLock: true)
         #expect(!locked2)
     }
 
@@ -95,6 +97,64 @@ struct AppLockGateTests {
         #expect(AppLockGate.timeout(from: "soon") == 300)
         #expect(AppLockGate.timeout(from: "inf") == 300)
         #expect(AppLockGate(timeout: -5, lockedAtLaunch: false).timeout == 0)
+    }
+}
+
+struct MonotonicClockTests {
+    @Test func itCountsLikeUptimeAndNeverGoesBack() {
+        let first = MonotonicClock.now()
+        let second = MonotonicClock.now()
+        #expect(second >= first)
+        // It counts the time the device slept, which uptime doesn't, so it is never behind it.
+        #expect(first >= ProcessInfo.processInfo.systemUptime - 1)
+    }
+}
+
+/// UA-696: a new or restored iPad window, or one coming back to the foreground, draws content only
+/// once it is active, and never while the app is locked.
+struct SceneActivityTests {
+    private let unlocked = AppLockGate(timeout: 300, lockedAtLaunch: false)
+    private let locked = AppLockGate(timeout: 300, lockedAtLaunch: true)
+
+    @Test func aConnectingSceneIsCoveredUntilItActivates() {
+        var scenes = SceneActivity<Int>()
+        scenes.apply(.connecting, to: 1)
+        #expect(scenes.cover(for: 1, gate: unlocked) == .brand)
+        scenes.apply(.activated, to: 1)
+        #expect(scenes.cover(for: 1, gate: unlocked) == .none)
+    }
+
+    @Test func aSceneConnectingWhileLockedStartsLocked() {
+        var scenes = SceneActivity<Int>()
+        scenes.apply(.activated, to: 1)
+        scenes.apply(.connecting, to: 2)
+        #expect(scenes.cover(for: 2, gate: locked) == .lock)
+        scenes.apply(.activated, to: 2)
+        #expect(scenes.cover(for: 2, gate: locked) == .lock)
+        #expect(scenes.cover(for: 1, gate: locked) == .lock)
+    }
+
+    @Test func aSceneComingBackIsCoveredUntilItActivates() {
+        var scenes = SceneActivity<Int>()
+        scenes.apply(.activated, to: 1)
+        scenes.apply(.deactivating, to: 1)
+        #expect(scenes.cover(for: 1, gate: unlocked) == .brand)
+        scenes.apply(.enteredBackground, to: 1)
+        scenes.apply(.enteringForeground, to: 1)
+        #expect(scenes.cover(for: 1, gate: unlocked) == .brand)
+        scenes.apply(.activated, to: 1)
+        #expect(scenes.cover(for: 1, gate: unlocked) == .none)
+    }
+
+    @Test func aSecondWindowDoesNotUncoverTheFirst() {
+        var scenes = SceneActivity<Int>()
+        scenes.apply(.activated, to: 1)
+        scenes.apply(.deactivating, to: 1)
+        scenes.apply(.activated, to: 2)
+        #expect(scenes.cover(for: 1, gate: unlocked) == .brand)
+        #expect(scenes.cover(for: 2, gate: unlocked) == .none)
+        scenes.apply(.disconnected, to: 2)
+        #expect(scenes.active.isEmpty)
     }
 }
 
@@ -112,7 +172,7 @@ struct AppLockTests {
     }
 
     @MainActor private final class Clock {
-        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var now: TimeInterval = 1_000_000
     }
 
     private func make(signedIn: Bool = true, owner: FakeOwner? = nil, clock: Clock? = nil) -> AppLock {
@@ -165,7 +225,7 @@ struct AppLockTests {
         await lock.verify()
         #expect(!lock.gate.isLocked)
         lock.enteredBackground()
-        clock.now = clock.now.addingTimeInterval(301)
+        clock.now += 301
         lock.becameActive()
         #expect(lock.gate.isLocked)
         await lock.verify()
@@ -186,7 +246,7 @@ struct AppLockTests {
         let lock = AppLock(timeout: 0, enabled: false, owner: FakeOwner(), isSignedIn: { true }, now: { clock.now })
         #expect(!lock.gate.isLocked)
         lock.enteredBackground()
-        clock.now = clock.now.addingTimeInterval(60)
+        clock.now += 60
         lock.becameActive()
         #expect(!lock.gate.isLocked)
     }
