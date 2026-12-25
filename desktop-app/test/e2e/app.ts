@@ -94,6 +94,8 @@ export async function launchApp(
     GENFLOWLY_USER_DATA_DIR: userDataDir,
     ...harnessEnv(process.env),
     ...(options.startUrl && { ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV }),
+    // Someone is at this Mac to answer the run's dialogs, whoever is using it while the suite runs.
+    GENFLOWLY_TEST_ATTENDED: '1',
     ...options.env,
   };
   delete env.ELECTRON_RUN_AS_NODE;

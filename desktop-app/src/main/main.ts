@@ -106,6 +106,8 @@ const ASSETS = path.join(__dirname, '..', '..', 'assets');
 const BUNDLED_MODELS = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, '..', '..', 'resources', 'models');
 
 const BUILD_TARGET = readBuildTarget(path.join(__dirname, '..'), app.isPackaged);
+/** How long without a key press or a click before nobody counts as at this Mac to answer a run's dialog. */
+const ATTENDED_IDLE_SEC = 5 * 60;
 /** Hidden test mode (UA-466): nothing on screen, packaged or not. Every window, the Dock and the menu bar item go through it. */
 const presence = new Presence(readHidden(process.env, process.argv), app);
 
@@ -618,11 +620,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  // Whether someone is at this Mac to answer a dialog: not idle for the last minutes, not locked. Tests say it outright.
+  const attendedTest = !app.isPackaged ? process.env.GENFLOWLY_TEST_ATTENDED : undefined;
+  const attended = (): boolean => (attendedTest !== undefined ? attendedTest === '1' : powerMonitor.getSystemIdleState(ATTENDED_IDLE_SEC) === 'active');
+  const dialogMs = !app.isPackaged && process.env.GENFLOWLY_TEST_DIALOG_MS ? Number(process.env.GENFLOWLY_TEST_DIALOG_MS) : undefined;
   // A Mac-run server's definition comes from the account; its command line starts only once the person allowed it here (UA-681).
   const localServerGate = new LocalServerGate({
     approvals: new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE)),
     ask: (request, signal) => dialogs.approveLocalServer(request, signal),
     log: (event, fields) => log.write(event, fields ?? {}),
+    attended,
+    ...(dialogMs && { askMs: dialogMs }),
   });
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
@@ -674,6 +682,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     dialogs,
     localLevels: new LocalLevels(path.join(app.getPath('userData'), LOCAL_LEVELS_FILE)),
     appDirs: [app.getPath('userData')],
+    attended,
+    ...(dialogMs && { approvalAskMs: dialogMs, pathAskMs: dialogMs }),
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {

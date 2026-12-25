@@ -185,6 +185,26 @@ test.describe('Coding jobs, CI mode', () => {
     expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe('# Demo\n');
   });
 
+  test('a run dialog nobody answers in time closes, the job ends saying to open the run on this Mac, and the next job is taken; with nobody at the Mac it ends at once (UA-689)', async () => {
+    test.setTimeout(JOB_TEST_MS * 2);
+    const first = server.queueJob(contractJob({ jobId: 'job_e2e_unanswered', preferences: { ...SAVED_FOR_CHAT, level: 'edit_and_run' } }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'edit-files'), GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_DIALOG_MS: '3000' } });
+    const dialog = await runDialog(launched.app, first, 'Run Claude Code?');
+    await jobEnded(first, 'failed', Date.now());
+    expect(first.failure).toEqual({ code: 'CODING_AGENT_APPROVAL_NEEDED', params: {} });
+    await expect.poll(() => dialog.isClosed(), { timeout: 5_000 }).toBe(true);
+    const next = server.queueJob(contractJob({ jobId: 'job_e2e_after_unanswered', preferences: { ...SAVED_FOR_CHAT, level: 'read' } }, SETTINGS));
+    await jobEnded(next, 'finished');
+    await closeApp(launched.app);
+
+    const away = server.queueJob(contractJob({ jobId: 'job_e2e_nobody_here', preferences: { ...SAVED_FOR_CHAT, level: 'edit' } }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'edit-files'), GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_ATTENDED: '0' } });
+    await jobEnded(away, 'failed');
+    expect(away.failure).toEqual({ code: 'CODING_AGENT_APPROVAL_NEEDED', params: {} });
+    expect(away.events).toEqual([]);
+    expect(launched.app.windows()).toHaveLength(1);
+  });
+
   test("a request for a path outside the folder is asked on this Mac with the exact path, never in the chat; saved credentials are refused outright (UA-681)", async () => {
     test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_outside', preferences: { ...SAVED_FOR_CHAT, level: 'read' } }, SETTINGS));

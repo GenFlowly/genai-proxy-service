@@ -86,6 +86,15 @@ export interface PathRequest {
 /** How long this Mac's dialog for a path outside the folder waits before the request is refused. */
 export const PATH_ASK_MS = 5 * 60_000;
 
+/** How long the run dialog waits before the job ends, so one unanswered dialog never holds the runner's next job. */
+export const APPROVAL_ASK_MS = 5 * 60_000;
+
+/**
+ * What a job ends with when its run needs the person on this Mac and nobody answers, or nobody is
+ * there (UA-689): no level from the cloud is carried in for them, so they open the run once here.
+ */
+export const APPROVAL_NEEDED_CODE = 'CODING_AGENT_APPROVAL_NEEDED';
+
 /** What the coding agent hears when a path request is refused; never the cloud's to answer. */
 export const PATH_REFUSALS = {
   app: 'This run may not read or change the Unbiase Code app\'s own data.',
@@ -151,6 +160,13 @@ export interface JobLoopOptions {
   /** The home folder the credential paths are in; the person's by default. */
   home?: string;
   pathAskMs?: number;
+  approvalAskMs?: number;
+  /**
+   * Whether someone is at this Mac to answer a dialog (not idle, not locked). When nobody is, a run
+   * that needs the run dialog ends at once with APPROVAL_NEEDED_CODE and a path outside the folder
+   * is refused, instead of waiting. Someone is, when absent.
+   */
+  attended?: () => boolean;
   /** Where the running job's id is kept, so the next launch can report a job a crash cut off. */
   currentJobPath: string;
   log: (event: string, fields?: LogFields) => void;
@@ -373,6 +389,7 @@ export class JobLoop {
 
     const approved = await this.levelFor(job, adapter, folder, current.ended.signal);
     if (current.ending) return;
+    if (approved === 'needed here') return this.fail(job, APPROVAL_NEEDED_CODE, {});
     if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
     const { level, approval } = approved;
     const ticked = approved.servers ?? [];
@@ -533,7 +550,7 @@ export class JobLoop {
    * servers when there is one; a remembered answer is kept on this Mac and saved in our app.
    */
   private async levelFor(job: Job, adapter: Adapter, folder: string, signal: AbortSignal):
-    Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | null> {
+    Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | 'needed here' | null> {
     const stepLevels = allowedLevels(job.settings.maxLevel);
     const levels = allowedLevels(job.settings.maxLevel, adapter.levels);
     if (!levels.length) return null;
@@ -549,6 +566,10 @@ export class JobLoop {
       saved = { level, source: job.preferences?.source ?? 'saved' };
       this.options.log('saved level not chosen on this Mac', { jobId: job.jobId, level, source: saved.source });
     }
+    if (this.options.attended && !this.options.attended()) {
+      this.options.log('run dialog needed, nobody at this Mac', { jobId: job.jobId });
+      return 'needed here';
+    }
     const remember: Remember[] = [
       ...(job.preferences?.conversationId ? (['chat'] as const) : []),
       ...(job.preferences?.projectId ? (['project'] as const) : []),
@@ -560,6 +581,14 @@ export class JobLoop {
       ? carried.map((server): McpServerOption => ({ kind: server.kind, id: server.id, name: server.name, ticked: true, ...(server.kind === 'local' && server.secretNames.length > 0 && { hasSecrets: true }) }))
       : await untilAborted((this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []), signal) ?? [];
     if (signal.aborted) return null;
+    const asking = new AbortController();
+    const onEnd = () => asking.abort();
+    signal.addEventListener('abort', onEnd, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      asking.abort();
+    }, this.options.approvalAskMs ?? APPROVAL_ASK_MS);
     const answer = await untilAborted(this.options.dialogs.approve({
       agentName: job.settings.agentName ?? null,
       stepName: job.settings.stepName ?? null,
@@ -574,7 +603,14 @@ export class JobLoop {
       remember,
       servers,
       ...(saved && { saved }),
-    }, signal), signal);
+    }, asking.signal), asking.signal).finally(() => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onEnd);
+    });
+    if (timedOut && !signal.aborted) {
+      this.options.log('run dialog not answered in time', { jobId: job.jobId });
+      return 'needed here';
+    }
     if (!answer || !levels.includes(answer.level)) return null;
     const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
     if (id && answer.remember !== 'run') {
@@ -735,6 +771,10 @@ export class JobLoop {
 
   /** Asks on this Mac about one path outside the folder; no answer within PATH_ASK_MS, or the job ending, is a refusal. */
   private async askPathHere(job: Job, signal: AbortSignal, request: PathRequest): Promise<AskReply> {
+    if (this.options.attended && !this.options.attended()) {
+      this.options.log('path outside the folder', { jobId: job.jobId, tool: request.tool, access: request.access, answer: 'nobody here' });
+      return { behavior: 'deny', message: PATH_REFUSALS.outside };
+    }
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal.addEventListener('abort', onAbort, { once: true });

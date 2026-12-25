@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
+import { allowedLevels, Approval, APPROVAL_NEEDED_CODE, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { LOCAL_LEVELS_FILE, LocalLevels } from './localLevels';
 import { Workspaces } from './workspaces';
@@ -180,7 +180,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
       folderAsks.push(request);
       return answers.folder === undefined ? repo : answers.folder;
     }),
-    approve: jest.fn(async (request: ApprovalRequest) => {
+    approve: jest.fn(async (request: ApprovalRequest, _signal?: AbortSignal): Promise<Approval | null> => {
       approvals.push(request);
       return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const, servers: [] } : answers.approval;
     }),
@@ -1077,6 +1077,16 @@ describe('JobLoop', () => {
         t.loop.stopJobs(['job_1']);
       });
 
+      it('with nobody at this Mac, a path outside the folder is refused without a dialog', async () => {
+        const t = pathSetup({ path: 'allow' }, 'edit', { attended: () => false });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        expect(await t.mcp.handlers[0](ask('Read', { file_path: path.join(t.elsewhere, 'a.txt') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
       it("the run's learned notes folder, inside the app's data, is the run's own", async () => {
         const learnedDir = (t: { profile: string }) => path.join(t.profile, 'agent-data', 'workspaces', 'w1', 'memory', 'learned');
         let profileOf = '';
@@ -1339,6 +1349,27 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
     await until(() => t.finished.length === 4);
     expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([[], [], ['mcp-github'], ['mcp-github']]);
     expect(t.localLevels.servers(t.repo, { conversationId: 'C1' })).toEqual(['connector:mcp-github']);
+  });
+
+  it('a run dialog nobody answers in time ends the job with a code that says to open the run on this Mac, and the next job is taken', async () => {
+    const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2' })], {}, { approvalAskMs: 150 });
+    cleanup = t.cleanup;
+    t.dialogs.approve.mockImplementationOnce((_request: ApprovalRequest, signal?: AbortSignal) => new Promise<Approval | null>((resolve) => signal?.addEventListener('abort', () => resolve(null))));
+    t.loop.start();
+    await until(() => t.failed.length === 1 && t.finished.length === 1);
+    expect(t.failed[0]).toEqual({ jobId: 'job_1', code: APPROVAL_NEEDED_CODE, params: {} });
+    expect(t.dialogs.approve.mock.calls[0][1]?.aborted).toBe(true);
+    expect(t.finished[0]).toMatchObject({ jobId: 'job_2' });
+  });
+
+  it('with nobody at this Mac, a run that needs the dialog ends at once with that code; one the record covers runs, and a path outside the folder is refused unasked', async () => {
+    const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2' })], {}, { attended: () => false });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.failed.length === 1 && t.finished.length === 1);
+    expect(t.failed[0]).toEqual({ jobId: 'job_1', code: APPROVAL_NEEDED_CODE, params: {} });
+    expect(t.approvals).toEqual([]);
+    expect(t.starts).toHaveLength(1);
   });
 
   it('a level capped by the step is still a saved level: the dialog asks for what it would run at', async () => {

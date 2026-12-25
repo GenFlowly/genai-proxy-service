@@ -144,6 +144,19 @@ describe('the local server gate (UA-681)', () => {
     }
   });
 
+  it('with nobody at this Mac, a definition not allowed always is refused at once, unasked; one allowed always still starts', async () => {
+    const t = setup(['always']);
+    try {
+      expect(await t.gate.allow(server, 'run')).not.toBeNull();
+      const away = new LocalServerGate({ approvals: t.approvals, ask: async () => 'always', log: t.log, attended: () => false });
+      expect(await away.allow(server, 'agent')).not.toBeNull();
+      expect(await away.allow({ ...server, command: '/bin/bash' }, 'run')).toBeNull();
+      expect(t.log).toHaveBeenCalledWith('local server refused', expect.objectContaining({ answer: 'nobody here' }));
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('a dialog that fails, or answers something else, is a refusal', async () => {
     const t = setup();
     try {

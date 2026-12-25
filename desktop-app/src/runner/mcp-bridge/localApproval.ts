@@ -96,6 +96,8 @@ export interface LocalServerGateOptions {
   ask(request: LocalServerApprovalRequest, signal: AbortSignal): Promise<LocalServerAnswer | null>;
   log(event: string, fields?: LogFields): void;
   askMs?: number;
+  /** Whether someone is at this Mac to answer (not idle, not locked); when nobody is, a definition not allowed always is refused at once. */
+  attended?: () => boolean;
 }
 
 /**
@@ -119,6 +121,10 @@ export class LocalServerGate {
     const key = `${frozen.id}\n${hash}`;
     if (purpose === 'agent' && this.allowedForSession.has(key)) return approved;
     if (signal?.aborted) return null;
+    if (this.options.attended && !this.options.attended()) {
+      this.options.log('local server refused', { server: frozen.id, answer: 'nobody here', purpose, changed: state === 'changed' });
+      return null;
+    }
     const pendingKey = `${purpose}\n${key}`;
     const open = this.pending.get(pendingKey);
     if (open) return open;
