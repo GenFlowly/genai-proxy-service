@@ -22,6 +22,7 @@ struct AI_WrapperApp: App {
         // `AsyncImage` and the app's other `URLSession.shared` loads (attachment thumbnails among
         // them) keep responses in memory only. First, before anything creates the shared session.
         LegacyURLCache.removeFiles()
+        AttachmentFiles.removeAll()
         URLCache.shared = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 0)
         LegacyDefaults.removeStaleValues()
         KeychainVault().migrateLegacyItems()

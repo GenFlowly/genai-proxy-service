@@ -30,6 +30,9 @@ memories on a device that can be lost, backed up or handed to someone else.
   file protection set on each store file, folder excluded from backup), never in UserDefaults,
   `Library/Caches` or `tmp`; `URLCache.shared` is memory-only. Sign-out deletes the store's files,
   not just its rows. Hide PHI from the app switcher.
+- Attachments open in the app (`AttachmentFiles` + Quick Look), never in Safari: downloaded with
+  the ephemeral session into a protected folder under `tmp` that is deleted when the preview
+  closes and at launch.
 - Images in markdown never load from the network (`MarkdownDocument.swift` turns them into links).
 - Debug builds point at development, Release at production. Never put a production token in a
   simulator, a test argument or a log.
