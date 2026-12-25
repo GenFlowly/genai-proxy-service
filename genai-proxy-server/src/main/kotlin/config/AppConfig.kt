@@ -102,6 +102,11 @@ data class AppConfig(
     val engineServiceKey: SecretValue? = null,
     /** CONTENT_REPORT_RETENTION_DAYS: how long a content report is kept after it was filed or last resolved. */
     val contentReportRetentionDays: Long = DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
+    /**
+     * VECTOR_PURGE_ESCALATION_DAYS: how long after a deletion was asked for a vector DB that still
+     * can't be reached flags the job vectors_unreachable and tells support; the job keeps retrying.
+     */
+    val vectorPurgeEscalationDays: Long = DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
     /** How the API answers browsers and callers (ServingConfig.fromEnv). */
     val serving: ServingConfig = ServingConfig(),
@@ -135,6 +140,7 @@ data class AppConfig(
         const val DEFAULT_DEVICE_REGISTRATIONS_PER_HOUR = 5
         const val DEFAULT_DEVELOPER_API_KEY_TTL_DAYS = 90L
         const val DEFAULT_CONTENT_REPORT_RETENTION_DAYS = 90L
+        const val DEFAULT_VECTOR_PURGE_ESCALATION_DAYS = 7L
 
         fun fromEnv(): AppConfig = AppConfig(
             awsRegion = System.getenv("AWS_REGION") ?: "us-east-1",
@@ -179,6 +185,7 @@ data class AppConfig(
             engineServiceKey = System.getenv("ENGINE_SERVICE_KEY")?.trim()?.takeIf { it.isNotEmpty() }?.let(::SecretValue),
             contentReportRetentionDays = System.getenv("CONTENT_REPORT_RETENTION_DAYS")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
                 ?: DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
+            vectorPurgeEscalationDays = positiveInt("VECTOR_PURGE_ESCALATION_DAYS")?.toLong() ?: DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
             serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
         )

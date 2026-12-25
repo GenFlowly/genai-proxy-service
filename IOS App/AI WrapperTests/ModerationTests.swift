@@ -77,6 +77,14 @@ struct ModerationTests {
         #expect(decoded == SharedItemOwner(ownerCustomerId: "CU1", ownerUsername: nil, ownerName: "Mara", canBlock: true, canRemove: false, alreadyReported: true))
     }
 
+    /// A public-link reader gets no owner id (F-10 follow-up) and must still decode.
+    @Test func theOwnerOfAPublicItemDecodesWithoutAnId() throws {
+        let json = Data(#"{"ownerName":"Mara","canBlock":true,"canRemove":false,"alreadyReported":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(SharedItemOwner.self, from: json)
+        #expect(decoded.ownerCustomerId == nil)
+        #expect(decoded.label == "Mara")
+    }
+
     @Test func aBlockDateIsShownWithOrWithoutFractionalSeconds() {
         #expect(!BlockedUsersSettingsView.displayDate("2026-11-08T10:00:00.123456Z").isEmpty)
         #expect(!BlockedUsersSettingsView.displayDate("2026-11-08T10:00:00Z").isEmpty)

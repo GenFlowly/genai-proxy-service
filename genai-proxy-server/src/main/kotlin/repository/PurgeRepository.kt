@@ -3,6 +3,7 @@ package com.genflowly.repository
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.api.CodingScope
+import com.genflowly.models.api.ReportStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -78,6 +79,65 @@ class PurgeRepository(
         }
         return reports.size
     }
+
+    /**
+     * Removes what [reporterCustomerId] wrote in every report they filed (its
+     * details) and their username, open or resolved: their account is being
+     * deleted. The report's ids, reason, excerpt and outcome stay for the
+     * moderation record. The table is keyed by item, so this reads the
+     * status index, which holds every report, for that reporter's rows.
+     * Returns how many reports it changed.
+     */
+    suspend fun scrubReportsBy(reporterCustomerId: String): Int {
+        val reports = ReportStatus.entries.flatMap { status -> reportKeysBy(status, reporterCustomerId) }
+        val names = ContentReportRepository.REPORTER_ATTRIBUTES.withIndex().associate { (i, name) -> "#r$i" to name }
+        for (key in reports) {
+            try {
+                withContext(Dispatchers.IO) {
+                    dynamoDbClient.updateItem(
+                        UpdateItemRequest.builder()
+                            .tableName(DynamoDBConstants.CONTENT_REPORTS_TABLE)
+                            .key(key)
+                            .updateExpression("REMOVE ${names.keys.joinToString(", ")}")
+                            .conditionExpression("attribute_exists(#e)")
+                            .expressionAttributeNames(names + ("#e" to DynamoDBConstants.ENTITY_ID_KEY))
+                            .build()
+                    )
+                }
+            } catch (e: ConditionalCheckFailedException) {
+                continue
+            }
+        }
+        return reports.size
+    }
+
+    private suspend fun reportKeysBy(status: ReportStatus, reporterCustomerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) {
+            val keyNames = listOf(DynamoDBConstants.ENTITY_ID_KEY, DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY)
+            val found = mutableListOf<Map<String, AttributeValue>>()
+            var start: Map<String, AttributeValue>? = null
+            do {
+                val page = dynamoDbClient.query(
+                    QueryRequest.builder()
+                        .tableName(DynamoDBConstants.CONTENT_REPORTS_TABLE)
+                        .indexName(DynamoDBConstants.CONTENT_REPORTS_STATUS_GSI)
+                        .keyConditionExpression("#s = :s")
+                        .filterExpression("#r = :r")
+                        .projectionExpression("#e, #r")
+                        .expressionAttributeNames(mapOf(
+                            "#s" to DynamoDBConstants.REPORT_STATUS_KEY,
+                            "#r" to DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY,
+                            "#e" to DynamoDBConstants.ENTITY_ID_KEY,
+                        ))
+                        .expressionAttributeValues(mapOf(":s" to s(status.name), ":r" to s(reporterCustomerId)))
+                        .apply { start?.let { exclusiveStartKey(it) } }
+                        .build()
+                )
+                page.items().mapNotNullTo(found) { item -> keyNames.associateWith { item[it] ?: return@mapNotNullTo null } }
+                start = page.lastEvaluatedKey().takeIf { page.hasLastEvaluatedKey() && it.isNotEmpty() }
+            } while (start != null)
+            found
+        }
 
     /** Deletes every share of the conversation, its public link included. */
     suspend fun deleteConversationShares(conversationId: String): Int =

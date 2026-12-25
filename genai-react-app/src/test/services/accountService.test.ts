@@ -40,6 +40,15 @@ describe('accountService', () => {
             );
         });
 
+        test('returns the notices the server sends about what it cannot delete', async () => {
+            const notice = { error: 'English', code: 'ACCOUNT_LOGIN_NOT_DELETED', params: {} };
+            mockFetchResponse(202, { status: 'deletion_started', notices: [notice] });
+            await expect(deleteAccount('tok')).resolves.toEqual([notice]);
+
+            mockFetchResponse(202, { status: 'deletion_started' });
+            await expect(deleteAccount('tok')).resolves.toEqual([]);
+        });
+
         test("throws with the server's message", async () => {
             mockFetchResponse(403, { error: "Admin-panel accounts can't be deleted here" });
 
