@@ -48,7 +48,7 @@ function SignInProvider({ children }: { children: React.ReactElement }): React.R
         scope: "openid profile email offline_access"
       }}
       onRedirectCallback={onRedirectCallback}
-      cacheLocation="localstorage"
+      cacheLocation={config.auth0.cacheLocation}
       useRefreshTokens={true}
       useRefreshTokensFallback={silentSignInInFrame(navigator.userAgent, config.desktop.signInCallback)}
     >

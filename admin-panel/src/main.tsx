@@ -7,24 +7,14 @@ import { Auth0Provider } from '@auth0/auth0-react'
 import { BrowserRouter } from 'react-router-dom'
 import './i18n'
 import App from './App'
-import { config } from './config/env'
+import { auth0ProviderOptions } from './config/auth0'
 import { ThemeProvider, applyStoredTheme } from './shell/ThemeContext'
 
 applyStoredTheme()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-        <Auth0Provider
-            domain={config.auth0.domain}
-            clientId={config.auth0.clientId}
-            authorizationParams={{
-                redirect_uri: window.location.origin,
-                audience: config.auth0.audience,
-                ...(config.auth0.scope ? { scope: config.auth0.scope } : {}),
-            }}
-            cacheLocation="localstorage"
-            useRefreshTokens={config.auth0.useRefreshTokens}
-        >
+        <Auth0Provider {...auth0ProviderOptions(window.location.origin)}>
             <ThemeProvider>
                 <BrowserRouter>
                     <App />
