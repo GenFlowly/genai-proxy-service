@@ -13,13 +13,13 @@ xcodebuild -project "AI Wrapper.xcodeproj" -scheme "AI Wrapper" \
 
 ## Environments
 
-Development and production settings (backend base URL + Auth0 client/audience) both live in `AI Wrapper/Config/AppConfig.swift`, mirroring the web app's `.env.development` / `.env.production`. Selection is by build configuration:
+Each stage's settings (backend, web app and Auth0 hosts, client ID, audience) live in one file per stage in `BuildSettings/Environments/` (see the README there), mirroring the web app's `.env.development` / `.env.production`, and code reads them through `AppConfig`. Selection is by build configuration:
 
-- **Debug builds** (Run from Xcode, simulator) → **development** (`https://api-development.genflowly.com`)
-- **Release builds** from Xcode (Archive) → **production** (`https://genflowly.com`, audience `https://api.genflowly.com`). CI builds choose their stage per workflow, see Publishing below.
-- To test production in a Debug run: Edit Scheme → Run → Arguments → add `--env-production`.
+- **Debug builds** (Run from Xcode, simulator) → **development** (`https://api-development.genflowly.com`): `BuildSettings/Debug.xcconfig` includes `Environments/development.xcconfig`. Never point a Debug build at production: it takes tokens and prompts from launch arguments, and `-debugAccessToken` only signs in on the development stage.
+- **Release builds** (Archive, TestFlight, App Store) → **production** (`https://genflowly.com`, audience `https://api.genflowly.com`), from `BuildSettings/Release.xcconfig`. CI builds choose their stage per workflow, see Publishing below.
+- One build on another stage: `xcodebuild -xcconfig "BuildSettings/Environments/<stage>.xcconfig" ...`.
 
-Because selection is tied to the build configuration (`#if DEBUG`), there is nothing to flip manually before shipping — an archive always targets production, and a local run always targets development unless `--env-production` is passed. `Endpoints` and `Auth0Service` read through `AppConfig`, so the environment applies everywhere automatically.
+An archive always targets production and a Debug run development, so there is nothing to flip before shipping. `Endpoints` and `Auth0Service` read through `AppConfig`, so the stage applies everywhere.
 
 Each environment needs its own Auth0 **Native** application (see Authentication below); the production client ID is a TODO in `AppConfig.swift` until that app is created and authorized for the production API.
 

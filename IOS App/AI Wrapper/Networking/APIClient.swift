@@ -85,9 +85,7 @@ enum APIClient {
                     attempt += 1
                     continue
                 }
-                let shown = serverMessageText(ServerMessage(body: data))
-                let message = shown.isEmpty ? "Request failed: \(http.statusCode) \(String(data: data, encoding: .utf8) ?? "")" : shown
-                throw APIError(status: http.statusCode, message: message, body: data)
+                throw failure(status: http.statusCode, body: data)
             } catch let error as APIError {
                 throw error
             } catch is CancellationError {
@@ -103,6 +101,13 @@ enum APIClient {
                 throw error
             }
         }
+    }
+
+    /// A failed response: the server's message for a person, or the status. The body is kept for
+    /// callers that read a code from it, and never becomes text, which toasts and telemetry show.
+    static func failure(status: Int, body: Data) -> APIError {
+        let shown = serverMessageText(ServerMessage(body: body))
+        return APIError(status: status, message: shown.isEmpty ? "Request failed: \(status)" : shown, body: body)
     }
 
     static func requestJSON<T: Decodable>(

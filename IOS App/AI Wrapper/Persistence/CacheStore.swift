@@ -1,28 +1,136 @@
 import Foundation
 import SwiftData
 
+/// The on-device cache's folder, in Application Support: unreadable while the device is locked
+/// (`complete`) and left out of backups. Files SQLite creates in it take the folder's class; a file
+/// moved in keeps its own, so `prepare` sets it on every store file. It never touches a file of an
+/// open store: opening and closing a file SQLite has open drops SQLite's locks on it.
+nonisolated enum ProtectedStorage {
+    static let protection = FileProtectionType.complete
+    static let storeName = "default.store"
+    /// Core Data's folder beside the store, for data it keeps outside the database.
+    static let supportFolderName = ".default_SUPPORT"
+
+    static var applicationSupport: URL { URL.applicationSupportDirectory }
+    static var defaultDirectory: URL { applicationSupport.appendingPathComponent("ProtectedCache", isDirectory: true) }
+
+    /// Creates `directory` if needed, then sets the protection on it and its store files and
+    /// leaves it out of backups.
+    static func prepare(_ directory: URL, fileManager: FileManager = .default) throws {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: protection])
+        for url in [directory] + storeFiles(in: directory, fileManager: fileManager) {
+            try fileManager.setAttributes([.protectionKey: protection], ofItemAtPath: url.path)
+        }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var folder = directory
+        try folder.setResourceValues(values)
+    }
+
+    /// The store's database, its `-wal` and `-shm`, and Core Data's support folder.
+    static func storeFiles(in directory: URL, fileManager: FileManager = .default) -> [URL] {
+        let names = (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names
+            .filter { $0.hasPrefix(storeName) || $0 == supportFolderName }
+            .map { directory.appendingPathComponent($0) }
+    }
+
+    /// Moves the store an earlier build kept in `legacyDirectory` into `directory`, before anything
+    /// opens either. A move that fails part way, or a store already there, leaves no old copy: it is
+    /// a cache the server fills again.
+    static func moveLegacyStore(from legacyDirectory: URL, to directory: URL, fileManager: FileManager = .default) {
+        let legacy = storeFiles(in: legacyDirectory, fileManager: fileManager)
+        guard !legacy.isEmpty else { return }
+        defer { legacy.forEach { try? fileManager.removeItem(at: $0) } }
+        guard storeFiles(in: directory, fileManager: fileManager).isEmpty else { return }
+        do {
+            for file in legacy {
+                try fileManager.moveItem(at: file, to: directory.appendingPathComponent(file.lastPathComponent))
+            }
+        } catch {
+            removeStore(in: directory, fileManager: fileManager)
+        }
+    }
+
+    static func removeStore(in directory: URL, fileManager: FileManager = .default) {
+        storeFiles(in: directory, fileManager: fileManager).forEach { try? fileManager.removeItem(at: $0) }
+    }
+}
+
 /// Owns the SwiftData stack. All on-device cache (history, notes, instructions,
 /// catalogs, drafts, preferences) persists here, so lists paint instantly on launch
 /// and read offline; every `@Model` type must be listed in `models`.
 @MainActor
 final class CacheStore {
-    static let shared: CacheStore = {
-        do { return try CacheStore() }
-        catch { fatalError("CacheStore: failed to create ModelContainer — \(error)") }
-    }()
+    static let shared = CacheStore(directory: ProtectedStorage.defaultDirectory, legacyDirectory: ProtectedStorage.applicationSupport)
 
-    let container: ModelContainer
+    private(set) var container: ModelContainer
     var context: ModelContext { container.mainContext }
+    /// Where the store's files are; nil for a store in memory.
+    let directory: URL?
+    /// The store on disk couldn't open, as when iOS launches the app before the device is first
+    /// unlocked and the files are still shut, so one in memory stands in until `reopenIfNeeded`.
+    private(set) var isStandIn = false
 
     static let models: [any PersistentModel.Type] = [
         CacheEntry.self
     ]
+    private static var schema: Schema { Schema(models) }
 
     /// `inMemory` is used by unit tests so they never touch the on-disk store.
-    init(inMemory: Bool = false) throws {
-        let schema = Schema(CacheStore.models)
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
-        self.container = try ModelContainer(for: schema, configurations: [configuration])
+    init(inMemory: Bool) throws {
+        directory = inMemory ? nil : ProtectedStorage.defaultDirectory
+        container = try directory.map(Self.diskContainer(in:)) ?? Self.memoryContainer()
+    }
+
+    /// `legacyDirectory`: where an earlier build kept the store, moved in before it opens.
+    init(directory: URL, legacyDirectory: URL? = nil) {
+        self.directory = directory
+        if let legacyDirectory, (try? ProtectedStorage.prepare(directory)) != nil {
+            ProtectedStorage.moveLegacyStore(from: legacyDirectory, to: directory)
+        }
+        do {
+            container = try Self.diskContainer(in: directory)
+        } catch {
+            container = Self.standIn()
+            isStandIn = true
+            AppObservability.capture(error, context: ["where": "CacheStore.open"])
+        }
+    }
+
+    private static func diskContainer(in directory: URL) throws -> ModelContainer {
+        try ProtectedStorage.prepare(directory)
+        let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent(ProtectedStorage.storeName))
+        return try ModelContainer(for: schema, configurations: [configuration])
+    }
+
+    private static func memoryContainer() throws -> ModelContainer {
+        try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+    }
+
+    private static func standIn() -> ModelContainer {
+        do { return try memoryContainer() }
+        catch { fatalError("CacheStore: failed to create ModelContainer — \(error)") }
+    }
+
+    /// Back on disk once the files can open. What the stand-in held is dropped; the server fills it again.
+    func reopenIfNeeded() {
+        guard isStandIn, let directory, let disk = try? Self.diskContainer(in: directory) else { return }
+        container = disk
+        isStandIn = false
+    }
+
+    /// Logout: the store's files go and an empty store starts. A row deleted inside SQLite stays
+    /// readable in its free pages and its WAL until they are reused; a deleted file takes its
+    /// encryption key with it.
+    func reset() {
+        deleteAll()
+        guard let directory else { return }
+        // The store on disk is let go before its files are.
+        container = Self.standIn()
+        isStandIn = true
+        ProtectedStorage.removeStore(in: directory)
+        reopenIfNeeded()
     }
 
     func save() {
@@ -82,7 +190,7 @@ final class CacheStore {
         save()
     }
 
-    /// Full wipe — used by logout teardown so no customer data survives sign-out.
+    /// Deletes every row in place;  also deletes the files.
     func deleteAll() {
         for model in CacheStore.models {
             try? context.delete(model: model)
@@ -123,7 +231,7 @@ enum LocalSessionData {
         if let domain { defaults.removePersistentDomain(forName: domain) }
         if let theme { defaults.set(theme, forKey: "theme") }
 
-        CacheStore.shared.deleteAll()
+        CacheStore.shared.reset()
 
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
 
