@@ -9,6 +9,8 @@ import { stageSettings } from './stage-settings';
 
 /** The bucket that receives the S3 server access logs of every bucket of the stage's app. */
 export const accessLogsBucketName = (stage: STAGES) => `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-access-logs`;
+/** Customer attachments: uploads, generated files and agent scratch files. */
+export const attachmentsBucketName = (stage: STAGES) => `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-attachments`;
 
 /** Sends a bucket's server access logs to the access-logs bucket under `prefix`, once its policy lets S3 deliver them. */
 function logAccessTo(bucket: s3.Bucket, accessLogs: s3.Bucket, prefix: string) {
@@ -68,7 +70,7 @@ export class S3Stack extends Stack {
         }));
 
         this.attachmentsBucket = new s3.Bucket(this, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-attachments`, {
-            bucketName: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-attachments`,
+            bucketName: attachmentsBucketName(props.stage),
             encryption: s3.BucketEncryption.S3_MANAGED,
             blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
             enforceSSL: true,
