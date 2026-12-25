@@ -7,6 +7,7 @@ Run with `python -m unittest tests.test_safe_detail`.
 """
 import json
 import unittest
+from unittest.mock import patch
 
 from graph import messages
 from graph.image_normalize import ImageNormalizationError
@@ -72,6 +73,29 @@ class VendorFailureTextTests(unittest.TestCase):
                                         "url https://x.example/?key=abcdefghijklmnopqrstuvwxyz")
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", reason)
         self.assertNotIn("key=abcdefghijklmnopqrstuvwxyz", reason)
+
+
+class RealtimeSecretFailureTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_vendor_refusal_quoting_the_key_reaches_the_caller_redacted(self):
+        import httpx
+
+        from routes import realtime_secret
+        from tests.service_auth_support import signed_call
+
+        def handler(request):
+            return httpx.Response(401, json={"error": {"message": f"Incorrect API key provided: {_KEY}"}})
+
+        real_client = httpx.AsyncClient
+
+        def client(**kwargs):
+            return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+        req = realtime_secret.RealtimeClientSecretRequest(customer_id="cust-1", model="gpt-realtime", instructions="hi")
+        with patch.object(realtime_secret, "resolve_api_key", return_value=_KEY), \
+                patch.object(httpx, "AsyncClient", side_effect=client):
+            response = await signed_call(realtime_secret.create_realtime_client_secret, req)
+        self.assertTrue(response.error.startswith("401: "))
+        self.assertNotIn(_KEY, response.error)
 
 
 if __name__ == "__main__":

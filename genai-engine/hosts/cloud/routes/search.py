@@ -16,6 +16,7 @@ from encoding_library.utils.vector_db import (
     escape_filter_value,
     get_milvus_client,
 )
+from graph import messages
 from graph.fusion import fuse_items, like_filter, query_words
 from graph.nodes.retrieval import customer_embedding_model
 import service_auth
@@ -105,7 +106,9 @@ def _not_configured_detail(e: Exception) -> dict:
     error_type = (
         "embedding_key_missing" if isinstance(e, EmbeddingKeyMissing) else "vector_db_not_configured"
     )
-    return {"error_type": error_type, "message": str(e)}
+    code = "SEARCH_EMBEDDING_KEY_MISSING" if isinstance(e, EmbeddingKeyMissing) else "SEARCH_VECTOR_DB_NOT_CONFIGURED"
+    detail = messages.safe_detail(e, code)
+    return {"error_type": error_type, "message": detail["error"], **detail}
 
 
 def _item_of(data_type: str, collection_name: str, hit_id, entity: dict, score: float) -> dict | None:

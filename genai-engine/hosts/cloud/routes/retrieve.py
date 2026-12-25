@@ -9,6 +9,7 @@ import durable_runtime
 import service_auth
 
 from content_logging import LOG_USER_CONTENT
+from graph import messages
 from graph.dynamic_graph import get_or_build_graph
 from graph.graph_loader import get_graph_and_nodes_by_id
 from graph.image_normalize import ImageNormalizationError
@@ -126,7 +127,7 @@ async def retrieve(req: RetrieveRequest, request: Request):
         )
     except Exception as e:
         logger.error("Graph invocation failed: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Graph error: {e}")
+        raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
 
 
 def _coded(e: ImageNormalizationError) -> dict:
@@ -169,7 +170,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
             return JSONResponse(result)
         except Exception as e:
             logger.error("Durable agent graph %s failed: %s", req.graph_id, e, exc_info=True)
-            raise HTTPException(status_code=500, detail=f"Graph error: {e}")
+            raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
 
     graph_record, nodes = graph_data
     graph, max_iterations = get_or_build_graph(f"graph#{req.graph_id}", graph_record, nodes)
@@ -190,4 +191,4 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
         })
     except Exception as e:
         logger.error("Agent graph %s execution failed: %s", req.graph_id, e, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Graph error: {e}")
+        raise HTTPException(status_code=500, detail=messages.safe_detail(e, "ENGINE_GRAPH_FAILED"))
