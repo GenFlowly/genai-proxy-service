@@ -304,9 +304,13 @@ in the ciphertext), memoized per run so a looping graph does one DDB+KMS round-t
 node. Mirrors the proxy's own `CustomerCredentialsRepository`/`KMSProvider` path; needs
 `dynamodb:GetItem` on that table + `kms:Decrypt` granted to this service's IAM role.
 
-**Supabase connection mode matters.** Use the Supabase **session pooler** URL (port 5432,
-`sslmode=require`) for `DATABASE_URL` — never the **transaction pooler** (6543), which breaks
-advisory locks. P0 confirmed `LISTEN/NOTIFY` does **not** work over Supabase's pooler in any mode,
+**Supabase connection mode matters.** Use the Supabase **session pooler** URL (port 5432) for
+`DATABASE_URL` — never the **transaction pooler** (6543), which breaks advisory locks. In production
+(`APP_ENV=production`) the URL must carry `sslmode=verify-full` and the server's CA must be given:
+either `sslrootcert=` in the URL or the CA's PEM text in the `DATABASE_SSL_ROOT_CERT` Fly secret
+(Supabase dashboard → Database settings → SSL configuration → download the certificate). Without
+both, `durable_runtime` logs `DATABASE_TLS_UNVERIFIED` and leaves durable runs off (the proxy then
+streams statelessly); development accepts any `sslmode`. P0 confirmed `LISTEN/NOTIFY` does **not** work over Supabase's pooler in any mode,
 so DBOS runs with `use_listen_notify=False` (it polls) and the reattach channel polls the events
 table; neither needs NOTIFY. DBOS keeps its tables in a schema via `dbos_system_schema`, so the one
 Supabase `postgres` database is sufficient.
@@ -333,9 +337,18 @@ internals, which is why `dbos` is pinned exactly; re-check those internals befor
 Ended runs don't linger. Each workflow deletes its LangGraph checkpoints when it ends, and a sweep
 (`run_cleanup.sweep`, at startup and then every `RUN_CLEANUP_INTERVAL_SEC`, default 10 minutes)
 deletes runs that ended more than `RUN_RETENTION_SEC` (default 30 minutes) ago, plus any checkpoint
-or event rows left without a run. Customer content therefore stays in Supabase only while a run is
-in flight and for under an hour after, which is what the privacy policy promises; keep the two
-settings' sum under an hour.
+or event rows left without a run. An ended run's streamed events (tokens, sources, tool calls,
+activity) go sooner, once `RUN_EVENT_CONTENT_RETENTION_SEC` (default 5 minutes) has passed; its
+terminal event, which carries the answer, stays for status reads and reattach. Customer content
+therefore stays in Supabase only while a run is in flight and for under an hour after, which is what
+the privacy policy promises; keep the two settings' sum under an hour.
+
+**What DBOS stores is JSON.** `graph/durable_serializer.py` is the serializer: it writes JSON and
+reads back only plain values and the few types it rebuilds itself (an LLM step's message, a tool
+step's `ToolResult`, `PersistedError` and DBOS's own exceptions); it refuses anything else when it
+is written. DBOS's pickle path is replaced by one that refuses, so a `py_pickle` row is never
+unpickled, and at startup runs an earlier serializer left pending end `CANCELLED` without being
+read. Startup also turns on row-level security for every table in the DBOS schema.
 
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process

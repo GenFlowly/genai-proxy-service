@@ -12,7 +12,10 @@ proxy has persisted the result. So:
     (checkpoints_dropped_at_end),
   * sweep() deletes the DBOS rows of runs that ended more than the retention
     window ago, then every checkpoint row, run event and coding job whose run no
-    longer has a workflow row.
+    longer has a workflow row,
+  * and, sooner, the streamed events of an ended run (its tokens, sources, tool
+    calls, activity) once the content window has passed: only the terminal
+    event, which carries the answer, stays for status reads and reattach.
 
 The orphan pass relies on run id = DBOS workflow id = checkpoint thread_id =
 run_events.run_id = coding_jobs.run_id (runs.start_run / runs.run_request_agent),
@@ -21,6 +24,7 @@ orphan.
 """
 import contextlib
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from dbos._error import DBOSWorkflowCancelledError
@@ -61,10 +65,11 @@ async def checkpoints_dropped_at_end(run_id: str):
     await delete_checkpoints(run_id)
 
 
-async def sweep(retention_sec: int) -> None:
+async def sweep(retention_sec: int, content_retention_sec: int | None = None) -> None:
     """Delete runs that ended more than retention_sec ago, then orphaned
-    checkpoints, events and coding jobs. Every delete is idempotent, so
-    processes sweeping concurrently is harmless."""
+    checkpoints, events and coding jobs, then the non-terminal events of runs
+    that ended more than content_retention_sec ago. Every delete is idempotent,
+    so processes sweeping concurrently is harmless."""
     from dbos import DBOS
 
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=retention_sec)).isoformat()
@@ -85,12 +90,30 @@ async def sweep(retention_sec: int) -> None:
             break
 
     checkpoint_rows, event_rows, job_rows = await _delete_orphans()
+    if content_retention_sec is not None:
+        event_rows += await _delete_streamed_events(content_retention_sec)
     if runs_deleted or checkpoint_rows or event_rows or job_rows:
         logger.info(
             "Run cleanup: deleted %d ended run(s), %d orphaned checkpoint row(s), %d orphaned run event(s),"
             " %d orphaned coding job(s)",
             runs_deleted, checkpoint_rows, event_rows, job_rows,
         )
+
+
+async def _delete_streamed_events(content_retention_sec: int) -> int:
+    """The non-terminal events of runs that ended more than
+    content_retention_sec ago."""
+    from psycopg import sql
+
+    cutoff_ms = int((time.time() - content_retention_sec) * 1000)
+    statement = sql.SQL(
+        "DELETE FROM run_events e WHERE NOT e.terminal AND EXISTS "
+        "(SELECT 1 FROM {}.workflow_status w WHERE w.workflow_uuid = e.run_id"
+        " AND w.status = ANY(%s) AND w.completed_at <= %s)"
+    ).format(sql.Identifier(durable_runtime.DBOS_SYSTEM_SCHEMA))
+    async with durable_runtime.get_pool().connection() as conn:
+        cur = await conn.execute(statement, (_ENDED_STATUSES, cutoff_ms))
+        return cur.rowcount
 
 
 async def _delete_orphans() -> tuple[int, int, int]:
