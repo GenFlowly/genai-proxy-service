@@ -10,6 +10,7 @@ import {
 import { KmsStack } from "../lib/kms-stack";
 import { S3Stack } from "../lib/s3-stack";
 import { RESOURCE_NAMES } from "../lib/constants";
+import { GitHubOidcStack } from "../lib/github-oidc-stack";
 
 const stageEnv = process.env.STAGE;
 const stage: STAGES = stageEnv === 'production' ? STAGES.PROD : STAGES.BETA;
@@ -31,3 +32,10 @@ new FlyioIamStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-FlyioIamStack`, {
     desktopReleasesBucket: s3Stack.desktopReleasesBucket,
 });
 
+// Deployed by hand, once per account; no workflow deploys it. Context: githubRepository
+// (owner/name the roles trust) and githubOidcProviderArn (an existing GitHub OIDC provider).
+new GitHubOidcStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-GitHubOidcStack`, {
+    stage,
+    repository: app.node.tryGetContext('githubRepository') ?? 'GenFlowly/genai-proxy-service',
+    oidcProviderArn: app.node.tryGetContext('githubOidcProviderArn'),
+});
