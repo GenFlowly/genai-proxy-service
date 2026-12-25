@@ -3,6 +3,7 @@ package providers
 import com.genflowly.providers.EngineRequestSigner
 import com.genflowly.providers.EngineServiceAuth
 import com.genflowly.providers.EngineSigning
+import com.genflowly.providers.engineAdminScope
 import com.genflowly.providers.engineCustomer
 import com.genflowly.providers.engineRunner
 import io.ktor.client.HttpClient
@@ -193,6 +194,17 @@ class EngineServiceAuthTest {
         assertNull(EngineRequestSigner.fromConfig("", engineUrl, production = false))
         assertNull(EngineRequestSigner.fromConfig("short", engineUrl, production = true))
         assertTrue(EngineRequestSigner.fromConfig(key, engineUrl, production = true) != null)
+    }
+
+    @Test
+    fun `the platform-secret calls carry the admin scope it signs`() = runBlocking {
+        client().post("$engineUrl/vector-db/clusters/check") {
+            engineAdminScope()
+            setBody("{}")
+        }
+        val request = seen.single()
+        assertEquals("admin", request.headers[EngineServiceAuth.SCOPE_HEADER])
+        assertEquals(expectedSignature(request), request.headers[EngineServiceAuth.SIGNATURE_HEADER])
     }
 
     @Test

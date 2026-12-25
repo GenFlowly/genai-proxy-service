@@ -86,7 +86,8 @@ class ValidateKeyRouteTest(unittest.TestCase):
 
     def test_a_platform_key_is_checked_by_id_and_a_refusal_comes_back_redacted(self):
         with patch.object(validate_key_module, "platform_key_plaintext", return_value=f"{KEY}-bad") as read:
-            response = self.client.post("/validate-key", json={"provider": "openai", "platform_key_id": "SAK-1"})
+            response = self.client.post("/validate-key", json={"provider": "openai", "platform_key_id": "SAK-1"},
+                                        headers={"X-Service-Scope": "admin"})
         read.assert_called_once_with("SAK-1", "openai")
         body = response.json()
         self.assertFalse(body["valid"])

@@ -39,6 +39,7 @@ object EngineServiceAuth {
     const val CLIENT_APP_HEADER = "X-Client-App"
     const val RUNNER_HEADER = "X-Runner-Id"
     const val MIN_KEY_LENGTH = 32
+    const val ADMIN_SCOPE = "admin"
 
     fun canonical(
         method: String,
@@ -176,4 +177,12 @@ fun HttpRequestBuilder.engineCustomer(customerId: String?) {
 /** The Mac runner a call to the engine is made for; the signature covers it. */
 fun HttpRequestBuilder.engineRunner(runnerId: String?) {
     if (!runnerId.isNullOrBlank()) headers[EngineServiceAuth.RUNNER_HEADER] = runnerId
+}
+
+/**
+ * The signed admin scope, which the engine's routes that open platform-wide
+ * secrets require; only the system key and model catalog services make those calls.
+ */
+fun HttpRequestBuilder.engineAdminScope() {
+    headers[EngineServiceAuth.SCOPE_HEADER] = EngineServiceAuth.ADMIN_SCOPE
 }

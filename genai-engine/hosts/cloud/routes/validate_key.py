@@ -185,6 +185,8 @@ def _key_to_check(req: ValidateKeyRequest) -> str | None:
 @router.post("/validate-key")
 async def validate_key(req: ValidateKeyRequest, request: Request) -> ValidateKeyResponse:
     req.customer_id = service_auth.claimed_customer(request, req.customer_id)
+    if req.platform_key_id:
+        service_auth.require_admin(request)
     refuse_body_key(req.api_key, source="validate_key", vendor=req.provider)
     checker = _CHECKERS.get(req.provider)
     if checker is None:
