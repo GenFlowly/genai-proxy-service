@@ -26,8 +26,10 @@ memories on a device that can be lost, backed up or handed to someone else.
 - Pasteboard: copy with `UIPasteboard.general.setItems(..., options: [.localOnly: true,
   .expirationDate: ...])`, never `UIPasteboard.general.string =` (semgrep
   `ios-pasteboard-general`); never copy keys or tokens.
-- Stores: complete file protection, excluded from backup; drafts are not written to disk per
-  keystroke; sign-out deletes the store, not just its rows. Hide PHI from the app switcher.
+- Stores: drafts and every other cache live only in the protected store (`CacheStore`: complete
+  file protection set on each store file, folder excluded from backup), never in UserDefaults,
+  `Library/Caches` or `tmp`; `URLCache.shared` is memory-only. Sign-out deletes the store's files,
+  not just its rows. Hide PHI from the app switcher.
 - Images in markdown never load from the network (`MarkdownDocument.swift` turns them into links).
 - Debug builds point at development, Release at production. Never put a production token in a
   simulator, a test argument or a log.

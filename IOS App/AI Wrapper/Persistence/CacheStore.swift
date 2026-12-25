@@ -2,9 +2,11 @@ import Foundation
 import SwiftData
 
 /// The on-device cache's folder, in Application Support: unreadable while the device is locked
-/// (`complete`) and left out of backups. Files SQLite creates in it take the folder's class; a file
-/// moved in keeps its own, so `prepare` sets it on every store file. It never touches a file of an
-/// open store: opening and closing a file SQLite has open drops SQLite's locks on it.
+/// (`complete`) and left out of backups. Core Data creates the database, its -wal and -shm with its
+/// own default class (readable from the first unlock on), not the folder's, and a file moved in
+/// keeps the class it had, so every store file is set to `complete` before the store opens and
+/// again once it has: setting a class opens and closes the file, which drops this process's POSIX
+/// locks on it, and no other process opens this store.
 nonisolated enum ProtectedStorage {
     static let protection = FileProtectionType.complete
     static let storeName = "default.store"
@@ -25,6 +27,18 @@ nonisolated enum ProtectedStorage {
         values.isExcludedFromBackup = true
         var folder = directory
         try folder.setResourceValues(values)
+    }
+
+    /// Sets `complete` on every store file whose name isn't in `skipping`; returns the names set.
+    @discardableResult
+    static func protectStoreFiles(in directory: URL, skipping: Set<String> = [], fileManager: FileManager = .default) -> Set<String> {
+        var protected: Set<String> = []
+        for file in storeFiles(in: directory, fileManager: fileManager) where !skipping.contains(file.lastPathComponent) {
+            if (try? fileManager.setAttributes([.protectionKey: protection], ofItemAtPath: file.path)) != nil {
+                protected.insert(file.lastPathComponent)
+            }
+        }
+        return protected
     }
 
     /// The store's database, its `-wal` and `-shm`, and Core Data's support folder.
@@ -68,6 +82,9 @@ final class CacheStore {
     var context: ModelContext { container.mainContext }
     /// Where the store's files are; nil for a store in memory.
     let directory: URL?
+    private let fileManager: FileManager
+    /// The store files already set to `complete` since the store opened.
+    private var protectedFiles: Set<String> = []
     /// The store on disk couldn't open, as when iOS launches the app before the device is first
     /// unlocked and the files are still shut, so one in memory stands in until `reopenIfNeeded`.
     private(set) var isStandIn = false
@@ -79,18 +96,29 @@ final class CacheStore {
 
     /// `inMemory` is used by unit tests so they never touch the on-disk store.
     init(inMemory: Bool) throws {
-        directory = inMemory ? nil : ProtectedStorage.defaultDirectory
-        container = try directory.map(Self.diskContainer(in:)) ?? Self.memoryContainer()
+        fileManager = .default
+        if inMemory {
+            directory = nil
+            container = try Self.memoryContainer()
+        } else {
+            directory = ProtectedStorage.defaultDirectory
+            let opened = try Self.diskContainer(in: ProtectedStorage.defaultDirectory, fileManager: .default)
+            container = opened.container
+            protectedFiles = opened.protected
+        }
     }
 
     /// `legacyDirectory`: where an earlier build kept the store, moved in before it opens.
-    init(directory: URL, legacyDirectory: URL? = nil) {
+    init(directory: URL, legacyDirectory: URL? = nil, fileManager: FileManager = .default) {
         self.directory = directory
-        if let legacyDirectory, (try? ProtectedStorage.prepare(directory)) != nil {
-            ProtectedStorage.moveLegacyStore(from: legacyDirectory, to: directory)
+        self.fileManager = fileManager
+        if let legacyDirectory, (try? ProtectedStorage.prepare(directory, fileManager: fileManager)) != nil {
+            ProtectedStorage.moveLegacyStore(from: legacyDirectory, to: directory, fileManager: fileManager)
         }
         do {
-            container = try Self.diskContainer(in: directory)
+            let opened = try Self.diskContainer(in: directory, fileManager: fileManager)
+            container = opened.container
+            protectedFiles = opened.protected
         } catch {
             container = Self.standIn()
             isStandIn = true
@@ -98,10 +126,11 @@ final class CacheStore {
         }
     }
 
-    private static func diskContainer(in directory: URL) throws -> ModelContainer {
-        try ProtectedStorage.prepare(directory)
+    private static func diskContainer(in directory: URL, fileManager: FileManager) throws -> (container: ModelContainer, protected: Set<String>) {
+        try ProtectedStorage.prepare(directory, fileManager: fileManager)
         let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent(ProtectedStorage.storeName))
-        return try ModelContainer(for: schema, configurations: [configuration])
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        return (container, ProtectedStorage.protectStoreFiles(in: directory, fileManager: fileManager))
     }
 
     private static func memoryContainer() throws -> ModelContainer {
@@ -115,8 +144,9 @@ final class CacheStore {
 
     /// Back on disk once the files can open. What the stand-in held is dropped; the server fills it again.
     func reopenIfNeeded() {
-        guard isStandIn, let directory, let disk = try? Self.diskContainer(in: directory) else { return }
-        container = disk
+        guard isStandIn, let directory, let opened = try? Self.diskContainer(in: directory, fileManager: fileManager) else { return }
+        container = opened.container
+        protectedFiles = opened.protected
         isStandIn = false
     }
 
@@ -129,7 +159,8 @@ final class CacheStore {
         // The store on disk is let go before its files are.
         container = Self.standIn()
         isStandIn = true
-        ProtectedStorage.removeStore(in: directory)
+        protectedFiles = []
+        ProtectedStorage.removeStore(in: directory, fileManager: fileManager)
         reopenIfNeeded()
     }
 
@@ -137,6 +168,16 @@ final class CacheStore {
         guard context.hasChanges else { return }
         do { try context.save() }
         catch { AppObservability.capture(error, context: ["where": "CacheStore.save"]) }
+        protectNewFiles()
+    }
+
+    /// A file Core Data creates after the store opened, as a -wal on the first write, gets the
+    /// class too.
+    private func protectNewFiles() {
+        guard let directory, !isStandIn else { return }
+        let names = Set(ProtectedStorage.storeFiles(in: directory, fileManager: fileManager).map(\.lastPathComponent))
+        guard !names.isSubset(of: protectedFiles) else { return }
+        protectedFiles.formUnion(ProtectedStorage.protectStoreFiles(in: directory, skipping: protectedFiles, fileManager: fileManager))
     }
 
     // MARK: - Key/value
@@ -196,6 +237,22 @@ final class CacheStore {
             try? context.delete(model: model)
         }
         save()
+    }
+}
+
+/// Earlier builds let `URLSession.shared` keep responses on disk, attachment thumbnails among them.
+/// The cache now lives in memory; its old files go at launch, before anything opens them.
+nonisolated enum LegacyURLCache {
+    static let names = ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData"]
+
+    /// `Library/Caches/<bundle id>`, where `URLCache.shared` kept them.
+    static var defaultDirectory: URL? {
+        Bundle.main.bundleIdentifier.map { URL.cachesDirectory.appendingPathComponent($0, isDirectory: true) }
+    }
+
+    static func removeFiles(in directory: URL? = defaultDirectory, fileManager: FileManager = .default) {
+        guard let directory else { return }
+        for name in names { try? fileManager.removeItem(at: directory.appendingPathComponent(name)) }
     }
 }
 

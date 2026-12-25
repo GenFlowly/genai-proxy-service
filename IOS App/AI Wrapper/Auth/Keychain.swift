@@ -48,7 +48,7 @@ struct KeychainVault: TokenVault {
     static let defaultService = "com.unbiase.ai.auth"
     static let accessibility = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
     /// What earlier builds saved tokens with, which a backup restores onto another device.
-    static let legacyAccessibility = kSecAttrAccessibleAfterFirstUnlock as String
+    static let legacyAccessibility = kSecAttrAccessibleAfterFirstUnlock as String // nosemgrep: ios-keychain-not-device-only -- only finds what an earlier build saved, to move it to ThisDeviceOnly (UA-696)
 
     let store: KeychainStore
     let service: String
