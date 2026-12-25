@@ -191,4 +191,6 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_NODE_TYPE_UNKNOWN("Node '{node}' has unknown node type '{nodeType}'. Allowed types: {allowed}."),
     AGENT_NODE_HELPER_UNKNOWN("Node '{nodeId}' lists unknown helper '{helperId}'."),
     AGENT_NODE_PRESET_TYPE_UNKNOWN("Preset '{name}' has unknown node type '{nodeType}'. Allowed types: {allowed}."),
+    /** A developer API key adding or changing a Coding step, or making an agent with one the default: the step runs on the user's Mac. */
+    AGENT_CODING_STEP_NEEDS_SESSION("Step '{nodeId}' is a Coding step, which runs on your Mac: add or change it, or make its agent the default, while signed in to the app, not with an API key."),
 }

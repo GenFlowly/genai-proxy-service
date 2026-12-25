@@ -25,6 +25,7 @@ import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
+import com.genflowly.service.asCaller
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -133,7 +134,7 @@ fun Route.registerVersioningRoutes(
             responses<CommitResponse>()
         }) {
             call.versioning(customerProfileService) { customerId, type, id ->
-                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()))
+                call.respond(call.asCaller { versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()) })
             }
         }
 

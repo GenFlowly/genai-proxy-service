@@ -3,6 +3,7 @@ package com.genflowly.activity.agent
 import com.genflowly.Routes
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -10,6 +11,7 @@ import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphService
+import com.genflowly.service.asCaller
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
@@ -71,8 +73,10 @@ fun Route.registerForkAgentRoutes(
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val response = graphService.forkAgent(customerId, graphId)
+                val response = call.asCaller { graphService.forkAgent(customerId, graphId) }
                 call.respond(HttpStatusCode.Created, response)
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: IllegalStateException) {
                 logger.warn("Agent fork not found for graphId=$graphId: ${e.message}")
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)

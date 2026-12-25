@@ -12,6 +12,7 @@ import com.genflowly.messages.ALL_SERVER_MESSAGES
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
 import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.messages.params
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
@@ -31,6 +32,7 @@ import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.UpsertHelperRequest
 import com.genflowly.models.api.ValidationIssue
 import com.genflowly.repository.InstructionRepository
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -528,6 +530,11 @@ class AgentSpecService(
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
+        if (currentCoroutineContext()[DeveloperKeyCaller] != null) {
+            plan.steps.firstOrNull { GraphNodeTypes.isCoding(it.type) }?.let { step ->
+                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to step.name)
+            }
+        }
 
         val instructionsCreated = mutableListOf<String>()
         val instructionsReused = mutableListOf<String>()

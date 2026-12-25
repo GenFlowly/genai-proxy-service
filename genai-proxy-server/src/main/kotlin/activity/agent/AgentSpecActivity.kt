@@ -19,6 +19,7 @@ import com.genflowly.models.api.ImportAgentResponse
 import com.genflowly.service.AgentSpecInvalidException
 import com.genflowly.service.AgentSpecService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.asCaller
 import com.genflowly.service.GraphValidationException
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -118,7 +119,7 @@ fun Route.registerAgentSpecRoutes(
         }) {
             handle(call, customerProfileService) { customerId ->
                 val req = call.receive<AgentSpecRequest>()
-                call.respond(agentSpecService.import(customerId, req.spec, req.format, call.bearerToken()))
+                call.respond(call.asCaller { agentSpecService.import(customerId, req.spec, req.format, call.bearerToken()) })
             }
         }
 

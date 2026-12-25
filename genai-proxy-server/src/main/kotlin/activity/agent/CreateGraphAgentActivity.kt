@@ -10,6 +10,7 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.models.api.AgentValidationErrorResponse
 import com.genflowly.service.GraphService
+import com.genflowly.service.asCaller
 import com.genflowly.service.GraphValidationException
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
@@ -64,7 +65,7 @@ fun Route.registerCreateGraphAgentRoutes(
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val req = call.receive<CreateGraphAgentRequest>()
-                call.respond(graphService.createGraphAgent(customerId, req))
+                call.respond(call.asCaller { graphService.createGraphAgent(customerId, req) })
             } catch (e: GraphValidationException) {
                 logger.warn("Agent validation failed: ${e.issues.size} issue(s): ${e.message}")
                 call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse.of(e.issues))

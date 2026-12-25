@@ -71,6 +71,7 @@ import mu.KotlinLogging
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
@@ -854,6 +855,12 @@ class GraphService(
             val before = currentById[id]
             id in idMap.values || before == null || before.config != configById[id] || before.name != nameById[id]
         }.toSet()
+
+        if (currentCoroutineContext()[DeveloperKeyCaller] != null) {
+            val codingSteps = nodeIds.filter { GraphNodeTypes.isCoding(typeById[it]) }
+            val refused = codingSteps.firstOrNull { it in changed } ?: codingSteps.firstOrNull().takeIf { isDefaultChanged && isDefault }
+            refused?.let { id -> invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (nameById[id] ?: id)) }
+        }
 
         if (validate) {
             val isOnlyGraph = isDefaultChanged && (isSystem || graphRepository.listCustomerGraphs(ownerId).size == 1)
