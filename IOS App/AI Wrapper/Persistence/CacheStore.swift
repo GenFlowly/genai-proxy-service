@@ -1,12 +1,13 @@
 import Foundation
 import SwiftData
+import UIKit
 
 /// The on-device cache's folder, in Application Support: unreadable while the device is locked
 /// (`complete`) and left out of backups. Core Data creates the database, its -wal and -shm with its
 /// own default class (readable from the first unlock on), not the folder's, and a file moved in
-/// keeps the class it had, so every store file is set to `complete` before the store opens and
-/// again once it has: setting a class opens and closes the file, which drops this process's POSIX
-/// locks on it, and no other process opens this store.
+/// keeps the class it had, so every store file is set to `complete` before the store opens, once it
+/// has, and after every save: setting a class opens and closes the file, which drops this process's
+/// POSIX locks on it, and no other process opens this store.
 nonisolated enum ProtectedStorage {
     static let protection = FileProtectionType.complete
     static let storeName = "default.store"
@@ -83,11 +84,23 @@ final class CacheStore {
     /// Where the store's files are; nil for a store in memory.
     let directory: URL?
     private let fileManager: FileManager
-    /// The store files already set to `complete` since the store opened.
-    private var protectedFiles: Set<String> = []
     /// The store on disk couldn't open, as when iOS launches the app before the device is first
     /// unlocked and the files are still shut, so one in memory stands in until `reopenIfNeeded`.
     private(set) var isStandIn = false
+    /// False from just before iOS shuts `complete` files (about 10 s after the device locks) until
+    /// it opens them again. Meanwhile nothing reads or writes the store: SQLite would be refused,
+    /// and touching its memory-mapped -shm can crash the app. Changes wait in `pending`.
+    private(set) var isDataAvailable = true
+    /// Changes made while the files were shut, oldest first, written when they open again.
+    private(set) var pending: [PendingChange] = []
+    private var observers: [NSObjectProtocol] = []
+
+    enum PendingChange: Equatable {
+        case write(key: String, data: Data, version: Int?)
+        case remove(key: String)
+        case removeAll(prefix: String)
+        case removeEverything
+    }
 
     static let models: [any PersistentModel.Type] = [
         CacheEntry.self
@@ -102,35 +115,47 @@ final class CacheStore {
             container = try Self.memoryContainer()
         } else {
             directory = ProtectedStorage.defaultDirectory
-            let opened = try Self.diskContainer(in: ProtectedStorage.defaultDirectory, fileManager: .default)
-            container = opened.container
-            protectedFiles = opened.protected
+            container = try Self.diskContainer(in: ProtectedStorage.defaultDirectory, fileManager: .default)
         }
+        container.mainContext.autosaveEnabled = false
     }
 
     /// `legacyDirectory`: where an earlier build kept the store, moved in before it opens.
-    init(directory: URL, legacyDirectory: URL? = nil, fileManager: FileManager = .default) {
+    /// `notifications` posts UIApplication's protected-data notifications.
+    init(directory: URL, legacyDirectory: URL? = nil, fileManager: FileManager = .default, notifications: NotificationCenter = .default) {
         self.directory = directory
         self.fileManager = fileManager
         if let legacyDirectory, (try? ProtectedStorage.prepare(directory, fileManager: fileManager)) != nil {
             ProtectedStorage.moveLegacyStore(from: legacyDirectory, to: directory, fileManager: fileManager)
         }
         do {
-            let opened = try Self.diskContainer(in: directory, fileManager: fileManager)
-            container = opened.container
-            protectedFiles = opened.protected
+            container = try Self.diskContainer(in: directory, fileManager: fileManager)
         } catch {
             container = Self.standIn()
             isStandIn = true
             AppObservability.capture(error, context: ["where": "CacheStore.open"])
         }
+        // Every change is saved by `save()`, so none waits for a save iOS would run while the files are shut.
+        container.mainContext.autosaveEnabled = false
+        func observe(_ name: Notification.Name, _ handle: @escaping (CacheStore) -> Void) {
+            observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    handle(self)
+                }
+            })
+        }
+        observe(UIApplication.protectedDataWillBecomeUnavailableNotification) { $0.protectedDataAvailability(false) }
+        observe(UIApplication.protectedDataDidBecomeAvailableNotification) { $0.protectedDataAvailability(true) }
     }
 
-    private static func diskContainer(in directory: URL, fileManager: FileManager) throws -> (container: ModelContainer, protected: Set<String>) {
+    private static func diskContainer(in directory: URL, fileManager: FileManager) throws -> ModelContainer {
         try ProtectedStorage.prepare(directory, fileManager: fileManager)
         let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent(ProtectedStorage.storeName))
         let container = try ModelContainer(for: schema, configurations: [configuration])
-        return (container, ProtectedStorage.protectStoreFiles(in: directory, fileManager: fileManager))
+        container.mainContext.autosaveEnabled = false
+        ProtectedStorage.protectStoreFiles(in: directory, fileManager: fileManager)
+        return container
     }
 
     private static func memoryContainer() throws -> ModelContainer {
@@ -142,42 +167,68 @@ final class CacheStore {
         catch { fatalError("CacheStore: failed to create ModelContainer — \(error)") }
     }
 
+    /// The device locked or unlocked. When the files open again, the store reopens if it had to
+    /// stand in and the changes made meanwhile are written.
+    func protectedDataAvailability(_ available: Bool) {
+        guard available != isDataAvailable else { return }
+        isDataAvailable = available
+        guard available else { return }
+        reopenIfNeeded()
+        writePending()
+    }
+
     /// Back on disk once the files can open. What the stand-in held is dropped; the server fills it again.
     func reopenIfNeeded() {
-        guard isStandIn, let directory, let opened = try? Self.diskContainer(in: directory, fileManager: fileManager) else { return }
-        container = opened.container
-        protectedFiles = opened.protected
+        guard isStandIn, isDataAvailable, let directory,
+              let disk = try? Self.diskContainer(in: directory, fileManager: fileManager) else { return }
+        container = disk
         isStandIn = false
     }
 
     /// Logout: the store's files go and an empty store starts. A row deleted inside SQLite stays
     /// readable in its free pages and its WAL until they are reused; a deleted file takes its
-    /// encryption key with it.
+    /// encryption key with it. While the files are shut, the new store waits for them to open.
     func reset() {
-        deleteAll()
-        guard let directory else { return }
+        pending = []
+        guard let directory else {
+            deleteAll()
+            return
+        }
+        if isDataAvailable { deleteAll() }
         // The store on disk is let go before its files are.
         container = Self.standIn()
         isStandIn = true
-        protectedFiles = []
         ProtectedStorage.removeStore(in: directory, fileManager: fileManager)
         reopenIfNeeded()
     }
 
     func save() {
-        guard context.hasChanges else { return }
+        guard isDataAvailable, context.hasChanges else { return }
         do { try context.save() }
         catch { AppObservability.capture(error, context: ["where": "CacheStore.save"]) }
-        protectNewFiles()
+        protectFiles()
     }
 
-    /// A file Core Data creates after the store opened, as a -wal on the first write, gets the
-    /// class too.
-    private func protectNewFiles() {
+    /// Core Data and SQLite create and re-create the -wal and -shm (on a checkpoint, a reopen) at
+    /// their own class, under the same names: after every save, every store file gets it again.
+    private func protectFiles() {
         guard let directory, !isStandIn else { return }
-        let names = Set(ProtectedStorage.storeFiles(in: directory, fileManager: fileManager).map(\.lastPathComponent))
-        guard !names.isSubset(of: protectedFiles) else { return }
-        protectedFiles.formUnion(ProtectedStorage.protectStoreFiles(in: directory, skipping: protectedFiles, fileManager: fileManager))
+        ProtectedStorage.protectStoreFiles(in: directory, fileManager: fileManager)
+    }
+
+    private func writePending() {
+        guard isDataAvailable, !pending.isEmpty else { return }
+        let changes = pending
+        pending = []
+        for change in changes {
+            switch change {
+            case .write(let key, let data, let version): put(data, key: key, version: version)
+            case .remove(let key): if let existing = entry(key) { context.delete(existing) }
+            case .removeAll(let prefix): entries(withPrefix: prefix).forEach { context.delete($0) }
+            case .removeEverything: CacheStore.models.forEach { try? context.delete(model: $0) }
+            }
+        }
+        save()
     }
 
     // MARK: - Key/value
@@ -188,18 +239,27 @@ final class CacheStore {
         return try? context.fetch(descriptor).first
     }
 
-    func read<T: Decodable>(_ type: T.Type = T.self, key: String) -> T? {
-        guard let entry = entry(key) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: entry.data)
+    private func entries(withPrefix prefix: String) -> [CacheEntry] {
+        (try? context.fetch(FetchDescriptor<CacheEntry>(predicate: #Predicate { $0.key.starts(with: prefix) }))) ?? []
     }
 
-    func readEnvelope<T: Decodable>(_ type: T.Type = T.self, key: String) -> (value: T, version: Int?)? {
-        guard let entry = entry(key), let value = try? JSONDecoder().decode(T.self, from: entry.data) else { return nil }
-        return (value, entry.version)
+    /// A key's stored bytes and version. While the files are shut: what a change made meanwhile
+    /// left, or nothing, never the store.
+    private func stored(_ key: String) -> (data: Data, version: Int?)? {
+        for change in pending.reversed() {
+            switch change {
+            case .write(key: key, data: let data, version: let version): return (data, version)
+            case .remove(key: key): return nil
+            case .removeAll(let prefix) where key.hasPrefix(prefix): return nil
+            case .removeEverything: return nil
+            default: continue
+            }
+        }
+        guard isDataAvailable, let entry = entry(key) else { return nil }
+        return (entry.data, entry.version)
     }
 
-    func write(_ value: some Encodable, key: String, version: Int? = nil) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
+    private func put(_ data: Data, key: String, version: Int?) {
         if let existing = entry(key) {
             existing.data = data
             existing.version = version
@@ -207,6 +267,25 @@ final class CacheStore {
         } else {
             context.insert(CacheEntry(key: key, data: data, version: version))
         }
+    }
+
+    func read<T: Decodable>(_ type: T.Type = T.self, key: String) -> T? {
+        guard let stored = stored(key) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: stored.data)
+    }
+
+    func readEnvelope<T: Decodable>(_ type: T.Type = T.self, key: String) -> (value: T, version: Int?)? {
+        guard let stored = stored(key), let value = try? JSONDecoder().decode(T.self, from: stored.data) else { return nil }
+        return (value, stored.version)
+    }
+
+    func write(_ value: some Encodable, key: String, version: Int? = nil) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        guard isDataAvailable else {
+            pending.append(.write(key: key, data: data, version: version))
+            return
+        }
+        put(data, key: key, version: version)
         save()
     }
 
@@ -219,6 +298,10 @@ final class CacheStore {
     }
 
     func remove(_ key: String) {
+        guard isDataAvailable else {
+            pending.append(.remove(key: key))
+            return
+        }
         if let existing = entry(key) {
             context.delete(existing)
             save()
@@ -226,13 +309,20 @@ final class CacheStore {
     }
 
     func removeAll(withPrefix prefix: String) {
-        let matches = (try? context.fetch(FetchDescriptor<CacheEntry>(predicate: #Predicate { $0.key.starts(with: prefix) }))) ?? []
-        matches.forEach { context.delete($0) }
+        guard isDataAvailable else {
+            pending.append(.removeAll(prefix: prefix))
+            return
+        }
+        entries(withPrefix: prefix).forEach { context.delete($0) }
         save()
     }
 
-    /// Deletes every row in place;  also deletes the files.
+    /// Deletes every row in place; `reset` also deletes the files.
     func deleteAll() {
+        guard isDataAvailable else {
+            pending = [.removeEverything]
+            return
+        }
         for model in CacheStore.models {
             try? context.delete(model: model)
         }
