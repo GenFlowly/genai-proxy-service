@@ -54,7 +54,7 @@ def _get_dynamodb():
 
 
 def get_instruction_text(instruction_id: str, version: Optional[int] = None,
-                         customer_id: Optional[str] = None) -> Optional[str]:
+                         customer_id: Optional[str] = None, agent_owner: Optional[str] = None) -> Optional[str]:
     """
     Resolve an instruction reference to its prompt text, for a run of
     `customer_id`.
@@ -64,7 +64,9 @@ def get_instruction_text(instruction_id: str, version: Optional[int] = None,
     instruction cannot be resolved, or when `customer_id` may not use it
     (REFUSED_CODE in the log) — callers fall back to the node's inline
     system_prompt or a hardcoded default. Without a customer_id only System
-    instructions resolve. A host's installed storage holds only what its
+    instructions resolve. A step of a System agent (agent_owner "System") also
+    resolves a PUBLIC-shared instruction: System agents name such instructions,
+    and that text is everyone's to read. A host's installed storage holds only what its
     partition may read, so it answers on its own.
     """
     if not instruction_id:
@@ -76,7 +78,7 @@ def get_instruction_text(instruction_id: str, version: Optional[int] = None,
         if found is None:
             return None
         content, creator = found
-        if not _may_use(customer_id, instruction_id, creator):
+        if not _may_use(customer_id, instruction_id, creator, agent_owner):
             logger.warning("Instruction %s refused for customer=%s (%s)", instruction_id, customer_id, REFUSED_CODE)
             return None
         return content
@@ -85,10 +87,13 @@ def get_instruction_text(instruction_id: str, version: Optional[int] = None,
         return None
 
 
-def _may_use(customer_id: Optional[str], instruction_id: str, creator: Optional[str]) -> bool:
+def _may_use(customer_id: Optional[str], instruction_id: str, creator: Optional[str],
+             agent_owner: Optional[str] = None) -> bool:
     if not creator:
         return False
     if creator == SYSTEM_OWNER:
+        return True
+    if agent_owner == SYSTEM_OWNER and _shared_with(PUBLIC_CUSTOMER_ID, instruction_id):
         return True
     if not customer_id or customer_id == PUBLIC_CUSTOMER_ID:
         return False

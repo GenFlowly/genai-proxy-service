@@ -276,6 +276,32 @@ class VisibilityTests(unittest.TestCase):
         self.shares.items.clear()
         self.assertIsNone(get_instruction_text("inst-victim", 1, "friend"))
 
+    def test_a_system_agents_step_keeps_a_public_shared_instruction(self):
+        # System agents in dev and prod name customer-created, PUBLIC-shared instructions.
+        self.shares.put("PUBLIC", "inst-victim")
+        self.blocks.put("victim", "reader")
+        self.assertIsNotNone(get_instruction_text("inst-victim", 1, "reader", agent_owner="System"))
+        self.assertIsNotNone(get_instruction_text("inst-victim", 1, None, agent_owner="System"))
+        self.assertIsNone(get_instruction_text("inst-victim", 1, "reader", agent_owner="reader"))
+        self.assertIsNone(get_instruction_text("inst-victim", 1, None))
+
+    def test_a_system_agent_gets_no_private_instruction(self):
+        self.assertIsNone(get_instruction_text("inst-victim", 1, "attacker", agent_owner="System"))
+        self.assertIsNone(get_instruction_text("inst-victim", 1, None, agent_owner="System"))
+
+    def test_the_graph_paths_pass_the_agents_owner(self):
+        import json
+        from routes.retrieve import _build_node_configs
+
+        self.shares.put("PUBLIC", "inst-victim")
+        nodes = [{"nodeId": "NODanswer", "nodeType": "RESPONSE_GENERATOR",
+                  "config": json.dumps({"instruction_id": "inst-victim", "instruction_version": 1,
+                                        "system_prompt": "inline fallback"})}]
+        self.assertEqual(_build_node_configs(nodes, None, "System")[1]["NODanswer"]["system_prompt"],
+                         "Patient intake persona: secret clinic notes.")
+        self.assertEqual(_build_node_configs(nodes, None, "someone")[1]["NODanswer"]["system_prompt"],
+                         "inline fallback")
+
     def test_a_row_without_a_creator_is_refused(self):
         self.instructions.add("inst-orphan", 1, "text", creator=None)
         self.assertIsNone(get_instruction_text("inst-orphan", 1, "anyone"))
