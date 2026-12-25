@@ -8,6 +8,7 @@ import { S3Stack } from '../lib/s3-stack';
 import { SqsStack } from '../lib/sqs-stack';
 import { LambdaStack } from '../lib/lambda-stack';
 import { ApiGatewayStack } from '../lib/apigateway-stack';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 
 const ACCOUNT = '111111111111';
 const REGION = 'us-east-1';
@@ -44,15 +45,19 @@ const lambdaStack = new LambdaStack(app, 'Lambda', {
   systemApiKeysTableName: 'SystemApiKeys',
   systemApiKeyUsageTableName: 'SystemApiKeyUsage',
   customerPreferencesTableName: 'CustomerPreferences',
+  reactAppAuth0ClientIds: 'web-client-id',
+  adminPanelAuth0ClientIds: 'admin-client-id',
+  logRetention: RetentionDays.THREE_MONTHS,
 });
 const apiTemplate = Template.fromStack(
   new ApiGatewayStack(app, 'Api', {
     stage,
-    ingestEmailLambda: lambdaStack.ingestEmailLambda,
     ingestNotesLambda: lambdaStack.ingestNotesLambda,
     createCollectionsLambda: lambdaStack.createCollectionsLambda,
-    purgeVectorsLambda: lambdaStack.purgeVectorsLambda,
     auth0Domain: 'example.auth0.com',
+    createCollectionsThrottle: { rateLimit: 5, burstLimit: 10 },
+    throttle: { rateLimit: 50, burstLimit: 100 },
+    logRetention: RetentionDays.THREE_MONTHS,
   })
 ).toJSON();
 const template = Template.fromStack(lambdaStack).toJSON();
@@ -132,7 +137,6 @@ const USAGE_WRITERS = [
   'create-and-store',
   'poll-voyage-batches',
   'create-collections',
-  'purge-vectors',
 ];
 
 for (const name of USAGE_WRITERS) {
@@ -145,7 +149,7 @@ for (const name of USAGE_WRITERS) {
   });
 }
 
-for (const name of ['create-collections', 'purge-vectors']) {
+for (const name of ['create-collections']) {
   test(`${name} gets UpdateItem alone on CustomerAIUsage`, () => {
     assert.deepEqual(usageTableActions(name), ['dynamodb:UpdateItem']);
   });
@@ -172,11 +176,12 @@ test('create-and-store may read and stamp Parts rows as it does Instructions row
   );
 });
 
+const routes = Object.values(apiTemplate.Resources as Record<string, { Type: string; Properties: Record<string, unknown> }>)
+  .filter((r) => r.Type === 'AWS::ApiGatewayV2::Route')
+  .map((r) => r.Properties);
+const route = (key: string) => routes.find((r) => r.RouteKey === key);
+
 test('POST /encode-parts reaches the ingest handler that takes instructions, behind the JWT authorizer', () => {
-  const routes = Object.values(apiTemplate.Resources as Record<string, { Type: string; Properties: Record<string, unknown> }>)
-    .filter((r) => r.Type === 'AWS::ApiGatewayV2::Route')
-    .map((r) => r.Properties);
-  const route = (key: string) => routes.find((r) => r.RouteKey === key);
   const parts = route('POST /encode-parts');
   assert.ok(parts, routes.map((r) => r.RouteKey).join(', '));
   assert.equal(parts.AuthorizationType, 'JWT');
@@ -195,7 +200,6 @@ const VENDOR_KEY_READERS = [
   'poll-voyage-batches',
   'accumulate-voyage-notes',
   'create-collections',
-  'purge-vectors',
   'zilliz-heartbeat',
 ];
 
@@ -217,4 +221,80 @@ test('no policy in the stack allows KMS on every key', () => {
     .flatMap((p) => p.Properties.PolicyDocument.Statement as Statement[]);
   const wide = kmsStatements(statements).filter((s) => list(resolve(s.Resource) as unknown).includes('*'));
   assert.deepEqual(wide, []);
+});
+
+// Email has no source table, so its text would ride SQS, the execution
+// history and the dead-letter queue (UA-695): nothing ingests it.
+test('no route or lambda ingests email', () => {
+  assert.equal(route('POST /encode-email'), undefined, routes.map((r) => r.RouteKey).join(', '));
+  const names = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .map((r) => String(r.Properties.FunctionName));
+  assert.deepEqual(names.filter((n) => n.includes('email')), []);
+  const commands = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .flatMap((r) => r.Properties.ImageConfig?.Command ?? []);
+  assert.deepEqual(commands.filter((c: string) => c.includes('ingest_email')), []);
+});
+
+// Each call can define shared collections on a cluster (UA-698).
+test('POST /create-collections has its own throttle on the stage', () => {
+  const stages = Object.values<any>(apiTemplate.Resources).filter((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+  assert.equal(stages.length, 1);
+  assert.deepEqual(stages[0].Properties.RouteSettings?.['POST /create-collections'], {
+    ThrottlingRateLimit: 5,
+    ThrottlingBurstLimit: 10,
+  });
+  assert.ok(route('POST /create-collections'));
+});
+
+// UA-709: an audit trail of who called which route, a stage-wide throttle,
+// and no browser origin allowed to read responses.
+test('the stage logs every call without bodies or query strings, to a log group that expires', () => {
+  const stage = Object.values<any>(apiTemplate.Resources).find((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+  const settings = stage.Properties.AccessLogSettings;
+  assert.ok(settings?.DestinationArn, JSON.stringify(stage.Properties));
+  const format = JSON.parse(settings.Format);
+  assert.equal(format.requestId, '$context.requestId');
+  assert.equal(format.routeKey, '$context.routeKey');
+  assert.equal(format.status, '$context.status');
+  assert.equal(format.sub, '$context.authorizer.claims.sub');
+  assert.doesNotMatch(settings.Format, /\$input|querystring|requestOverride|\$context\.path/i);
+  const groupId = settings.DestinationArn['Fn::GetAtt'][0];
+  assert.equal(apiTemplate.Resources[groupId].Type, 'AWS::Logs::LogGroup');
+  assert.equal(apiTemplate.Resources[groupId].Properties.RetentionInDays, 90);
+});
+
+test('every route is throttled by the stage default', () => {
+  const stage = Object.values<any>(apiTemplate.Resources).find((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+  assert.deepEqual(stage.Properties.DefaultRouteSettings, { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 });
+});
+
+test('the API answers no CORS preflight and allows no origin', () => {
+  const apis = Object.values<any>(apiTemplate.Resources).filter((r) => r.Type === 'AWS::ApiGatewayV2::Api');
+  assert.equal(apis.length, 1);
+  assert.equal(apis[0].Properties.CorsConfiguration, undefined);
+  assert.equal(routes.filter((r) => String(r.RouteKey).startsWith('OPTIONS')).length, 0);
+});
+
+test('the lambdas that resolve a caller map its azp with the proxy client ids', () => {
+  for (const name of ['ingest-notes', 'create-collections']) {
+    const variables = functionResource(name).Properties.Environment.Variables;
+    assert.equal(variables.AUTH0_REACT_APP_CLIENT_IDS, 'web-client-id', name);
+    assert.equal(variables.AUTH0_ADMIN_PANEL_CLIENT_IDS, 'admin-client-id', name);
+    assert.equal(variables.CUSTOMER_PROFILE_TABLE_NAME, 'CustomerProfile', name);
+  }
+});
+
+// /purge-vectors reported deletions it never made (UA-725); nothing called it.
+test('no route or lambda purges vectors', () => {
+  assert.equal(route('POST /purge-vectors'), undefined);
+  const names = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .map((r) => String(r.Properties.FunctionName));
+  assert.deepEqual(names.filter((n) => n.includes('purge')), []);
+  const commands = Object.values<any>(template.Resources)
+    .filter((r) => r.Type === 'AWS::Lambda::Function')
+    .flatMap((r) => r.Properties.ImageConfig?.Command ?? []);
+  assert.deepEqual(commands.filter((c: string) => c.includes('purge')), []);
 });

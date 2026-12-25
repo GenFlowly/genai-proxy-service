@@ -6,15 +6,21 @@ import * as apigatewayv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import { AccessLogFormat } from 'aws-cdk-lib/aws-apigateway';
 import { RESOURCE_NAMES } from './constants';
 
 export interface ApiGatewayStackProps extends cdk.StackProps {
     stage: STAGES;
-    ingestEmailLambda: lambda.IFunction;
     ingestNotesLambda: lambda.IFunction;
     createCollectionsLambda: lambda.IFunction;
-    purgeVectorsLambda: lambda.IFunction;
     auth0Domain: string;
+    /** Throttle of POST /create-collections, which defines shared collections on a cluster. */
+    createCollectionsThrottle: apigatewayv2.ThrottleSettings;
+    /** Throttle of every other route (the stage default). */
+    throttle: apigatewayv2.ThrottleSettings;
+    /** Retention of the access log group. */
+    logRetention: logs.RetentionDays;
 }
 
 export class ApiGatewayStack extends cdk.Stack {
@@ -28,35 +34,42 @@ export class ApiGatewayStack extends cdk.Stack {
         const auth0Domain = props.auth0Domain;
         const auth0Issuer = `https://${auth0Domain}/`;
 
-        // Create HTTP API (v2) with CORS support
+        // No CORS: no browser calls this API (genai-proxy-server does,
+        // server to server), so no origin may read its responses.
         // We create the API first to get the endpoint URL for the audience
         this.api = new apigatewayv2.HttpApi(this, 'WorkflowApi', {
             apiName: `${RESOURCE_NAMES.ENCODING_SERVICE}-${props.stage}-apigw`,
-            description: 'Email encoding service API with Auth0 JWT authentication',
+            description: 'Encoding service API with Auth0 JWT authentication',
             createDefaultStage: false, // We will create a named stage
-            corsPreflight: {
-                allowOrigins: ['*'],
-                allowMethods: [
-                    apigatewayv2.CorsHttpMethod.GET,
-                    apigatewayv2.CorsHttpMethod.POST,
-                    apigatewayv2.CorsHttpMethod.OPTIONS,
-                ],
-                allowHeaders: [
-                    'Content-Type',
-                    'Authorization',
-                    'X-Amz-Date',
-                    'X-Api-Key',
-                    'X-Amz-Security-Token',
-                ],
-                maxAge: cdk.Duration.days(1),
-            },
+        });
+
+        // Who called which route, and the outcome; never a body or query string.
+        const accessLogs = new logs.LogGroup(this, 'AccessLogs', {
+            retention: props.logRetention,
+            removalPolicy: props.stage === STAGES.PROD ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
         });
 
         // Create a named stage
-        new apigatewayv2.HttpStage(this, 'Stage', {
+        const stage = new apigatewayv2.HttpStage(this, 'Stage', {
             httpApi: this.api,
             stageName: props.stage,
             autoDeploy: true,
+            throttle: props.throttle,
+            accessLogSettings: {
+                destination: new apigatewayv2.LogGroupLogDestination(accessLogs),
+                format: AccessLogFormat.custom(JSON.stringify({
+                    requestId: '$context.requestId',
+                    requestTime: '$context.requestTime',
+                    routeKey: '$context.routeKey',
+                    status: '$context.status',
+                    sub: '$context.authorizer.claims.sub',
+                    azp: '$context.authorizer.claims.azp',
+                    sourceIp: '$context.identity.sourceIp',
+                    responseLength: '$context.responseLength',
+                    integrationStatus: '$context.integrationStatus',
+                    error: '$context.error.message',
+                })),
+            },
         });
 
         // Use the API endpoint as the audience
@@ -75,20 +88,6 @@ export class ApiGatewayStack extends cdk.Stack {
                 // on the proxy) — its absence 401'd every forwarded encode call.
                 'https://api.genflowly.com'
             ],
-        });
-
-        // Create Lambda integration
-        const emailIntegration = new HttpLambdaIntegration(
-            'IngestEmailIntegration',
-            props.ingestEmailLambda
-        );
-
-        // Add route with JWT authorization
-        this.api.addRoutes({
-            path: '/encode-email',
-            methods: [apigatewayv2.HttpMethod.POST],
-            integration: emailIntegration,
-            authorizer: authorizer,
         });
 
         const ingestNotesIntegration = new HttpLambdaIntegration(
@@ -144,21 +143,23 @@ export class ApiGatewayStack extends cdk.Stack {
             props.createCollectionsLambda
         );
 
-        this.api.addRoutes({
+        const createCollectionsRoutes = this.api.addRoutes({
             path: '/create-collections',
             methods: [apigatewayv2.HttpMethod.POST],
             integration: createCollectionsIntegration,
             authorizer: authorizer,
         });
-
-        // Customer and conversation vector purges (PDF plan 3.9): the same JWT
-        // authorizer, then the handler admits only the proxy's M2M client
-        this.api.addRoutes({
-            path: '/purge-vectors',
-            methods: [apigatewayv2.HttpMethod.POST],
-            integration: new HttpLambdaIntegration('PurgeVectorsIntegration', props.purgeVectorsLambda),
-            authorizer: authorizer,
-        });
+        // Every call can define shared collections on a cluster (Zilliz's
+        // per-cluster collection quota), so this route has its own, lower limit.
+        const cfnStage = stage.node.defaultChild as apigatewayv2.CfnStage;
+        cfnStage.routeSettings = {
+            'POST /create-collections': {
+                ThrottlingRateLimit: props.createCollectionsThrottle.rateLimit,
+                ThrottlingBurstLimit: props.createCollectionsThrottle.burstLimit,
+            },
+        };
+        // A route setting names an existing route.
+        createCollectionsRoutes.forEach((route) => cfnStage.node.addDependency(route));
 
 
         // API endpoint output
