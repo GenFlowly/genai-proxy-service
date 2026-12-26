@@ -26,8 +26,31 @@ class BlockTargetNotFoundException : Exception(ReportMessage.REPORT_BLOCK_TARGET
     override val params = emptyMap<String, String>()
 }
 
-/** The item a block was made from, by its type and id. */
-data class BlockedItem(val entityType: ReportedEntityType, val entityId: String)
+/**
+ * The item a block was made from, by its type and id. Where the caller may not learn
+ * the owner's customer id, [standInId] goes in its place: apps already installed read
+ * that id as required and send it back to block and unblock, and it names only the
+ * item the caller reached the owner through.
+ */
+data class BlockedItem(val entityType: ReportedEntityType, val entityId: String) {
+    val standInId: String get() = "$STAND_IN_PREFIX${entityType.name}:$entityId"
+
+    companion object {
+        private const val STAND_IN_PREFIX = "item:"
+
+        /** True for an id in the stand-in form, well formed or not; no customer id has it. */
+        fun isStandIn(id: String): Boolean = id.startsWith(STAND_IN_PREFIX)
+
+        /** The item [id] stands in for; null when it isn't a well-formed stand-in. */
+        fun fromStandIn(id: String): BlockedItem? {
+            if (!isStandIn(id)) return null
+            val rest = id.removePrefix(STAND_IN_PREFIX)
+            val entityType = ReportedEntityType.entries.firstOrNull { it.name == rest.substringBefore(':') } ?: return null
+            val entityId = rest.substringAfter(':', missingDelimiterValue = "")
+            return BlockedItem(entityType, entityId).takeIf { entityId.isNotBlank() }
+        }
+    }
+}
 
 /**
  * Blocking works both ways: neither side can find the other by username or
@@ -84,16 +107,19 @@ class BlockService(
         return true
     }
 
-    /** Newest first; a block made from an item names its display name and the item, never an id or username. */
+    /**
+     * Newest first; a block made from an item names its display name and the item, and
+     * the item's [BlockedItem.standInId] for the id, never the person's id or username.
+     */
     suspend fun blockedUsers(blockerCustomerId: String): List<BlockedUserResponse> =
         blockRepository.blocksBy(blockerCustomerId)
             .sortedByDescending { it.createdAt }
             .map { block ->
                 val via = block.viaEntityId?.let { id ->
-                    block.viaEntityType?.let { type -> runCatching { ReportedEntityType.valueOf(type) }.getOrNull() }?.let { it to id }
+                    block.viaEntityType?.let { type -> runCatching { ReportedEntityType.valueOf(type) }.getOrNull() }?.let { BlockedItem(it, id) }
                 }
                 if (via == null) BlockedUserResponse(block.blockedCustomerId, block.blockedUsername, block.blockedName, block.createdAt)
-                else BlockedUserResponse(name = block.blockedName, blockedAt = block.createdAt, entityType = via.first, entityId = via.second)
+                else BlockedUserResponse(via.standInId, name = block.blockedName, blockedAt = block.createdAt, entityType = via.entityType, entityId = via.entityId)
             }
 
     /** Throws when either customer has blocked the other. The PUBLIC pseudo-customer is never blocked. */

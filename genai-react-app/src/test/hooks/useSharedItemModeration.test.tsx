@@ -165,14 +165,19 @@ describe('useSharedItemModeration', () => {
         expect(onGone).not.toHaveBeenCalled()
     })
 
-    test('a public-link reader, who gets no owner id, still blocks the owner by the item', async () => {
-        mockOwner.mockResolvedValue({ ownerName: 'Mara', canBlock: true, canRemove: false, alreadyReported: false })
+    test.each([
+        ['no owner id', {}],
+        ["the item's stand-in for the owner id", { ownerCustomerId: 'item:CONVERSATION:item-1' }],
+    ])('a public-link reader, who gets %s, names the owner and still blocks them by the item', async (_, id) => {
+        mockOwner.mockResolvedValue({ ...id, ownerName: 'Mara', canBlock: true, canRemove: false, alreadyReported: false })
         const onGone = renderHarness()
-        fireEvent.click(await screen.findByTestId('conversation-block'))
+        expect(await screen.findByTestId('conversation-block')).toHaveTextContent('Block Mara')
+        fireEvent.click(screen.getByTestId('conversation-block'))
         fireEvent.click(screen.getByTestId('block-confirm-button'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
         expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
         expect(mockToast).toHaveBeenCalledWith('Blocked Mara.')
+        expect(document.body).not.toHaveTextContent('item:')
     })
 
     test('Block on the confirmation blocks straight away', async () => {

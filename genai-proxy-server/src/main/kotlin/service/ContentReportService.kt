@@ -95,7 +95,8 @@ class ContentReportService(
     /**
      * The owner of an item [callerCustomerId] can see and doesn't own. Their id and
      * username go only to someone the item is shared with directly; a public-link
-     * reader gets their display name and blocks them by the item ([ownerToBlock]).
+     * reader gets their display name and the item's stand-in for the id
+     * ([BlockedItem.standInId]), and blocks them by the item ([ownerToBlock]).
      */
     suspend fun ownerOfSharedItem(callerCustomerId: String, entityType: ReportedEntityType, entityId: String): SharedItemOwnerResponse {
         val ownerId = ownerIfReportable(entityType, entityId, callerCustomerId)
@@ -106,7 +107,7 @@ class ContentReportService(
                 shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
         }
         return SharedItemOwnerResponse(
-            ownerCustomerId = ownerId.takeIf { sharedDirectly },
+            ownerCustomerId = if (sharedDirectly) ownerId else BlockedItem(entityType, entityId).standInId,
             ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s()?.takeIf { sharedDirectly },
             ownerName = profile?.get("name")?.s(),
             canBlock = profile != null,

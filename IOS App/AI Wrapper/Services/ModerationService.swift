@@ -37,7 +37,8 @@ enum SharedItem: Equatable, Hashable {
 }
 
 struct SharedItemOwner: Decodable, Equatable {
-    /// Only when the item is shared with this person directly; a public-link reader blocks by the item.
+    /// The owner's id only when the item is shared with this person directly; a public-link reader
+    /// gets the item's stand-in (`item:<entityType>:<entityId>`), and blocks by the item.
     var ownerCustomerId: String?
     var ownerUsername: String?
     var ownerName: String?
@@ -53,8 +54,9 @@ struct SharedItemOwner: Decodable, Equatable {
     }
 }
 
-/// One block. A block made from an item (a public link, say) has no customer id or username,
-/// which the blocker was never shown: it names the item instead and is lifted by it.
+/// One block. A block made from an item (a public link, say) has no username, and its customer id,
+/// when present, is the item's stand-in (`item:<entityType>:<entityId>`), not the person's id, which
+/// the blocker was never shown: it names the item instead and is lifted by it.
 struct BlockedUser: Decodable, Identifiable, Equatable {
     var customerId: String?
     var username: String?

@@ -28,6 +28,8 @@ import io.mockk.mockk
 import io.mockk.slot
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -212,18 +214,20 @@ class ContentReportServiceTest {
     }
 
     @Test
-    fun `a public-link reader learns no owner id or username, only the display name (F-10 follow-up)`() = runTest {
+    fun `a public-link reader learns no owner id or username, only the display name and the item's stand-in (F-10 follow-up)`() = runTest {
         stubConversation(ShareRole.VIEW)
         coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf(
             "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("Mara").build()
         )
         coEvery { shares.getConversationShare(conv, reporter) } returns null
         val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
-        assertNull(response.ownerCustomerId)
+        assertEquals("item:CONVERSATION:$conv", response.ownerCustomerId)
         assertNull(response.ownerUsername)
         assertEquals("Mara", response.ownerName)
         assertTrue(response.canBlock)
         assertFalse(response.canRemove)
+        val json = Json.encodeToString(response)
+        assertFalse(owner in json || "mara" in json, json)
     }
 
     @Test
