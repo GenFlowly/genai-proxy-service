@@ -220,7 +220,16 @@ class EngineAuthModeTest(_Fakes):
         self.assertLess(log.index("secrets import"), log.index("secrets unset"))
         self.assertLess(log.index("secrets unset"), log.index("secrets deploy"))
 
-    def test_restore_keeps_the_replaced_key_and_fails_when_the_proxy_deploy_did_not_succeed(self):
+    def held_until(self, name):
+        """The deadline restore staged for [name], checked to be about six days away."""
+        match = re.search(rf"stdin: {name}=(\S+)", self.flyctl_log())
+        self.assertIsNotNone(match, self.flyctl_log())
+        until = datetime.datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        ahead = (until - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        self.assertLessEqual(abs(ahead - 6 * 86400), 120)
+        return match.group(1)
+
+    def test_restore_holds_the_replaced_key_and_fails_when_the_proxy_deploy_did_not_succeed(self):
         self.health("signs")
         for outcome in ("failure", "cancelled", "skipped", ""):
             with self.subTest(outcome=outcome):
@@ -228,16 +237,23 @@ class EngineAuthModeTest(_Fakes):
                 result = self.run_script("restore", CONFIGURED="enforce", MODE="enforce", PREVIOUS_KEY="set",
                                          PROXY_DEPLOYED=outcome)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("ENGINE_SERVICE_KEY_PREVIOUS_UNTIL", result.stderr)
-                self.assertEqual(self.flyctl_log(), "")
+                held = self.held_until("ENGINE_SERVICE_KEY_PREVIOUS_UNTIL")
+                self.assertIn(held, result.stderr)
+                self.assertNotIn("secrets unset", self.flyctl_log())
+                self.assertIn("flyctl secrets deploy --app genai-retrieval-server-development", self.flyctl_log())
 
-    def test_restore_leaves_report_and_fails_when_the_proxy_never_signs(self):
-        self.health("unsigned")
-        result = self.run_script("restore", CONFIGURED="enforce", MODE="report")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("left in report mode", result.stderr)
-        self.assertIn("ENGINE_SERVICE_AUTH_REPORT_UNTIL", result.stderr)
-        self.assertEqual(self.flyctl_log(), "")
+    def test_restore_holds_report_mode_and_fails_when_the_proxy_never_signs(self):
+        for state in ("unsigned", "down"):
+            with self.subTest(state=state):
+                open(os.path.join(self.fake, "flyctl.log"), "w").close()
+                self.health(state)
+                result = self.run_script("restore", CONFIGURED="enforce", MODE="report")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("stays in report mode", result.stderr)
+                held = self.held_until("ENGINE_SERVICE_AUTH_REPORT_UNTIL")
+                self.assertIn(held, result.stderr)
+                self.assertNotIn("stdin: ENGINE_SERVICE_AUTH=enforce", self.flyctl_log())
+                self.assertIn("flyctl secrets deploy --app genai-retrieval-server-development", self.flyctl_log())
 
     def test_restore_fails_when_the_engine_does_not_come_back_healthy(self):
         self.health("signs")
@@ -251,6 +267,13 @@ class EngineAuthModeTest(_Fakes):
         result = self.run_script("restore", CONFIGURED="enforce", MODE="enforce", PREVIOUS_KEY="none")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.flyctl_log(), "")
+
+
+def _steps(workflow: str) -> list:
+    """The (name, line number) of each step in [workflow], in order."""
+    with open(os.path.join(REPO, ".github", "workflows", workflow)) as f:
+        return [(line[len("      - name: "):], n) for n, line in enumerate(f.read().splitlines())
+                if line.startswith("      - name: ")]
 
 
 def _step_script(workflow: str, name: str) -> str:
@@ -378,7 +401,8 @@ class FlySecretsStepTest(_Fakes):
 
 class RetrievalDeployStepTest(_Fakes):
     """The workflows' "Deploy Retrieval Server to Fly.io" step: the database's CA reaches the engine
-    when the environment has one, and production says when durable runs will be off."""
+    when the environment has one; and their first check, which stops a deploy whose durable runs
+    would be off."""
 
     STEP = "Deploy Retrieval Server to Fly.io"
     URL = "postgresql://postgres.ref:pw@pooler.example.com:5432/postgres"
@@ -404,23 +428,35 @@ class RetrievalDeployStepTest(_Fakes):
                 self.run_step(workflow, SUPABASE_URL=self.URL + "?sslmode=verify-full")
                 self.assertNotIn("DATABASE_SSL_ROOT_CERT", self.flyctl_log())
 
-    def test_production_warns_when_durable_runs_will_be_off(self):
-        cases = {
-            "no url": ({}, "SUPABASE_URL is not set"),
-            "sslmode=require": ({"SUPABASE_URL": self.URL + "?sslmode=require", "SUPABASE_CA_CERT": self.PEM},
-                                "SUPABASE_URL lacks sslmode=verify-full"),
-            "no ca": ({"SUPABASE_URL": self.URL + "?sslmode=verify-full"}, "SUPABASE_CA_CERT is not set"),
-        }
-        for name, (env, warning) in cases.items():
-            with self.subTest(name):
-                result = self.run_step("prod-proxy-server.yml", **env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"::warning::{warning}", result.stdout)
-                self.assertNotIn("bad substitution", result.stderr)
-        own_ca = self.run_step("prod-proxy-server.yml", SUPABASE_URL=self.URL + "?sslmode=verify-full&sslrootcert=/ca.pem")
-        self.assertNotIn("::warning::", own_ca.stdout)
-        self.assertNotIn("::warning::", self.run_step("dev-proxy-server.yml", SUPABASE_URL=self.URL).stdout)
+    def run_check(self, workflow, **env):
+        path = os.path.join(self.fake, "check.sh")
+        _write(path, _step_script(workflow, "Check the database connection settings"))
+        environment = {"PATH": os.environ["PATH"], "SUPABASE_URL": "", "SUPABASE_CA_CERT": "", **env}
+        return subprocess.run(["bash", path], env=environment, capture_output=True, text=True, cwd=REPO)
 
+    def test_a_deploy_without_a_verified_database_connection_stops_before_anything_is_deployed(self):
+        cases = {
+            "no url": ({}, "no SUPABASE_URL secret"),
+            "sslmode=require": ({"SUPABASE_URL": self.URL + "?sslmode=require", "SUPABASE_CA_CERT": self.PEM},
+                                "must use sslmode=verify-full"),
+            "no ca": ({"SUPABASE_URL": self.URL + "?sslmode=verify-full"}, "no SUPABASE_CA_CERT secret"),
+        }
+        for workflow in ("dev-proxy-server.yml", "prod-proxy-server.yml"):
+            steps = [name for name, _ in _steps(workflow)]
+            self.assertEqual(steps[1], "Check the database connection settings", workflow)
+            for name, (env, error) in cases.items():
+                with self.subTest(workflow=workflow, case=name):
+                    result = self.run_check(workflow, **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("::error::", result.stdout)
+                    self.assertIn(error, result.stdout)
+                    self.assertNotIn(self.URL, result.stdout + result.stderr)
+            for env in ({"SUPABASE_URL": self.URL + "?sslmode=verify-full", "SUPABASE_CA_CERT": self.PEM},
+                        {"SUPABASE_URL": self.URL + "?sslmode=verify-full&sslrootcert=/ca.pem"}):
+                with self.subTest(workflow=workflow, ok=env):
+                    result = self.run_check(workflow, **env)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout, "")
 
 if __name__ == "__main__":
     unittest.main()

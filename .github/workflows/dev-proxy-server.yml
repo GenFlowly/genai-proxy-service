@@ -50,6 +50,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # On Fly the engine runs durable runs (coding jobs, approvals, reattach) only over a connection
+      # that verifies the database's certificate (genai-engine/hosts/cloud/durable_runtime.py).
+      # Without one they would be off, so stop before anything is deployed.
+      - name: Check the database connection settings
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
+        run: |
+          fail() { echo "::error::$1 Durable runs would be off, so nothing was deployed."; exit 1; }
+          [ -n "$SUPABASE_URL" ] || fail "The development environment has no SUPABASE_URL secret."
+          [[ "$SUPABASE_URL" == *sslmode=verify-full* ]] \
+            || fail "SUPABASE_URL must use sslmode=verify-full (the session pooler's connection string with ?sslmode=verify-full)."
+          [ -n "$SUPABASE_CA_CERT" ] || [[ "$SUPABASE_URL" == *sslrootcert=* ]] \
+            || fail "The development environment has no SUPABASE_CA_CERT secret (Supabase: Database settings, SSL configuration, as PEM)."
+
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -341,18 +356,16 @@ jobs:
           # Supabase Postgres for durable agent runs (DBOS + LangGraph checkpointer;
           # see genai-engine/DURABLE_AGENTS_DBOS_PLAN.md), from the
           # environment-scoped SUPABASE_URL secret: the SESSION-pooler connection
-          # string (postgresql://…:5432/postgres?sslmode=require), not the https
+          # string (postgresql://…:5432/postgres?sslmode=verify-full), not the https
           # project URL and not the transaction pooler (6543). The server reads it
-          # as DATABASE_URL. Inert if unset: the server starts and durable /runs
-          # stays inactive.
+          # as DATABASE_URL; the first step checks it.
           if [ -n "$SUPABASE_URL" ]; then
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_URL="$SUPABASE_URL"
           fi
 
           # The CA that verifies the database's certificate, as PEM text, from the environment's
           # SUPABASE_CA_CERT secret (Supabase: Database settings, SSL configuration). The server reads
-          # it as DATABASE_SSL_ROOT_CERT; production keeps durable runs off unless DATABASE_URL has
-          # sslmode=verify-full and a CA (genai-engine/hosts/cloud/durable_runtime.py).
+          # it as DATABASE_SSL_ROOT_CERT.
           if [ -n "$SUPABASE_CA_CERT" ]; then
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
           fi

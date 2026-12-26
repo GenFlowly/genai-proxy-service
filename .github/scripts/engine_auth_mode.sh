@@ -13,8 +13,9 @@
 # replaced in Secrets Manager within KEY_GRACE_DAYS (7) keeps the replaced one valid on the engine,
 # for verifying only, for as long, since the live proxy signs with it until its own deploy.
 # `restore` sets the configured mode once the new proxy is live and signs, removes the replaced key
-# once the proxy deploy succeeded, then waits for the engine's health checks; what it cannot undo
-# fails the job, and the engine's deadlines end it.
+# once the proxy deploy succeeded, then waits for the engine's health checks. When the new proxy is
+# not live it moves the engine's deadlines to HOLD_WINDOW_SEC (6 days) away, so the old proxy's calls
+# are not refused two hours after a failed deploy, and fails the job.
 #
 # choose reads CONFIGURED (enforce, the default, or report), REPORT_UNTIL (with report: a date,
 # YYYY-MM-DD, after today and at most 7 days ahead) and PROXY_HEALTH_URL, and writes configured,
@@ -46,11 +47,11 @@ proxy_state() {
   fi
 }
 
-# The instant ROLLOUT_WINDOW_SEC from now, as the engine reads it (ISO 8601, UTC).
+# The instant ROLLOUT_WINDOW_SEC from now (or $1 seconds), as the engine reads it (ISO 8601, UTC).
 rollout_deadline() {
   python3 -c 'import datetime, sys
 now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-print((now + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "${ROLLOUT_WINDOW_SEC:-7200}"
+print((now + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "${1:-${ROLLOUT_WINDOW_SEC:-7200}}"
 }
 
 check_report_until() {
@@ -151,7 +152,7 @@ gate_on_engine_health() {
 }
 
 restore() {
-  local configured=${CONFIGURED:-enforce} state=down attempt staged=false left=""
+  local configured=${CONFIGURED:-enforce} state=down attempt staged=false left="" held
   case "$configured" in
     enforce | report) ;;
     *) fail "ENGINE_SERVICE_AUTH must be enforce or report" ;;
@@ -177,7 +178,11 @@ restore() {
       printf 'ENGINE_SERVICE_AUTH=%s\n' "$configured" | flyctl secrets import --app "$ENGINE_APP" --stage
       staged=true
     else
-      left="The live proxy does not sign its engine calls ($state): the engine is left in report mode, which accepts unsigned requests, until its ENGINE_SERVICE_AUTH_REPORT_UNTIL, and refuses them after it. Deploy the proxy, then rerun this workflow; until then service_auth_unsigned_total counts them."
+      held=$(rollout_deadline "${HOLD_WINDOW_SEC:-518400}")
+      echo "the live proxy does not sign its engine calls ($state): holding $ENGINE_APP in report mode until $held"
+      printf 'ENGINE_SERVICE_AUTH_REPORT_UNTIL=%s\n' "$held" | flyctl secrets import --app "$ENGINE_APP" --stage
+      staged=true
+      left="The live proxy does not sign its engine calls ($state): the engine stays in report mode, which accepts unsigned requests, until $held. Deploy the proxy; until then service_auth_unsigned_total counts them and production alerts on them."
     fi
   fi
   if $drop_key; then
@@ -186,7 +191,11 @@ restore() {
       flyctl secrets unset --app "$ENGINE_APP" --stage ENGINE_SERVICE_KEY_PREVIOUS ENGINE_SERVICE_KEY_PREVIOUS_UNTIL
       staged=true
     else
-      left="${left:+$left }The proxy deploy did not succeed (${PROXY_DEPLOYED:-not run}): the engine accepts the replaced key until its ENGINE_SERVICE_KEY_PREVIOUS_UNTIL and refuses the old proxy's calls after it. Deploy the proxy."
+      held=$(rollout_deadline "${HOLD_WINDOW_SEC:-518400}")
+      echo "the proxy deploy did not succeed: $ENGINE_APP keeps the replaced key until $held"
+      printf 'ENGINE_SERVICE_KEY_PREVIOUS_UNTIL=%s\n' "$held" | flyctl secrets import --app "$ENGINE_APP" --stage
+      staged=true
+      left="${left:+$left }The proxy deploy did not succeed (${PROXY_DEPLOYED:-not run}): the engine accepts the replaced key, which the old proxy signs with, until $held. Deploy the proxy."
     fi
   fi
 
