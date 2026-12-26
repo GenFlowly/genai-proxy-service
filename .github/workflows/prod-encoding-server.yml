@@ -235,8 +235,8 @@ jobs:
           version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
-          format: table
-          output: ${{ runner.temp }}/trivy-ingestion.txt
+          format: json
+          output: ${{ runner.temp }}/trivy-ingestion.json
           exit-code: '0'
           timeout: 8m
 
@@ -274,8 +274,8 @@ jobs:
           version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
-          format: table
-          output: ${{ runner.temp }}/trivy-parse-and-chunk.txt
+          format: json
+          output: ${{ runner.temp }}/trivy-parse-and-chunk.json
           exit-code: '0'
           timeout: 8m
 
@@ -318,8 +318,8 @@ jobs:
           version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
-          format: table
-          output: ${{ runner.temp }}/trivy-store-embeddings.txt
+          format: json
+          output: ${{ runner.temp }}/trivy-store-embeddings.json
           exit-code: '0'
           timeout: 8m
 
@@ -357,8 +357,8 @@ jobs:
           version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
-          format: table
-          output: ${{ runner.temp }}/trivy-create-and-store.txt
+          format: json
+          output: ${{ runner.temp }}/trivy-create-and-store.json
           exit-code: '0'
           timeout: 8m
 
@@ -396,8 +396,8 @@ jobs:
           version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
-          format: table
-          output: ${{ runner.temp }}/trivy-create-collections.txt
+          format: json
+          output: ${{ runner.temp }}/trivy-create-collections.json
           exit-code: '0'
           timeout: 8m
 
@@ -431,22 +431,15 @@ jobs:
           CUSTOMER_PROFILE_TABLE_NAME: "CustomerProfile"
         run: cdk deploy encoding-service-S3Stack encoding-service-SqsStack encoding-service-LambdaStack encoding-service-StepFunctionsV2Stack encoding-service-ApiGatewayStack --require-approval never
 
-      # The image scans' CRITICAL and HIGH findings, on the run's summary and as
-      # an artifact (code scanning is not enabled on this repository).
+      # How many CRITICAL and HIGH findings each image has, on the run's summary. The run is public, so
+      # the findings themselves stay off it; scan an image locally with trivy to see them.
       - name: Image scan report
         if: always()
         continue-on-error: true
         run: |
           shopt -s nullglob
-          for f in "$RUNNER_TEMP"/trivy-*.txt; do
-            { echo "### $(basename "$f" .txt)"; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in "$RUNNER_TEMP"/trivy-*.json; do
+            counts=$(jq -r '[.Results[]?.Vulnerabilities[]?.Severity] | "\(map(select(. == "CRITICAL")) | length) critical, \(map(select(. == "HIGH")) | length) high"' "$f" 2>/dev/null) \
+              || counts="no readable report"
+            echo "- $(basename "$f" .json | sed 's/^trivy-//'): $counts" >> "$GITHUB_STEP_SUMMARY"
           done
-
-      - name: Keep the image scan reports
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: trivy-encoding-images-${{ env.STAGE }}-${{ github.run_number }}
-          path: ${{ runner.temp }}/trivy-*.txt
-          if-no-files-found: ignore
-          retention-days: 30
