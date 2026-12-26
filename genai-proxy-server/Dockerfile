@@ -2,7 +2,7 @@
 # (docker buildx imagetools inspect <image>:<tag>).
 
 # Stage 1: Build
-FROM gradle:8.5-jdk17@sha256:7704366590930c03de7e514008ba3d7b7031b92591bd5a74fae79c16f3a17726 AS build
+FROM gradle:9.9-jdk17@sha256:b1519855caf683f916cbcc89eabf01fd83ee711ab8a7dcbfd0104ffb605f9436 AS build
 WORKDIR /app
 
 # Copy gradle files
