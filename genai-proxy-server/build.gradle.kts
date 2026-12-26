@@ -61,7 +61,7 @@ dependencies {
     implementation("io.github.smiley4:ktor-swagger-ui:5.1.0")
     // Compile-time access to the OpenAPI model for the postBuild spec hook
     // (transitive runtime dep of ktor-openapi; version matched to its parser)
-    implementation("io.swagger.core.v3:swagger-models:2.2.26")
+    implementation("io.swagger.core.v3:swagger-models:3.0.0")
     api("io.ktor:ktor-server-content-negotiation:$ktor_version")
     api("io.ktor:ktor-serialization-kotlinx-json:$ktor_version")
 
