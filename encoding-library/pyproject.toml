@@ -47,5 +47,5 @@ ml = [
     "sentence-transformers>=2.2.0",
     "scikit-learn",
     "scipy",
-    "numpy<2.0.0"
+    "numpy<3.0.0"
 ]
