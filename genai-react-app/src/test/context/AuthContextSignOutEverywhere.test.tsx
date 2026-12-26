@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { BroadcastChannel as NodeBroadcastChannel } from 'worker_threads'
 import { AuthProvider, useAuth } from '../../context/AuthContext'
-import { SIGN_OUT_STORAGE_KEY } from '../../utils/signOut'
+import { SIGNED_IN_AT_KEY, SIGNED_OUT_AT_KEY } from '../../utils/signOut'
 
 // Each tab gets its own Auth0 SDK, as each browser tab does: a provider of the tab's useAuth0 answer.
 jest.mock('@auth0/auth0-react', () => {
@@ -24,6 +24,16 @@ jest.mock('../../services/onboardUserService', () => ({
 jest.mock('../../services/instructionService', () => ({
     getCustomerInstructions: jest.fn().mockResolvedValue({ instructions: [] }),
 }))
+
+// Where a tab that leaves a session goes: jsdom can't navigate
+const mockOpenPage = jest.fn()
+jest.mock('../../utils/signOut', () => {
+    const actual = jest.requireActual('../../utils/signOut')
+    return {
+        ...actual,
+        leaveEndedSession: (auth0: any, url: string) => actual.leaveEndedSession(auth0, url, mockOpenPage),
+    }
+})
 
 type TabAuth0 = ReturnType<typeof tabAuth0>
 
@@ -56,6 +66,19 @@ const Probe = ({ tab }: { tab: string }) => {
         </div>
     )
 }
+
+/** One tab; tabs rendered one after another open their channels in that order. */
+function renderTab(tab: string, auth0: TabAuth0) {
+    return render(<MockTab.Provider value={auth0}><AuthProvider><Probe tab={tab} /></AuthProvider></MockTab.Provider>)
+}
+
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+
+/** A pageshow event; persisted is a page coming back from the back-forward cache. */
+const pageShow = (persisted: boolean): Event => Object.assign(new Event('pageshow'), { persisted })
+
+const setVisibility = (state: DocumentVisibilityState) =>
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
 
 function renderTabs(a: TabAuth0, b: TabAuth0) {
     return render(
@@ -187,7 +210,7 @@ describe('a sign-out in one tab', () => {
         const toOtherTabs = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
             setItem.call(this, key, value)
             written.push([key, value])
-            if (key === SIGN_OUT_STORAGE_KEY) setTimeout(() => window.dispatchEvent(new StorageEvent('storage', { key, newValue: value })), 0)
+            if (key === SIGNED_OUT_AT_KEY) setTimeout(() => window.dispatchEvent(new StorageEvent('storage', { key, newValue: value })), 0)
         })
         try {
             const a = tabAuth0('token-a')
@@ -200,12 +223,159 @@ describe('a sign-out in one tab', () => {
             await waitFor(() => expect(b.logout).toHaveBeenCalled())
             signedOutEverywhere(a)
             signedOutEverywhere(b)
-            expect(localStorage.getItem(SIGN_OUT_STORAGE_KEY)).toBeNull()
-            const announced = written.filter(([key]) => key === SIGN_OUT_STORAGE_KEY).map(([, value]) => value)
-            expect(announced).toHaveLength(1)
-            expect(announced[0]).toMatch(/^\d+$/)
+            // One sign-out, at one time, which stays for a tab that slept through it
+            const announced = new Set(written.filter(([key]) => key === SIGNED_OUT_AT_KEY).map(([, value]) => value))
+            expect(announced.size).toBe(1)
+            expect(localStorage.getItem(SIGNED_OUT_AT_KEY)).toMatch(/^\d+$/)
+            expect(announced).toContain(localStorage.getItem(SIGNED_OUT_AT_KEY))
         } finally {
             toOtherTabs.mockRestore()
         }
+    })
+})
+
+/** A BroadcastChannel whose tab can sleep, as a frozen tab does: what reaches it waits until it wakes. */
+class SleepyBroadcastChannel {
+    static open: SleepyBroadcastChannel[] = []
+    onmessage: ((event: { data: unknown }) => void) | null = null
+    asleep = false
+    private waiting: unknown[] = []
+
+    constructor(readonly name: string) {
+        SleepyBroadcastChannel.open.push(this)
+    }
+
+    postMessage(message: unknown): void {
+        for (const other of SleepyBroadcastChannel.open) {
+            if (other !== this && other.name === this.name) other.receive(JSON.parse(JSON.stringify(message)))
+        }
+    }
+
+    close(): void {
+        SleepyBroadcastChannel.open = SleepyBroadcastChannel.open.filter(channel => channel !== this)
+    }
+
+    wake(): void {
+        this.asleep = false
+        for (const message of this.waiting.splice(0)) this.receive(message)
+    }
+
+    private receive(message: unknown): void {
+        if (this.asleep) this.waiting.push(message)
+        else setTimeout(() => this.onmessage?.({ data: message }), 0)
+    }
+}
+
+describe('a tab that slept through a sign-out in another tab', () => {
+    const originalBroadcastChannel = (window as any).BroadcastChannel
+
+    beforeEach(() => {
+        jest.clearAllMocks()
+        localStorage.clear()
+        sessionStorage.clear()
+        mockOnboardCustomer.mockResolvedValue({ customerId: 'cust-1' })
+        SleepyBroadcastChannel.open = []
+        ;(window as any).BroadcastChannel = SleepyBroadcastChannel
+        setVisibility('visible')
+    })
+
+    afterEach(() => {
+        ;(window as any).BroadcastChannel = originalBroadcastChannel
+        setVisibility('visible')
+    })
+
+    /** Tab A and tab B signed in, then B falls asleep and A logs out: B hears nothing of it. */
+    async function signOutWhileTabBSleeps() {
+        const a = tabAuth0('token-a')
+        const b = tabAuth0('token-b')
+        renderTab('a', a)
+        renderTab('b', b)
+        const [, channelB] = SleepyBroadcastChannel.open
+        await waitFor(() => expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_IN'))
+        await waitFor(() => expect(screen.getByTestId('a-auth')).toHaveTextContent('SIGNED_IN'))
+        channelB.asleep = true
+
+        fireEvent.click(screen.getByTestId('a-logout'))
+        await waitFor(() => expect(a.logout).toHaveBeenCalled())
+        await settle()
+        expect(b.logout).not.toHaveBeenCalled()
+        expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_IN')
+        return { a, b, channelB }
+    }
+
+    test('signs out when it comes back from the back-forward cache', async () => {
+        const { b } = await signOutWhileTabBSleeps()
+
+        act(() => { window.dispatchEvent(pageShow(false)) })
+        await settle()
+        expect(b.logout).not.toHaveBeenCalled()
+
+        act(() => { window.dispatchEvent(pageShow(true)) })
+
+        await waitFor(() => expect(b.logout).toHaveBeenCalled())
+        signedOutEverywhere(b)
+        expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_OUT')
+    })
+
+    test('signs out when it comes back into view', async () => {
+        const { b } = await signOutWhileTabBSleeps()
+
+        setVisibility('hidden')
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        await settle()
+        expect(b.logout).not.toHaveBeenCalled()
+
+        setVisibility('visible')
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+
+        await waitFor(() => expect(b.logout).toHaveBeenCalled())
+        signedOutEverywhere(b)
+        expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_OUT')
+    })
+
+    test('a sign-out it hears late leaves a session someone began after it alone', async () => {
+        const { b, channelB } = await signOutWhileTabBSleeps()
+        // Someone signs in again in a new tab, after the sign-out
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+        const c = tabAuth0('token-c')
+        renderTab('c', c)
+        await waitFor(() => expect(screen.getByTestId('c-auth')).toHaveTextContent('SIGNED_IN'))
+        expect(Number(localStorage.getItem(SIGNED_IN_AT_KEY))).toBeGreaterThan(Number(localStorage.getItem(SIGNED_OUT_AT_KEY)))
+
+        // Tab B wakes, and the message it was sent arrives now
+        act(() => channelB.wake())
+
+        await waitFor(() => expect(mockOpenPage).toHaveBeenCalledWith(window.location.origin))
+        // Its own refresh token is revoked, and it leaves without ending the newer session
+        expect(b.revokeRefreshToken).toHaveBeenCalledTimes(1)
+        expect(b.logout).not.toHaveBeenCalled()
+        expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_OUT')
+        expect(c.logout).not.toHaveBeenCalled()
+        expect(c.revokeRefreshToken).not.toHaveBeenCalled()
+        expect(screen.getByTestId('c-auth')).toHaveTextContent('SIGNED_IN')
+        // The newer session's account stays on the device
+        expect(localStorage.getItem('customerId')).toBe('cust-1')
+
+        // And it acts on that sign-out once
+        act(() => { window.dispatchEvent(pageShow(true)) })
+        await settle()
+        expect(mockOpenPage).toHaveBeenCalledTimes(1)
+    })
+
+    test('a tab whose session began after the sign-out ignores it when it comes back into view', async () => {
+        await signOutWhileTabBSleeps()
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+        const c = tabAuth0('token-c')
+        renderTab('c', c)
+        await waitFor(() => expect(screen.getByTestId('c-auth')).toHaveTextContent('SIGNED_IN'))
+
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        act(() => { window.dispatchEvent(pageShow(true)) })
+        await settle()
+
+        // Tab B, in the same window here, hears these too and leaves; tab C neither leaves nor signs out
+        expect(c.logout).not.toHaveBeenCalled()
+        expect(c.revokeRefreshToken).not.toHaveBeenCalled()
+        expect(screen.getByTestId('c-auth')).toHaveTextContent('SIGNED_IN')
     })
 })

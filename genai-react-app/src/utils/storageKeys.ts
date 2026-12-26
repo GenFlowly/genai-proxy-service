@@ -14,10 +14,11 @@
  *
  * Deliberately global keys, exempt from the convention (no user data):
  * - 'customerId'               — owner marker for the active session
- * - 'theme'                    — device display preference; the one logout survivor
+ * - 'theme'                    — device display preference; survives logout
  * - 'provider_catalog_cache'   — platform-wide vendor catalog, identical for all customers
  * - 'i18nextLng'               — written by i18next's language detector
- * - 'signed_out'               — set and removed at once to tell the other tabs of a sign-out (utils/signOut.ts)
+ * - 'signed_out_at', 'signed_in_at' — when a tab last signed out and when the newest session began,
+ *   for the other tabs (utils/signOut.ts); they survive logout's wipe
  * - UI layout preferences written via component-library storageKey props:
  *   'conversation_history_split_fraction', 'conversation_history_width_rem',
  *   'settings_sidebar_width_rem', 'memory_sidebar_width_rem',

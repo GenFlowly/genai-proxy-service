@@ -40,7 +40,15 @@ import {
     upsertInstruction,
 } from '../stores/instructionsStore'
 import { replacePaygoAccount, setPaygoCustomer } from '../stores/paygoStore'
-import { endAuth0Session, openSignOutChannel, SignOutChannel } from '../utils/signOut'
+import {
+    endAuth0Session,
+    leaveEndedSession,
+    openSignOutChannel,
+    pendingSignOut,
+    recordSignIn,
+    SIGN_OUT_KEYS,
+    SignOutChannel,
+} from '../utils/signOut'
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -53,28 +61,40 @@ const AuthContext = createContext<AuthContextType | null>(null)
 // sooner if the tab regains visibility)
 const ONBOARD_RETRY_DELAY_MS = 45_000
 
-/**
- * Wipes ALL of localStorage so no user data survives the session on this machine — a `${customerId}_`
- * prefix sweep proved leaky (unprefixed cache keys survived it). The Auth0 SDK's localstorage token cache
- * goes too; safe because the session ends right after. The device-level theme preference is the one
- * deliberate survivor. The tab's content caches (utils/contentStorage.ts) go the same way.
- */
-function forgetStoredAccount(): void {
-    let theme: string | null = null
-    try {
-        theme = localStorage.getItem('theme')
-        localStorage.clear()
-    } catch (e) {
-        console.warn('Failed to clear localStorage on logout', e)
-    }
-    if (theme) {
-        try { localStorage.setItem('theme', theme) } catch { /* best-effort */ }
-    }
+/** The tab's content caches (utils/contentStorage.ts), which no other tab shares. */
+function forgetTabStorage(): void {
     try {
         sessionStorage.clear()
     } catch (e) {
         console.warn('Failed to clear sessionStorage on logout', e)
     }
+}
+
+/**
+ * Wipes ALL of localStorage so no user data survives the session on this machine — a `${customerId}_`
+ * prefix sweep proved leaky (unprefixed cache keys survived it). The Auth0 SDK's localstorage token cache
+ * goes too; safe because the session ends right after. The device-level theme preference and the sign-out
+ * times other tabs check (utils/signOut.ts) are the deliberate survivors.
+ */
+function forgetDeviceStorage(): void {
+    const kept: [string, string][] = []
+    try {
+        for (const key of ['theme', ...SIGN_OUT_KEYS]) {
+            const value = localStorage.getItem(key)
+            if (value !== null) kept.push([key, value])
+        }
+        localStorage.clear()
+    } catch (e) {
+        console.warn('Failed to clear localStorage on logout', e)
+    }
+    for (const [key, value] of kept) {
+        try { localStorage.setItem(key, value) } catch { /* best-effort */ }
+    }
+}
+
+function forgetStoredAccount(): void {
+    forgetDeviceStorage()
+    forgetTabStorage()
 }
 
 /** What a token request answers once the tab is signing out: the shape every caller already treats as a session that ended. */
@@ -176,7 +196,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             // never logs out would carry the orphan forever.
             try { localStorage.removeItem(customerKey(customerId, 'vendor_api_key_statuses')) } catch { /* ignore */ }
         } else {
-            localStorage.removeItem('customerId')
+            // A tab leaving a session that ended elsewhere leaves the device's storage to the tabs still signed in
+            if (!signingOutRef.current) localStorage.removeItem('customerId')
             setAiPreferencesCustomer(null)
             setInstructionsCustomer(null)
             setPaygoCustomer(null)
@@ -208,15 +229,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setCustomerPicture(undefined)
     }, [hostUserId])
 
-    // Everything of the account this tab holds: module caches, storage, the react-query cache and state.
-    const forgetAccount = useCallback((): void => {
+    // What of the account only this tab holds: module caches, its sessionStorage, the react-query cache.
+    const forgetTabAccount = useCallback((): void => {
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
         // The departing account's conversations, which Chat and Build link back to in this tab
         forgetAllConversationPaths()
-        forgetStoredAccount()
+        forgetTabStorage()
         queryClient.clear()
+    }, [])
+
+    const forgetAccountState = useCallback((): void => {
         setCustomerId(null)
         setAiVendorAPIKeyStatusList([])
         setAiPreferencesCustomer(null)
@@ -225,6 +249,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setVectorDBConfigStatusList([])
         setCacheVersions(null)
     }, [])
+
+    // Everything of the account this tab holds, the device's storage included.
+    const forgetAccount = useCallback((): void => {
+        forgetTabAccount()
+        forgetDeviceStorage()
+        forgetAccountState()
+    }, [forgetTabAccount, forgetAccountState])
 
     // Revokes this tab's refresh token and goes through Auth0's logout, which ends the session a new tab
     // would sign in from. A reply still arriving before the page leaves can't keep the account in storage.
@@ -253,20 +284,43 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         endSessionHere(returnTo)
     }, [auth0Logout, hostBridge, forgetAccount, endSessionHere])
 
-    // A tab still signing in, or signed in, ends its session as the tab that signed out did. A signed-out
-    // tab only forgets what it holds.
-    const onSignOutElsewhereRef = useRef<() => void>(() => {})
-    onSignOutElsewhereRef.current = () => {
+    // The earliest this tab's session can date from: a sign-out recorded before it is not this session's.
+    const sessionSinceRef = useRef(Date.now())
+    const handledSignOutAtRef = useRef(0)
+
+    // A tab still signing in, or signed in, when another tab signed out ends its session as that tab did,
+    // unless a session began after that sign-out (heard late, by a tab that slept): it then leaves its own
+    // without ending the newer one. A signed-out tab only forgets what it holds.
+    const onMaybeSignedOutRef = useRef<() => void>(() => {})
+    onMaybeSignedOutRef.current = () => {
         if (signingOutRef.current) return
+        const pending = pendingSignOut(sessionSinceRef.current, handledSignOutAtRef.current)
+        if (!pending) return
+        handledSignOutAtRef.current = pending.at
+        if (!auth0Loading && !isAuthenticated) {
+            forgetTabAccount()
+            return
+        }
+        if (pending.signedInAgain) {
+            signingOutRef.current = true
+            forgetTabAccount()
+            forgetAccountState()
+            window.addEventListener('pagehide', forgetTabStorage, { once: true })
+            leaveEndedSession({ revokeRefreshToken }, window.location.origin)
+                .catch(error => console.error('This tab could not leave the session that ended', error))
+            return
+        }
         forgetAccount()
-        if (!auth0Loading && !isAuthenticated) return
         endSessionHere(window.location.origin)
     }
     const underHostIdentity = !!hostIdentity
     useEffect(() => {
+        if (!underHostIdentity && isAuthenticated) recordSignIn(sessionSinceRef.current)
+    }, [underHostIdentity, isAuthenticated])
+    useEffect(() => {
         // The host owns a host identity's session
         if (underHostIdentity) return
-        const channel = openSignOutChannel(() => onSignOutElsewhereRef.current())
+        const channel = openSignOutChannel(() => onMaybeSignedOutRef.current())
         signOutChannelRef.current = channel
         return () => {
             channel.close()

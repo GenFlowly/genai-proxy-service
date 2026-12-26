@@ -4,13 +4,77 @@ import { BroadcastChannel as NodeBroadcastChannel } from 'worker_threads'
 import { Auth0Client } from '@auth0/auth0-spa-js'
 import {
     endAuth0Session,
+    leaveEndedSession,
     openSignOutChannel,
+    pendingSignOut,
+    recordSignIn,
     SIGN_OUT_CHANNEL,
     SIGN_OUT_MESSAGE,
-    SIGN_OUT_STORAGE_KEY,
+    SIGNED_IN_AT_KEY,
+    SIGNED_OUT_AT_KEY,
 } from '../../utils/signOut'
 
 const nextTask = () => new Promise(resolve => setTimeout(resolve, 20))
+
+/** A pageshow event; persisted is a page coming back from the back-forward cache. */
+const pageShow = (persisted: boolean): Event => Object.assign(new Event('pageshow'), { persisted })
+
+const setVisibility = (state: DocumentVisibilityState) =>
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+
+describe('pendingSignOut', () => {
+    beforeEach(() => localStorage.clear())
+
+    test('is none until a tab records a sign-out', () => {
+        expect(pendingSignOut(1_000, 0)).toBeNull()
+    })
+
+    test('is a sign-out no earlier than this tab\'s session began and later than the last one it acted on', () => {
+        localStorage.setItem(SIGNED_OUT_AT_KEY, '2000')
+
+        expect(pendingSignOut(1_000, 0)).toEqual({ at: 2_000, signedInAgain: false })
+        expect(pendingSignOut(2_000, 0)).toEqual({ at: 2_000, signedInAgain: false })
+        // A session that began after it is not the one it ended
+        expect(pendingSignOut(2_001, 0)).toBeNull()
+        // Acted on already
+        expect(pendingSignOut(1_000, 2_000)).toBeNull()
+    })
+
+    test('says when a session began after it, which Auth0\'s logout would end too', () => {
+        localStorage.setItem(SIGNED_OUT_AT_KEY, '2000')
+        recordSignIn(1_000)
+        expect(pendingSignOut(1_000, 0)?.signedInAgain).toBe(false)
+
+        recordSignIn(3_000)
+        expect(pendingSignOut(1_000, 0)).toEqual({ at: 2_000, signedInAgain: true })
+    })
+
+    test('recordSignIn keeps the newest session\'s start', () => {
+        recordSignIn(3_000)
+        recordSignIn(1_000)
+        expect(localStorage.getItem(SIGNED_IN_AT_KEY)).toBe('3000')
+    })
+
+    test('a time that is not one counts as none', () => {
+        localStorage.setItem(SIGNED_OUT_AT_KEY, 'yesterday')
+        expect(pendingSignOut(0, 0)).toBeNull()
+        localStorage.setItem(SIGNED_OUT_AT_KEY, '2000')
+        localStorage.setItem(SIGNED_IN_AT_KEY, '-5')
+        expect(pendingSignOut(0, 0)).toEqual({ at: 2_000, signedInAgain: false })
+    })
+
+    test('no storage reads as no sign-out, and recording one never throws', () => {
+        const getItem = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('refused') })
+        const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('refused') })
+        try {
+            expect(pendingSignOut(0, 0)).toBeNull()
+            expect(() => recordSignIn(1_000)).not.toThrow()
+        } finally {
+            getItem.mockRestore()
+            setItem.mockRestore()
+        }
+    })
+})
 
 describe('openSignOutChannel', () => {
     const originalBroadcastChannel = (window as any).BroadcastChannel
@@ -41,7 +105,9 @@ describe('openSignOutChannel', () => {
                 expect(heardThere).toHaveBeenCalledTimes(1)
                 expect(messages).toEqual([SIGN_OUT_MESSAGE])
                 expect(SIGN_OUT_MESSAGE).toEqual({ type: 'signed-out' })
-                expect(localStorage.getItem(SIGN_OUT_STORAGE_KEY)).toBeNull()
+                // What stays on the device is when, never who
+                expect(Object.keys(localStorage)).toEqual([SIGNED_OUT_AT_KEY])
+                expect(localStorage.getItem(SIGNED_OUT_AT_KEY)).toMatch(/^\d+$/)
             } finally {
                 here.close()
                 there.close()
@@ -62,7 +128,9 @@ describe('openSignOutChannel', () => {
 
                 channel.close()
                 other.postMessage(SIGN_OUT_MESSAGE)
-                window.dispatchEvent(new StorageEvent('storage', { key: SIGN_OUT_STORAGE_KEY, newValue: '1' }))
+                window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue: '1' }))
+                window.dispatchEvent(pageShow(true))
+                document.dispatchEvent(new Event('visibilitychange'))
                 await nextTask()
                 expect(heard).not.toHaveBeenCalled()
             } finally {
@@ -70,7 +138,7 @@ describe('openSignOutChannel', () => {
             }
         })
 
-        test('falls back to the storage event when the channel refuses the message', () => {
+        test('still records the sign-out, which the storage event carries, when the channel refuses the message', () => {
             ;(window as any).BroadcastChannel = class extends NodeBroadcastChannel {
                 postMessage(): void {
                     throw new Error('closed')
@@ -79,8 +147,8 @@ describe('openSignOutChannel', () => {
             const setItem = jest.spyOn(Storage.prototype, 'setItem')
             const channel = openSignOutChannel(jest.fn())
             try {
-                channel.announce()
-                expect(setItem).toHaveBeenCalledWith(SIGN_OUT_STORAGE_KEY, expect.stringMatching(/^\d+$/))
+                expect(() => channel.announce()).not.toThrow()
+                expect(setItem).toHaveBeenCalledWith(SIGNED_OUT_AT_KEY, expect.stringMatching(/^\d+$/))
             } finally {
                 channel.close()
                 setItem.mockRestore()
@@ -93,14 +161,14 @@ describe('openSignOutChannel', () => {
             ;(window as any).BroadcastChannel = undefined
         })
 
-        test('announces through a localStorage key it removes at once', () => {
+        test('announces by recording when it signed out, and nothing else', () => {
             const setItem = jest.spyOn(Storage.prototype, 'setItem')
             const channel = openSignOutChannel(jest.fn())
             try {
                 channel.announce()
                 expect(setItem).toHaveBeenCalledTimes(1)
-                expect(setItem).toHaveBeenCalledWith(SIGN_OUT_STORAGE_KEY, expect.stringMatching(/^\d+$/))
-                expect(localStorage.getItem(SIGN_OUT_STORAGE_KEY)).toBeNull()
+                expect(setItem).toHaveBeenCalledWith(SIGNED_OUT_AT_KEY, expect.stringMatching(/^\d+$/))
+                expect(Object.keys(localStorage)).toEqual([SIGNED_OUT_AT_KEY])
             } finally {
                 channel.close()
                 setItem.mockRestore()
@@ -111,15 +179,35 @@ describe('openSignOutChannel', () => {
             const heard = jest.fn()
             const channel = openSignOutChannel(heard)
             try {
-                window.dispatchEvent(new StorageEvent('storage', { key: SIGN_OUT_STORAGE_KEY, newValue: null }))
+                window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue: null }))
                 window.dispatchEvent(new StorageEvent('storage', { key: null, newValue: null }))
                 window.dispatchEvent(new StorageEvent('storage', { key: 'theme', newValue: 'dark' }))
                 expect(heard).not.toHaveBeenCalled()
 
-                window.dispatchEvent(new StorageEvent('storage', { key: SIGN_OUT_STORAGE_KEY, newValue: '1766000000000' }))
+                window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue: '1766000000000' }))
                 expect(heard).toHaveBeenCalledTimes(1)
             } finally {
                 channel.close()
+            }
+        })
+
+        test('looks again when the page comes back from the back-forward cache or into view, which a sleeping tab hears nothing of', () => {
+            const heard = jest.fn()
+            const channel = openSignOutChannel(heard)
+            try {
+                window.dispatchEvent(pageShow(false))
+                setVisibility('hidden')
+                document.dispatchEvent(new Event('visibilitychange'))
+                expect(heard).not.toHaveBeenCalled()
+
+                window.dispatchEvent(pageShow(true))
+                expect(heard).toHaveBeenCalledTimes(1)
+                setVisibility('visible')
+                document.dispatchEvent(new Event('visibilitychange'))
+                expect(heard).toHaveBeenCalledTimes(2)
+            } finally {
+                channel.close()
+                setVisibility('visible')
             }
         })
 
@@ -282,6 +370,32 @@ describe('endAuth0Session, with the SDK the website runs', () => {
         } finally {
             warn.mockRestore()
         }
+    })
+
+    test('leaving a session that ended elsewhere revokes the refresh token, then opens the page afresh, without Auth0\'s logout', async () => {
+        const { client, calls } = await signIn(revoked)
+        const opened: string[] = []
+
+        await leaveEndedSession(client, 'https://app.example.test', (url: string) => { opened.push(url) })
+
+        const revocations = calls.filter(call => call.url === `https://${DOMAIN}/oauth/revoke`)
+        expect(revocations).toHaveLength(1)
+        expect(new URLSearchParams(revocations[0].body).get('token')).toBe(REFRESH_TOKEN)
+        expect(opened).toEqual(['https://app.example.test'])
+        // The newer session's tabs keep the "signed in here" hint a reload signs in with
+        expect(document.cookie).toContain(HINT_COOKIE)
+    })
+
+    test('leaving opens the page afresh when the revocation is refused', async () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+        const opened: string[] = []
+        try {
+            await leaveEndedSession({ revokeRefreshToken: async () => { throw new Error('revoke_error') } }, 'https://app.example.test', (url: string) => { opened.push(url) })
+            await leaveEndedSession({}, 'https://app.example.test', (url: string) => { opened.push(url) })
+        } finally {
+            warn.mockRestore()
+        }
+        expect(opened).toEqual(['https://app.example.test', 'https://app.example.test'])
     })
 
     test('signs out when the SDK has no revocation, or refuses it outright', async () => {
