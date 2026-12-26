@@ -20,7 +20,7 @@ RUN gradle buildFatJar --no-daemon
 
 # Stage 2: Runtime
 # Non-Alpine (Amazon Linux) to avoid musl DNS/network hangs
-FROM amazoncorretto:17@sha256:63909ab3207e3069b87acbdde86854b19f0ced86bdd71a2c08ea9aacd0b9279f
+FROM amazoncorretto:27@sha256:4f35061303825b9e3f191d84ed24cde7420ca84a718cb4260bbef4d65988a487
 
 WORKDIR /app
 
