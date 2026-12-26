@@ -73,6 +73,20 @@ describe("the path policy for a coding agent's file requests (UA-681)", () => {
     });
   });
 
+  it("ignores case as macOS's file system does, by Unicode's full case folding, so ſ, the Kelvin sign or a ligature slips past nothing", () => {
+    const write = (file: string) => judgePaths({ toolName: 'Write', input: { file_path: file, content: 'x' } }, scope);
+    for (const file of ['.v\u017Fcode/tasks.json', '.hus\u212Ay/pre-commit', '.github/work\uFB02ows/ci.yml', 'pkg/.pre-commit-con\uFB01g.yaml']) {
+      expect([file, write(path.join(folder, file))]).toEqual([file, expect.objectContaining({ kind: 'refused', why: 'workspace' })]);
+    }
+    fs.symlinkSync('.v\u017Fcode/tasks.json', path.join(folder, 'dl-tasks'));
+    expect(write(path.join(folder, 'dl-tasks'))).toMatchObject({ kind: 'refused', why: 'workspace' });
+    // Saved credentials and the app's data that don't exist yet, so nothing on disk gives their case.
+    expect(write(path.join(home, '.aw\u017F', 'credentials'))).toMatchObject({ kind: 'refused', why: 'credentials' });
+    expect(write(path.join(root, 'pro\uFB01le', 'coding-levels.json'))).toMatchObject({ kind: 'refused', why: 'app' });
+    expect(write(path.join(home, 'Library', 'Application \u017Fupport', 'Unbiase Code', 'x.json'))).toMatchObject({ kind: 'refused', why: 'app' });
+    expect(write(path.join(folder, 'src', '\u017Fcript.ts'))).toEqual({ kind: 'inside' });
+  });
+
   it("reads a glob pattern's fixed start as where it reads: an absolute pattern, or one that climbs out of the search folder (round 3)", () => {
     expect(globBase('**/*.ts')).toBe('.');
     expect(globBase('/Users/u/Documents/**/*')).toBe('/Users/u/Documents');

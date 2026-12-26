@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { credentialPaths, isProtectedWorkspacePath } from '../adapters/commandRules';
+import { credentialPaths, foldCase, isProtectedWorkspacePath } from '../adapters/commandRules';
 
 /**
  * Where a coding run's file tools may go when the CLI asks first (UA-681, UA-689). A CLI asks
@@ -107,14 +107,14 @@ function within(target: string, dir: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/** Containment for what is refused: case ignored, so a differently cased path can't slip past on macOS. */
-const withinAnyCase = (target: string, dir: string) => within(target.toLowerCase(), dir.toLowerCase());
+/** Containment for what is refused: case ignored as macOS's file system ignores it (`ſ` is an s), so a differently spelled path can't slip past. */
+const withinAnyCase = (target: string, dir: string) => within(foldCase(target), foldCase(dir));
 
 /** The app's profiles by the start of their folder's name ("Unbiase Code", "Unbiase Code E2E", ...), beside the app's own. */
 function inAppProfile(target: string, home: string): boolean {
   const support = path.join(home, 'Library', 'Application Support');
   if (!withinAnyCase(target, support)) return false;
-  const first = path.relative(support.toLowerCase(), target.toLowerCase()).split(path.sep)[0] ?? '';
+  const first = path.relative(foldCase(support), foldCase(target)).split(path.sep)[0] ?? '';
   return first.startsWith('unbiase ');
 }
 
@@ -173,7 +173,7 @@ export function guardedWorkspace(folder: string, scope: Omit<PathScope, 'folder'
   if (holds) return holds;
   const spellings = [...new Set([path.resolve(folder), realTarget(folder)])];
   for (const { dir, why } of guardedFolders(full)) {
-    if (why === 'app' && dir.toLowerCase() === path.join(scope.home, 'Library', 'Application Support').toLowerCase()) continue;
+    if (why === 'app' && foldCase(dir) === foldCase(path.join(scope.home, 'Library', 'Application Support'))) continue;
     if (spellings.some((p) => withinAnyCase(p, dir))) return why;
   }
   return spellings.some((p) => inAppProfile(p, scope.home)) ? 'app' : null;

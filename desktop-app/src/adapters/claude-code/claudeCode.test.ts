@@ -279,8 +279,47 @@ describe('Claude Code: the command line', () => {
     expect(rules).toContain('Edit(//Users/someone/my \\[repo\\] (v2)\\*?{x}/.git)');
     expect(rules.some((rule) => rule.includes('/my [repo]'))).toBe(false);
     const anyCase = protectedFileRules('/Users/a/b');
-    expect(anyCase).toContain('Write(//[uU][sS][eE][rR][sS]/[aA]/[bB]/.[cC][lL][aA][uU][dD][eE]/**)');
-    expect(anyCase).toContain('Edit(//[uU][sS][eE][rR][sS]/[aA]/[bB]/**/.[gG][iI][tT])');
+    expect(anyCase).toContain('Write(//[uU][sS\u017F][eE][rR][sS\u017F]/[aA]/[bB]/.[cC][lL][aA][uU][dD][eE]/**)');
+    expect(anyCase).toContain('Edit(//[uU][sS\u017F][eE][rR][sS\u017F]/[aA]/[bB]/**/.[gG][iI][tT])');
+  });
+
+  describe("matches as macOS's file system does, by Unicode's full case folding, in node-ignore as Claude Code reads its rules", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ignore = require('ignore') as (options?: object) => { add(pattern: string): { ignores(path: string): boolean } };
+    /** Whether a rule for this tool denies the absolute path, read by node-ignore with and without its own case folding. */
+    const denies = (rules: string[], tool: string, target: string) => [{}, { ignorecase: false }].map((options) => rules.some((rule) => {
+      const pattern = new RegExp(`^${tool}\\(//(.*)\\)$`).exec(rule)?.[1];
+      return pattern !== undefined && ignore(options).add(pattern).ignores(target.slice(1));
+    }));
+
+    it("refuses an edit of a protected folder or file spelled with ſ, the Kelvin sign, ß or a ligature, and still the plain names; other files stay editable", () => {
+      const folder = '/Users/someone/site';
+      const rules = protectedFileRules(folder);
+      const spelled = [
+        '.v\u017Fcode/tasks.json', '.hus\u212Ay/pre-commit', '.hu\u017F\u212Ay/pre-push', '.github/work\uFB02ows/ci.yml', 'web/.github/work\uFB02ow\u017F/x.yml', '.pre-commit-con\uFB01g.yaml',
+        'pkg/.mcp.j\u017Fon', 'mi\u017Fe.toml', '.githoo\u212A\u017F/pre-commit', '.github/action\u017F/setup/action.yml', '.V\u017FCODE/settings.json', 'deep/er/.v\u017Fcode',
+      ];
+      const plain = ['.vscode/tasks.json', '.husky/pre-commit', '.github/workflows/ci.yml', '.pre-commit-config.yaml', '.git/hooks/pre-push', 'pkg/.npmrc', '.VSCODE/x', 'sub/.Claude/settings.json'];
+      for (const file of [...spelled, ...plain]) {
+        for (const tool of ['Edit', 'Write']) expect([file, tool, denies(rules, tool, `${folder}/${file}`)]).toEqual([file, tool, [true, true]]);
+      }
+      for (const file of ['src/index.ts', 'README.md', '.vscodex/x', 'docs/workflows.md', '.github/CODEOWNERS', 'scripts/husky.sh']) {
+        expect([file, denies(rules, 'Edit', `${folder}/${file}`)]).toEqual([file, [false, false]]);
+      }
+      // A folder whose own path holds such a letter, spelled either way.
+      const odd = protectedFileRules('/Users/someone/first-steps');
+      for (const target of ['/Users/someone/\uFB01rst-steps/.vscode/x', '/Users/someone/fir\uFB06-\u017Fteps/.git/config', '/Users/someone/first-steps/.v\u017Fcode/x']) {
+        expect([target, denies(odd, 'Write', target)]).toEqual([target, [true, true]]);
+      }
+    });
+
+    it("refuses reading saved credentials and the app's data spelled that way", () => {
+      const rules = guardedPathRules('/Users/someone', [], {});
+      for (const target of ['/Users/someone/.\u017Fsh/id_ed25519', '/Users/someone/.\u00DFh/config', '/Users/someone/.aw\u017F/credentials', '/Users/someone/.\u212Aube/config','/Users/someone/.con\uFB01g/gh/hosts.yml', '/Users/someone/Library/Application \u017Fupport/Unbiase Code/coding-levels.json']) {
+        expect([target, denies(rules, 'Read', target)]).toEqual([target, [true, true]]);
+      }
+      expect(denies(rules, 'Read', '/Users/someone/code/site/README.md')).toEqual([false, false]);
+    });
   });
 
   it("refuses reading or changing saved credentials and the app's own data at every level, for the app profiles and the run's own data folder (UA-681)", () => {
