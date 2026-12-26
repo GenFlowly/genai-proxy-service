@@ -107,6 +107,7 @@ export const PATH_REFUSALS = {
   credentials: 'This run may not read or change saved credentials.',
   workspace: "This run may not change the folder's git data, tool settings, hooks or CI workflows.",
   loop: "This path's links go round in a loop.",
+  changed: 'This path led somewhere else by the time the person on this Mac allowed it.',
   outside: 'The person on this Mac did not allow this path outside the folder.',
 } as const;
 
@@ -801,8 +802,25 @@ export class JobLoop {
       this.options.log('permission refused by path', { jobId: job.jobId, tool: request.toolName, why: paths.why });
       return Promise.resolve({ behavior: 'deny', message: PATH_REFUSALS[paths.why] });
     }
-    if (paths?.kind === 'outside') return this.askPathHere(job, signal, { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder });
+    if (paths?.kind === 'outside') {
+      const asked: PathRequest = { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder };
+      return this.askPathHere(job, signal, asked).then((reply) => (reply.behavior === 'allow' ? this.stillAllowed(job, signal, cli, request, scope, asked) : reply));
+    }
     return null;
+  }
+
+  /**
+   * An Allow on this Mac holds for the path the dialog showed: judged again on the answer, a link
+   * put in its place while the dialog was open is refused when it now leads to what no run may
+   * reach, asked about anew when it leads elsewhere outside the folder, and refused when it now
+   * leads into the folder, which the person was never asked about.
+   */
+  private async stillAllowed(job: Job, signal: AbortSignal, cli: string, request: AskRequest, scope: PathScope, asked: PathRequest): Promise<AskReply> {
+    const now = judgePaths(request, scope);
+    if (now?.kind === 'outside' && now.path === asked.path && now.access === asked.access) return { behavior: 'allow' };
+    this.options.log('path changed while asked', { jobId: job.jobId, tool: request.toolName, now: now?.kind ?? 'none' });
+    const again = now?.kind === 'outside' || now?.kind === 'refused' ? await this.byPath(job, signal, cli, request, scope) : null;
+    return again ?? { behavior: 'deny', message: PATH_REFUSALS.changed };
   }
 
   /** Why a folder can't be a run's: it holds, or is inside, the app's own data or saved credentials; null when neither. */
