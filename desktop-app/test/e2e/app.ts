@@ -1,4 +1,4 @@
-import { _electron as electron, ElectronApplication, expect, Page, test, TestInfo } from '@playwright/test';
+import { _electron as electron, BrowserContext, ElectronApplication, expect, Page, test, TestInfo } from '@playwright/test';
 import { ChildProcess, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -13,6 +13,30 @@ export const APP_DIR = path.join(__dirname, '..', '..');
 export const LIVE = process.env.E2E_TARGET === 'local';
 /** The profile live mode signs in with, made once by hand with `npm run e2e:profile`. */
 export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Unbiase Code E2E');
+
+/** The access token each live launch's web app last sent our API. */
+const sentBearers = new WeakMap<BrowserContext, string>();
+
+/**
+ * The access token the live web app in [window] last sent our API (GENFLOWLY_API_ORIGIN), read off
+ * its own calls: its Auth0 SDK keeps tokens in memory only, where no storage or script of the
+ * test's reaches them. Empty before the page's first call.
+ */
+export function sentBearer(window: Page): string {
+  return sentBearers.get(window.context()) ?? '';
+}
+
+/** Records the bearer of every call the app's pages make to [apiOrigin], from the first one. */
+function recordSentBearers(app: ElectronApplication, apiOrigin: string): void {
+  const context = app.context();
+  context.on('request', (request) => {
+    if (new URL(request.url()).origin !== apiOrigin) return;
+    void request.allHeaders().then((headers) => {
+      const bearer = /^Bearer (.+)$/.exec(headers.authorization ?? '')?.[1];
+      if (bearer) sentBearers.set(context, bearer);
+    }, () => undefined);
+  });
+}
 
 /**
  * CI mode never runs a real coding CLI: Claude Code is the fake CLI, answering its version and a
@@ -107,6 +131,7 @@ export async function launchApp(
   const app = await electron.launch({ args: [APP_DIR], env, ...(options.systemColorScheme && { colorScheme: null }) });
   launch.app = app;
   launch.process = app.process();
+  if (LIVE && options.env?.GENFLOWLY_API_ORIGIN) recordSentBearers(app, new URL(options.env.GENFLOWLY_API_ORIGIN).origin);
   const window = await app.firstWindow();
   return { app, window, userDataDir };
 }

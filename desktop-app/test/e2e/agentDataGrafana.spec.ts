@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
-import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, windowTitled } from './app';
+import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 const API = new URL(process.env.E2E_API_ORIGIN ?? 'http://localhost:8083').origin;
@@ -20,17 +20,13 @@ type Proposal = { id: string; name: string; env?: Record<string, string>; adopte
 
 function apiOf(window: Page) {
   return (method: string, apiPath: string, body?: object) =>
-    window.evaluate(async ({ api, method, apiPath, body }) => {
-      let token = '';
-      for (const [key, value] of Object.entries(localStorage)) {
-        if (key.includes('auth0spajs') && !key.includes('@@user@@')) token = JSON.parse(value).body?.access_token ?? token;
-      }
+    window.evaluate(async ({ api, token, method, apiPath, body }) => {
       const reply = await fetch(`${api}/api/v1${apiPath}`, {
         method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
       });
       const text = await reply.text();
       return { status: reply.status, body: text ? JSON.parse(text) : null };
-    }, { api: API, method, apiPath, body });
+    }, { api: API, token: sentBearer(window), method, apiPath, body });
 }
 type Api = ReturnType<typeof apiOf>;
 
