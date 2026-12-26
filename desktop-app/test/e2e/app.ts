@@ -96,6 +96,8 @@ export async function launchApp(
     ...(options.startUrl && { ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV }),
     // Someone is at this Mac to answer the run's dialogs, whoever is using it while the suite runs.
     GENFLOWLY_TEST_ATTENDED: '1',
+    // The repo's engine pin is never downloaded under test: a spec runs a sidecar only when it names one (GENFLOWLY_TEST_ENGINE_DIR, realEngineEnv).
+    GENFLOWLY_TEST_NO_ENGINE: '1',
     ...options.env,
   };
   delete env.ELECTRON_RUN_AS_NODE;

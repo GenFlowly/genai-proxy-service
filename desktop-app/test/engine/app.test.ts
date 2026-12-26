@@ -29,6 +29,14 @@ describe('the engine in the app', () => {
     expect(enginePin({ isPackaged: false, env: { GENFLOWLY_TEST_ENGINE_DIR: '/tmp/fake', GENFLOWLY_TEST_ENGINE_VERSION: '3.0.0' }, appDir: dir })).toMatchObject({ pin: { version: '3.0.0' }, testDir: '/tmp/fake' });
   });
 
+  it('runs no engine in an unpackaged app under test that asks for none, a tree of its own still wins; a packaged app keeps its pin', () => {
+    fs.mkdirSync(path.join(dir, 'resources', 'engine'), { recursive: true });
+    fs.writeFileSync(path.join(dir, PIN_FILE), JSON.stringify({ version: '1.2.0', manifestSha256: 'a'.repeat(64) }));
+    expect(enginePin({ isPackaged: false, env: { GENFLOWLY_TEST_NO_ENGINE: '1' }, appDir: dir })).toBeNull();
+    expect(enginePin({ isPackaged: false, env: { GENFLOWLY_TEST_NO_ENGINE: '1', GENFLOWLY_TEST_ENGINE_DIR: '/tmp/fake' }, appDir: dir })).toMatchObject({ testDir: '/tmp/fake' });
+    expect(enginePin({ isPackaged: true, env: { GENFLOWLY_TEST_NO_ENGINE: '1' }, appDir: dir })).toMatchObject({ pin: { version: '1.2.0' } });
+  });
+
   it('runs a genai-engine tree with its venv in an unpackaged app (GENFLOWLY_ENGINE_SOURCE), its version from the tree; a packaged app never does', () => {
     const tree = path.join(dir, 'genai-engine');
     fs.mkdirSync(path.join(tree, 'hosts', 'mac'), { recursive: true });

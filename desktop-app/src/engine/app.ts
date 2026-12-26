@@ -143,13 +143,16 @@ export function sourceEngine(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): (
  * The pin this build runs: resources/engine/engine.json; in an unpackaged app, a genai-engine
  * tree (GENFLOWLY_ENGINE_SOURCE, see sourceEngine) or, under test, a tree of its own
  * (GENFLOWLY_TEST_ENGINE_DIR, the fake sidecar), each run unchecked. Null when there is none of
- * them: this build runs no engine, and nothing of it starts.
+ * them, or when an unpackaged app under test asks for none (GENFLOWLY_TEST_NO_ENGINE=1, as the e2e
+ * suite does, so it never downloads the pinned engine): this build runs no engine, and nothing of
+ * it starts.
  */
 export function enginePin(deps: Pick<EngineAppDeps, 'isPackaged' | 'env' | 'appDir'>): { pin: EnginePin; testDir: string | null; source?: EngineSource } | null {
   const source = sourceEngine(deps);
   if (source) return { pin: { version: source.version, manifestSha256: '0'.repeat(64) }, testDir: null, source: { root: source.root, python: source.python } };
   const testDir = !deps.isPackaged ? deps.env.GENFLOWLY_TEST_ENGINE_DIR : undefined;
   if (testDir) return { pin: { version: deps.env.GENFLOWLY_TEST_ENGINE_VERSION || '0.0.1', manifestSha256: '0'.repeat(64) }, testDir };
+  if (!deps.isPackaged && deps.env.GENFLOWLY_TEST_NO_ENGINE === '1') return null;
   const pin = readPin(path.join(deps.appDir, PIN_FILE));
   return pin ? { pin, testDir: null } : null;
 }
