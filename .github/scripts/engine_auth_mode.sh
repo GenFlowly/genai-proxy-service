@@ -13,9 +13,9 @@
 # replaced in Secrets Manager within KEY_GRACE_DAYS (7) keeps the replaced one valid on the engine,
 # for verifying only, for as long, since the live proxy signs with it until its own deploy.
 # `restore` sets the configured mode once the new proxy is live and signs, removes the replaced key
-# once the proxy deploy succeeded, then waits for the engine's health checks. When the new proxy is
-# not live it moves the engine's deadlines to HOLD_WINDOW_SEC (6 days) away, so the old proxy's calls
-# are not refused two hours after a failed deploy, and fails the job.
+# once the proxy deploy succeeded, then waits for the engine's health checks. When the proxy deploy
+# did not succeed it moves the engine's deadlines to HOLD_WINDOW_SEC (6 days) away, so the old proxy's
+# calls are not refused two hours after a failed deploy, and fails the job.
 #
 # choose reads CONFIGURED (enforce, the default, or report), REPORT_UNTIL (with report: a date,
 # YYYY-MM-DD, after today and at most 7 days ahead) and PROXY_HEALTH_URL, and writes configured,
@@ -177,12 +177,14 @@ restore() {
       echo "the live proxy signs: setting ENGINE_SERVICE_AUTH=$configured on $ENGINE_APP"
       printf 'ENGINE_SERVICE_AUTH=%s\n' "$configured" | flyctl secrets import --app "$ENGINE_APP" --stage
       staged=true
+    elif [ "${PROXY_DEPLOYED:-}" = success ]; then
+      left="The new proxy deployed but /health did not say it signs ($state): the engine stays in report mode until its ENGINE_SERVICE_AUTH_REPORT_UNTIL and enforces after it. Check the proxy's /health."
     else
       held=$(rollout_deadline "${HOLD_WINDOW_SEC:-518400}")
-      echo "the live proxy does not sign its engine calls ($state): holding $ENGINE_APP in report mode until $held"
+      echo "the proxy deploy did not succeed (${PROXY_DEPLOYED:-not run}): holding $ENGINE_APP in report mode until $held"
       printf 'ENGINE_SERVICE_AUTH_REPORT_UNTIL=%s\n' "$held" | flyctl secrets import --app "$ENGINE_APP" --stage
       staged=true
-      left="The live proxy does not sign its engine calls ($state): the engine stays in report mode, which accepts unsigned requests, until $held. Deploy the proxy; until then service_auth_unsigned_total counts them and production alerts on them."
+      left="The proxy deploy did not succeed (${PROXY_DEPLOYED:-not run}) and the live proxy does not sign its engine calls ($state): the engine stays in report mode, which accepts unsigned requests, until $held. Deploy the proxy; until then service_auth_unsigned_total counts them and production alerts on them."
     fi
   fi
   if $drop_key; then
