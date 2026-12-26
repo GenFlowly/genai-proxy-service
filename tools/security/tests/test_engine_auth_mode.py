@@ -242,12 +242,19 @@ class EngineAuthModeTest(_Fakes):
                 self.assertNotIn("secrets unset", self.flyctl_log())
                 self.assertIn("flyctl secrets deploy --app genai-retrieval-server-development", self.flyctl_log())
 
-    def test_restore_holds_report_mode_and_fails_when_the_proxy_never_signs(self):
-        for state in ("unsigned", "down"):
-            with self.subTest(state=state):
+    def test_restore_after_a_successful_proxy_deploy_never_holds_report_mode_and_fails_when_it_does_not_sign(self):
+        self.health("unsigned")
+        result = self.run_script("restore", CONFIGURED="enforce", MODE="report", PROXY_DEPLOYED="success")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ENGINE_SERVICE_AUTH_REPORT_UNTIL and enforces after it", result.stderr)
+        self.assertEqual(self.flyctl_log(), "")
+
+    def test_restore_holds_report_mode_and_fails_when_the_proxy_deploy_failed_and_it_never_signs(self):
+        for state, outcome in (("unsigned", "failure"), ("down", "cancelled"), ("unsigned", "")):
+            with self.subTest(state=state, outcome=outcome):
                 open(os.path.join(self.fake, "flyctl.log"), "w").close()
                 self.health(state)
-                result = self.run_script("restore", CONFIGURED="enforce", MODE="report")
+                result = self.run_script("restore", CONFIGURED="enforce", MODE="report", PROXY_DEPLOYED=outcome)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("stays in report mode", result.stderr)
                 held = self.held_until("ENGINE_SERVICE_AUTH_REPORT_UNTIL")
