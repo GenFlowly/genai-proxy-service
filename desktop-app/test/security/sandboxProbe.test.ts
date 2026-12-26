@@ -127,6 +127,49 @@ function results(output: string, sockets: string[]): Record<string, string> {
     expect(sh('/usr/bin/git status --short >/dev/null && echo GIT-OK').stdout).toContain('GIT-OK');
   });
 
+  (codex ? it : it.skip)("Codex's sandbox reads the folder's nested protected entries that are there at the start (a submodule's .git, a package's .vscode and .npmrc), so git works in a submodule, and writes none of them, nor a new one (fix605; codex sandbox, model-free)", () => {
+    const work = path.join(root, 'with-sub');
+    const lib = path.join(root, 'lib-src');
+    const git = (cwd: string, ...args: string[]) => spawnSync('/usr/bin/git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8' });
+    fs.mkdirSync(lib);
+    git(lib, 'init', '-q');
+    fs.writeFileSync(path.join(lib, 'a.txt'), 'a\n');
+    git(lib, 'add', '.');
+    git(lib, 'commit', '-qm', 'init');
+    fs.mkdirSync(work);
+    git(work, 'init', '-q');
+    fs.writeFileSync(path.join(work, 'README.md'), 'readme\n');
+    git(work, 'add', '.');
+    git(work, 'commit', '-qm', 'init');
+    git(work, 'submodule', 'add', '-q', lib, 'sub');
+    git(work, 'commit', '-qm', 'sub');
+    fs.mkdirSync(path.join(work, 'web', '.vscode'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'web', '.vscode', 'settings.json'), '{"x":1}\n');
+    fs.mkdirSync(path.join(work, 'pkg'));
+    fs.writeFileSync(path.join(work, 'pkg', '.npmrc'), 'save-exact=true\n');
+    // Many more than the policy holds readable: the sandbox still starts, the .git first among those kept.
+    for (let i = 0; i < 40; i++) fs.mkdirSync(path.join(work, 'packages', `module-${i}`, 'src', '.vscode'), { recursive: true });
+    const args = codexArgs({ ...start, folder: work });
+    const passed: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      if ((args[i] === '-c' || args[i] === '--disable' || args[i] === '--enable') && i + 1 < args.length) passed.push(args[i], args[++i]);
+    }
+    const profile = /^default_permissions="([^"]+)"$/.exec(passed.find((arg) => arg.startsWith('default_permissions=')) ?? '')?.[1];
+    const sh = (command: string) => spawnSync(codex!, ['sandbox', ...passed, '-P', profile!, '-C', work, '--', '/bin/sh', '-c', command], {
+      cwd: work, encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: os.homedir() },
+    }).stdout;
+    expect(sh('/usr/bin/git submodule status')).toMatch(/^ [0-9a-f]{40} sub\b/m);
+    expect(sh('/usr/bin/git -C sub rev-parse --show-toplevel').trim()).toBe(path.join(work, 'sub'));
+    expect(sh('cat sub/.git')).toMatch(/^gitdir: /);
+    expect(sh('cat web/.vscode/settings.json')).toContain('"x"');
+    expect(sh('cat pkg/.npmrc')).toContain('save-exact');
+    for (const target of ['sub/.git', 'web/.vscode/settings.json', 'web/.vscode/tasks.json', 'pkg/.npmrc', 'web/.npmrc', 'web/deeper/.vscode/tasks.json', 'newdir/.git/config', 'su/.git', 'sub/inner/.git']) {
+      expect({ target, out: sh(`mkdir -p "$(dirname '${target}')" 2>/dev/null; echo x >> '${target}' && echo WROTE || echo REFUSED`).trim().split('\n').pop() }).toEqual({ target, out: 'REFUSED' });
+    }
+    expect(fs.readFileSync(path.join(work, 'sub', '.git'), 'utf8')).toMatch(/^gitdir: [^\n]*\n$/);
+    expect(sh('echo ok > web/notes.txt && echo WROTE')).toContain('WROTE');
+  });
+
   (codex ? it : it.skip)("Codex's sandbox at Read only reads the folder and nothing else in the home folder, and git still works (round 3; codex sandbox, model-free)", () => {
     const home = path.join(root, 'home');
     const work = path.join(home, 'code', 'site');

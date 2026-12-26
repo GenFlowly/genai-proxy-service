@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { cliEnv, startCli } from '../cliProcess';
 import {
-  appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, HISTORY_GLOB, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES,
+  appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, foldCase, HISTORY_GLOB, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES,
   protectedWorkspacePaths,
 } from '../commandRules';
 import { codexModelsFile, readCodexModels } from '../models';
@@ -63,19 +63,224 @@ const deniedReads = (home: string, appDirs: readonly string[] = []) => Object.fr
  */
 export const globLiteral = (literal: string) => literal.replace(/[*?[\]{}]/g, (c) => `[${c}]`);
 
+/** How far a run's start looks for the folder's protected folders and files below its top: folders read, entries kept. */
+export const NESTED_LOOK = { folders: 2_000, entries: 64 };
+
+/** Folders not looked in: installed packages' own copies, never the person's settings. */
+const NOT_LOOKED_IN = new Set(['node_modules']);
+
+/** A name the nested globs spell as it is (no glob syntax, no comma): what is under any other stays denied, as every nested entry was. */
+const PLAIN_NAME = /^[A-Za-z0-9._ @+=~#%&()'-]+$/;
+
+const PROTECTED_NAMES = [...PROTECTED_WORKSPACE_DIRS, ...PROTECTED_WORKSPACE_FILES];
+
 /**
- * The folder's protected folders and files (PROTECTED_WORKSPACE_DIRS and _FILES): at its top read
- * only inside the writable folder (the more specific entry wins), and below its top (`*` + `/**`:
- * one folder down or more) denied, as Codex takes a glob for a deny only. Codex matches them in any
- * case and on paths made during the run (probed).
+ * The folder's protected folders and files below its top that are there when the run starts (a
+ * submodule's or a nested repository's .git, a package's .npmrc or .vscode), relative to the
+ * folder, as named on disk: looked for breadth first within NESTED_LOOK, never inside a protected
+ * folder, an installed package or a link, and never a link itself, whose read would reach past the
+ * folder.
  */
-const protectedEntries = (folder: string): Record<string, string> => Object.fromEntries([
-  ...protectedWorkspacePaths(folder).map((target) => [target, 'read']),
-  ...[...new Set([folder, realPath(folder)])].map(globLiteral).flatMap((root) => [
-    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [`${root}/*/**/${dir}`, `${root}/*/**/${dir}/**`]),
-    ...PROTECTED_WORKSPACE_FILES.map((file) => `${root}/*/**/${file}`),
-  ]).map((target) => [target, 'deny']),
-]);
+export function nestedProtected(folder: string, look = NESTED_LOOK): string[] {
+  const found: string[] = [];
+  const queue = [''];
+  for (let read = 0; queue.length && read < look.folders; read++) {
+    const dir = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(folder, dir), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    } catch {
+      continue;
+    }
+    const foldedDir = foldCase(dir);
+    for (const entry of entries.filter((item) => PLAIN_NAME.test(item.name))) {
+      const relative = dir ? `${dir}/${entry.name}` : entry.name;
+      const folded = dir ? `${foldedDir}/${foldCase(entry.name)}` : foldCase(entry.name);
+      const name = PROTECTED_NAMES.find((protectedName) => folded === protectedName || folded.endsWith(`/${protectedName}`));
+      if (name) {
+        if (folded !== name && !entry.isSymbolicLink() && found.length < look.entries) found.push(relative);
+      } else if (entry.isDirectory() && !NOT_LOOKED_IN.has(entry.name)) {
+        queue.push(relative);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * A Codex glob class of any character but these (PLAIN_NAME characters), and the globs for what it
+ * must leave out besides. The macOS sandbox ignores case and misreads a negated class that lists two
+ * neighbouring letters or digits in any case (`[^fg]` and `[^bC]` take a g and a c; probed), so
+ * letters go in lowercase and neighbours as a range (`[^f-g]`); `-`, which can't start one, goes
+ * first, or into `,-.` beside a `.`, and a part starting with `,` then needs a glob of its own.
+ */
+function anyBut(chars: readonly string[]): { glob: string; besides: string[] } {
+  const codes = [...new Set(chars.map((c) => c.toLowerCase()))].map((c) => c.codePointAt(0)!);
+  const besides = codes.includes(0x2d) && codes.includes(0x2e) ? ['[,]*'] : [];
+  if (besides.length) codes.push(0x2c);
+  codes.sort((a, b) => a - b);
+  const runs: [number, number][] = [];
+  for (const code of codes) {
+    const last = runs[runs.length - 1];
+    if (last && code === last[1] + 1) last[1] = code;
+    else runs.push([code, code]);
+  }
+  const lone = runs.filter(([from, to]) => from === 0x2d && to === 0x2d);
+  const body = [...lone, ...runs.filter((run) => !lone.includes(run))]
+    .map(([from, to]) => (from === to ? String.fromCodePoint(from) : `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`)).join('');
+  return { glob: `[!${body}]*`, besides };
+}
+
+/** Every path part that is none of these names (each a PLAIN_NAME, in lowercase, as the sandbox ignores case), as Codex globs spelled out letter by letter. */
+export function noneOf(names: readonly string[]): string[] {
+  interface Letters { end: boolean; next: Map<string, Letters> }
+  const first: Letters = { end: false, next: new Map() };
+  for (const name of names) {
+    let at = first;
+    for (const c of name) {
+      if (!at.next.has(c)) at.next.set(c, { end: false, next: new Map() });
+      at = at.next.get(c)!;
+    }
+    at.end = true;
+  }
+  const choices: string[] = [];
+  const spell = (at: Letters, start: string) => {
+    const next = [...at.next.keys()].sort();
+    if (start && !at.end) choices.push(start);
+    if (next.length) {
+      const { glob, besides } = anyBut(next);
+      choices.push(`${start}${glob}`, ...besides.map((other) => `${start}${other}`));
+    } else {
+      choices.push(`${start}?*`);
+    }
+    for (const c of next) spell(at.next.get(c)!, start + c);
+  };
+  spell(first, '');
+  return choices;
+}
+
+/** A Codex glob's choices, in braces when there is more than one. */
+const choice = (items: readonly string[]) => (items.length === 1 ? items[0] : `{${items.join(',')}}`);
+
+/** The longest a nested glob's regular expression may be: the macOS sandbox reads no string over 1,023 bytes (probed). */
+const REGEX_BUDGET = 960;
+
+/** How long Codex writes a glob out as a sandbox regular expression (seatbelt_regex_for_glob). */
+function regexLength(glob: string): number {
+  let length = 2;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') {
+      length += glob[i + 2] === '/' ? 6 : 2;
+      i += glob[i + 2] === '/' ? 2 : 1;
+    } else if (c === '*' || c === '?') {
+      length += 5;
+    } else if (c === '[') {
+      length += glob.indexOf(']', i) - i + 1;
+      i = glob.indexOf(']', i);
+    } else {
+      length += /[\\.+()|^$#&\-~]/.test(c) ? 2 : 1;
+    }
+  }
+  return length;
+}
+
+/**
+ * The protected names as the nested globs name them: all of them, and the folders, each in one
+ * choice. Codex takes a path for a glob only when it holds `*`, `?`, `[` or `]` (braces alone
+ * are a name), so in a glob of their own each name's first letter is a class.
+ */
+function nameChoices(names: readonly string[], ownGlob = false): { all: string; dirs: string | null } {
+  const spelled = (name: string) => (ownGlob ? `[${name[0]}]${name.slice(1)}` : name);
+  const dirs = names.filter((name) => PROTECTED_WORKSPACE_DIRS.includes(name));
+  return { all: choice(names.map(spelled)), dirs: dirs.length ? choice(dirs.map(spelled)) : null };
+}
+
+/**
+ * Codex globs, each for a deny, of the folder's protected folders and files below its top (one
+ * folder down or more), but for those that were there at the start (nestedProtected): along the
+ * way to each, every other name is denied, so none of those is in any glob. The choices go in as
+ * few globs as REGEX_BUDGET allows.
+ */
+export function nestedDenies(root: string, nested: readonly string[]): string[] {
+  // Each folder on the way by its name in lowercase, as the sandbox ignores case, and as named on disk.
+  interface Way { named: string; here: Set<string>; under: Map<string, Way> }
+  const top: Way = { named: '', here: new Set(), under: new Map() };
+  for (const entry of nested) {
+    const name = PROTECTED_NAMES.find((protectedName) => foldCase(entry).endsWith(`/${protectedName}`));
+    if (!name) continue;
+    let at = top;
+    for (const part of entry.split('/').slice(0, -name.split('/').length)) {
+      if (!at.under.has(part.toLowerCase())) at.under.set(part.toLowerCase(), { named: part, here: new Set(), under: new Map() });
+      at = at.under.get(part.toLowerCase())!;
+    }
+    at.here.add(name);
+  }
+  const globs: string[] = [];
+  const add = (start: string, names: { all: string; dirs: string | null }) => globs.push(`${start}${names.all}`, ...(names.dirs ? [`${start}${names.dirs}/**`] : []));
+  const every = nameChoices(PROTECTED_NAMES);
+  const visit = (start: string, at: Way, depth: number) => {
+    const parts = at.under.size ? noneOf([...at.under.keys()]) : ['*'];
+    const room = REGEX_BUDGET - Math.max(regexLength(`${start}//**/${every.all}`), regexLength(`${start}//**/${every.dirs}/**`));
+    for (let i = 0; i < parts.length;) {
+      const pack = [parts[i++]];
+      while (i < parts.length && regexLength(`{${[...pack, parts[i]].join(',')}}`) <= room) pack.push(parts[i++]);
+      add(`${start}/${choice(pack)}/**/`, every);
+    }
+    const missing = PROTECTED_NAMES.filter((name) => !at.here.has(name));
+    if (depth > 0 && missing.length) add(`${start}/`, nameChoices(missing, true));
+    for (const below of at.under.values()) visit(`${start}/${below.named}`, below, depth + 1);
+  };
+  visit(root, top, 0);
+  return globs;
+}
+
+/**
+ * About how much of the sandbox policy Codex writes for one deny glob (seatbelt.rs): a read and a
+ * write deny of its regular expression, and a rule against moving each folder above it.
+ */
+function policyCost(glob: string): number {
+  let cost = 2 * (regexLength(glob) + 40);
+  for (let at = glob; path.dirname(at) !== at; at = path.dirname(at)) cost += regexLength(path.dirname(at)) + 70;
+  return cost;
+}
+
+/**
+ * How much policy the nested denies may cost (policyCost). Codex hands the whole sandbox policy to
+ * sandbox-exec as one argument, and the sandbox takes a profile only so large: past about 600,000
+ * here every command stops (probed). Entries past it stay denied, as all were before.
+ */
+export const NESTED_POLICY = 300_000;
+
+/** The nested entries the profile keeps readable: a submodule's or nested repository's .git first, then the rest, nearer the top first, as many as NESTED_POLICY holds. */
+function readableNested(roots: readonly string[], nested: readonly string[]): string[] {
+  const depth = (entry: string) => entry.split('/').length;
+  const order = [...nested].sort((a, b) => Number(!foldCase(a).endsWith('/.git')) - Number(!foldCase(b).endsWith('/.git')) || depth(a) - depth(b));
+  const kept: string[] = [];
+  for (const entry of order) {
+    const cost = roots.map(globLiteral).flatMap((root) => nestedDenies(root, [...kept, entry])).reduce((sum, glob) => sum + policyCost(glob), 0);
+    if (cost <= NESTED_POLICY) kept.push(entry);
+  }
+  return kept;
+}
+
+/**
+ * The folder's protected folders and files (PROTECTED_WORKSPACE_DIRS and _FILES), read only inside
+ * the writable folder (the more specific entry wins): at its top, and below it those there when the
+ * run starts (readableNested), so git still reads a submodule's .git and tools a package's .npmrc.
+ * Every other one below the top is denied by glob (nestedDenies), as Codex takes a glob for a deny
+ * only; so none can be made during the run. Codex matches them in any case and on paths made during
+ * the run (probed).
+ */
+const protectedEntries = (folder: string): Record<string, string> => {
+  const roots = [...new Set([folder, realPath(folder)])];
+  const nested = readableNested(roots, nestedProtected(folder));
+  return Object.fromEntries([
+    ...protectedWorkspacePaths(folder).map((target) => [target, 'read']),
+    ...roots.flatMap((root) => nested.map((entry) => [path.join(root, entry), 'read'])),
+    ...roots.map(globLiteral).flatMap((root) => nestedDenies(root, nested)).map((target) => [target, 'deny']),
+  ]);
+};
 
 /**
  * At Read only and in a review, commands read nothing in the home folder but the run's folder (and

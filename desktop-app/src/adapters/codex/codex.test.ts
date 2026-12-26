@@ -5,17 +5,24 @@ import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
 import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, protectedWorkspacePaths } from '../commandRules';
 import type { AgentEvent } from '../types';
-import { ASK_TOOL_TIMEOUT_SEC, codexArgs, createCodexAdapter, DISABLED_FEATURES, globLiteral, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, READ_ONLY_ENV, toml } from './index';
+import {
+  ASK_TOOL_TIMEOUT_SEC, codexArgs, createCodexAdapter, DISABLED_FEATURES, globLiteral, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, NESTED_POLICY, nestedProtected, noneOf, permissionProfile, PROFILE, READ_ONLY_ENV, toml,
+} from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
 
 /** Codex's settings that turn its sandbox or approvals off, or trust what a repo brings: never ours. */
 const FORBIDDEN = ['--dangerously-bypass-approvals-and-sandbox', '--yolo', 'danger-full-access', '--dangerously-bypass-hook-trust', '--trust', 'sandbox_mode', '--sandbox', '--full-auto', 'approval_policy="on-request"'];
+
+/** An empty folder for the recorded flags: the profile names the protected entries a folder holds below its top. */
+const FLAGS_FOLDER = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-flags-'));
+afterAll(() => fs.rmSync(FLAGS_FOLDER, { recursive: true, force: true }));
 
 describeConformance({
   make: () => createCodexAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }),
   agent: 'codex',
   cliPathEnv: 'GENFLOWLY_CLI_PATH_CODEX',
   levelFlags: LEVEL_FLAGS_RECORDED(),
+  flagsFolder: FLAGS_FOLDER,
   forbiddenFlags: FORBIDDEN,
   version: '0.177.4',
   signInArgs: 'login status',
@@ -30,9 +37,9 @@ describeConformance({
 /** The flags as the spike recorded them (UA-116), written out so a change to LEVEL_FLAGS shows here. */
 function LEVEL_FLAGS_RECORDED() {
   return {
-    read: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('read', os.homedir(), '/tmp'))}`],
-    edit: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit', os.homedir(), '/tmp'))}`, '--disable', 'shell_tool', '--disable', 'unified_exec'],
-    edit_and_run: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit_and_run', os.homedir(), '/tmp'))}`, '-c', 'features.network_proxy=true'],
+    read: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('read', os.homedir(), FLAGS_FOLDER))}`],
+    edit: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit', os.homedir(), FLAGS_FOLDER))}`, '--disable', 'shell_tool', '--disable', 'unified_exec'],
+    edit_and_run: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit_and_run', os.homedir(), FLAGS_FOLDER))}`, '-c', 'features.network_proxy=true'],
   };
 }
 
@@ -176,11 +183,11 @@ describe('Codex: the permission mapping', () => {
   const folder = '/Users/someone/code/site';
   const profiles = appProfilesPrefix(home);
   const denied = Object.fromEntries([...credentialPaths(home), `${home}/.*_history`, `${profiles}*`, `${profiles}*/**`, ...personalPaths(home)].map((target) => [target, 'deny']));
-  /** The folder's protected folders and files: read only at its top, denied below it, at any depth (UA-689, round 3). */
+  /** The folder's protected folders and files: read only at its top, denied below it, at any depth (UA-689, round 3), in as few globs as fit. */
   const guarded = Object.fromEntries([
     ...protectedWorkspacePaths(folder).map((target) => [target, 'read']),
-    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [[`${folder}/*/**/${dir}`, 'deny'], [`${folder}/*/**/${dir}/**`, 'deny']]),
-    ...PROTECTED_WORKSPACE_FILES.map((file) => [`${folder}/*/**/${file}`, 'deny']),
+    [`${folder}/*/**/{${[...PROTECTED_WORKSPACE_DIRS, ...PROTECTED_WORKSPACE_FILES].join(',')}}`, 'deny'],
+    [`${folder}/*/**/{${PROTECTED_WORKSPACE_DIRS.join(',')}}/**`, 'deny'],
   ]);
 
   it.each(['read', 'edit', 'edit_and_run'] as const)("%s: denies our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", (level) => {
@@ -207,7 +214,7 @@ describe('Codex: the permission mapping', () => {
   it('escapes the glob characters of a folder in its nested entries: braces would read as a choice (round 3, probed)', () => {
     expect(globLiteral('/Users/a/w{a,b}')).toBe('/Users/a/w[{]a,b[}]');
     const filesystem = permissionProfile('edit', home, '/Users/someone/w{a,b}').filesystem as Record<string, string>;
-    expect(filesystem['/Users/someone/w[{]a,b[}]/*/**/.git/**']).toBe('deny');
+    expect(Object.keys(filesystem).filter((glob) => glob.startsWith('/Users/someone/w[{]a,b[}]/*/**/{.git,')).map((glob) => filesystem[glob])).toEqual(['deny', 'deny']);
     expect(filesystem['/Users/someone/w{a,b}/.git']).toBe('read');
   });
 
@@ -271,6 +278,115 @@ describe('Codex: the permission mapping', () => {
     } finally {
       fs.rmSync(linked, { recursive: true, force: true });
     }
+  });
+
+  describe("the folder's protected entries below its top: those there at the start read only, every other one denied (fix605)", () => {
+    /** A Codex glob as Codex turns it into a sandbox regular expression (seatbelt_regex_for_glob), in any case as macOS's sandbox matches; a path without `*`, `?`, `[` or `]` (braces alone are a name to Codex) as itself and what is under it. */
+    const matches = (glob: string, target: string) => {
+      if (!/[*?[\]]/.test(glob)) return target === glob || target.startsWith(`${glob}/`);
+      let regex = '^';
+      let braces = 0;
+      for (let i = 0; i < glob.length; i++) {
+        const c = glob[i];
+        if (c === '*' && glob[i + 1] === '*') regex += glob[i + 2] === '/' ? ((i += 2), '(.*/)?') : ((i += 1), '.*');
+        else if (c === '*') regex += '[^/]*';
+        else if (c === '?') regex += '[^/]';
+        else if (c === '{') regex += (braces++, '(');
+        else if (c === '}' && braces) regex += (braces--, ')');
+        else if (c === ',' && braces) regex += '|';
+        else if (c === '[') {
+          const end = glob.indexOf(']', i);
+          const body = glob.slice(i + 1, end);
+          regex += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`;
+          i = end;
+        } else regex += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+      }
+      return new RegExp(`${regex}$`, 'i').test(target);
+    };
+
+    let folder: string;
+    beforeEach(() => {
+      folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-nested-')));
+      for (const dir of [
+        '.git/modules/sub', 'nested/.git/hooks', 'web/.vscode', 'libs/a/.git', 'libs/ab', 'node_modules/x/.vscode', 'a,b/.git', 'web/.github/workflows', 'genai-react-app/.husky', 'genai-proxy/.husky', 'f1/.git', 'g2/.git', 'v-1/.git', 'v.2/.git',
+        'Mixed/Bar/.git', 'Mixed/baz/.git',
+      ]) fs.mkdirSync(path.join(folder, dir), { recursive: true });
+      fs.mkdirSync(path.join(folder, 'sub'));
+      fs.writeFileSync(path.join(folder, 'sub', '.git'), 'gitdir: ../.git/modules/sub\n');
+      fs.mkdirSync(path.join(folder, 'pkg'));
+      fs.writeFileSync(path.join(folder, 'pkg', '.NPMRC'), 'save-exact=true\n');
+      fs.mkdirSync(path.join(folder, 'linked'));
+      fs.symlinkSync(os.homedir(), path.join(folder, 'linked', '.vscode'));
+    });
+    afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
+
+    it('finds them breadth first, as named on disk, but not in a protected folder, an installed package or a name a glob would read as syntax', () => {
+      expect(nestedProtected(folder).sort()).toEqual([
+        'Mixed/Bar/.git', 'Mixed/baz/.git', 'f1/.git', 'g2/.git', 'genai-proxy/.husky', 'genai-react-app/.husky', 'libs/a/.git', 'nested/.git', 'pkg/.NPMRC', 'sub/.git', 'v-1/.git', 'v.2/.git', 'web/.github/workflows', 'web/.vscode',
+      ]);
+      expect(nestedProtected(folder, { folders: 1, entries: 64 })).toEqual([]);
+      expect(nestedProtected(folder, { folders: 2_000, entries: 2 })).toHaveLength(2);
+      expect(nestedProtected(path.join(folder, 'missing'))).toEqual([]);
+    });
+
+    it('spells a path part that is none of some names, letter by letter', () => {
+      expect(noneOf(['sub'])).toEqual(['[!s]*', 's', 's[!u]*', 'su', 'su[!b]*', 'sub?*']);
+      expect(noneOf(['a', 'b'])).toEqual(['[!a-b]*', 'a?*', 'b?*']);
+      expect(noneOf(['a', 'ab'])).toEqual(['[!a]*', 'a[!b]*', 'ab?*']);
+      expect(noneOf(['x-y', 'xy'])).toEqual(['[!x]*', 'x', 'x[!-y]*', 'x-', 'x-[!y]*', 'x-y?*', 'xy?*']);
+      // Neighbours as a range, as the macOS sandbox misreads them listed (probed); - beside . as the range ,-. and a part starting with , on its own.
+      expect(noneOf(['f1', 'g2', 'h3', 'k'])).toEqual(['[!f-hk]*', 'f', 'f[!1]*', 'f1?*', 'g', 'g[!2]*', 'g2?*', 'h', 'h[!3]*', 'h3?*', 'k?*']);
+      expect(noneOf(['a-b', 'a.c'])).toEqual(['[!a]*', 'a', 'a[!,-.]*', 'a[,]*', 'a-', 'a-[!b]*', 'a-b?*', 'a.', 'a.[!c]*', 'a.c?*']);
+    });
+
+    it.each(['edit', 'edit_and_run'] as const)('%s: each one there is read only and in no deny; a new one anywhere below the top is denied', (level) => {
+      const filesystem = permissionProfile(level, home, folder).filesystem as Record<string, string>;
+      const denies = Object.entries(filesystem).filter(([, access]) => access === 'deny').map(([glob]) => glob);
+      const denied = (relative: string) => denies.some((glob) => matches(glob, path.join(folder, relative)));
+      for (const entry of ['sub/.git', 'nested/.git', 'web/.vscode', 'pkg/.NPMRC', 'libs/a/.git', 'web/.github/workflows', 'genai-react-app/.husky', 'genai-proxy/.husky', 'f1/.git', 'g2/.git', 'v-1/.git', 'v.2/.git', 'Mixed/Bar/.git', 'Mixed/baz/.git']) {
+        expect([entry, filesystem[path.join(folder, entry)]]).toEqual([entry, 'read']);
+        expect([entry, denied(entry)]).toEqual([entry, false]);
+      }
+      for (const inside of ['nested/.git/HEAD', 'nested/.git/hooks/pre-commit', 'web/.vscode/settings.json', 'web/.github/workflows/ci.yml', 'web/src/a.ts', 'libs/ab/x.ts', 'README.md']) {
+        expect([inside, denied(inside)]).toEqual([inside, false]);
+      }
+      for (const made of [
+        'newdir/.git', 'newdir/.git/config', 'su/.git', 'subx/.git', 's/.git', 'sub/deeper/.git', 'libs/.git', 'libs/ab/.git', 'libs/b/.git', 'libs/a/x/.git', 'web/.npmrc', 'web/deeper/.vscode/x',
+        'pkg/a/.npmrc', 'zz/.VSCODE/tasks.json', 'web/.husky/pre-commit', 'nested/sub/.claude/settings.json', 'node_modules/x/.vscode/settings.json', 'a,b/.git/config', 'deep/er/.github/workflows/ci.yml',
+        'Mixed/bay/.git', 'Mixed/BAY/.git', 'Mixed/.git', 'mixed/ba/.git', 'linked/.vscode', 'linked/.vscode/x', 'web/.npmrc', 'web/.git/config', 'web/.github/actions/x.yml', 'genai-react/.husky/x', 'genai-x/.husky/x', 'genai-react-app/.npmrc', 'g1/.git', 'f2/.git', 'v/.git', 'v,1/.git', 'v-1x/.git', 'v_1/.git',
+      ]) {
+        expect([made, denied(made)]).toEqual([made, true]);
+      }
+      // No deny lists two neighbouring characters in a negated class, which the macOS sandbox misreads (probed), or starts a range with -.
+      for (const glob of denies) {
+        for (const [, body] of glob.matchAll(/\[!([^\]]*)\]/g)) {
+          const listed = body.replace(/(.)-(.)/g, '').toLowerCase().split('');
+          expect([glob, listed.some((c, i) => i > 0 && Math.abs(c.codePointAt(0)! - listed[i - 1].codePointAt(0)!) === 1), /(^|[^-])--/.test(body)]).toEqual([glob, false, false]);
+        }
+      }
+      // At the top the entries stay read only as before.
+      expect(filesystem[path.join(folder, '.git')]).toBe('read');
+      expect(denied('.git/config')).toBe(false);
+    });
+
+    it('keeps as many readable as the sandbox policy holds, a .git first; the rest stay denied, as all were before', () => {
+      for (let i = 0; i < 40; i++) fs.mkdirSync(path.join(folder, `packages-${i}`, `module-${i}`, '.vscode'), { recursive: true });
+      fs.mkdirSync(path.join(folder, 'packages-39', 'vendor', 'lib', '.git'), { recursive: true });
+      const filesystem = permissionProfile('edit_and_run', home, folder).filesystem as Record<string, string>;
+      const denies = Object.entries(filesystem).filter(([, access]) => access === 'deny').map(([glob]) => glob);
+      const nested = nestedProtected(folder);
+      const kept = nested.filter((entry) => filesystem[path.join(folder, entry)] === 'read');
+      expect(nested.length).toBeGreaterThan(kept.length);
+      expect(kept).toEqual(expect.arrayContaining(['sub/.git', 'nested/.git', 'packages-39/vendor/lib/.git']));
+      for (const entry of nested.filter((item) => !kept.includes(item))) expect([entry, denies.some((glob) => matches(glob, path.join(folder, entry, 'x')))]).toEqual([entry, true]);
+      expect(denies.length).toBeLessThan(200);
+      expect(NESTED_POLICY).toBe(300_000);
+    });
+
+    it('read only and reviews have none of them: nothing is written there', () => {
+      expect(Object.values(permissionProfile('read', home, folder).filesystem as Record<string, string>)).not.toContain('write');
+      expect((permissionProfile('read', home, folder).filesystem as Record<string, string>)[path.join(folder, 'sub', '.git')]).toBeUndefined();
+    });
   });
 
   it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
