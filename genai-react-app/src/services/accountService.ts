@@ -3,16 +3,18 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY, TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
-import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { ServerMessage, serverMessageErrorFrom } from '../utils/serverMessage'
 
 /** The text the backend requires to confirm an account deletion. */
 export const DELETE_ACCOUNT_CONFIRMATION = 'DELETE'
 
 /**
  * Starts deleting the account. The backend cuts the login off before it
- * answers, so the caller should sign out right after.
+ * answers, so the caller should sign out right after, once it has shown the
+ * returned notices: server messages about what the deletion can't do (e.g.
+ * ACCOUNT_LOGIN_NOT_DELETED, the sign-in stays).
  */
-export async function deleteAccount(token: string): Promise<void> {
+export async function deleteAccount(token: string): Promise<ServerMessage[]> {
     const response = await fetchWithRetry(endpoints.deleteAccount, {
         method: HttpMethod.DELETE,
         headers: {
@@ -24,6 +26,8 @@ export async function deleteAccount(token: string): Promise<void> {
     if (!response.ok) {
         throw await serverMessageErrorFrom(response, 'Failed to delete the account')
     }
+    const body = await response.json().catch(() => null)
+    return Array.isArray(body?.notices) ? body.notices : []
 }
 
 /**

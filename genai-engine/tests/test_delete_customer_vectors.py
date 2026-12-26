@@ -14,6 +14,7 @@ from routes.notes import (
     delete_customer_vectors,
     delete_part_vectors,
 )
+from tests.service_auth_support import signed_call
 
 
 class _FakeMilvus:
@@ -39,7 +40,7 @@ class _FakeMilvus:
 class DeleteCustomerVectorsTests(unittest.TestCase):
     def _run(self, client, customer_id="CU1"):
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
-            return delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id=customer_id))
+            return signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id=customer_id))
 
     def test_deletes_the_customers_rows_from_every_shared_collection(self):
         client = _FakeMilvus([
@@ -62,7 +63,7 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
         ])
 
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
-            result = delete_customer_vectors(
+            result = signed_call(delete_customer_vectors,
                 DeleteCustomerVectorsRequest(customer_id="CU1", data_type="conversation")
             )
 
@@ -81,7 +82,7 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
 
     def test_no_vector_db_means_nothing_to_delete(self):
         with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
-            result = delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+            result = signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(result, {"status": "success", "deleted": {}, "dropped": []})
 
@@ -94,12 +95,12 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 500)
 
     def test_refuses_an_id_that_could_widen_the_legacy_prefix(self):
-        for bad in ("", "CU1_", "CU*", "a/b", "x" * 65):
+        for bad, status in (("", 403), ("CU1_", 400), ("CU*", 400), ("a/b", 400), ("x" * 65, 400)):
             with self.subTest(customer_id=bad):
                 client = _FakeMilvus(["CU1_notes_minilm"])
                 with self.assertRaises(HTTPException) as raised:
                     self._run(client, customer_id=bad)
-                self.assertEqual(raised.exception.status_code, 400)
+                self.assertEqual(raised.exception.status_code, status)
                 self.assertEqual(client.dropped, [])
 
 
@@ -112,7 +113,7 @@ class PlatformClusterDeleteTests(unittest.TestCase):
         guarded = TenantGuardedClient(platform, "CU1", "SAKcluster000001")
 
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[guarded]):
-            result = delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+            result = signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(
             [("notes_voyage_4_large", 'customer_id == "CU1"'), ("memory_voyage_4_large", 'customer_id == "CU1"')],
@@ -127,7 +128,7 @@ class PlatformClusterDeleteTests(unittest.TestCase):
         clients = [own, TenantGuardedClient(platform, "CU1", "SAKcluster000001")]
 
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
-            result = delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+            result = signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(own.deletes, [("notes_voyage_4_large", 'customer_id == "CU1"')])
         self.assertEqual(own.dropped, ["CU1_notes_minilm"])
@@ -140,7 +141,7 @@ class PlatformClusterDeleteTests(unittest.TestCase):
         with patch.object(notes_module, "get_milvus_clients_for_delete",
                           side_effect=PlatformClusterUnavailable("gone")), \
                 self.assertRaises(HTTPException) as raised:
-            delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+            signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(raised.exception.status_code, 500)
 
@@ -151,7 +152,7 @@ class DeletePartVectorsTests(unittest.TestCase):
 
     def _run(self, clients, part_key="PRT-1"):
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
-            return delete_part_vectors(DeletePartVectorsRequest(customer_id="CU1", part_key=part_key))
+            return signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key=part_key))
 
     def test_only_the_parts_collections_lose_the_parts_rows(self):
         own = _FakeMilvus(["parts_voyage_4_large", "instructions_voyage_4_large", "notes_voyage_4_large"])
@@ -171,16 +172,16 @@ class DeletePartVectorsTests(unittest.TestCase):
 
     def test_a_part_key_is_required_and_no_vector_db_has_nothing_to_delete(self):
         with self.assertRaises(HTTPException) as raised:
-            delete_part_vectors(DeletePartVectorsRequest(customer_id="CU1", part_key=""))
+            signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key=""))
         self.assertEqual(raised.exception.status_code, 400)
         with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
-            result = delete_part_vectors(DeletePartVectorsRequest(customer_id="CU1", part_key="PRT-1"))
+            result = signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key="PRT-1"))
         self.assertEqual(result, {"status": "success", "deleted": {}})
 
     def test_the_account_purge_takes_the_parts_collections_too(self):
         own = _FakeMilvus(["parts_voyage_4_large"])
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[own]):
-            delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+            signed_call(delete_customer_vectors, DeleteCustomerVectorsRequest(customer_id="CU1"))
         self.assertEqual(own.deletes, [("parts_voyage_4_large", 'customer_id == "CU1"')])
 
 

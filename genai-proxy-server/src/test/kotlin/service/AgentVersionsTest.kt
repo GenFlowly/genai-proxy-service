@@ -229,4 +229,15 @@ class AgentVersionsTest {
         io.mockk.coVerify { fixture.versionStore.repo.deleteItem(VersionedType.AGENT, agent.graphId) }
         io.mockk.coVerify { fixture.testRuns.deleteAll("CU1", agent.graphId) }
     }
+
+    @Test
+    fun `a draft that isn't an agent is refused without the parser's words (UA-715)`() = runTest {
+        val agent = createAgent()
+        val junk = Json.parseToJsonElement("""{"name":"x","nodes":"com.genflowly.secret-shape","edges":7}""")
+        val refused = assertFailsWith<com.genflowly.messages.InvalidInputException> {
+            versioning.saveDraft("CU1", VersionedType.AGENT, agent.graphId, SaveDraftRequest(1, null, junk))
+        }
+        assertEquals(com.genflowly.messages.VersionMessage.VERSION_DRAFT_INVALID, refused.serverMessage)
+        assertEquals(mapOf("problem" to "it is not an agent"), refused.params)
+    }
 }

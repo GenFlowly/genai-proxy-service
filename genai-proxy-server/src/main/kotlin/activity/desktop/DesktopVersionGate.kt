@@ -44,11 +44,13 @@ val DesktopVersionGate = createRouteScopedPlugin("DesktopVersionGate", ::Desktop
 }
 
 /**
- * The only way to declare a route under /api/v1/desktop/runners: [DesktopVersionGate] (when
- * [releases] is given), then the sign-in, a JWT or a developer API key.
+ * The only way to declare a route of the Mac app's (/api/v1/desktop/runners, /devices, /sync):
+ * [DesktopVersionGate] (when [releases] is given), then the sign-in, an Auth0 JWT only. A
+ * developer API key is never accepted here: these routes hand out the account's vendor keys
+ * (sealed to a device), its Build data and coding jobs that run on the user's Mac.
  */
 fun Route.desktopRunnerRoutes(releases: DesktopReleaseService?, build: Route.() -> Unit) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         releases?.let { install(DesktopVersionGate) { this.releases = it } }
         build()
     }

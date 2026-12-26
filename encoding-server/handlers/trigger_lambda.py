@@ -4,12 +4,12 @@ import boto3
 import logging
 from typing import Dict, Any
 
-from encoding_library.observability import set_request_id, setup_logging, track
+from encoding_library.observability import count, set_request_id, setup_logging, track
 
 # Trigger build - separated ECR repos
 
 from services.content_logging import default_log_level
-from services.content_source import to_pointer_state
+from services.content_source import is_source_backed, to_pointer_state
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
@@ -59,7 +59,14 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     logger.info(f"Found customer_id {customer_id} in state payload for message {message_id}")
 
                 # Execution input and history must never hold text, including
-                # for messages queued before ingestion stopped sending it.
+                # for messages queued before ingestion stopped sending it. A
+                # type without a source table carries its text whole: it is
+                # deleted from the queue, never started (a redelivery would
+                # end in the dead-letter queue with the text).
+                if not is_source_backed(body.get('data_type')):
+                    count("trigger_message_refused_total", status="not_source_backed")
+                    logger.warning(f"Dropping message {message_id}: its data type has no source table")
+                    continue
                 body = to_pointer_state(body)
 
                 # Start Asynchronous Execution (Standard Workflow)

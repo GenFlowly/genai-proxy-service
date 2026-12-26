@@ -5,10 +5,11 @@ identity; this layer owns the actual vendor WebSocket.
 """
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from graph.credentials import resolve_api_key
+import service_auth
 from routes.body_keys import refuse_body_key
 from voice import call_control
 
@@ -18,15 +19,18 @@ router = APIRouter()
 
 
 class AttachCallRequest(BaseModel):
-    # The OpenAI key is resolved here by customer_id / platform_key_id; a
-    # body that carries `api_key` is refused (UA-509).
+    # The OpenAI key is resolved here by customer_id, or by platform_key_id
+    # with the signed admin scope; a body that carries `api_key` is refused
+    # (UA-509).
     api_key: str = ""
     platform_key_id: str | None = None
     call_id: str
     customer_id: str
     # Optional initial session.update payload (e.g. tool declarations).
     session_update: dict | None = None
-    # Where to POST the model's function calls; response {"output": str}.
+    # Refused when set (voice.call_control.WebhookRefused): the engine posts a
+    # call's function calls to no URL a caller names. Declared so a caller that
+    # sends one is told, rather than silently ignored.
     webhook_url: str | None = None
     webhook_secret: str | None = None
 
@@ -43,7 +47,10 @@ class CallRef(BaseModel):
 
 
 @router.post("/voice/calls/attach")
-async def attach_call(req: AttachCallRequest) -> dict:
+async def attach_call(req: AttachCallRequest, request: Request) -> dict:
+    if req.platform_key_id:
+        service_auth.require_admin(request)
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.api_key, source="voice_call", vendor="openai")
     api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)
     if not api_key:
@@ -66,7 +73,8 @@ async def attach_call(req: AttachCallRequest) -> dict:
 
 
 @router.post("/voice/calls/events")
-async def send_call_events(req: SendCallEventsRequest) -> dict:
+async def send_call_events(req: SendCallEventsRequest, request: Request) -> dict:
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     control = call_control.get_control(req.call_id, req.customer_id)
     if control is None or control.closed:
         return {"sent": 0, "error": "No live control channel for this call"}
@@ -81,7 +89,8 @@ async def send_call_events(req: SendCallEventsRequest) -> dict:
 
 
 @router.post("/voice/calls/status")
-async def call_status(req: CallRef) -> dict:
+async def call_status(req: CallRef, request: Request) -> dict:
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     control = call_control.get_control(req.call_id, req.customer_id)
     if control is None:
         return {"attached": False, "error": "Unknown call"}
@@ -89,7 +98,8 @@ async def call_status(req: CallRef) -> dict:
 
 
 @router.post("/voice/calls/detach")
-async def detach_call(req: CallRef) -> dict:
+async def detach_call(req: CallRef, request: Request) -> dict:
+    req.customer_id = service_auth.require_customer(request, req.customer_id)
     control = call_control.get_control(req.call_id, req.customer_id)
     if control is None:
         return {"attached": False, "error": "Unknown call"}

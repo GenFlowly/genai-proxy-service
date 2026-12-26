@@ -1,0 +1,74 @@
+rules:
+  # F-02: a private network is not authentication. Every engine app that
+  # mounts routes installs the service-identity check, either as an ASGI
+  # middleware whose name says so (ServiceAuthMiddleware, ServiceIdentity...,
+  # the Mac host's AuthMiddleware) or as a router dependency.
+  - id: fastapi-router-without-identity
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This FastAPI app mounts routes but installs no service-identity check,
+      so anything that can reach it acts as any customer. Install the engine's
+      service-auth middleware (app.add_middleware(ServiceAuth...)), wrap the
+      app in it, or pass dependencies=[Depends(require_service_identity)];
+      then take customer_id from the verified identity, never the body or an
+      X-Customer-Id header (AGENTS.md section 0, rule 2).
+    metadata:
+      finding: F-02
+      category: security
+      cwe: "CWE-306: Missing Authentication for Critical Function"
+    paths:
+      include:
+        - "genai-engine/hosts/**/*.py"
+        - "genai-engine/engine/**/*.py"
+    match:
+      all:
+        - inside: |
+            $APP = FastAPI(...)
+            ...
+        - any:
+            - "$APP.include_router(...)"
+            - "$APP.mount(...)"
+            - |
+              @$APP.$METHOD(...)
+              def $FUNC(...): ...
+            - |
+              @$APP.$METHOD(...)
+              async def $FUNC(...): ...
+        - not: "$APP.include_router(..., dependencies=$DEPS, ...)"
+        - not: |
+            @$APP.middleware(...)
+            async def $FUNC(...): ...
+        - not: |
+            @$APP.exception_handler(...)
+            async def $FUNC(...): ...
+        - not: |
+            @$APP.on_event(...)
+            async def $FUNC(...): ...
+        - not: |
+            @$APP.$METHOD("/health", ...)
+            async def $FUNC(...): ...
+        - not: |
+            @$APP.$METHOD("/health", ...)
+            def $FUNC(...): ...
+        - not:
+            inside:
+              any:
+                - |
+                  $APP.add_middleware($MW, ...)
+                  ...
+                - |
+                  $APP = FastAPI(...)
+                  ...
+                  $APP.add_middleware($MW, ...)
+                - |
+                  $APP = FastAPI(...)
+                  ...
+                  $WRAPPED = $MW($APP, ...)
+                - |
+                  $APP = FastAPI(...)
+                  ...
+                  return $MW($APP, ...)
+              where:
+                - metavariable: $MW
+                  regex: (?i).*(service_?auth|service_?identity|authmiddleware).*

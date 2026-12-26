@@ -2,6 +2,8 @@
 import 'source-map-support/register';
 import * as cdk from 'aws-cdk-lib';
 import { DynamoDBStack } from '../lib/dynamodb-stack';
+import { AuditStack } from '../lib/audit-stack';
+import { checkWithNagPacks } from '../lib/nag';
 import { STAGES } from '@genflowly/cdk-commons';
 import { FlyioIamStack } from "../lib/flyio-iam-stack";
 import {
@@ -10,13 +12,18 @@ import {
 import { KmsStack } from "../lib/kms-stack";
 import { S3Stack } from "../lib/s3-stack";
 import { RESOURCE_NAMES } from "../lib/constants";
+import { GitHubOidcStack } from "../lib/github-oidc-stack";
 
 const stageEnv = process.env.STAGE;
 const stage: STAGES = stageEnv === 'production' ? STAGES.PROD : STAGES.BETA;
 
 const app = new cdk.App();
+checkWithNagPacks(app, stage);
 
 new OneTimeDeploymentPerStageStack(app, 'BootstrapStack', { stage })
+
+// Deployed by hand, once per account, like BootstrapStack; no workflow deploys it.
+new AuditStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-AuditStack`, { stage });
 
 const dynamoDBStack = new DynamoDBStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-DynamoDBStack`, {});
 const kmsStack = new KmsStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-KmsStack`, { stage })
@@ -31,3 +38,10 @@ new FlyioIamStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-FlyioIamStack`, {
     desktopReleasesBucket: s3Stack.desktopReleasesBucket,
 });
 
+// Deployed by hand, once per account; no workflow deploys it. Context: githubRepository
+// (owner/name the roles trust) and githubOidcProviderArn (an existing GitHub OIDC provider).
+new GitHubOidcStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-GitHubOidcStack`, {
+    stage,
+    repository: app.node.tryGetContext('githubRepository') ?? 'GenFlowly/genai-proxy-service',
+    oidcProviderArn: app.node.tryGetContext('githubOidcProviderArn'),
+});

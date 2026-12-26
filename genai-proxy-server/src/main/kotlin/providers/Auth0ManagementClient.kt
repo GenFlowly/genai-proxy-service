@@ -31,6 +31,9 @@ class Auth0ManagementClient(
 ) {
     enum class DeleteResult { DELETED, NOT_FOUND, NOT_CONFIGURED }
 
+    /** False without AUTH0_MGMT_*: [deleteUser] can't remove a login. */
+    val isConfigured: Boolean get() = config != null
+
     private val tokenLock = Mutex()
     private var token: String? = null
     private var tokenExpiresAt: Instant = Instant.EPOCH

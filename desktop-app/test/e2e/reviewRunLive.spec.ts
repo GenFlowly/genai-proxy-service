@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
-import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, windowTitled } from './app';
+import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 const API = new URL(process.env.E2E_API_ORIGIN ?? 'http://localhost:8083').origin;
@@ -13,17 +13,13 @@ type Listed = { conversationId: string };
 
 function apiOf(window: Page) {
   return (method: string, apiPath: string, body?: object) =>
-    window.evaluate(async ({ api, method, apiPath, body }) => {
-      let token = '';
-      for (const [key, value] of Object.entries(localStorage)) {
-        if (key.includes('auth0spajs') && !key.includes('@@user@@')) token = JSON.parse(value).body?.access_token ?? token;
-      }
+    window.evaluate(async ({ api, token, method, apiPath, body }) => {
       const reply = await fetch(`${api}/api/v1${apiPath}`, {
         method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
       });
       const text = await reply.text();
       return { status: reply.status, body: text ? JSON.parse(text) : null };
-    }, { api: API, method, apiPath, body });
+    }, { api: API, token: sentBearer(window), method, apiPath, body });
 }
 type Api = ReturnType<typeof apiOf>;
 
@@ -171,7 +167,8 @@ routes:
     await expect(page()).toHaveURL(new RegExp(`^${WEB}/build/[^/?#]+$`), { timeout: 300_000 });
     made.conversationId = decodeURIComponent(new URL(page().url()).pathname.split('/')[2]);
 
-    // The review runs after the reply; the Mac's record of it appears when it ends.
+    // The review runs after the reply; the Mac's record of it appears when it ends. It is read from Settings, as the page reads it (UA-719).
+    await page().goto(`${WEB}/settings/mac-app/conversations`);
     const runs = async () => page().evaluate(async (workspace) => {
       const bridge = (window as unknown as { unbiaseCode: { agentDataSummary(): Promise<{ workspaces: { id: string; names: string[] }[] }>; importedConversations(q: object): Promise<{ items: { id: string; title: string; vendor: string }[] }> } }).unbiaseCode;
       const summary = await bridge.agentDataSummary();

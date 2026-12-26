@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, ReactNod
 import { InstructionResponse } from '../models/instruction.models'
 import { useAuth } from './AuthContext'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
+import { contentStorage } from '../utils/contentStorage'
 
 export interface AIConfig {
     /** Vendor id: legacy enum name (OPENAI/CLAUDE/GEMINI) or a BYOK provider id */
@@ -60,10 +61,10 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
     // came from a stale localStorage paint, but never a pick the user made.
     const userMadeSelectionRef = useRef(false)
 
-    // 🔹 Restore from localStorage
+    // 🔹 Restore: the prompt from the tab's content storage, the picks from localStorage
     useEffect(() => {
         if (customerId) {
-            const savedPrompt = localStorage.getItem(customerKey(customerId, StorageSuffix.systemPrompt))
+            const savedPrompt = contentStorage()?.getItem(customerKey(customerId, StorageSuffix.systemPrompt))
             const savedInstructionId = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedInstructionId))
             const savedAgentId = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedAgentId))
             const savedCodeAgentId = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedCodeAgentId))
@@ -78,16 +79,16 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
         }
     }, [customerId])
 
-    // 🔹 Persist to localStorage
+    // 🔹 Persist: the prompt is account content (utils/contentStorage.ts), the picks are ids
     useEffect(() => {
         if (customerId && isSystemPromptLoaded) {
             const promptKey = customerKey(customerId, StorageSuffix.systemPrompt)
             const idKey = customerKey(customerId, StorageSuffix.selectedInstructionId)
 
             if (systemPrompt.trim()) {
-                localStorage.setItem(promptKey, systemPrompt)
+                contentStorage()?.setItem(promptKey, systemPrompt)
             } else {
-                localStorage.removeItem(promptKey)
+                contentStorage()?.removeItem(promptKey)
             }
 
             if (selectedInstructionId) {

@@ -9,22 +9,10 @@ import Sentry
 /// opt-in via env config and ships disabled by default.
 struct SentryReporter: ErrorReporter {
     init(dsn: String, environment: String) {
+        let release = Self.release
+        let ownServers = [AppConfig.backendBaseURL, AppConfig.encodeAPIURL, AppConfig.supportRequestURL]
         SentrySDK.start { options in
-            options.dsn = dsn
-            options.environment = environment
-            options.releaseName = Self.release
-            // Crash + unhandled-exception reporting is on by default. Keep PII off
-            // (no request bodies / prompts) — content logging is APP_ENV-gated server-side.
-            options.sendDefaultPii = false
-            options.enableAutoSessionTracking = true
-            // Every session: with few users, a sample leaves too little for a p95 or p99.
-            options.tracesSampleRate = 1.0
-            options.beforeBreadcrumb = SentryScrubbing.breadcrumb
-            options.beforeSendSpan = SentryScrubbing.span
-            options.beforeSend = SentryAppHangFilter.beforeSend
-            options.failedRequestTargets = SentryFailedRequests.targets(
-                [AppConfig.backendBaseURL, AppConfig.encodeAPIURL, AppConfig.supportRequestURL]
-            )
+            SentryOptionsBuilder.configure(options, dsn: dsn, environment: environment, release: release, ownServers: ownServers)
         }
     }
 
@@ -72,6 +60,66 @@ final class SentryReplyTiming: ReplyTiming {
 
     func finish(error: Error?) {
         reply.finish(status: error == nil ? .ok : .internalError)
+    }
+}
+
+/// The SDK's options. Network breadcrumbs, request spans, trace headers and failed-request events
+/// cover the app's own servers only: a request anywhere else fetches a cited site's favicon or a
+/// person's avatar, and its address tells what a reply cited.
+nonisolated enum SentryOptionsBuilder {
+    static func configure(_ options: Options, dsn: String, environment: String, release: String, ownServers: [URL]) {
+        options.dsn = dsn
+        options.environment = environment
+        options.releaseName = release
+        // Crash + unhandled-exception reporting is on by default. Keep PII off
+        // (no request bodies / prompts) — content logging is APP_ENV-gated server-side.
+        options.sendDefaultPii = false
+        options.enableAutoSessionTracking = true
+        // Every session: with few users, a sample leaves too little for a p95 or p99.
+        options.tracesSampleRate = 1.0
+        let own = SentryOwnTraffic(ownServers)
+        options.failedRequestTargets = own.targets
+        options.tracePropagationTargets = own.targets
+        options.beforeBreadcrumb = own.breadcrumb
+        options.beforeSendSpan = own.span
+        options.beforeSend = { event in SentryAppHangFilter.beforeSend(event).flatMap(own.event) }
+    }
+}
+
+/// Telemetry about network requests, for the app's own servers only.
+nonisolated struct SentryOwnTraffic {
+    let targets: [NSRegularExpression]
+
+    init(_ servers: [URL]) {
+        targets = SentryFailedRequests.targets(servers)
+    }
+
+    func isOwn(_ url: String) -> Bool {
+        targets.contains { $0.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil }
+    }
+
+    func breadcrumb(_ breadcrumb: Breadcrumb) -> Breadcrumb? {
+        if breadcrumb.category == "http", let url = breadcrumb.data?["url"] as? String, !isOwn(url) { return nil }
+        return SentryScrubbing.breadcrumb(breadcrumb)
+    }
+
+    func span(_ span: Span) -> Span? {
+        guard keepsSpan(operation: span.operation, description: span.spanDescription, data: span.data) else { return nil }
+        return SentryScrubbing.span(span)
+    }
+
+    /// A request span names its URL in its data and, after the method, in its description.
+    func keepsSpan(operation: String, description: String?, data: [String: Any]) -> Bool {
+        guard operation == "http.client" else { return true }
+        return isOwn(data["url"] as? String ?? description?.split(separator: " ").last.map(String.init) ?? "")
+    }
+
+    func event(_ event: Event) -> Event? {
+        if let url = event.request?.url, !isOwn(url) { event.request = nil }
+        event.breadcrumbs = event.breadcrumbs?.filter { crumb in
+            !(crumb.category == "http" && (crumb.data?["url"] as? String).map { !isOwn($0) } == true)
+        }
+        return event
     }
 }
 

@@ -36,13 +36,15 @@ class ParsedSpec(val root: JsonElement, private val lines: Map<List<Any>, Int>) 
     fun lineOf(path: List<Any>): Int? = lines[path]
 }
 
-/** The text isn't valid YAML or JSON. [detail] is the parser's own words, after the message. */
+/**
+ * The text isn't valid YAML or JSON, at [line] when the parser knows it. The parser's own words
+ * never go out: they quote the spec and can name server classes.
+ */
 class SpecSyntaxException(
     override val serverMessage: ServerMessage,
     val line: Int?,
     override val params: Map<String, String> = emptyMap(),
-    val detail: String? = null,
-) : IllegalArgumentException(serverMessage.text(params) + (detail?.let { ": $it" } ?: "")), HasServerMessage
+) : IllegalArgumentException(serverMessage.text(params)), HasServerMessage
 
 /**
  * Agent specs as YAML or JSON. YAML reads with the YAML 1.2 core schema
@@ -80,7 +82,7 @@ object AgentSpecFormat {
         } catch (e: SerializationException) {
             val offset = Regex("""offset (\d+)""").find(e.message ?: "")?.groupValues?.get(1)?.toIntOrNull()
             val line = offset?.let { o -> text.take(o).count { it == '\n' } + 1 }
-            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_JSON, line, detail = "${e.message?.lineSequence()?.firstOrNull()}")
+            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_JSON, line)
         }
         // JSON is YAML too: its lines come from the YAML reader when it accepts the text.
         val lines = runCatching { compose(text)?.let { node -> mutableMapOf<List<Any>, Int>().also { lines(node, emptyList(), it) } } }
@@ -92,9 +94,9 @@ object AgentSpecFormat {
         val node = try {
             compose(text)
         } catch (e: MarkedYAMLException) {
-            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_YAML, e.problemMark?.line?.plus(1), detail = "${e.problem ?: e.message}")
+            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_YAML, e.problemMark?.line?.plus(1))
         } catch (e: YAMLException) {
-            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_YAML, null, detail = "${e.message}")
+            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_YAML, null)
         } ?: throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_EMPTY, null)
         val lines = mutableMapOf<List<Any>, Int>()
         lines(node, emptyList(), lines)

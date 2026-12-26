@@ -26,6 +26,7 @@ import re
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+import service_auth
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
 
@@ -51,7 +52,8 @@ def _refused(status: int, code: str, **params) -> JSONResponse:
 
 
 def _customer(request: Request):
-    customer_id = (request.headers.get("x-customer-id") or "").strip()
+    signed = service_auth.identity(request)
+    customer_id = signed.customer_id if signed else ""
     return customer_id if _CUSTOMER_ID.match(customer_id) else None
 
 

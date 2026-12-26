@@ -28,6 +28,7 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.ReadStamp
 import com.genflowly.repository.TouchResult
 import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.SourceRedaction
 import com.genflowly.utils.StoredTextScrub
 import org.slf4j.LoggerFactory
@@ -102,13 +103,13 @@ class ConversationService(
         conversationId: String,
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
-    ): Set<String> {
+    ): PendingRunIds {
         val conversation = conversationRepository.getConversationById(conversationId)
         if (conversation == null || roleOn(conversationId, conversation, callerCustomerId) == null) {
             throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         }
         conversation.requireContentReadable(withholdBuildContent)
-        return conversationRepository.getPendingRuns(conversation.customerId, conversationId).map { it.runId }.toSet()
+        return PendingRunIds.of(conversation.customerId, conversationRepository.getPendingRuns(conversation.customerId, conversationId))
     }
 
     /**
@@ -124,7 +125,7 @@ class ConversationService(
         conversationId: String,
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
-    ): Set<String> {
+    ): PendingRunIds {
         val conversation = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val owner = conversation.customerId
@@ -137,7 +138,7 @@ class ConversationService(
             throw RunAnswerForbiddenException()
         }
         conversation.requireContentReadable(withholdBuildContent)
-        return conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet()
+        return PendingRunIds.of(owner, conversationRepository.getPendingRuns(owner, conversationId))
     }
 
     /**
@@ -173,17 +174,28 @@ class ConversationService(
     }
 
     /** [getConversationRole] for [conversationId]'s row, already read as [conversation]. */
-    private suspend fun roleOn(conversationId: String, conversation: Conversation, callerCustomerId: String): ShareRole? {
-        if (conversation.customerId == callerCustomerId) return ShareRole.OWNER
+    private suspend fun roleOn(conversationId: String, conversation: Conversation, callerCustomerId: String): ShareRole? =
+        accessOn(conversationId, conversation, callerCustomerId)?.role
 
-        val directShareRole = shareRepository.getConversationShare(conversationId, callerCustomerId)
-        if (directShareRole != null) return directShareRole
+    /** How a caller reaches a conversation: as its owner, through a share made to them, or through its public link. */
+    private enum class Via { OWNER, DIRECT, PUBLIC }
 
-        val publicRole = shareRepository.getConversationShare(conversationId, PUBLIC_CUSTOMER_ID) ?: return null
+    private data class Access(val role: ShareRole, val via: Via)
+
+    /** [callerCustomerId]'s role on [conversation] and how they have it; null when they have none (see [getConversationRole]). */
+    private suspend fun accessOn(conversationId: String, conversation: Conversation, callerCustomerId: String): Access? {
+        if (conversation.customerId == callerCustomerId) return Access(ShareRole.OWNER, Via.OWNER)
+
+        if (callerCustomerId != PUBLIC_CUSTOMER_ID) {
+            shareRepository.getConversationShare(conversationId, callerCustomerId)?.let { return Access(it, Via.DIRECT) }
+        }
+
+        shareRepository.getConversationShare(conversationId, PUBLIC_CUSTOMER_ID) ?: return null
         if (callerCustomerId != PUBLIC_CUSTOMER_ID &&
             customerBlockRepository.isBlockedEitherWay(callerCustomerId, conversation.customerId)
         ) return null
-        return publicRole
+        // The public link is read-only whatever its row says (SharePolicy grants it VIEW only).
+        return Access(ShareRole.VIEW, Via.PUBLIC)
     }
 
     /**
@@ -227,17 +239,26 @@ class ConversationService(
      * [withholdBuildContent] (a caller that isn't the Mac app), a build
      * conversation comes back with its title, space and the caller's role
      * only: its messages are never read.
+     *
+     * Each message is whole only for its author. Anyone else (the owner
+     * reading a collaborator's turn, a share recipient, a public-link reader
+     * signed in or not) gets what the conversation page renders: the text,
+     * the model, the attachments' names without their storage keys, the
+     * redacted activity log and sources, and the sender as a per-conversation
+     * alias with their display name (and picture, unless they read through
+     * the public link). Instruction ids, tokens and costs stay with the
+     * author; run ids go to every signed-in reader (see the reattach route).
      */
     suspend fun getConversationHistory(
         conversationId: String,
         customerId: String,
         withholdBuildContent: Boolean = false
     ): GetConversationResponse {
-        val role = getConversationRole(conversationId, customerId)
-            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
-
         val owner = conversationRepository.getConversationById(conversationId)
-            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+        val access = accessOn(conversationId, owner, customerId)
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+        val role = access.role
 
         if (withholdBuildContent && owner.space == Space.BUILD) {
             return GetConversationResponse(
@@ -254,8 +275,10 @@ class ConversationService(
 
         val pairs = mutableListOf<PromptAndResponse>()
         // Author profiles, one lookup per distinct author (owner + share
-        // recipients who wrote); missing profiles degrade to just the id.
+        // recipients who wrote); a missing profile leaves just the alias.
         val senderCache = mutableMapOf<String, MessageSender>()
+        val aliases = SharedMessageView.aliases(messages.map { it.customerId })
+        val showPictures = access.via != Via.PUBLIC
         // User-message ids of the turn currently being accumulated. A turn can
         // span several persisted user-message copies when parallel per-vendor
         // streams raced each other — those copies chain off this turn's ids and
@@ -291,14 +314,14 @@ class ConversationService(
                                 model = config?.model,
                                 conversationId = conversationId,
                                 messageId = nextMsg.messageId,
-                                inputTokens = nextMsg.inputTokens,
-                                outputTokens = nextMsg.outputTokens,
-                                totalTokens = nextMsg.totalTokens,
-                                tokensReadFromCache = nextMsg.tokensReadFromCache,
-                                reasoningTokens = nextMsg.reasoningTokens,
-                                costUsd = nextMsg.costUsd,
-                                reasoningCostUsd = nextMsg.reasoningCostUsd,
-                                usageByModel = nextMsg.costShares(),
+                                inputTokens = nextMsg.inputTokens.takeIf { viewerIsAuthor },
+                                outputTokens = nextMsg.outputTokens.takeIf { viewerIsAuthor },
+                                totalTokens = nextMsg.totalTokens.takeIf { viewerIsAuthor },
+                                tokensReadFromCache = nextMsg.tokensReadFromCache.takeIf { viewerIsAuthor },
+                                reasoningTokens = nextMsg.reasoningTokens.takeIf { viewerIsAuthor },
+                                costUsd = nextMsg.costUsd.takeIf { viewerIsAuthor },
+                                reasoningCostUsd = nextMsg.reasoningCostUsd.takeIf { viewerIsAuthor },
+                                usageByModel = nextMsg.costShares().takeIf { viewerIsAuthor },
                                 stopReason = nextMsg.stopReason,
                                 // Rows from before replies were scrubbed at write time can hold a vendor's words (UA-514).
                                 error = nextMsg.errorJson?.let {
@@ -313,7 +336,7 @@ class ConversationService(
                                 webSources = nextMsg.webSourcesJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
                                 }?.let { if (viewerIsAuthor) it else SourceRedaction.redactSources(it) },
-                                generatedAttachments = nextMsg.attachments
+                                generatedAttachments = if (viewerIsAuthor) nextMsg.attachments else SharedMessageView.withoutKeys(nextMsg.attachments)
                             )
                         )
                         i++ // consume next message
@@ -328,10 +351,16 @@ class ConversationService(
                     // Keep the first copy's createdAt/sender — it marks when the turn was sent
                     pairs.add(last.copy(responses = (last.responses ?: emptyList()) + responses))
                 } else {
-                    val prompt = Prompt(instructionId = msg.instructionId ?: "", instructionVersion = msg.instructionVersion ?: "", prompt = msg.text, attachments = msg.attachments)
+                    val viewerIsAuthor = msg.customerId == customerId
+                    val prompt = if (viewerIsAuthor) {
+                        Prompt(instructionId = msg.instructionId ?: "", instructionVersion = msg.instructionVersion ?: "", prompt = msg.text, attachments = msg.attachments)
+                    } else {
+                        Prompt(instructionId = "", instructionVersion = "", prompt = msg.text, attachments = SharedMessageView.withoutKeys(msg.attachments))
+                    }
                     currentTurnUserIds = mutableSetOf(msg.messageId)
                     currentTurnPrompt = msg.text
-                    pairs.add(PromptAndResponse(prompt, responses, msg.createdAt, resolveSender(msg.customerId, senderCache), msg.messageId))
+                    val sender = resolveSender(msg.customerId, customerId, aliases.getValue(msg.customerId), showPictures, senderCache)
+                    pairs.add(PromptAndResponse(prompt, responses, msg.createdAt, sender, msg.messageId))
                 }
             }
             i++
@@ -340,9 +369,9 @@ class ConversationService(
         val title = conversationRepository.getConversationTitle(conversationId, owner.customerId)
 
         // Whole-conversation usage + exact cost per vendor, so clients can show
-        // totals instead of only per-turn numbers
+        // totals instead of only per-turn numbers: the viewer's own replies only
         val vendorTotals = messages
-            .filter { it.role == "assistant" }
+            .filter { it.role == "assistant" && it.customerId == customerId }
             .groupBy { it.aiConfig.firstOrNull()?.aiVendor?.name ?: "UNKNOWN" }
             .map { (vendor, msgs) ->
                 VendorUsageTotals(
@@ -361,6 +390,10 @@ class ConversationService(
 
         // Surface in-flight durable runs so a reloading client can reattach. A
         // multi-vendor turn fans out to one run per vendor, so there can be several.
+        // Anyone signed in who may read the conversation may watch them live: the
+        // reattach stream gives whoever isn't the turn's author the redacted frames
+        // (RunActivity). An anonymous reader can't reattach, so gets no ids.
+        val runIdsVisible = customerId != PUBLIC_CUSTOMER_ID
         val pendingRuns = conversationRepository.getPendingRuns(owner.customerId, conversationId)
         if (pendingRuns.isNotEmpty() && pairs.isNotEmpty()) {
             // Those assistant messages aren't persisted yet. Add one in-flight
@@ -381,7 +414,7 @@ class ConversationService(
                         conversationId = conversationId,
                         messageId = it.responseMessageId,
                         inFlight = true,
-                        runId = it.runId,
+                        runId = it.runId.takeIf { runIdsVisible },
                     )
                 }
             if (placeholders.isNotEmpty()) {
@@ -391,23 +424,32 @@ class ConversationService(
             }
         }
         // Backward-compatible single pointer (first pending run) for older clients.
-        val pendingRunId = pendingRuns.firstOrNull()?.runId
+        val pendingRunId = pendingRuns.firstOrNull()?.runId?.takeIf { runIdsVisible }
         return GetConversationResponse(pairs, title, role, vendorTotals, pendingRunId, space = owner.space)
     }
 
     /**
-     * Display identity of a message author. Falls back to a bare customerId
-     * when the profile is gone — history must still render for viewers.
+     * Display identity of the message author [author] for [viewer]: the
+     * viewer's own messages carry their id, anyone else's the per-conversation
+     * [alias]; the picture only when [showPicture]. A missing profile leaves
+     * just the id or alias, so history still renders.
      */
     private suspend fun resolveSender(
-        customerId: String,
+        author: String,
+        viewer: String,
+        alias: String,
+        showPicture: Boolean,
         cache: MutableMap<String, MessageSender>
-    ): MessageSender = cache.getOrPut(customerId) {
-        val profile = customerProfileRepository.getCustomerProfileByCustomerId(customerId)
+    ): MessageSender = cache.getOrPut(author) {
+        val profile = customerProfileRepository.getCustomerProfileByCustomerId(author)
         MessageSender(
-            customerId = customerId,
+            customerId = if (author == viewer) author else alias,
             name = profile?.get("name")?.s(),
-            picture = profile?.get("picture")?.s()
+            picture = when {
+                author == viewer -> profile?.get("picture")?.s()
+                showPicture -> profile?.let(CustomerProfileRepository::shownPicture)
+                else -> null
+            }
         )
     }
 
@@ -539,13 +581,12 @@ class ConversationService(
     }
 
     /**
-     * [messageId]'s usage and cost, for a caller who may read [conversationId]:
-     * the turn's author (the row names them, so nothing more is read) or anyone
-     * [getConversationRole] lets in. Null otherwise, as when there is no such
-     * message, so a stranger can't tell the two apart. With
-     * [withholdBuildContent], a build conversation's messages are refused
-     * ([requireContentReadable]); that reads the conversation's row for the
-     * author too, since a message doesn't carry its conversation's space.
+     * [messageId]'s usage and cost, for the turn's author only: the spend is
+     * theirs, so the history leaves it out for everyone else too. Null
+     * otherwise, as when there is no such message, so nobody else can tell
+     * the two apart. With [withholdBuildContent], a build conversation's
+     * messages are refused ([requireContentReadable]); that reads the
+     * conversation's row, since a message doesn't carry its conversation's space.
      */
     suspend fun getMessageUsage(
         conversationId: String,
@@ -554,12 +595,8 @@ class ConversationService(
         withholdBuildContent: Boolean = false
     ): MessageUsageResponse? {
         val message = conversationRepository.getMessage(conversationId, messageId) ?: return null
-        val isAuthor = message.customerId == callerCustomerId
-        if (!isAuthor || withholdBuildContent) {
-            val conversation = conversationRepository.getConversationById(conversationId)
-            if (!isAuthor && (conversation == null || roleOn(conversationId, conversation, callerCustomerId) == null)) return null
-            conversation?.requireContentReadable(withholdBuildContent)
-        }
+        if (message.customerId != callerCustomerId) return null
+        if (withholdBuildContent) conversationRepository.getConversationById(conversationId)?.requireContentReadable(true)
         return MessageUsageResponse(
             inputTokens = message.inputTokens,
             outputTokens = message.outputTokens,
@@ -682,5 +719,29 @@ class ConversationService(
                     it.attachments.map { a -> a.attachmentId } == attachmentIds &&
                     it.toolResultsJson == toolResultsJson
         }
+    }
+}
+
+/**
+ * A conversation's pending run ids and its [owner], the account they run as:
+ * only the owner's turns are kept as pending runs (addPendingRun writes the
+ * owner's row), and the engine serves a run only to the account it ran as.
+ * [authors] names the customer whose turn started each run, as recorded when
+ * it started ([PendingRun.author]); [authorOf] falls back to the owner.
+ * [macRunIds] are the runs a Mac app started ([PendingRun.onMac]).
+ */
+data class PendingRunIds(
+    val owner: String,
+    val runIds: Set<String>,
+    val authors: Map<String, String> = emptyMap(),
+    val macRunIds: Set<String> = emptySet(),
+) {
+    fun authorOf(runId: String): String = authors[runId] ?: owner
+
+    companion object {
+        fun of(owner: String, runs: List<com.genflowly.repository.PendingRun>) = PendingRunIds(
+            owner, runs.map { it.runId }.toSet(), runs.associate { it.runId to it.authorOr(owner) },
+            runs.filter { it.onMac }.map { it.runId }.toSet(),
+        )
     }
 }

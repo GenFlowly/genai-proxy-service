@@ -12,6 +12,7 @@ import com.genflowly.messages.ALL_SERVER_MESSAGES
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
 import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.messages.params
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
@@ -528,6 +529,11 @@ class AgentSpecService(
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
+        if (byDeveloperKey()) {
+            plan.steps.firstOrNull { GraphNodeTypes.isCoding(it.type) }?.let { step ->
+                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to step.name)
+            }
+        }
 
         val instructionsCreated = mutableListOf<String>()
         val instructionsReused = mutableListOf<String>()
@@ -1014,7 +1020,7 @@ class AgentSpecService(
                 if (step.type == GENERATION_NODE_TYPE && (instructionRequired || step.config["instruction_id"].let { it != null && it !is JsonNull })) {
                     runCatching { configJson.decodeFromString(GenerationNodeConfig.serializer(), step.config.toString()) }.onFailure {
                         issue(path, AgentSpecMessage.AGENT_SPEC_STEP_GENERATION_CONFIG_INVALID, "stepId" to step.specId,
-                            stepId = step.specId, field = "config", detail = "${it.message?.lineSequence()?.firstOrNull()}")
+                            stepId = step.specId, field = "config")
                     }
                 }
             }
@@ -1193,8 +1199,11 @@ class AgentSpecService(
             "max_tool_result_chars" to "maxToolResultChars",
             "max_web_searches_hard" to "maxWebSearchesHard",
         )
-        /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
-        private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
+        /**
+         * What a Tools step without a `tools` list runs: the built-ins enabled by default. generate_pdf
+         * is explicit-only in the engine (UA-686), so a spec must name it.
+         */
+        private val UNLISTED_TOOLS_STEP_RUNS = listOf("web_search", "search_knowledge_base")
 
         /** The steps a For each or Loop step runs, or a Parallel step's branches, in order. */
         fun flowMembers(nodeType: String, config: JsonObject): List<String> = when (nodeType) {

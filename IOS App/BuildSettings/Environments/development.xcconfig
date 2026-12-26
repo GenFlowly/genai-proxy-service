@@ -9,3 +9,5 @@ AUTH0_DOMAIN = auth.genflowly.com
 AUTH0_AUDIENCE = https:/$()/api-development.genflowly.com
 AUTH0_CLIENT_ID = 7uXHWmLk1uPO3u5y98sKsNnYzCxCTTNX
 SENTRY_DSN =
+// Seconds in the background before the app asks for Face ID, Touch ID or the passcode again (0: every time).
+APP_LOCK_TIMEOUT_SECONDS = 300

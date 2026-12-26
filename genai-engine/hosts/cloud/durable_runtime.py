@@ -30,11 +30,85 @@ plan's egress; _quiet_idle_polling() brings that to about one.
 import asyncio
 import logging
 import os
+import stat
+import tempfile
 import time
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+# In production the connection to Postgres must verify the server's certificate
+# and its name: sslmode=verify-full, against a CA from the URL's sslrootcert or
+# DATABASE_SSL_ROOT_CERT (the CA's PEM text, e.g. Supabase's). Without that,
+# durable runs stay off (the proxy then streams statelessly) rather than send
+# runs' content over a connection anyone on the path could read (F-21).
+TLS_REFUSED_CODE = "DATABASE_TLS_UNVERIFIED"
+_VERIFIED_SSLMODES = frozenset({"verify-full"})
+
+
+class DatabaseTlsError(RuntimeError):
+    code = TLS_REFUSED_CODE
+
+
+def _verifies_database() -> bool:
+    """Whether durable runs need a connection that verifies the database: on Fly (FLY_APP_NAME is set on
+    every machine, development's and production's) or with APP_ENV=production; not on a laptop."""
+    production = (os.getenv("APP_ENV") or "development").strip().lower() == "production"
+    return production or bool((os.getenv("FLY_APP_NAME") or "").strip())
+
+
+def _write_root_cert(pem: str) -> str:
+    """The CA's PEM in a file only this process can read, for libpq's sslrootcert."""
+    folder = tempfile.mkdtemp(prefix="pg-ca-")
+    path = os.path.join(folder, "root.crt")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w") as f:
+        f.write(pem)
+    return path
+
+
+def tls_checked_url(url: str | None, *, required: bool, root_cert_pem: str | None = None,
+                    pgsslmode: str | None = None, write_cert=_write_root_cert) -> str | None:
+    """`url` as durable runs may connect with it. Unless `required` it is
+    returned as it is. When required it must be a postgres URL with
+    sslmode=verify-full (in the URL, or PGSSLMODE) and a CA to verify against:
+    its own sslrootcert, or `root_cert_pem`, which is written to a private file
+    and added as sslrootcert. Raises DatabaseTlsError otherwise, a sqlite URL
+    (the tests' local durable runs) included."""
+    if not url or not required:
+        return url
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgres", "postgresql", "postgresql+psycopg"):
+        raise DatabaseTlsError(f"{TLS_REFUSED_CODE}: DATABASE_URL is not a postgres URL")
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    sslmode = (query.get("sslmode") or pgsslmode or "").strip().lower()
+    if sslmode not in _VERIFIED_SSLMODES:
+        raise DatabaseTlsError(
+            f"{TLS_REFUSED_CODE}: DATABASE_URL must set sslmode=verify-full (has {sslmode or 'none'})")
+    if not query.get("sslrootcert"):
+        if not (root_cert_pem or "").strip():
+            raise DatabaseTlsError(
+                f"{TLS_REFUSED_CODE}: sslmode=verify-full needs the server's CA: set sslrootcert in "
+                "DATABASE_URL or DATABASE_SSL_ROOT_CERT")
+        query["sslrootcert"] = write_cert(root_cert_pem)
+    query["sslmode"] = sslmode
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, quote_via=quote), parts.fragment))
+
+
+def _database_url() -> str | None:
+    try:
+        return tls_checked_url(
+            os.getenv("DATABASE_URL"),
+            required=_verifies_database(),
+            root_cert_pem=os.getenv("DATABASE_SSL_ROOT_CERT"),
+            pgsslmode=os.getenv("PGSSLMODE"),
+        )
+    except DatabaseTlsError as e:
+        logger.error("Durable runs disabled: %s", e)
+        return None
+
+
+DATABASE_URL = _database_url()
 DBOS_SYSTEM_SCHEMA = os.getenv("DBOS_SYSTEM_SCHEMA", "dbos")
 # Connections per process. The Supabase session pooler refuses clients past its
 # pool size (15 on the smallest compute), counted across every machine on the
@@ -53,6 +127,10 @@ _CONNECT_TIMEOUT_SEC = float(os.getenv("DATABASE_CONNECT_TIMEOUT_SEC", "10"))
 # Postgres after it ends, which the privacy policy states as "within an hour".
 RUN_RETENTION_SEC = int(os.getenv("RUN_RETENTION_SEC", "1800"))
 RUN_CLEANUP_INTERVAL_SEC = int(os.getenv("RUN_CLEANUP_INTERVAL_SEC", "600"))
+# How long an ended run's streamed events (tokens, sources, tool calls,
+# activity) outlive it; its terminal event, with the answer, stays for
+# RUN_RETENTION_SEC. The proxy has persisted the reply by then.
+RUN_EVENT_CONTENT_RETENTION_SEC = int(os.getenv("RUN_EVENT_CONTENT_RETENTION_SEC", "300"))
 
 # The DBOS version _quiet_idle_polling() was written against; requirements pin it.
 _TUNED_DBOS_VERSION = "3.4.0"
@@ -138,14 +216,14 @@ def _construct_dbos() -> None:
     try:
         from dbos import DBOS, DBOSConfig
 
-        from graph.persisted_errors import ScrubbingSerializer
+        from graph import durable_serializer
 
         DBOS(
             config=DBOSConfig(
                 name="retrieval-server",
-                # Every exception DBOS writes down is reduced to its class name
-                # and redacted message first (UA-502).
-                serializer=ScrubbingSerializer(),
+                # JSON, never pickle; every exception DBOS writes down is reduced
+                # to its class name and redacted message first (UA-502, F-21).
+                serializer=durable_serializer.install(),
                 system_database_url=DATABASE_URL,
                 use_listen_notify=False,
                 dbos_system_schema=DBOS_SYSTEM_SCHEMA,
@@ -251,6 +329,8 @@ async def startup() -> None:
     try:
         from dbos import DBOS
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        from graph import durable_serializer
         from psycopg.rows import dict_row
         from psycopg_pool import AsyncConnectionPool
 
@@ -265,7 +345,7 @@ async def startup() -> None:
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         )
         await _pool.open(wait=True, timeout=_CONNECT_TIMEOUT_SEC)
-        _checkpointer = AsyncPostgresSaver(_pool)
+        _checkpointer = AsyncPostgresSaver(_pool, serde=durable_serializer.checkpoint_serde())
         await _checkpointer.setup()
 
         # Reattach events table (poll-based stream channel) shares this pool.
@@ -277,8 +357,10 @@ async def startup() -> None:
         coding_jobs.set_event_listener(_publish_coding_events)
         coding_jobs.set_question_listener(_publish_coding_question)
         await _enable_row_level_security()
+        await _expire_unreadable_runs()
 
         DBOS.launch()  # runs migrations + recovers any interrupted workflows
+        await _enable_dbos_row_level_security()
         if ENGINE_RELEASE:
             try:
                 await asyncio.to_thread(adopt_earlier_releases, ENGINE_RELEASE, _own_executor_ids())
@@ -354,6 +436,58 @@ async def _enable_row_level_security() -> None:
         logger.exception("Could not enable row-level security on the durable-run tables")
 
 
+async def _expire_unreadable_runs() -> None:
+    """Runs left pending by a release whose serializer this one doesn't read
+    (pickle) end CANCELLED here, before DBOS.launch() would recover them: their
+    rows are never read back, and the cleanup sweep deletes them. Never raises;
+    a database DBOS hasn't set up yet has none."""
+    from psycopg import sql
+
+    from graph.durable_serializer import NAME
+
+    now_ms = int(time.time() * 1000)
+    try:
+        async with _pool.connection() as conn:
+            cur = await conn.execute("SELECT to_regclass(%s) AS t", (f"{DBOS_SYSTEM_SCHEMA}.workflow_status",))
+            if (await cur.fetchone())["t"] is None:
+                return
+            cur = await conn.execute(
+                sql.SQL(
+                    "UPDATE {}.workflow_status SET status = 'CANCELLED', completed_at = %s, updated_at = %s"
+                    " WHERE status IN ('PENDING', 'ENQUEUED') AND serialization IS DISTINCT FROM %s"
+                ).format(sql.Identifier(DBOS_SYSTEM_SCHEMA)),
+                (now_ms, now_ms, NAME),
+            )
+            if cur.rowcount:
+                logger.warning("Ended %d pending run(s) whose rows an earlier serializer wrote", cur.rowcount)
+    except Exception:
+        logger.exception("Could not end the runs an earlier serializer left pending")
+
+
+async def _enable_dbos_row_level_security() -> None:
+    """Row-level security on every table of DBOS's schema, as _PUBLIC_TABLES
+    have it: no policies, so the Data API's roles see no rows while this server,
+    their owner, is unaffected. After DBOS.launch(), whose migrations may add
+    tables. Never raises."""
+    from psycopg import sql
+
+    try:
+        async with _pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT c.relname FROM pg_class c"
+                " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = %s AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity",
+                (DBOS_SYSTEM_SCHEMA,),
+            )
+            for row in await cur.fetchall():
+                await conn.execute(
+                    sql.SQL("ALTER TABLE {}.{} ENABLE ROW LEVEL SECURITY").format(
+                        sql.Identifier(DBOS_SYSTEM_SCHEMA), sql.Identifier(row["relname"])))
+                logger.info("Enabled row-level security on %s.%s", DBOS_SYSTEM_SCHEMA, row["relname"])
+    except Exception:
+        logger.exception("Could not enable row-level security on DBOS's tables")
+
+
 async def _delete_unused_queues() -> None:
     """Runs start directly (runs.start_run), so this server consumes no
     database-backed queue, yet DBOS gives every queue registered under its
@@ -376,7 +510,7 @@ async def _cleanup_loop() -> None:
 
     while True:
         try:
-            await run_cleanup.sweep(RUN_RETENTION_SEC)
+            await run_cleanup.sweep(RUN_RETENTION_SEC, RUN_EVENT_CONTENT_RETENTION_SEC)
         except asyncio.CancelledError:
             break
         except Exception:

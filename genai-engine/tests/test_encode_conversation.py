@@ -9,6 +9,7 @@ from fastapi import HTTPException
 import routes.notes as notes_module
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 from routes.notes import EncodeConversationRequest, encode_conversation
+from tests.service_auth_support import signed_call
 
 
 class _FakeMilvus:
@@ -57,7 +58,7 @@ class EncodeConversationRouteTests(unittest.TestCase):
             patch("encoding_library.utils.embedding_utils.create_chunks", return_value=list(chunks)),
             patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=embeddings),
         ):
-            result = encode_conversation(req)
+            result = signed_call(encode_conversation, req)
         return result, client
 
     def test_writes_the_pipeline_rows_after_deleting_the_exchange(self):
@@ -86,7 +87,7 @@ class EncodeConversationRouteTests(unittest.TestCase):
 
     def test_blank_text_is_a_400(self):
         with self.assertRaises(HTTPException) as ctx:
-            encode_conversation(_request(text="  "))
+            signed_call(encode_conversation, _request(text="  "))
         self.assertEqual(ctx.exception.status_code, 400)
 
     def test_no_vector_db_is_a_409_and_nothing_is_embedded(self):
@@ -99,7 +100,7 @@ class EncodeConversationRouteTests(unittest.TestCase):
                   return_value=[{"vector": [0.1], "text": "c"}]) as embed,
         ):
             with self.assertRaises(HTTPException) as ctx:
-                encode_conversation(_request())
+                signed_call(encode_conversation, _request())
         self.assertEqual(ctx.exception.status_code, 409)
         embed.assert_not_called()
 
@@ -113,6 +114,6 @@ class EncodeConversationRouteTests(unittest.TestCase):
                 patch("encoding_library.utils.embedding_utils.create_chunks", return_value=["c"]),
                 patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=[{"text": "c"}]),
             ):
-                encode_conversation(_request())
+                signed_call(encode_conversation, _request())
         self.assertEqual(ctx.exception.status_code, 500)
         self.assertIsNone(client.inserted)

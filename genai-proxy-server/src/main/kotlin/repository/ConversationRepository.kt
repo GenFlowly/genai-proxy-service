@@ -59,20 +59,35 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
  * One durable run generating a conversation's reply, tracked in the pendingRuns
  * String Set. Encoded as a single delimited string (unit-separator (U+001F), absent
  * from UUID ids / vendor enum / model names) so it fits one set element.
+ * [author] is the customer whose turn started the run, recorded then: who may
+ * watch it whole, whoever writes in the conversation meanwhile. An entry
+ * written before it was recorded has none ([authorOr]).
  */
 data class PendingRun(
     val responseMessageId: String,
     val runId: String,
     val vendor: String,
     val model: String,
+    val author: String? = null,
+    /** The run started from a Mac app (it has the Mac's runner id), so its Coding steps run on that Mac. */
+    val onMac: Boolean = false,
 ) {
-    fun encode(): String = listOf(responseMessageId, runId, vendor, model).joinToString(DELIM)
+    fun encode(): String = (
+        listOf(responseMessageId, runId, vendor, model) +
+            if (onMac) listOf(author.orEmpty(), ON_MAC) else listOfNotNull(author)
+        ).joinToString(DELIM)
+
+    /** [author], or [owner] for an entry from before it was recorded: only the owner's turns were kept then. */
+    fun authorOr(owner: String): String = author ?: owner
 
     companion object {
         private const val DELIM = "\u001F"
+        private const val ON_MAC = "onMac"
         fun decode(s: String): PendingRun? {
             val p = s.split(DELIM)
-            return if (p.size == 4 && p[0].isNotEmpty() && p[1].isNotEmpty()) PendingRun(p[0], p[1], p[2], p[3]) else null
+            if (p.size !in 4..6 || p[0].isEmpty() || p[1].isEmpty()) return null
+            if (p.size == 6 && p[5] != ON_MAC) return null
+            return PendingRun(p[0], p[1], p[2], p[3], p.getOrNull(4)?.takeIf { it.isNotEmpty() }, onMac = p.size == 6)
         }
     }
 }

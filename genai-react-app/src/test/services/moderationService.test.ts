@@ -1,7 +1,11 @@
 import { endpoints } from '../../config/endpoints'
 import {
     ModerationError,
+    blockKey,
+    blockSharedItemOwner,
     blockUser,
+    unblock,
+    unblockSharedItemOwner,
     getBlockedUsers,
     getSharedItemOwner,
     moderationErrorFrom,
@@ -46,14 +50,32 @@ describe('moderationService', () => {
         expect(JSON.parse(options.body)).toEqual({ entityType: 'INSTRUCTION', entityId: 'INS-1', reason: 'SPAM', details: 'x' })
     })
 
+    test('a block made from an item is lifted by the item, and either kind through unblock (F-50)', async () => {
+        respond(200, {})
+        await unblockSharedItemOwner('token', 'CONVERSATION', 'conv/1')
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(`${endpoints.blocks}?entityType=CONVERSATION&entityId=conv%2F1`)
+        expect((global.fetch as jest.Mock).mock.calls[0][1].method).toBe('DELETE')
+
+        await unblock('token', { blockedAt: 'now', entityType: 'PART', entityId: 'p-1' })
+        expect((global.fetch as jest.Mock).mock.calls[1][0]).toBe(`${endpoints.blocks}?entityType=PART&entityId=p-1`)
+        await unblock('token', { customerId: 'CU2', blockedAt: 'now' })
+        expect((global.fetch as jest.Mock).mock.calls[2][0]).toBe(`${endpoints.blocks}/CU2`)
+        expect(blockKey({ blockedAt: 'now', entityType: 'PART', entityId: 'p-1' })).toBe('PART:p-1')
+        await unblock('token', { customerId: 'item:PART:p-1', blockedAt: 'now', entityType: 'PART', entityId: 'p-1' })
+        expect((global.fetch as jest.Mock).mock.calls[3][0]).toBe(`${endpoints.blocks}/item%3APART%3Ap-1`)
+        expect((global.fetch as jest.Mock).mock.calls[3][1].method).toBe('DELETE')
+    })
+
     test('blocked users, block and unblock call their endpoints', async () => {
         respond(200, [{ customerId: 'CU2', blockedAt: 'now' }])
         await expect(getBlockedUsers('token')).resolves.toEqual([{ customerId: 'CU2', blockedAt: 'now' }])
         await blockUser('token', 'CU2')
-        expect((global.fetch as jest.Mock).mock.calls[1][1].body).toBe(JSON.stringify({ customerId: 'CU2' }))
+        expect((global.fetch as jest.Mock).mock.calls[1][1].body).toBe(JSON.stringify({ targetCustomerId: 'CU2' }))
+        await blockSharedItemOwner('token', 'CONVERSATION', 'conv-1')
+        expect((global.fetch as jest.Mock).mock.calls[2][1].body).toBe(JSON.stringify({ entityType: 'CONVERSATION', entityId: 'conv-1' }))
         await unblockUser('token', 'CU/2')
-        expect((global.fetch as jest.Mock).mock.calls[2][0]).toBe(`${endpoints.blocks}/CU%2F2`)
-        expect((global.fetch as jest.Mock).mock.calls[2][1].method).toBe('DELETE')
+        expect((global.fetch as jest.Mock).mock.calls[3][0]).toBe(`${endpoints.blocks}/CU%2F2`)
+        expect((global.fetch as jest.Mock).mock.calls[3][1].method).toBe('DELETE')
     })
 
     test.each([

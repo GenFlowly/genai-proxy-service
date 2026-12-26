@@ -23,6 +23,7 @@ COPY handlers/keyed_items.py ${LAMBDA_TASK_ROOT}/handlers/keyed_items.py
 COPY handlers/vector_sync_pending.py ${LAMBDA_TASK_ROOT}/handlers/vector_sync_pending.py
 COPY services/content_logging.py ${LAMBDA_TASK_ROOT}/services/content_logging.py
 COPY services/content_source.py ${LAMBDA_TASK_ROOT}/services/content_source.py
+COPY services/vector_db_endpoints.py ${LAMBDA_TASK_ROOT}/services/vector_db_endpoints.py
 
 # Set the handler
 CMD [ "handlers.create_and_store_lambda.handler" ]

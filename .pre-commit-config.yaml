@@ -1,0 +1,79 @@
+# The repo's security checks, for running by hand:
+#   pre-commit run --files <paths>        (or: uvx pre-commit run --files <paths>)
+# The commit hook does not go through pre-commit: .husky/pre-commit runs
+# tools/security/pre-commit.sh, which calls the same checks directly (pre-commit
+# fails a commit whenever another session edits the shared working tree while it
+# runs). Every check reads the staged files, rules and .semgrepignore from git and
+# blocks only on findings the change introduces (tools/security/diff-findings.py).
+# Tools resolve through tools/security/run-tool.sh at pinned versions (uvx; no
+# global install). CI runs the same checks against the pull request's base
+# (security-checks.yml).
+minimum_pre_commit_version: "3.2.0"
+default_stages: [pre-commit]
+fail_fast: false
+
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: semgrep-repo-rules
+        name: semgrep repo rules (.semgrep, new findings)
+        entry: python3 tools/security/diff-findings.py semgrep --staged --required --config .semgrep --label "semgrep repo rules"
+        language: system
+        pass_filenames: false
+        files: '\.(kt|kts|py|ts|tsx|js|jsx|mjs|cjs|swift|ya?ml)$|(^|/)Dockerfile[^/]*$|\.dockerfile$'
+
+      - id: semgrep-rule-tests
+        name: semgrep rule fixtures (semgrep --test .semgrep)
+        entry: tools/security/run-tool.sh semgrep --metrics=off --disable-version-check --test .semgrep
+        language: system
+        pass_filenames: false
+        files: '^(\.semgrep/|\.semgrepignore$)'
+
+      - id: zizmor
+        name: zizmor (workflows and actions, new medium+ findings)
+        entry: python3 tools/security/diff-findings.py zizmor --staged --zizmor-arg=--min-severity=medium
+        language: system
+        pass_filenames: false
+        files: '^\.github/(workflows|actions)/'
+
+      - id: actionlint
+        name: actionlint (workflows, new findings)
+        entry: python3 tools/security/diff-findings.py actionlint --staged
+        language: system
+        pass_filenames: false
+        files: '^\.github/workflows/'
+
+      - id: bandit
+        name: bandit (Python, new findings)
+        entry: python3 tools/security/diff-findings.py bandit --staged
+        language: system
+        pass_filenames: false
+        files: '^(genai-engine|encoding-server|encoding-library)/.*\.py$'
+
+      - id: workflow-policy
+        name: workflow policy (.github/scripts/workflow_policy_check.py)
+        entry: python3 .github/scripts/workflow_policy_check.py .
+        language: system
+        pass_filenames: false
+        files: '^\.github/(workflows|actions|scripts)/'
+
+      - id: public-route-table
+        name: public-route table (tools/security/check-public-routes.py)
+        entry: python3 tools/security/check-public-routes.py --staged
+        language: system
+        pass_filenames: false
+        files: '^genai-proxy-server/(src/main/.*\.kt|AGENTS\.md)$'
+
+      - id: suppressions
+        name: suppression comments the change adds (warnings)
+        entry: python3 tools/security/diff-findings.py suppressions --staged
+        language: system
+        pass_filenames: false
+        always_run: true

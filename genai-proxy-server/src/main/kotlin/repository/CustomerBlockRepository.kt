@@ -19,12 +19,20 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
 
+/**
+ * One block. A block made from an item the blocker could see ([viaEntityType],
+ * [viaEntityId]: a public link, say) never had the blocked person's id or
+ * username shown to the blocker, so it keeps neither for them: it lists by
+ * the display name and the item, and is lifted by the item.
+ */
 data class CustomerBlock(
     val blockerCustomerId: String,
     val blockedCustomerId: String,
     val blockedUsername: String?,
     val blockedName: String?,
-    val createdAt: String
+    val createdAt: String,
+    val viaEntityType: String? = null,
+    val viaEntityId: String? = null,
 )
 
 class CustomerBlockRepository(
@@ -40,6 +48,8 @@ class CustomerBlockRepository(
             put(CREATED_AT_KEY, s(block.createdAt))
             block.blockedUsername?.let { put(USERNAME_KEY, s(it)) }
             block.blockedName?.let { put(NAME_KEY, s(it)) }
+            block.viaEntityType?.let { put(VIA_ENTITY_TYPE, s(it)) }
+            block.viaEntityId?.let { put(VIA_ENTITY_ID, s(it)) }
         }
         try {
             dynamoDbClient.putItem(
@@ -77,7 +87,9 @@ class CustomerBlockRepository(
                 blockedCustomerId = item.getValue(BLOCKED_CUSTOMER_ID_KEY).s(),
                 blockedUsername = item[USERNAME_KEY]?.s(),
                 blockedName = item[NAME_KEY]?.s(),
-                createdAt = item[CREATED_AT_KEY]?.s().orEmpty()
+                createdAt = item[CREATED_AT_KEY]?.s().orEmpty(),
+                viaEntityType = item[VIA_ENTITY_TYPE]?.s(),
+                viaEntityId = item[VIA_ENTITY_ID]?.s(),
             )
         }.toList()
     }
@@ -139,5 +151,7 @@ class CustomerBlockRepository(
 
     private companion object {
         const val NAME_KEY = "name"
+        const val VIA_ENTITY_TYPE = "viaEntityType"
+        const val VIA_ENTITY_ID = "viaEntityId"
     }
 }

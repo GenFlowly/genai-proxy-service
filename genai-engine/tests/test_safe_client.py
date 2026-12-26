@@ -59,10 +59,159 @@ class AddressClassificationTests(unittest.TestCase):
         # ::ffff:169.254.169.254 would otherwise pass a naive v6 check.
         self.assertFalse(_is_public_address("::ffff:169.254.169.254"))
         self.assertFalse(_is_public_address("::ffff:127.0.0.1"))
-        self.assertTrue(_is_public_address("::ffff:1.1.1.1"))
+        # No DNS answer needs a mapped address; its only use here is to dodge the v4 checks.
+        self.assertFalse(_is_public_address("::ffff:1.1.1.1"))
 
     def test_garbage_is_not_public(self):
         self.assertFalse(_is_public_address("not-an-ip"))
+
+    def test_special_purpose_ranges_python_3_11_misses_are_refused(self):
+        for ip in [
+            "100.64.0.1", "100.100.100.200",      # CGNAT (Alibaba metadata, Fly/Tailscale-style)
+            "192.0.0.192", "192.0.0.8",           # IETF protocol assignments (Oracle metadata)
+            "198.18.0.1", "198.19.255.254",       # benchmarking
+            "240.0.0.1", "255.255.255.255",       # reserved, broadcast
+            "0.1.2.3",                            # "this network"
+            "224.0.0.1", "239.255.255.250",       # multicast
+            "192.88.99.1", "192.0.2.1", "198.51.100.1", "203.0.113.1",
+            "64:ff9b::a9fe:a9fe", "64:ff9b:1::1",  # NAT64 to 169.254.169.254, local NAT64
+            "2002:a9fe:a9fe::1", "2001::1", "2001:db8::1", "100::1",
+            "fd00:ec2::254", "fdaa::3",           # AWS IMDS v6, Fly 6PN
+            "fe80::1", "fec0::1", "ff02::1", "::", "::1", "::a9fe:a9fe",
+        ]:
+            self.assertFalse(_is_public_address(ip), ip)
+
+    def test_a_scoped_ipv6_address_is_refused(self):
+        self.assertFalse(_is_public_address("2606:4700:4700::1111%eth0"))
+
+
+class InternalNameTests(unittest.TestCase):
+    def test_internal_suffixes_are_refused_before_resolving(self):
+        with patch.object(socket, "getaddrinfo", side_effect=AssertionError("should not resolve")):
+            for host in ["metadata.google.internal", "_api.internal", "printer.local", "x.localhost",
+                         "retrieval-server.flycast", "genai-retrieval-server-production.flycast",
+                         "router.home.arpa", "box.localdomain", "METADATA.GOOGLE.INTERNAL.",
+                         "localhost", "metadata", "retrieval-server"]:
+                with self.assertRaises(UnsafeRequestError, msg=host) as ctx:
+                    resolve_public_addresses(host, 443)
+                self.assertEqual(ctx.exception.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+
+    def test_a_url_on_an_internal_name_is_refused(self):
+        with patch.object(socket, "getaddrinfo", side_effect=AssertionError("should not resolve")):
+            with self.assertRaises(UnsafeRequestError):
+                validate_url("https://genai-retrieval-server-production.flycast/runs/x/cancel")
+
+    def test_a_public_name_on_fly_dev_is_judged_by_its_addresses(self):
+        with _resolves_to("66.241.124.10"):
+            self.assertEqual(resolve_public_addresses("customer-mcp.fly.dev", 443), ["66.241.124.10"])
+        with _resolves_to("fdaa::3"):
+            with self.assertRaises(UnsafeRequestError):
+                resolve_public_addresses("customer-mcp.fly.dev", 443)
+
+    def test_more_suffixes_can_be_added_but_none_removed(self):
+        with patch.dict("os.environ", {"SAFE_CLIENT_DENIED_HOST_SUFFIXES": "corp, .lan"}):
+            self.assertTrue(safe_client.is_internal_name("wiki.corp"))
+            self.assertTrue(safe_client.is_internal_name("nas.lan"))
+            self.assertTrue(safe_client.is_internal_name("x.internal"))
+        self.assertFalse(safe_client.is_internal_name("example.com"))
+        self.assertFalse(safe_client.is_internal_name("93.184.216.34"))
+
+
+class _RecordingBackend:
+    """Stands in for httpcore's network backend: records where a connection
+    would go and refuses it, so no test touches the network."""
+
+    def __init__(self):
+        self.connected = []
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        self.connected.append((host, port))
+        raise ConnectionRefusedError("test backend")
+
+    async def sleep(self, seconds):
+        return None
+
+
+class PinnedConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_connection_goes_to_the_address_the_check_approved(self):
+        # Rebinding: the check sees a public address; a second lookup would say 10.0.0.5.
+        answers = iter([["93.184.216.34"], ["10.0.0.5"]])
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in next(answers)]
+
+        recorder = _RecordingBackend()
+        real = safe_client.pinned_transport
+
+        def recording_transport(module, destination):
+            transport = real(module, destination)
+            transport._pool._network_backend._inner = recorder
+            return transport
+
+        with patch.object(socket, "getaddrinfo", side_effect=getaddrinfo), \
+                patch.object(safe_client, "pinned_transport", side_effect=recording_transport):
+            with self.assertRaises(OSError):
+                await safe_client.request("GET", "https://rebind.example.com/x")
+        self.assertEqual(recorder.connected, [("93.184.216.34", 443)])
+
+    async def test_a_connection_to_another_host_is_refused(self):
+        import httpx
+
+        destination = safe_client.Destination("api.example.com", 443, ("93.184.216.34",))
+        transport = safe_client.pinned_transport(httpx, destination)
+        recorder = _RecordingBackend()
+        transport._pool._network_backend._inner = recorder
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+            with self.assertRaises(UnsafeRequestError):
+                await client.get("https://169.254.169.254/latest/meta-data/")
+            with self.assertRaises(UnsafeRequestError):
+                await client.get("https://api.example.com:8443/x")
+        self.assertEqual(recorder.connected, [])
+
+    async def test_a_disallowed_address_is_never_connected_even_if_approved_by_mistake(self):
+        import httpx
+
+        destination = safe_client.Destination("api.example.com", 443, ("10.0.0.5",))
+        transport = safe_client.pinned_transport(httpx, destination)
+        recorder = _RecordingBackend()
+        transport._pool._network_backend._inner = recorder
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+            with self.assertRaises(UnsafeRequestError):
+                await client.get("https://api.example.com/x")
+        self.assertEqual(recorder.connected, [])
+
+    async def test_an_internationalized_name_connects_to_its_approved_address(self):
+        import httpx
+
+        destination = safe_client.Destination("bücher.example", 443, ("93.184.216.34",))
+        transport = safe_client.pinned_transport(httpx, destination)
+        recorder = _RecordingBackend()
+        transport._pool._network_backend._inner = recorder
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+            with self.assertRaises(OSError):
+                await client.get("https://bücher.example/x")
+            with self.assertRaises(UnsafeRequestError):
+                await client.get("https://bucher.example/x")
+        self.assertEqual(recorder.connected, [("93.184.216.34", 443)])
+
+    def test_ascii_host_normalizes_both_spellings(self):
+        self.assertEqual(safe_client.ascii_host("Bücher.Example."), "xn--bcher-kva.example")
+        self.assertEqual(safe_client.ascii_host("xn--bcher-kva.example"), "xn--bcher-kva.example")
+        self.assertEqual(safe_client.ascii_host("[2606:4700::1111]"), "2606:4700::1111")
+
+    async def test_the_mcp_sdk_client_is_pinned_too(self):
+        import httpx2
+
+        destination = safe_client.Destination("mcp.example.com", 443, ("93.184.216.34",))
+        transport = safe_client.pinned_transport(httpx2, destination)
+        recorder = _RecordingBackend()
+        transport._pool._network_backend._inner = recorder
+        async with httpx2.AsyncClient(transport=transport, trust_env=False) as client:
+            with self.assertRaises(OSError):
+                await client.get("https://mcp.example.com/mcp")
+            with self.assertRaises(UnsafeRequestError):
+                await client.get("https://genai-retrieval-server-production.flycast/runs/x/cancel")
+        self.assertEqual(recorder.connected, [("93.184.216.34", 443)])
 
 
 class ResolutionTests(unittest.TestCase):

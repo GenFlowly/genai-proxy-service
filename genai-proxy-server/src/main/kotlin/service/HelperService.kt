@@ -6,6 +6,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.HelperMessage
 import com.genflowly.messages.InvalidInputException
@@ -55,6 +56,8 @@ class HelperService(
     private val helperRepository: HelperRepository,
     private val graphRepository: GraphRepository,
     private val instructionRepository: InstructionRepository,
+    /** Whether a customer may read an instruction they didn't write; without it, only their own and System ones. */
+    private val instructionAccess: InstructionAccess? = null,
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -99,7 +102,7 @@ class HelperService(
     }
 
     suspend fun createHelper(customerId: String, req: UpsertHelperRequest): Helper {
-        val clean = validate(customerId, req, selfId = null)
+        val clean = validate(customerId, req, selfId = null, existing = null)
         val now = Instant.now().toString()
         val helper = clean.copy(id = com.genflowly.models.generateHelperId(), createdAt = now, updatedAt = now)
         helperRepository.putHelper(customerId, helper)
@@ -109,10 +112,13 @@ class HelperService(
     /**
      * @throws BuiltInHelperException (→ 403) for a built-in.
      * @throws com.genflowly.messages.NotFoundException (→ 404) when the account has no such helper.
+     * @throws InvalidInputException (→ 400) AGENT_CODING_INPUT_NEEDS_SESSION for a developer key while
+     *   the account has an agent with a Coding step ([DeveloperKeyWrites]).
      */
     suspend fun updateHelper(customerId: String, helperId: String, req: UpsertHelperRequest): Helper {
         val existing = ownOrThrow(customerId, helperId)
-        val clean = validate(customerId, req, selfId = helperId)
+        if (byDeveloperKey() && graphRepository.hasCodingStep(customerId)) invalidInput(AgentMessage.AGENT_CODING_INPUT_NEEDS_SESSION)
+        val clean = validate(customerId, req, selfId = helperId, existing = existing)
         val helper = clean.copy(id = helperId, createdAt = existing.createdAt, updatedAt = Instant.now().toString())
         helperRepository.putHelper(customerId, helper)
         return helper.copy(usedBy = usageByHelper(customerId)[helperId].orEmpty())
@@ -146,7 +152,12 @@ class HelperService(
             ?: notFound(HelperMessage.HELPER_NOT_FOUND, "helperId" to helperId)
     }
 
-    private suspend fun validate(customerId: String, req: UpsertHelperRequest, selfId: String?): Helper {
+    /**
+     * The helper [req] describes, checked. Its instruction must exist and, unless the helper is
+     * System's or keeps the instruction and version it had ([existing]), be one [customerId] may
+     * read: otherwise it answers HELPER_INSTRUCTION_NOT_FOUND, as for an instruction that doesn't exist.
+     */
+    private suspend fun validate(customerId: String, req: UpsertHelperRequest, selfId: String?, existing: Helper?): Helper {
         profileProblems(req).firstOrNull()?.let { throw it }
         val name = req.name.trim()
         val taken = (builtIns + helperRepository.listHelpers(customerId))
@@ -159,9 +170,17 @@ class HelperService(
 
         val instructionId = req.instructionId?.trim()?.takeIf { it.isNotEmpty() }
         if (instructionId != null) {
-            val version = req.instructionVersion
-                ?: instructionRepository.getLatestInstructionVersion(instructionId)
+            val latest = instructionRepository.getLatestInstructionVersion(instructionId)
                 ?: invalidInput(HelperMessage.HELPER_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId)
+            val kept = existing != null && existing.instructionId == instructionId && existing.instructionVersion == req.instructionVersion
+            if (customerId != SYSTEM_GRAPH_OWNER && !kept) {
+                val head = instructionRepository.getInstruction(instructionId, latest)
+                requireInput(
+                    head != null && mayRead(customerId, head),
+                    HelperMessage.HELPER_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId,
+                )
+            }
+            val version = req.instructionVersion ?: latest
             requireInput(
                 instructionRepository.getInstruction(instructionId, version) != null,
                 HelperMessage.HELPER_INSTRUCTION_VERSION_NOT_FOUND, "instructionId" to instructionId, "version" to version,
@@ -181,6 +200,10 @@ class HelperService(
             maxTurnTokens = req.maxTurnTokens,
         )
     }
+
+    private suspend fun mayRead(customerId: String, instruction: com.genflowly.models.Instruction): Boolean =
+        instruction.creator == customerId || instruction.creator == SYSTEM_GRAPH_OWNER ||
+            instructionAccess?.canRead(customerId, instruction) == true
 
     /** helperId → the account's agents whose LLM steps list it. */
     private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> {

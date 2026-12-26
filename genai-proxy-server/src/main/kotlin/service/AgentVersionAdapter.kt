@@ -67,10 +67,11 @@ class AgentVersionAdapter(
     override suspend fun render(customerId: String, snapshot: JsonElement): String =
         agentSpecService.render(agentSpecService.specOf(customerId, decode(snapshot)).spec, "yaml")
 
+    /** The parser's message quotes the draft and names server classes, so the refusal says only what it is. */
     private fun decode(snapshot: JsonElement): EditorGraph = try {
         json.decodeFromJsonElement(EditorGraph.serializer(), snapshot)
     } catch (e: Exception) {
-        invalidInput(VersionMessage.VERSION_DRAFT_INVALID, "problem" to (e.message ?: "it is not an agent"))
+        invalidInput(VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is not an agent")
     }
 
     private companion object {

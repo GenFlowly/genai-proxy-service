@@ -12,6 +12,7 @@ import routes.notes as notes_module
 from encoding_library.utils.embedding_utils import EmbeddingLimitReached, EmbeddingNoPlatformKey
 from fastapi import HTTPException
 from routes.notes import EncodeConversationRequest, EncodeMemoryRequest, encode_conversation, encode_memory
+from tests.service_auth_support import signed_call
 
 
 def _memory() -> EncodeMemoryRequest:
@@ -55,21 +56,21 @@ class EncodeLimitReachedTests(unittest.TestCase):
 
     def test_a_memory_at_a_cap_is_a_429_until_the_reset(self):
         with self.refuse(EmbeddingLimitReached("voyage", "daily_usd", self.resets_at)):
-            self.assert_limit_reached(encode_memory(_memory()))
+            self.assert_limit_reached(signed_call(encode_memory, _memory()))
 
     def test_an_exchange_at_a_cap_is_a_429_until_the_reset(self):
         with self.refuse(EmbeddingLimitReached("voyage", "daily_usd", self.resets_at)):
-            self.assert_limit_reached(encode_conversation(_exchange()))
+            self.assert_limit_reached(signed_call(encode_conversation, _exchange()))
 
     def test_a_reset_already_due_waits_one_second(self):
         self.resets_at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=5)
         with self.refuse(EmbeddingLimitReached("voyage", "daily_usd", self.resets_at)):
-            response = encode_memory(_memory())
+            response = signed_call(encode_memory, _memory())
         self.assertEqual(response.headers["Retry-After"], "1")
 
     def test_no_platform_key_is_still_a_409(self):
         with self.refuse(EmbeddingNoPlatformKey("voyage")), self.assertRaises(HTTPException) as raised:
-            encode_memory(_memory())
+            signed_call(encode_memory, _memory())
         self.assertEqual(raised.exception.status_code, 409)
 
 

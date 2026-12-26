@@ -71,6 +71,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     environment: production
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     defaults:
       run:
         working-directory: desktop-app
@@ -80,20 +85,32 @@ jobs:
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The notes may come from the commits since the previous release
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop-app/package-lock.json
 
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -156,7 +173,7 @@ jobs:
       # build refuses to package without the weights (~54 MB). They are fetched once per manifest
       # change and cached; the fetch checks every file against the manifest's sha256s either way.
       - name: Cache the bundled embedding model
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: desktop-app/resources/models/granite-embedding-small-english-r2
           key: granite-embedding-small-english-r2-${{ hashFiles('desktop-app/resources/models/granite-embedding-small-english-r2/manifest.json') }}
@@ -175,7 +192,7 @@ jobs:
       - name: Build the web app for the Mac
         working-directory: genai-react-app
         run: |
-          npm install
+          npm ci
           npm run "build:mac:$TARGET"
 
       - name: Signing certificate and notarization key
@@ -228,7 +245,7 @@ jobs:
           echo "The notarized app started engine $ENGINE and it answered health." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the DMG and the ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unbiase-code-${{ env.TARGET }}-${{ github.run_number }}
           path: |
@@ -253,7 +270,7 @@ jobs:
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --zip-file "out/release/$ZIP" --dmg "$VERSION/$DMG" --arch arm64 \
             --engine "$ENGINE"
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors

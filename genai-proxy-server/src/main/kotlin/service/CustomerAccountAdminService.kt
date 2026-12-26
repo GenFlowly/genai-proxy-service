@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AdminMessage
 import com.genflowly.messages.PaygoMessage
 import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
@@ -29,6 +30,9 @@ class CustomerAccountAdminService(
     private val profileService: CustomerProfileService,
     /** Each match's counters against the FREE caps. */
     private val paygoCaps: PaygoCapService? = null,
+    /** Deletion jobs, whose vectors an admin may waive when their vector DB is gone. */
+    private val purgeJobs: com.genflowly.repository.PurgeJobRepository? = null,
+    private val clock: () -> java.time.Instant = java.time.Instant::now,
 ) {
     private val logger = LoggerFactory.getLogger(CustomerAccountAdminService::class.java)
 
@@ -135,7 +139,27 @@ class CustomerAccountAdminService(
     private fun customerIdOf(q: String): String? =
         if (CUSTOMER_ID.matches(q)) q.uppercase() else q.takeIf { it.length <= MAX_CUSTOMER_ID_LENGTH }
 
+    /**
+     * Waives the vectors of [customerId]'s open deletion job of [type] (with
+     * [itemId] for one conversation or note) on [adminCustomerId]'s word:
+     * their vector DB is gone for good. Only a job flagged vectors_unreachable
+     * qualifies; it then finishes its other stages without them, and keeps
+     * who waived them, when and [reason].
+     */
+    suspend fun waiveVectors(adminCustomerId: String, type: String, customerId: String, itemId: String?, reason: String) {
+        val trimmed = reason.trim()
+        requireInput(trimmed.isNotEmpty() && trimmed.length <= MAX_WAIVER_REASON, AdminMessage.ADMIN_PURGE_JOB_REASON_INVALID, "max" to MAX_WAIVER_REASON)
+        val jobType = com.genflowly.repository.PurgeJobType.entries.firstOrNull { it.name == type }
+            ?.takeIf { it != com.genflowly.repository.PurgeJobType.TEST_RUN }
+            ?: conflict(AdminMessage.ADMIN_PURGE_JOB_NOT_WAIVABLE)
+        val key = com.genflowly.repository.PurgeJobRepository.jobKey(jobType, customerId, itemId?.takeIf { it.isNotBlank() })
+        val waived = purgeJobs?.waiveVectors(key, PurgeEscalation.VECTORS_UNREACHABLE, adminCustomerId, trimmed, clock()) ?: false
+        if (!waived) conflict(AdminMessage.ADMIN_PURGE_JOB_NOT_WAIVABLE)
+        logger.warn("Admin {} waived the vectors of deletion job {}", adminCustomerId, key)
+    }
+
     companion object {
+        const val MAX_WAIVER_REASON = 500
         const val MAX_MATCHES = 25
         /** The longest valid email address (RFC 5321). */
         const val MAX_QUERY_LENGTH = 254

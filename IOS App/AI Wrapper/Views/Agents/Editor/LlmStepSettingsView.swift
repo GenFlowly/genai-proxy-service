@@ -581,7 +581,7 @@ struct WorkingRulesTextView: View {
                         .accessibilityIdentifier("\(testId)-custom")
                 }
                 PillButton(label: copied ? L("agentEditor.llm.copied") : L("agentEditor.llm.copy"), style: .secondary, size: .sm, minWidth: nil) {
-                    UIPasteboard.general.string = prompt
+                    Clipboard.copy(prompt)
                     copied = true
                 }
                 .task(id: copied) {

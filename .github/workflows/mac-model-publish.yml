@@ -16,7 +16,8 @@ name: Mac Model Publish
 # to the stage it names, whether marked or listed already. Development stays a choice for a local
 # build against the dev API, which reads the dev feed.
 on:
-  workflow_run:
+  # Runs main's own code and reads nothing from the run that triggered it.
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- runs main's own code and reads nothing from the triggering run (UA-697)
     workflows: [Mac App Release]
     types: [completed]
     branches: [main]
@@ -47,29 +48,50 @@ env:
 jobs:
   models:
     name: Fetch, check and publish model packages
+    # Production's feed only from main: a run by hand from another branch would publish code main
+    # doesn't have.
+    if: github.ref == 'refs/heads/main' || inputs.target == 'development'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ inputs.target || 'production' }}
+    permissions:
+      contents: read
+      # The AWS OIDC role.
+      id-token: write
     defaults:
       run:
         working-directory: desktop-app
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] }}
+          role-duration-seconds: 7200
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars[format('AWS_DEPLOY_ROLE_ARN_{0}', inputs.target == 'development' && 'DEVELOPMENT' || 'PRODUCTION')] == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Which models to publish
+        id: which
         env:
           MODEL: ${{ inputs.model }}
         run: |
@@ -80,7 +102,7 @@ jobs:
             echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in $TARGET. Deploy the proxy's CDK first."
             exit 1
           fi
-          echo "BUCKET=$BUCKET" >> "$GITHUB_ENV"
+          echo "bucket=$BUCKET" >> "$GITHUB_OUTPUT"
           if [ -n "$MODEL" ]; then
             PUBLISH="$MODEL"
           else
@@ -97,13 +119,16 @@ jobs:
               console.log(Object.values(MODELS).filter((m) => m.ship && !listed.has(m.id + '@' + m.version)).map((m) => m.id).join(' '));
             ")"
           fi
-          echo "PUBLISH=$PUBLISH" >> "$GITHUB_ENV"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
           if [ -z "$PUBLISH" ]; then
             echo "Every model marked to ship is in $TARGET's feed at its version; nothing to publish." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Fetch the models, make the packages and publish them
-        if: env.PUBLISH != ''
+        if: steps.which.outputs.publish != ''
+        env:
+          BUCKET: ${{ steps.which.outputs.bucket }}
+          PUBLISH: ${{ steps.which.outputs.publish }}
         run: |
           set -euo pipefail
           for MODEL in $PUBLISH; do

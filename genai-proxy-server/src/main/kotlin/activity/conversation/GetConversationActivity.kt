@@ -1,6 +1,7 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.config.PublicRoute
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -19,6 +20,7 @@ import com.genflowly.utils.withholdsBuildContent
 
 
 
+@PublicRoute("A conversation shared with PUBLIC is readable from its link without signing in. A non-author, signed in or not, gets the redacted view (ConversationService.getConversationHistory): no customer ids, storage keys, instruction ids, tokens, costs or run ids.")
 fun Route.registerGetConversationRoutes(
     customerProfileService: CustomerProfileService,
     conversationService: ConversationService

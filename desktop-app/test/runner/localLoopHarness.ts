@@ -8,6 +8,7 @@ import type { Job } from '../../src/runner/job';
 import { JobLoop } from '../../src/runner/jobLoop';
 import { JobSource } from '../../src/runner/jobSource';
 import { LocalJobApi, type JobApi } from '../../src/runner/localJobApi';
+import { LocalLevels } from '../../src/runner/localLevels';
 import { Workspaces } from '../../src/runner/workspaces';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
@@ -101,8 +102,10 @@ export function localLoop(options: LocalLoopOptions = {}) {
     api: source, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces: new Workspaces(path.join(dir, 'workspaces.json')),
-    dialogs: { chooseFolder: async () => repo, approve: async () => ({ level: 'edit', remember: 'chat', servers: [] }) },
+    dialogs: { chooseFolder: async () => repo, approve: async () => ({ level: 'edit', remember: 'chat', servers: [] }), allowPath: async () => 'deny' },
     currentJobPath: path.join(dir, 'current-job.json'),
+    localLevels: new LocalLevels(path.join(dir, 'coding-levels.json')),
+    appDirs: [],
     log: () => undefined,
     onJob: (running) => void seen.push(running?.job ?? null),
     recordRun: (job) => {

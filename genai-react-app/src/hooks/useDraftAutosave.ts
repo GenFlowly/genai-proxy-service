@@ -41,7 +41,7 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const running = useRef<Promise<void>>(Promise.resolve())
     const inFlight = useRef(false)
-    const failure = useRef<string | null>(null)
+    const failure = useRef<Error | null>(null)
     const latest = useRef({ type, id, getToken, matchesPublished })
     latest.current = { type, id, getToken, matchesPublished }
 
@@ -79,9 +79,10 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
                 setError(null)
             } catch (e) {
                 pending.current = null
-                failure.current = e instanceof Error ? e.message : String(e)
+                // The error itself, so whoever flushes gets its class, code and status, not just its text
+                failure.current = e instanceof Error ? e : new Error(String(e))
                 setStatus('failed')
-                setError(failure.current)
+                setError(failure.current.message)
                 return
             } finally {
                 inFlight.current = false
@@ -111,7 +112,7 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
             start()
         }
         await running.current
-        if (failure.current) throw new Error(failure.current)
+        if (failure.current) throw failure.current
         return rev.current
     }, [start])
 

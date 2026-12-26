@@ -10,7 +10,8 @@ live cluster on the same endpoint (before one is added).
 
 The endpoint and token are secrets: neither is logged, and nothing this
 returns carries them or the cluster's response text, only an outcome and a
-short reason ("HTTP 401", "code 1800"). Calls never follow a redirect, so the
+short reason ("HTTP 401", "code 1800"). Only the signed admin scope may ask
+(service_auth.require_admin). Calls never follow a redirect, so the
 token never goes to another host, and only https endpoints under the allowed
 host suffixes are called (PLATFORM_VECTOR_DB_HOST_SUFFIXES, else Zilliz
 Cloud's domains), the same rule the proxy applies when an admin types one.
@@ -23,8 +24,10 @@ from urllib.parse import urlsplit
 
 import httpx
 from boto3.dynamodb.conditions import Key
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
+import service_auth
 
 from encoding_library.utils.secrets_cache import kms_decrypt, platform_key_context
 from graph.credentials import PLATFORM_KEYS_TABLE_NAME, _shared_clients
@@ -196,7 +199,8 @@ def _same_endpoint_as(key_id: str, endpoint: str) -> Optional[str]:
 
 
 @router.post("/vector-db/clusters/check", response_model=ClusterCheckResponse)
-async def check_cluster(req: ClusterCheckRequest) -> ClusterCheckResponse:
+async def check_cluster(req: ClusterCheckRequest, request: Request) -> ClusterCheckResponse:
+    service_auth.require_admin(request)
     row = _row(req.platform_key_id)
     if not row or row.get("kind") != KIND_VECTOR_DB:
         raise HTTPException(status_code=404, detail="no such cluster")

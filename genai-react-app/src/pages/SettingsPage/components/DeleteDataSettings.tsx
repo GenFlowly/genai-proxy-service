@@ -10,15 +10,17 @@ import { useHasOwnKeys } from '../../../hooks/useHasOwnKeys'
 import { SettingsFrame } from './SettingsFrame'
 import { AccountHint, useAccountHint } from '../../../components/common/AccountHint/AccountHint'
 import { useSettingsShell } from '../SettingsShellContext'
+import { serverMessageText } from '../../../utils/serverMessage'
 import styles from './DeleteDataSettings.module.scss'
 
-type Dialog = 'facts' | 'index' | 'keys' | 'account' | null
+type Dialog = 'facts' | 'index' | 'keys' | 'account' | 'accountNotices' | null
 
 /**
  * Profile › Delete your data: every delete in Settings lives here — learned
  * facts, indexed chats, keys and connections (own-key customers only), and
  * the account. Each asks first; the account needs DELETE typed and signs the
- * user out once deletion has started. Deleting clears our servers only.
+ * user out once deletion has started, after showing what the server says the
+ * deletion can't do (the sign-in staying, say). Deleting clears our servers only.
  */
 export function DeleteDataSettings(): React.ReactElement {
     const { t } = useTranslation()
@@ -30,6 +32,7 @@ export function DeleteDataSettings(): React.ReactElement {
     const [dialog, setDialog] = useState<Dialog>(null)
     const [busy, setBusy] = useState(false)
     const [dialogError, setDialogError] = useState<string | null>(null)
+    const [accountNotices, setAccountNotices] = useState<string[]>([])
 
     const open = (next: Dialog) => {
         setDialog(next)
@@ -38,6 +41,8 @@ export function DeleteDataSettings(): React.ReactElement {
     const close = () => {
         if (!busy) setDialog(null)
     }
+
+    const signOutAfterDeletion = () => logout({ returnTo: window.location.origin })
 
     /** Runs a delete; on success closes the dialog and shows its toast. */
     const run = async (action: (token: string) => Promise<string>, errorKey: string) => {
@@ -83,8 +88,16 @@ export function DeleteDataSettings(): React.ReactElement {
         }
         setBusy(true)
         try {
-            await deleteAccount(await getAccessTokenSilently())
-            logout({ returnTo: window.location.origin })
+            const notices = (await deleteAccount(await getAccessTokenSilently()))
+                .map(notice => serverMessageText(notice))
+                .filter(text => text.length > 0)
+            if (notices.length === 0) {
+                signOutAfterDeletion()
+                return
+            }
+            setAccountNotices(notices)
+            setDialog('accountNotices')
+            setBusy(false)
         } catch (error) {
             console.error('Failed to delete the account', error)
             setDialogError(t('settingsPage.profileSettings.deleteData.accountError'))
@@ -185,6 +198,18 @@ export function DeleteDataSettings(): React.ReactElement {
                 busy={busy}
                 data-testid="delete-account-dialog"
             />
+
+            <Modal isOpen={dialog === 'accountNotices'} onClose={signOutAfterDeletion} title={t('settingsPage.profileSettings.deleteData.accountTitle')} maxWidth="28rem">
+                {accountNotices.map(text => <p key={text} className={styles.dialogText} role="status">{text}</p>)}
+                <div className={styles.dialogActions}>
+                    <PillButton
+                        label={t('settingsPage.nav.logout')}
+                        variant="primary"
+                        onClick={signOutAfterDeletion}
+                        data-testid="delete-account-notices-sign-out"
+                    />
+                </div>
+            </Modal>
         </SettingsFrame>
     )
 }

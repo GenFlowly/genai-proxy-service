@@ -16,6 +16,19 @@ export const DEVICE_KEY_ALG = 'P-256';
 /** The server's answer to a Mac the account revoked. */
 export const DEVICE_REVOKED_CODE = 'DEVICE_REVOKED';
 
+/**
+ * The server's refusals of a registration that only the person can clear, by server message code:
+ * a device id registered with another key (this Mac made a new pair when its kept one couldn't be
+ * read: remove this Mac under the account's Macs, then sign in again), too many Macs, too many
+ * registrations. Until then this Mac gets no keys, so the page is told, in the catalog's words.
+ */
+export const DEVICE_REFUSAL_CODES = ['DEVICE_KEY_CHANGED', 'DEVICE_LIMIT_REACHED', 'DEVICE_REGISTRATIONS_RATE_LIMITED'] as const;
+export type DeviceRefusalCode = (typeof DEVICE_REFUSAL_CODES)[number];
+
+function isDeviceRefusal(code: unknown): code is DeviceRefusalCode {
+  return typeof code === 'string' && (DEVICE_REFUSAL_CODES as readonly string[]).includes(code);
+}
+
 /** The page's notice when the signed-in account no longer exists on the server (UA-636). */
 export const ACCOUNT_DELETED_CODE = 'ACCOUNT_DELETED';
 
@@ -45,6 +58,15 @@ export function publicKeyOf(privateKeyPem: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** How many vendor keys the vault holds for the account: what removeAccountKeys would delete. */
+export function countAccountKeys(vault: Pick<Secrets, 'names'>, partition: string): number {
+  const prefix = `${partition}/`;
+  return VENDOR_KEY_NAMESPACES.reduce((count, namespace) => count + vault.names(namespace).filter((name) => {
+    const vendor = name.startsWith(prefix) ? name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '') : '';
+    return vendor !== '' && !vendor.includes('/');
+  }).length, 0);
 }
 
 /**
@@ -97,6 +119,8 @@ export interface DeviceRegistrarDeps {
   appVersion: string;
   /** The account revoked this Mac: its keys for the account are gone, and the page is told. */
   revoked(user: HostUser, keysRemoved: number): void;
+  /** The server refused the registration for a reason the person must act on (DEVICE_REFUSAL_CODES): the page is told, by the code. */
+  refused(user: HostUser, code: DeviceRefusalCode): void;
   log(event: string, fields?: LogFields): void;
   fetch?: Fetch;
   keyPair?: () => DeviceKeyPair;
@@ -174,6 +198,7 @@ export class DeviceRegistrar {
     }
     const required = updateRequired(reply);
     this.deps.log('device registration refused', { status: reply.status, ...(typeof code === 'string' && { code }), ...(required && { minimumVersion: required.minimumVersion }) });
+    if (reply.status < 500 && isDeviceRefusal(code)) this.deps.refused(user, code);
     return reply.status >= 500 ? 'unreachable' : 'refused';
   }
 }

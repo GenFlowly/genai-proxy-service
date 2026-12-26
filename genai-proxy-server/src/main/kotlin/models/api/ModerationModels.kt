@@ -1,6 +1,8 @@
 package com.genflowly.models.api
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 @Serializable
 enum class ReportedEntityType { CONVERSATION, INSTRUCTION, PART }
@@ -32,7 +34,14 @@ data class CreateContentReportResponse(
     val created: Boolean
 )
 
-/** Who owns an item shared with the caller, which the Report and Block actions name. */
+/**
+ * Who owns an item shared with the caller, which the Report and Block actions name.
+ * The owner's id and [ownerUsername] go only to someone it is shared with directly;
+ * a public-link reader gets the display name, and [ownerCustomerId] is the item's
+ * stand-in (`item:<ENTITY_TYPE>:<entityId>`), which installed apps read as required
+ * and send back to block and unblock. Apps block by the item
+ * ([CreateBlockRequest.entityType] and [CreateBlockRequest.entityId]).
+ */
 @Serializable
 data class SharedItemOwnerResponse(
     val ownerCustomerId: String,
@@ -45,15 +54,34 @@ data class SharedItemOwnerResponse(
     val alreadyReported: Boolean
 )
 
+/**
+ * POST /blocks: the person to block ([targetCustomerId]; installed apps send it as
+ * `customerId`), or an item the caller can see whose owner the server blocks, named
+ * by [entityType] and [entityId] or by the item's stand-in in [targetCustomerId].
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class CreateBlockRequest(val customerId: String)
+data class CreateBlockRequest(
+    @JsonNames("customerId") val targetCustomerId: String? = null,
+    val entityType: ReportedEntityType? = null,
+    val entityId: String? = null,
+)
 
+/**
+ * One block in GET /blocks. A block made from an item ([entityType],
+ * [entityId]: a public link, say) carries no [username], and its [customerId]
+ * is the item's stand-in (`item:<ENTITY_TYPE>:<entityId>`), not the person's
+ * id, which the blocker was never shown; it is lifted with
+ * DELETE /blocks?entityType&entityId or DELETE /blocks/{stand-in}.
+ */
 @Serializable
 data class BlockedUserResponse(
     val customerId: String,
     val username: String? = null,
     val name: String? = null,
-    val blockedAt: String
+    val blockedAt: String,
+    val entityType: ReportedEntityType? = null,
+    val entityId: String? = null,
 )
 
 @Serializable

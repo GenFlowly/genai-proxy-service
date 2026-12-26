@@ -141,14 +141,13 @@ struct DeveloperSettingsView: View {
                 Text(created.apiKey)
                     .webText(sfMono: 13)
                     .foregroundStyle(AppTheme.textPrimary)
-                    .textSelection(.enabled)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderSubtle, lineWidth: 1))
                     .accessibilityIdentifier("created-key-value")
                 PillButton(label: L("settingsPage.developerSettings.copy"), icon: "copy-icon", style: .secondary, size: .lg, fullWidth: true) {
-                    UIPasteboard.general.string = created.apiKey
+                    Clipboard.copy(created.apiKey, lifetime: Clipboard.secretLifetime)
                     toasts.showToast(L("settingsPage.developerSettings.copiedToast"))
                 }
             }

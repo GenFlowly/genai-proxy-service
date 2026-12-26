@@ -1,0 +1,93 @@
+rules:
+  # F-04: a program, its arguments or a permission level that arrives from
+  # the cloud (a job, a synced server definition, a synced preference) is a
+  # reference to resolve against local, user-approved state, never something
+  # to execute or honour as-is.
+  - id: electron-spawn-from-payload
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      A process is started with a command or arguments taken from a cloud
+      payload ($SOURCE). The cloud can be wrong or compromised. Resolve the
+      definition against the locally approved copy (same command and args,
+      approved once in a dialog that shows the full command line), refuse on
+      any difference, and run it under the Seatbelt sandbox (AGENTS.md
+      section 2, Desktop app).
+    metadata:
+      finding: F-04
+      category: security
+      cwe: "CWE-94: Improper Control of Generation of Code ('Code Injection')"
+    paths:
+      include:
+        - "desktop-app/src/**"
+    pattern-either:
+      - patterns:
+          - pattern: 'new StdioClientTransport({..., command: $SOURCE, ...})'
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: 'new StdioClientTransport({..., args: $SOURCE, ...})'
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: spawn($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: spawn($FILE, $SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: execFile($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: execFile($FILE, $SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: execFileSync($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: execFileSync($FILE, $SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: exec($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: execSync($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: $CP.spawn($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: $CP.spawn($FILE, $SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: $CP.execFile($SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)
+      - patterns:
+          - pattern: $CP.execFile($FILE, $SOURCE, ...)
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?s).*?(^|[^\w.])(job|server|servers|preferences|payload|reply|message|item|definition)(\??\.|\[)

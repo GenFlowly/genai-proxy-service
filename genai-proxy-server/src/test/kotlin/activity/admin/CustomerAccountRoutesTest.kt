@@ -19,6 +19,7 @@ import com.genflowly.service.CustomerAccountAdminService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
+import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -123,6 +124,26 @@ class CustomerAccountRoutesTest {
     }
 
     @Test
+    fun `a lookup is audited with the kind of query and the ids it found, never the query`() = testApplication {
+        setUp()
+        lookup("Ada@Example.com")
+        lookup("nobody")
+        lookup(null)
+
+        assertEquals(3, written.size)
+        val (byEmail, missed, refused) = written
+        assertEquals(listOf("GET", "/api/v1/admin/customers/lookup", "ok", ADA), listOf(byEmail.method, byEmail.route, byEmail.outcome, byEmail.targetId))
+        assertEquals("customer lookup by email: 1 found $ADA", byEmail.detail)
+        assertEquals("customer lookup by id or username: 0 found" to null, missed.detail to missed.targetId)
+        assertEquals(400, refused.status)
+        written.forEach { entry ->
+            listOf(entry.detail, entry.targetId, entry.route).forEach { field ->
+                kotlin.test.assertFalse(field?.contains("Example.com", ignoreCase = true) == true || field?.contains("nobody") == true, field)
+            }
+        }
+    }
+
+    @Test
     fun `no match is an empty list`() = testApplication {
         setUp()
         val response = lookup("nobody")
@@ -213,8 +234,9 @@ class CustomerAccountRoutesTest {
         assertEquals(HttpStatusCode.Conflict to "PAYGO_DISABLED", unreadable.status to unreadable.code())
         coVerify(exactly = 1) { off.profileRepo.getProfileRows(ADA) }
         coVerify(exactly = 0) { off.profileRepo.setAccountClass(any(), any(), any(), any(), any()) }
-        assertEquals(listOf(409, 409), written.map { it.status })
-        assertEquals(listOf(ADA, ADA), written.map { it.targetId })
+        val changes = written.filter { it.method == "PATCH" }
+        assertEquals(listOf(409, 409), changes.map { it.status })
+        assertEquals(listOf(ADA, ADA), changes.map { it.targetId })
     }
 
     @Test
@@ -228,5 +250,33 @@ class CustomerAccountRoutesTest {
 
     private companion object {
         const val ADA = "CUADA000000001"
+    }
+
+    @Test
+    fun `an admin waives the vectors of a deletion job stuck on a gone cluster, audited, with the reason kept on the job (F-25)`() = testApplication {
+        val purgeJobs = mockk<com.genflowly.repository.PurgeJobRepository>()
+        val now = Instant.parse("2026-12-25T12:00:00Z")
+        coEvery { purgeJobs.waiveVectors(any(), any(), any(), any(), any()) } returns false
+        coEvery {
+            purgeJobs.waiveVectors("ACCOUNT#$ADA", com.genflowly.service.PurgeEscalation.VECTORS_UNREACHABLE, ADMIN_ID, "cluster deleted by its owner", now)
+        } returns true
+        setUp(service = CustomerAccountAdminService(world.profileRepo, world.profiles, purgeJobs = purgeJobs) { now })
+
+        suspend fun waive(path: String, body: String, token: String = ADMIN_TOKEN, query: String = "") = client.post("/api/v1/admin/customers/$path/waive-vectors$query") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+
+        assertEquals(HttpStatusCode.OK, waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"  cluster deleted by its owner "}""").status)
+        val entry = written.single()
+        assertEquals(listOf("POST", ADA, "ok"), listOf(entry.method, entry.targetId, entry.outcome))
+
+        assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/NOTE", """{"reason":"gone"}""", query = "?itemId=N1").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.Conflict to "ADMIN_PURGE_JOB_NOT_WAIVABLE", waive("$ADA/purge-jobs/TEST_RUN", """{"reason":"gone"}""").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.BadRequest to "ADMIN_PURGE_JOB_REASON_INVALID", waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"  "}""").let { it.status to it.code() })
+        assertEquals(HttpStatusCode.Forbidden, waive("$ADA/purge-jobs/ACCOUNT", """{"reason":"gone"}""", USER_TOKEN).status)
+        coVerify(exactly = 1) { purgeJobs.waiveVectors("ACCOUNT#$ADA", any(), any(), any(), any()) }
+        coVerify(exactly = 1) { purgeJobs.waiveVectors("NOTE#$ADA#N1", any(), any(), any(), any()) }
     }
 }

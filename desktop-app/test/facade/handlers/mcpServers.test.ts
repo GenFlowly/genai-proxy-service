@@ -48,8 +48,12 @@ describe('the local MCP server handlers', () => {
     expect(await call(h['mcp.update'], { method: 'PUT', body: { name: 'x', command: 'x', args: [], secretNames: [] } }, { serverId: 'lms_nope' })).toMatchObject({ status: 404 });
 
     t.store.savePreference(local, { scope: 'chat', id: 'c', level: 'edit', mcpServers: [{ kind: 'local', id: server.id }] });
+    const forgotten: string[] = [];
+    h = mcpServerHandlers(t.store, { forgetApproval: (id) => forgotten.push(id) });
     const deleted = await h['mcp.delete'](fakeRequest({ method: 'DELETE' }), { serverId: server.id });
     expect(deleted.status).toBe(204);
+    // Its "Always allow" on this Mac goes with it (UA-681).
+    expect(forgotten).toEqual([server.id]);
     expect(t.store.preference(local, 'chat', 'c')!.mcpServers).toEqual([]);
     expect(await call(h['mcp.delete'], { method: 'DELETE' }, { serverId: server.id })).toMatchObject({ status: 404 });
     expect((await call(h['mcp.list'])).body).toMatchObject({ servers: [{ id: (other.body as { id: string }).id }] });

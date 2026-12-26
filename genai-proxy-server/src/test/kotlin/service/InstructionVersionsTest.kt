@@ -87,10 +87,11 @@ class InstructionVersionsTest {
         coEvery { it.getAIConfigPreferences(any()) } returns null
     }
     private val executor = mockk<GenerationAgentExecutor>(relaxed = true)
+    private val purge = mockk<com.genflowly.repository.PurgeRepository>(relaxed = true)
     private val service = InstructionService(
         instructionRepo, mockk(relaxed = true), profiles, resolver, mockk(relaxed = true),
         executor, encoding, mockk(relaxed = true), AppScope(),
-        entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo,
+        entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo, purge = purge,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service)))
 
@@ -144,7 +145,8 @@ class InstructionVersionsTest {
         versioning.commit(editor, VersionedType.INSTRUCTION, ins, CommitRequest(saved.draft!!.rev))
 
         assertEquals(owner to "edited", rows.getValue(ins to 2).let { it.creator to it.instructions })
-        assertEquals(editor, versioning.history(viewer, VersionedType.INSTRUCTION, ins, null, 10).versions.first().authorId)
+        assertEquals(editor, versioning.history(editor, VersionedType.INSTRUCTION, ins, null, 10).versions.first().authorId)
+        assertEquals("", versioning.history(viewer, VersionedType.INSTRUCTION, ins, null, 10).versions.first().authorId)
         assertFailsWith<ForbiddenException> {
             versioning.saveDraft(viewer, VersionedType.INSTRUCTION, ins, SaveDraftRequest(2, null, draft("mine")))
         }
@@ -207,6 +209,17 @@ class InstructionVersionsTest {
         service.deleteInstruction(owner, ins)
 
         coVerify { store.repo.deleteItem(VersionedType.INSTRUCTION, ins) }
+    }
+
+    @Test
+    fun `deleting an instruction removes its text from every report on it, and someone else's attempt touches none (F-24)`() = runTest {
+        seed("one")
+
+        assertFailsWith<SecurityException> { service.deleteInstruction(viewer, ins) }
+        coVerify(exactly = 0) { purge.scrubReportsOn(any()) }
+
+        service.deleteInstruction(owner, ins)
+        coVerify(exactly = 1) { purge.scrubReportsOn(ins) }
     }
 
     @Test

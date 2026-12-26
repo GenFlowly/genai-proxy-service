@@ -28,7 +28,9 @@ const DEVELOPMENT_ORIGINS = ['https://development.genflowly.com', 'http://localh
 /**
  * POST /support: a signed-in user's support request, emailed to the support
  * inbox through SNS. API Gateway checks the Auth0 access token before the
- * Lambda runs; the stage throttle bounds what a single account can send.
+ * Lambda runs. The stage throttle is shared by every caller: it bounds the
+ * total sent to the support inbox, not what one account can send (a
+ * per-caller limit needs a store the Lambda doesn't have).
  */
 export class SupportStack extends cdk.Stack {
     constructor(scope: Construct, id: string, props: SupportStackProps) {

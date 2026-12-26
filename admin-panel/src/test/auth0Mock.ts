@@ -16,6 +16,7 @@ export const auth0State = {
     getAccessTokenSilently: vi.fn(async () => TEST_TOKEN),
     loginWithRedirect: vi.fn(async () => undefined),
     logout: vi.fn(async () => undefined),
+    revokeRefreshToken: vi.fn(async () => undefined),
 }
 
 export function resetAuth0State(): void {
@@ -26,4 +27,5 @@ export function resetAuth0State(): void {
     auth0State.getAccessTokenSilently.mockImplementation(async () => TEST_TOKEN)
     auth0State.loginWithRedirect.mockReset()
     auth0State.logout.mockReset()
+    auth0State.revokeRefreshToken.mockReset()
 }

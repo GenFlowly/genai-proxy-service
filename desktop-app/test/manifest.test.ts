@@ -1,4 +1,5 @@
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -13,6 +14,7 @@ interface Release {
   engine?: string;
   notes?: string;
   zip: string;
+  sha256?: string;
   dmg: string;
 }
 
@@ -30,7 +32,7 @@ const manifest = require('../scripts/manifest.js') as {
   ARCH_NOTE: string;
   compareVersions(a: string, b: string): number;
   isVersion(value: unknown): boolean;
-  addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string }): Manifest;
+  addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string; requireSha256?: boolean }): Manifest;
   addModel(current: unknown, entry: unknown, options?: { packageKey?: string; pubDate?: string }): Manifest;
   addEngine(current: unknown, entry: unknown, options?: { packageKey?: string; pubDate?: string }): Manifest;
   isReleased(current: unknown, version: string): boolean;
@@ -41,11 +43,14 @@ const manifest = require('../scripts/manifest.js') as {
   notesFromCommits(messages: string[], max?: number): string;
   unreachedNotes(notesFile: unknown, version: string): string[];
   releaseDate(now?: Date): string;
+  fileSha256(file: string): string;
   cli(argv: string[], options?: { now?: Date; log?: (line: string) => void; readInput?: () => string }): Manifest | boolean | string;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOTE = 'Requires a Mac with Apple silicon.';
+/** A built zip's SHA-256, as `add` computes it from --zip-file. */
+const ZIP_SHA = 'e'.repeat(64);
 
 const release = (version: string, extra: Partial<Release> = {}): Release => ({
   version,
@@ -55,6 +60,7 @@ const release = (version: string, extra: Partial<Release> = {}): Release => ({
   minimumMacOS: '14.0',
   notes: 'Updates now arrive inside the app.',
   zip: `${version}/Unbiase Code-${version}.zip`,
+  sha256: ZIP_SHA,
   dmg: `${version}/Unbiase Code-${version}.dmg`,
   ...extra,
 });
@@ -496,13 +502,20 @@ describe('the command line', () => {
   const log = (line: string) => lines.push(line);
   const NOW = new Date('2026-12-22T10:00:00.500Z');
   const add = (...args: string[]) => manifest.cli(['add', ...args], { now: NOW, log });
+  /** The built zip of a version, a file of its own in the test's folder. */
+  const zipFile = (version: string) => {
+    const file = path.join(dir, `Unbiase Code-${version}.zip`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, `the zip of ${version}`);
+    return file;
+  };
+  const shaOf = (version: string) => createHash('sha256').update(`the zip of ${version}`).digest('hex');
   const fields = (version: string, notes = 'Updates now arrive inside the app.') => [
     '--version', version, '--build', '57', '--notes', notes,
-    '--zip', `${version}/Unbiase Code-${version}.zip`, '--dmg', `${version}/Unbiase Code-${version}.dmg`,
+    '--zip', `${version}/Unbiase Code-${version}.zip`, '--zip-file', zipFile(version), '--dmg', `${version}/Unbiase Code-${version}.dmg`,
   ];
   const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
   /** What `add` writes for `fields(version)`: the release, arm64, its notes ending with the Apple silicon line. */
-  const written = (version: string, extra: Partial<Release> = {}) => release(version, { notes: `Updates now arrive inside the app. ${NOTE}`, ...extra });
+  const written = (version: string, extra: Partial<Release> = {}) => release(version, { notes: `Updates now arrive inside the app. ${NOTE}`, sha256: shaOf(version), ...extra });
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manifest-test-'));
@@ -782,11 +795,39 @@ describe('engines and the release they pair with (UA-601, UA-603)', () => {
       const file = path.join(dir, 'releases.json');
       const entry = path.join(dir, 'engine.json');
       fs.writeFileSync(entry, JSON.stringify(engineEntry('1.0.0')));
-      manifest.cli(['add', '--in', file, '--out', file, '--version', '0.4.0', '--build', '1', '--zip', 'z', '--dmg', 'd', '--pub-date', '2026-12-24T10:00:00Z'], { log });
+      const zip = path.join(dir, 'app.zip');
+      fs.writeFileSync(zip, 'zip');
+      manifest.cli(['add', '--in', file, '--out', file, '--version', '0.4.0', '--build', '1', '--zip', 'z', '--zip-file', zip, '--dmg', 'd', '--pub-date', '2026-12-24T10:00:00Z'], { log });
       manifest.cli(['add-engine', '--in', file, '--out', file, '--entry', entry, '--package', 'engines/1.0.0/engine.zip', '--pub-date', '2026-12-24T10:00:00Z'], { log });
-      const next = manifest.cli(['add', '--in', file, '--dry-run', '--version', '0.4.1', '--build', '2', '--zip', 'z', '--dmg', 'd', '--engine', '1.0.0', '--minimum-macos', '14.4', '--pub-date', '2026-12-24T10:00:00Z'], { log }) as Manifest;
+      const next = manifest.cli(['add', '--in', file, '--dry-run', '--version', '0.4.1', '--build', '2', '--zip', 'z', '--zip-file', zip, '--dmg', 'd', '--engine', '1.0.0', '--minimum-macos', '14.4', '--pub-date', '2026-12-24T10:00:00Z'], { log }) as Manifest;
       expect(next.releases[0]).toMatchObject({ engine: '1.0.0', minimumMacOS: '14.4' });
       expect(lines[1]).toBe(`${file}: engine 1.0.0 (175000000 bytes at engines/1.0.0/engine.zip).`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a release's zip SHA-256 (UA-711)", () => {
+  it('add computes it from the built zip, and refuses a release without one', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manifest-sha-'));
+    try {
+      const zip = path.join(dir, 'Unbiase Code-0.5.0.zip');
+      fs.writeFileSync(zip, Buffer.alloc(3 * 1024 * 1024 + 7, 0x5a));
+      const expected = createHash('sha256').update(fs.readFileSync(zip)).digest('hex');
+      expect(manifest.fileSha256(zip)).toBe(expected);
+      const base = ['--in', path.join(dir, 'releases.json'), '--dry-run', '--version', '0.5.0', '--build', '1', '--zip', '0.5.0/a.zip', '--dmg', '0.5.0/a.dmg'];
+      const next = manifest.cli(['add', ...base, '--zip-file', zip], { log: () => undefined }) as Manifest;
+      expect(next.releases[0].sha256).toBe(expected);
+      // The workflow's dry run comes before the build: it checks the rest without the zip.
+      expect((manifest.cli(['add', ...base], { log: () => undefined }) as Manifest).releases[0].sha256).toBeUndefined();
+      const out = ['--in', path.join(dir, 'releases.json'), '--out', path.join(dir, 'new.json'), '--version', '0.5.0', '--build', '1', '--zip', '0.5.0/a.zip', '--dmg', '0.5.0/a.dmg'];
+      expect(() => manifest.cli(['add', ...out], { log: () => undefined })).toThrow('Give --zip-file');
+      expect(fs.existsSync(path.join(dir, 'new.json'))).toBe(false);
+      expect(() => manifest.cli(['add', ...base, '--zip-file', path.join(dir, 'missing.zip')], { log: () => undefined })).toThrow('ENOENT');
+      expect(() => manifest.addRelease(null, release('0.5.0', { sha256: undefined }))).toThrow("The ZIP's SHA-256 is missing");
+      expect(() => manifest.addRelease(null, release('0.5.0', { sha256: 'abc' }))).toThrow("The ZIP's SHA-256 is missing");
+      expect(manifest.addRelease(null, release('0.5.0', { sha256: ZIP_SHA.toUpperCase() })).releases[0].sha256).toBe(ZIP_SHA);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

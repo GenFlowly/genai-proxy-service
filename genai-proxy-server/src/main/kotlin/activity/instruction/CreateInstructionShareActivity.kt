@@ -3,6 +3,7 @@ package com.genflowly.activity.instruction
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
@@ -26,7 +27,7 @@ fun Route.registerCreateInstructionShareRoutes(
     instructionService: InstructionService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         post(Routes.CREATE_INSTRUCTION_SHARE, {
             tags("Instructions")
             summary = "Share an instruction with another user"
@@ -41,8 +42,13 @@ fun Route.registerCreateInstructionShareRoutes(
                     description = "Instruction shared"
                     body<StatusResponse>()
                 }
+                code(HttpStatusCode.BadRequest) {
+                    description = "The role isn't VIEW or EDIT (INVALID_REQUEST)"
+                    body<ErrorResponse>()
+                }
                 code(HttpStatusCode.Forbidden) {
-                    description = "Sharing needs the creator or EDIT (INSTRUCTION_SHARE_FORBIDDEN), or a block stands between them (BLOCKED)"
+                    description = "Only the creator shares with PUBLIC or grants EDIT; a collaborator adds people as VIEW and " +
+                        "changes only the shares they added (INSTRUCTION_SHARE_FORBIDDEN), or a block stands between them (BLOCKED)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
@@ -64,6 +70,8 @@ fun Route.registerCreateInstructionShareRoutes(
 
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
 
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: com.genflowly.service.ContentBlockedException) {
                 call.respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
             } catch (e: com.genflowly.service.UserBlockedException) {
@@ -98,7 +106,7 @@ fun Route.registerCreateInstructionShareRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
-                    description = "Removing someone else needs the creator or EDIT (INSTRUCTION_SHARE_FORBIDDEN)"
+                    description = "Only the creator removes others and PUBLIC; a collaborator removes only the shares they added (INSTRUCTION_SHARE_FORBIDDEN)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {

@@ -250,10 +250,11 @@ export async function startTurn(window: Page, agentId: string, prompt: string): 
   await window.getByTestId('generate-button').click();
 }
 
-/** Answers the run dialog with Run, at the level it proposes or the one given. */
-export async function approveRun(app: ElectronApplication, agent: FakeAgent, level?: 'read' | 'edit' | 'edit_and_run', timeout = 30_000): Promise<void> {
+/** Answers the run dialog with Run, at the level given (Edit files unless named), when the dialog offers it. */
+export async function approveRun(app: ElectronApplication, agent: FakeAgent, level: 'read' | 'edit' | 'edit_and_run' = 'edit', timeout = 30_000): Promise<void> {
   const dialog = await windowTitled(app, runDialogTitle(agent), timeout);
-  if (level) await dialog.locator(`input[name=level][value=${level}]`).check();
+  const choice = dialog.locator(`input[name=level][value=${level}]`);
+  if (await choice.count()) await choice.check();
   await dialog.getByRole('button', { name: 'Run' }).click();
 }
 

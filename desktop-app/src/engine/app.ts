@@ -7,6 +7,7 @@ import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
 import { BUNDLED_PREFIX, type AgentCatalog } from '../facade/handlers/agents';
 import type { LocalJobApi } from '../runner/localJobApi';
+import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
@@ -69,6 +70,8 @@ export interface EngineAppDeps {
   connectors: HeldConnectors;
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
+  /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
+  localServerGate: Pick<LocalServerGate, 'allow'>;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
   online?(): boolean;
@@ -140,13 +143,16 @@ export function sourceEngine(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): (
  * The pin this build runs: resources/engine/engine.json; in an unpackaged app, a genai-engine
  * tree (GENFLOWLY_ENGINE_SOURCE, see sourceEngine) or, under test, a tree of its own
  * (GENFLOWLY_TEST_ENGINE_DIR, the fake sidecar), each run unchecked. Null when there is none of
- * them: this build runs no engine, and nothing of it starts.
+ * them, or when an unpackaged app under test asks for none (GENFLOWLY_TEST_NO_ENGINE=1, as the e2e
+ * suite does, so it never downloads the pinned engine): this build runs no engine, and nothing of
+ * it starts.
  */
 export function enginePin(deps: Pick<EngineAppDeps, 'isPackaged' | 'env' | 'appDir'>): { pin: EnginePin; testDir: string | null; source?: EngineSource } | null {
   const source = sourceEngine(deps);
   if (source) return { pin: { version: source.version, manifestSha256: '0'.repeat(64) }, testDir: null, source: { root: source.root, python: source.python } };
   const testDir = !deps.isPackaged ? deps.env.GENFLOWLY_TEST_ENGINE_DIR : undefined;
   if (testDir) return { pin: { version: deps.env.GENFLOWLY_TEST_ENGINE_VERSION || '0.0.1', manifestSha256: '0'.repeat(64) }, testDir };
+  if (!deps.isPackaged && deps.env.GENFLOWLY_TEST_NO_ENGINE === '1') return null;
   const pin = readPin(path.join(deps.appDir, PIN_FILE));
   return pin ? { pin, testDir: null } : null;
 }
@@ -231,6 +237,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       items,
       secrets: deps.mcpSecrets,
       env: deps.serverEnv,
+      gate: deps.localServerGate,
       call: async (server, env, tool, args) => {
         const client = await connectLocal(server, env);
         try {

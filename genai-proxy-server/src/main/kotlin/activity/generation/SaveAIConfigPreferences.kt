@@ -29,7 +29,7 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
     customerProfileService: CustomerProfileService,
     customerCredentialsService: CustomerCredentialsService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         post(Routes.SAVE_AI_CONFIG_PREFERENCES, {
             tags("Generation")
             summary = "Save AI configuration preferences"

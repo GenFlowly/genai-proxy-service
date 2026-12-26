@@ -207,7 +207,10 @@ def _milvus_client(customer_id: str):
     # Lazy import: pymilvus must not be a price of importing this module.
     from ports.cloud.lazy import cloud_module
 
+    from graph import vector_db_endpoints
+
     get_milvus_client = cloud_module("encoding_library.utils.vector_db", "memory recall").get_milvus_client
+    vector_db_endpoints.install()
     return get_milvus_client(customer_id)
 
 

@@ -9,7 +9,7 @@ import { useToast } from '../context/ToastContext'
 import { deleteConversation } from '../services/conversationHistoryService'
 import { unshareInstruction } from '../services/instructionService'
 import { unsharePart } from '../services/partService'
-import { ReportedEntityType, blockUser, getSharedItemOwner } from '../services/moderationService'
+import { ReportedEntityType, blockSharedItemOwner, getSharedItemOwner } from '../services/moderationService'
 import { SHARED_ITEM_OWNER_QUERY_KEY } from './queries/queryKeys'
 
 export interface ModerationAction {
@@ -56,11 +56,11 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
     }, [refreshInstructions])
 
     const block = useCallback(async () => {
-        if (!visibleOwner) return
+        if (!visibleOwner || !entityId) return
         setBlocking(true)
         setBlockError(null)
         try {
-            await blockUser(await getAccessTokenSilently(), visibleOwner.ownerCustomerId)
+            await blockSharedItemOwner(await getAccessTokenSilently(), entityType, entityId)
             showToast(t('moderation.block.done', { name: ownerLabel }))
             setBlockOpen(false)
             setReportOpen(false)
@@ -72,7 +72,7 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
         } finally {
             setBlocking(false)
         }
-    }, [visibleOwner, getAccessTokenSilently, showToast, t, ownerLabel, listsChanged, onGone])
+    }, [visibleOwner, entityType, entityId, getAccessTokenSilently, showToast, t, ownerLabel, listsChanged, onGone])
 
     const remove = useCallback(async () => {
         if (!entityId || !customerId) return

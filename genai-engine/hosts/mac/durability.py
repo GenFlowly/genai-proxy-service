@@ -258,13 +258,14 @@ async def startup() -> None:
     from dbos import DBOS
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+    from graph import durable_serializer
     from hosts.mac import coding, db, events
 
     path = launch.current().db_path
     await asyncio.to_thread(db.migrate, path)
     _saver_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000)
     await _saver_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")
-    _checkpointer = AsyncSqliteSaver(_saver_conn)
+    _checkpointer = AsyncSqliteSaver(_saver_conn, serde=durable_serializer.checkpoint_serde())
     await _checkpointer.setup()
     _events_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     await _events_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")

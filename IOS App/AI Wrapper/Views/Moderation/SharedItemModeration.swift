@@ -42,13 +42,13 @@ final class SharedItemModeration: ObservableObject {
     }
 
     func block(auth: AuthStore, toasts: ToastCenter, onGone: @escaping () -> Void) async {
-        guard let owner else { return }
+        guard let owner, let item else { return }
         isBlocking = true
         blockError = nil
         defer { isBlocking = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.block(token: token, customerId: owner.ownerCustomerId)
+            try await ModerationService.blockOwner(token: token, item: item)
             toasts.showToast(L("moderation.block.done", ["name": owner.label]))
             isReportPresented = false
             await auth.refreshInstructions(force: true)

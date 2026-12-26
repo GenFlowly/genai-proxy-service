@@ -56,3 +56,7 @@ data class DeviceKey(
 /** The keys set after `since`, and the server's clock to pull from next time. */
 @Serializable
 data class GetDeviceKeysResponse(val keys: List<DeviceKey>, val now: String)
+
+/** A challenge for a Mac to sign with its device key, usable once until [expiresAt] (ISO-8601 UTC). */
+@Serializable
+data class DeviceChallengeResponse(val challenge: String, val expiresAt: String)

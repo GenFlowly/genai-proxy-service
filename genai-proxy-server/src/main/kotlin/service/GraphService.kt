@@ -100,6 +100,8 @@ class GraphService(
     private val testRuns: com.genflowly.repository.AgentTestRunRepository? = null,
     /** Numbers every Code agent commit and deletion for the Mac app's Build sync; null numbers nothing. */
     private val buildSync: com.genflowly.repository.BuildSyncSequenceRepository? = null,
+    /** Whether a customer may read an instruction someone else created; null lets a step name only its owner's own and System instructions. */
+    private val instructionAccess: InstructionAccess? = null,
 ) {
 
     /** The System agents with their steps, as read at [readAt] (System.nanoTime) under the System agents [version]. */
@@ -158,10 +160,16 @@ class GraphService(
         val instructionVersion = req.instructionVersion
             ?: instructionRepository.getLatestInstructionVersion(req.instructionId)
             ?: invalidInput(AgentMessage.AGENT_INSTRUCTION_NOT_FOUND, "instructionId" to req.instructionId)
+        val instruction = instructionRepository.getInstruction(req.instructionId, instructionVersion)
         requireInput(
-            instructionRepository.getInstruction(req.instructionId, instructionVersion) != null,
+            instruction != null,
             AgentMessage.AGENT_INSTRUCTION_VERSION_NOT_FOUND,
             "instructionId" to req.instructionId, "version" to instructionVersion
+        )
+        requireInput(
+            mayReference(customerId, checkNotNull(instruction)),
+            AgentMessage.AGENT_INSTRUCTION_NOT_FOUND,
+            "instructionId" to req.instructionId
         )
 
         val nodeConfig = GenerationNodeConfig(
@@ -361,8 +369,14 @@ class GraphService(
         }
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
+        val nodes = if (buildSync != null || byDeveloperKey()) graphRepository.getCustomerGraphNodes(nodeIds) else emptyList()
+        if (byDeveloperKey()) {
+            nodes.firstOrNull { GraphNodeTypes.isCoding(it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s()) }?.let { node ->
+                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (node["name"]?.s() ?: node[NODE_ID_KEY]?.s().orEmpty()))
+            }
+        }
         val isCode = buildSync != null && AgentCategory.of(
-            graphRepository.getCustomerGraphNodes(nodeIds).map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
+            nodes.map { it[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s() },
             graph[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name,
         ) == AgentCategory.CODE.name
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
@@ -662,26 +676,34 @@ class GraphService(
         graphId: String,
         req: UpdateAgentRequest,
         /**
-         * True when the caller passed the admin allowlist: admins edit
-         * System-owned agents in place (they ARE the System operator);
-         * for everyone else System agents are strictly read-only.
+         * True when the caller is the System operator: server-side seeding,
+         * or an admin the caller's route authorized. For everyone else
+         * System agents are strictly read-only.
          */
         isAdmin: Boolean = false,
+    ): AgentResponse = updateAgent(customerId, graphId, req) { isAdmin }
+
+    /**
+     * [updateAgent], asking [mayEditSystemAgent] only when [graphId] is a
+     * System agent: true edits it in place as the System operator.
+     */
+    suspend fun updateAgent(
+        customerId: String,
+        graphId: String,
+        req: UpdateAgentRequest,
+        mayEditSystemAgent: suspend () -> Boolean,
     ): AgentResponse {
         val currentGraph = graphRepository.getCustomerGraph(graphId)
             ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         val owner = currentGraph["customerId"]?.s()
 
-        if (owner == SYSTEM_GRAPH_OWNER && isAdmin) {
-            // isDefault is left untouched (null): the System default graph
-            // must stay default, and request-type agents must stay non-default.
-            return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
-        }
-
         // System agents are read-only for customers; deriving an editable copy
         // happens only through the explicit [forkAgent] flow.
         if (owner == SYSTEM_GRAPH_OWNER) {
-            throw SystemAgentEditForbiddenException(graphId)
+            if (!mayEditSystemAgent()) throw SystemAgentEditForbiddenException(graphId)
+            // isDefault is left untouched (null): the System default graph
+            // must stay default, and request-type agents must stay non-default.
+            return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
         }
 
         requireInput(owner == customerId, AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
@@ -839,6 +861,12 @@ class GraphService(
             id in idMap.values || before == null || before.config != configById[id] || before.name != nameById[id]
         }.toSet()
 
+        if (byDeveloperKey()) {
+            val coding = nodeIds.firstOrNull { GraphNodeTypes.isCoding(typeById[it]) }?.let { nameById[it] ?: it }
+                ?: currentById.values.firstOrNull { GraphNodeTypes.isCoding(it.nodeType) }?.name
+            coding?.let { invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to it) }
+        }
+
         if (validate) {
             val isOnlyGraph = isDefaultChanged && (isSystem || graphRepository.listCustomerGraphs(ownerId).size == 1)
             GraphValidationService.validateAgentUpdate(
@@ -858,7 +886,7 @@ class GraphService(
                 storedConfigs    = currentById.mapValues { it.value.config },
             )
             changed.forEach { id ->
-                validateInstructionRef(id, configById.getValue(id), typeById[id], readsRequestVariables(category))
+                validateInstructionRef(ownerId, id, configById.getValue(id), typeById[id], readsRequestVariables(category), currentById[id]?.config)
                 validateHelperRefs(ownerId, id, configById.getValue(id))
             }
         }
@@ -1016,16 +1044,26 @@ class GraphService(
      * A request agent's GENERATION node ([instructionRequired]) must have a
      * fully valid [GenerationNodeConfig] with a resolvable instruction, which
      * is what resolves the action; a conversation agent's step may have none,
-     * like every other node type, but one it names must resolve.
+     * like every other node type, but one it names must resolve, and one it
+     * names anew ([storedConfig] named another) must be one [ownerId] may
+     * read ([requireInstructionReadable]).
      */
-    private suspend fun validateInstructionRef(nodeId: String, configJson: String, nodeType: String?, instructionRequired: Boolean) {
+    private suspend fun validateInstructionRef(
+        ownerId: String,
+        nodeId: String,
+        configJson: String,
+        nodeType: String?,
+        instructionRequired: Boolean,
+        storedConfig: String?,
+    ) {
+        val stored = storedConfig?.let(::instructionRefOf)?.id
         if (nodeType == GENERATION_NODE_TYPE && (instructionRequired || namesInstruction(configJson))) {
             val config = try {
                 nodeConfigJson.decodeFromString(GenerationNodeConfig.serializer(), configJson)
             } catch (e: Exception) {
                 throw InvalidInputException(AgentMessage.AGENT_NODE_GENERATION_CONFIG_INVALID, mapOf("nodeId" to nodeId), e)
             }
-            requireInstructionExists(nodeId, config.instructionId, config.instructionVersion)
+            requireInstructionReadable(ownerId, nodeId, config.instructionId, config.instructionVersion, kept = config.instructionId == stored)
             return
         }
         val obj = try {
@@ -1035,7 +1073,7 @@ class GraphService(
         }
         val instructionId = (obj["instruction_id"] as? JsonPrimitive)?.contentOrNull ?: return
         val pinnedVersion = (obj["instruction_version"] as? JsonPrimitive)?.intOrNull
-        requireInstructionExists(nodeId, instructionId, pinnedVersion)
+        requireInstructionReadable(ownerId, nodeId, instructionId, pinnedVersion, kept = instructionId == stored)
     }
 
     /** Whether a step's config names an instruction; one that isn't a JSON object counts, so the strict check reports it. */
@@ -1044,16 +1082,37 @@ class GraphService(
         return obj["instruction_id"].let { it != null && it !is JsonNull }
     }
 
-    private suspend fun requireInstructionExists(nodeId: String, instructionId: String, pinnedVersion: Int?) {
+    /**
+     * The instruction a step names must exist, and a customer's agent may
+     * name only an instruction its owner can read: their own, a System one,
+     * or one shared with them ([InstructionAccess]). One they can't read
+     * answers as not found, so a step can't probe for ids. A reference the
+     * step already had ([kept]: unchanged by this edit, such as a forked
+     * System agent's) and the System agents' own steps, which only admins
+     * edit, need it to exist only.
+     */
+    private suspend fun requireInstructionReadable(ownerId: String, nodeId: String, instructionId: String, pinnedVersion: Int?, kept: Boolean) {
         val version = pinnedVersion
             ?: instructionRepository.getLatestInstructionVersion(instructionId)
             ?: invalidInput(AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND, "nodeId" to nodeId, "instructionId" to instructionId)
+        val instruction = instructionRepository.getInstruction(instructionId, version)
         requireInput(
-            instructionRepository.getInstruction(instructionId, version) != null,
+            instruction != null,
             AgentMessage.AGENT_NODE_INSTRUCTION_VERSION_NOT_FOUND,
             "nodeId" to nodeId, "instructionId" to instructionId, "version" to version
         )
+        if (kept || ownerId == SYSTEM_GRAPH_OWNER) return
+        requireInput(
+            mayReference(ownerId, checkNotNull(instruction)),
+            AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND,
+            "nodeId" to nodeId, "instructionId" to instructionId
+        )
     }
+
+    /** Whether [ownerId]'s agent may name [instruction]: their own, a System one, or one [instructionAccess] says they can read. */
+    private suspend fun mayReference(ownerId: String, instruction: com.genflowly.models.Instruction): Boolean =
+        instruction.creator == ownerId || instruction.creator == SYSTEM_GRAPH_OWNER ||
+            instructionAccess?.canRead(ownerId, instruction) == true
 
     /** Display name of the instruction referenced by a node config, or null. */
     /** The instruction a step's config names: its id, and its pinned version (null = the latest). */

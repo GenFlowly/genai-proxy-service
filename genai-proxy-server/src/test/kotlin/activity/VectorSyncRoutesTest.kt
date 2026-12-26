@@ -33,6 +33,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * UA-637: a Mac asks which model the account embeds with and pushes the vectors it made on it; the
@@ -136,6 +137,33 @@ class VectorSyncRoutesTest {
 
         val deleted = post("/api/v1/sync/vectors/delete", """{"model":"voyage/voyage-4-large","itemIds":["M1"]}""")
         assertEquals("""{"deleted":1}""", deleted.bodyAsText())
+    }
+
+    @Test
+    fun `an engine refusal is rebuilt from its code, never relayed as it came (UA-715)`() = testApplication {
+        setUp()
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        coEvery { engine.upsert("CU-A", any()) } returns
+            EngineReply(413, """{"code":"VECTORS_TOO_MANY_ROWS","params":{"max":"200","stack":"Traceback at /app/engine.py"},"error":"Table Vectors at 10.0.0.5"}""") andThen
+            EngineReply(400, """{"code":"SOMETHING_INTERNAL","detail":"KeyError: 'customer_id'"}""") andThen
+            EngineReply(409, "Traceback (most recent call last): sk-live...")
+
+        val tooMany = post("/api/v1/sync/vectors", push(1))
+        val tooManyBody = tooMany.bodyAsText()
+        assertEquals(HttpStatusCode.PayloadTooLarge, tooMany.status)
+        assertEquals("VECTORS_TOO_MANY_ROWS", tooMany.code())
+        assertTrue("\"max\":\"200\"" in tooManyBody, tooManyBody)
+        listOf("Traceback", "10.0.0.5", "stack").forEach { assertTrue(it !in tooManyBody, tooManyBody) }
+
+        val unknown = post("/api/v1/sync/vectors", push(1))
+        assertEquals(HttpStatusCode.BadRequest, unknown.status)
+        assertEquals("INVALID_REQUEST", unknown.code())
+        assertTrue("KeyError" !in unknown.bodyAsText())
+
+        val notJson = post("/api/v1/sync/vectors", push(1))
+        assertEquals(HttpStatusCode.Conflict, notJson.status)
+        assertEquals("INVALID_REQUEST", notJson.code())
+        assertTrue("Traceback" !in notJson.bodyAsText())
     }
 
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullable(): String? = if (this is kotlinx.serialization.json.JsonNull) null else content

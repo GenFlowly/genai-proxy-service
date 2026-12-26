@@ -3,9 +3,12 @@ import {
   AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, macOSAllows, MAX_NOTES, parseFeed, parseVersion, releaseFor, runsOn,
   UNIVERSAL, UPDATE_ACTIONS, Updater, UpdateState,
 } from './updater';
+import { DigestMismatch } from './updateFiles';
 
 const FEED_URL = 'https://api.example.com/api/v1/desktop/releases';
 const ZIP_URL = 'https://bucket.s3.amazonaws.com/0.2.0/Unbiase%20Code.zip?X-Amz-Signature=abc123';
+/** The zip's SHA-256 the feed gives, as the release workflow computed it (UA-711). */
+const SHA = 'ab'.repeat(32);
 /** The feed the fake files serve to Squirrel from this Mac. */
 const LOCAL_FEED = 'http://127.0.0.1:49152/0123456789abcdef0123456789abcdef/feed.json';
 const ZIP_FILE = '/Users/someone/Library/Application Support/Unbiase Code/updates/Unbiase Code 0.2.0.zip';
@@ -22,7 +25,7 @@ function feed(currentRelease: string, extra: { minimumVersion?: string; notes?: 
       version: currentRelease,
       ...(extra.arch && { arch: extra.arch }),
       updateTo: {
-        version: currentRelease, name: `Unbiase Code ${currentRelease}`, notes: extra.notes ?? 'Faster runs.', pub_date: '2026-12-22T10:00:00Z', url: ZIP_URL,
+        version: currentRelease, name: `Unbiase Code ${currentRelease}`, notes: extra.notes ?? 'Faster runs.', pub_date: '2026-12-22T10:00:00Z', url: ZIP_URL, sha256: SHA,
         ...(extra.arch && { arch: extra.arch }),
       },
     }],
@@ -36,7 +39,7 @@ function feedOf(...listed: [string, string][]) {
   return {
     currentRelease: listed[0][0],
     releases: listed.map(([version, arch]) => ({
-      version, arch, updateTo: { version, name: `Unbiase Code ${version}`, notes: `Notes of ${version}.`, pub_date: '2026-12-22T10:00:00Z', url: zipUrl(version), arch },
+      version, arch, updateTo: { version, name: `Unbiase Code ${version}`, notes: `Notes of ${version}.`, pub_date: '2026-12-22T10:00:00Z', url: zipUrl(version), sha256: SHA, arch },
     })),
   };
 }
@@ -118,9 +121,9 @@ describe('versions', () => {
 
 describe('the feed', () => {
   it("reads the current release, its notes, its link and the minimum version from Squirrel's JSON format", () => {
-    const fixes = { version: '0.2.1', notes: 'Fixes.', arch: 'universal', url: ZIP_URL, minimumMacOS: null, engine: null };
+    const fixes = { version: '0.2.1', notes: 'Fixes.', arch: 'universal', url: ZIP_URL, minimumMacOS: null, engine: null, sha256: SHA };
     expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({ currentRelease: fixes, releases: [fixes], minimumVersion: '0.2.0' });
-    const faster = { version: '0.2.1', notes: 'Faster runs.', arch: 'universal', url: ZIP_URL, minimumMacOS: null, engine: null };
+    const faster = { version: '0.2.1', notes: 'Faster runs.', arch: 'universal', url: ZIP_URL, minimumMacOS: null, engine: null, sha256: SHA };
     expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: faster, releases: [faster], minimumVersion: null });
   });
 
@@ -128,8 +131,8 @@ describe('the feed', () => {
     const listed = feedOf(['0.4.1', 'arm64'], ['0.2.11', 'universal']);
     const parsed = parseFeed({ ...listed, releases: [...listed.releases, { version: 'soon', updateTo: { url: ZIP_URL } }, null, 'x'] });
     expect(parsed!.releases).toEqual([
-      { version: '0.4.1', notes: 'Notes of 0.4.1.', arch: 'arm64', url: zipUrl('0.4.1'), minimumMacOS: null, engine: null },
-      { version: '0.2.11', notes: 'Notes of 0.2.11.', arch: 'universal', url: zipUrl('0.2.11'), minimumMacOS: null, engine: null },
+      { version: '0.4.1', notes: 'Notes of 0.4.1.', arch: 'arm64', url: zipUrl('0.4.1'), minimumMacOS: null, engine: null, sha256: SHA },
+      { version: '0.2.11', notes: 'Notes of 0.2.11.', arch: 'universal', url: zipUrl('0.2.11'), minimumMacOS: null, engine: null, sha256: SHA },
     ]);
     expect(parsed!.currentRelease).toEqual(parsed!.releases[0]);
   });
@@ -328,7 +331,7 @@ describe('Updater', () => {
     await t.updater.action('later');
     await t.updater.action('update');
     expect(t.fetchImpl).toHaveBeenCalledTimes(2);
-    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.0', expect.any(Function));
+    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.0', expect.any(Function), SHA);
     expect(t.files.offer).toHaveBeenCalledWith({ version: '0.2.0', notes: 'Faster runs.', file: ZIP_FILE });
     expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: LOCAL_FEED, serverType: 'json' }]]);
     expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
@@ -362,7 +365,7 @@ describe('Updater', () => {
     await t.updater.action('check');
     t.answer({ status: 200, body: feed('0.2.1') });
     await t.updater.action('update');
-    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.1', expect.any(Function));
+    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.1', expect.any(Function), SHA);
     expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.1' });
     t.squirrel.emit('update-downloaded');
     expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.1' });
@@ -372,6 +375,9 @@ describe('Updater', () => {
     ['unreachable', new TypeError('fetch failed'), 'The feed could not be read'],
     ['taken down', { status: 404 }, 'The feed offers no release'],
     ['without a link', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: {} }] } }, 'The feed has no download link'],
+    // UA-711: a feed without the zip's SHA-256 (a release from before the key, or one tampered with) isn't installed.
+    ['without a SHA-256', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: { url: ZIP_URL } }] } }, 'The feed gives no SHA-256 for the download'],
+    ['with a SHA-256 that is not one', { status: 200, body: { currentRelease: '0.2.0', releases: [{ version: '0.2.0', updateTo: { url: ZIP_URL, sha256: 'not-a-digest' } }] } }, 'The feed gives no SHA-256 for the download'],
     ['back at this version', { status: 200, body: feed('0.1.0') }, 'The feed offers 0.1.0, which is not later than this version'],
   ])('a feed that is %s at Update is a failed download, and asks nothing of Squirrel', async (_label, reply, message) => {
     const t = setup();
@@ -383,6 +389,18 @@ describe('Updater', () => {
     expect(t.squirrel.touched).toBe(0);
     expect(t.files.download).not.toHaveBeenCalled();
     expect(t.files.discard).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the feed's SHA-256 to the download, and a zip that doesn't match it is a failed update Squirrel never sees (UA-711)", async () => {
+    const t = setup();
+    t.files.download.mockRejectedValueOnce(new DigestMismatch());
+    await t.updater.action('check');
+    await t.updater.action('update');
+    expect(t.files.download).toHaveBeenCalledWith(ZIP_URL, '0.2.0', expect.any(Function), SHA);
+    expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: "The download's SHA-256 doesn't match the feed's" });
+    expect(t.files.offer).not.toHaveBeenCalled();
+    expect(t.squirrel.touched).toBe(0);
   });
 
   it('a download that breaks off, or a zip that cannot be served, is a failed download; Try again downloads afresh', async () => {
@@ -649,7 +667,7 @@ describe('Updater', () => {
       t.updater.start();
       await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
       expect(t.log).toHaveBeenCalledWith('update overtaken', { version: '0.2.0', by: '0.2.2' });
-      expect(t.files.download).toHaveBeenLastCalledWith(ZIP_URL, '0.2.2', expect.any(Function));
+      expect(t.files.download).toHaveBeenLastCalledWith(ZIP_URL, '0.2.2', expect.any(Function), SHA);
       expect(t.updater.state).toMatchObject({ kind: 'downloading', version: '0.2.2' });
       expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(2);
       t.squirrel.emit('update-downloaded');
@@ -994,7 +1012,7 @@ describe('Updater', () => {
       await t.updater.action('check');
       expect(t.updater.state).toEqual({ kind: 'available', currentVersion: '0.1.0', version: '0.2.5', notes: 'Notes of 0.2.5.', dismissed: false });
       await t.updater.action('update');
-      expect(t.files.download).toHaveBeenCalledWith(zipUrl('0.2.5'), '0.2.5', expect.any(Function));
+      expect(t.files.download).toHaveBeenCalledWith(zipUrl('0.2.5'), '0.2.5', expect.any(Function), SHA);
       expect(t.files.offer).toHaveBeenCalledWith({ version: '0.2.5', notes: 'Notes of 0.2.5.', file: ZIP_FILE.replace('0.2.0', '0.2.5') });
       t.squirrel.emit('update-downloaded');
       expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.5' });
@@ -1003,7 +1021,7 @@ describe('Updater', () => {
       await silicon.updater.action('check');
       expect(silicon.updater.state).toMatchObject({ kind: 'available', version: '0.3.0' });
       await silicon.updater.action('update');
-      expect(silicon.files.download).toHaveBeenCalledWith(zipUrl('0.3.0'), '0.3.0', expect.any(Function));
+      expect(silicon.files.download).toHaveBeenCalledWith(zipUrl('0.3.0'), '0.3.0', expect.any(Function), SHA);
     });
 
     it('on the newest universal release already, the Apple silicon one is unsupported', async () => {

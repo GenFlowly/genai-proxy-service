@@ -42,7 +42,7 @@ fun Route.registerGetProfileRoutes(
         }) {
             val principal = call.principal<JWTPrincipal>()
             val sub = principal?.payload?.subject ?: return@get call.respond(HttpStatusCode.Unauthorized)
-            val client = "REACT_APP"
+            val client = call.profileClient(customerProfileService)
             
             try {
                 val profile = customerProfileService.getProfile(sub, client)

@@ -30,6 +30,7 @@ import com.genflowly.messages.SyncMessage
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.AttachmentRef
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.Space
@@ -763,6 +764,31 @@ class BuildSyncServiceTest {
     }
 
     @Test
+    fun `a refused agent's detail is a coded failure's text or a fixed one, never an exception's (UA-715)`() {
+        val parser = kotlinx.serialization.SerializationException("Unexpected JSON token at offset 3 in com.genflowly.models.api.EditorGraph: JSON input: {secret}")
+        assertEquals("it is not an agent this server can read", rejectionDetail(parser))
+        assertEquals("it is not an agent this server can read", rejectionDetail(IllegalArgumentException("node 'x' is missing a seeded nodeId")))
+        val coded = com.genflowly.messages.InvalidInputException(SyncMessage.SYNC_BAD_ROW, mapOf("table" to "agents", "field" to "spec"))
+        assertEquals("A agents row is missing spec or carries it in a shape the server doesn't read.", rejectionDetail(coded))
+    }
+
+    @Test
+    fun `a refused agent's reply never quotes a parser's or an exception's text (UA-715)`() = runBlocking {
+        val result = service.push(cid, body("agents" to listOf(
+            """{"id":"$a1","updatedAt":"${at(1)}","spec":{"specVersion":1,"name":"Odd","steps":"kotlinx-probe","routes":7}}""",
+            """{"id":"$a2","updatedAt":"${at(1)}","spec":"{\"specVersion\":1,\"name\":\"Odd\",\"steps\":[{\"id\":3,\"type\":{}}]}","format":"json"}""",
+            """{"id":"$c2","updatedAt":"${at(1)}","spec":"specVersion: 1\nname: Broken\nsteps: 12\n"}""",
+        )))
+        assertEquals(3, result.rejected.size, "${result.rejected}")
+        result.rejected.forEach { rejection ->
+            val detail = rejection.params["detail"].orEmpty()
+            listOf("kotlinx", "com.genflowly", "Exception", "probe", "JSON input", "at path").forEach { leak ->
+                assertFalse(leak in detail, "${rejection.id}: $detail")
+            }
+        }
+    }
+
+    @Test
     fun `an agent with steps of every kind syncs, a Coding agent step makes it a Code agent, and one that doesn't parse is refused`() = runBlocking {
         val talker = """{"specVersion":1,"name":"Talker","category":"conversation","steps":[{"id":"answer","type":"RESPONSE_GENERATOR","name":"Answer","config":{"output_key":"generated_response","input_template":"{original_query}"}}],"routes":[{"from":"START","to":"answer"},{"from":"answer","to":"END"}]}"""
         val result = service.push(cid, body("agents" to listOf(
@@ -1184,5 +1210,43 @@ class BuildSyncServiceTest {
         assertNotNull(hidden[ARCHIVED_AT_KEY])
         assertNull(hidden["title"])
         assertEquals(emptyList(), conversations.getConversationsByCustomerPaginated(cid, 50).conversations)
+    }
+
+    @Test
+    fun `a pulled message the account didn't write carries none of its author's private fields (F-12)`() = runBlocking {
+        val fork = Conversation(customerId = cid, client = "REACT_APP")
+        conversations.createConversation(fork)
+        val author = "CU-grace"
+        val theirs = engineMessage(fork.conversationId, "assistant", null, text = "Their reply", sequence = 1).copy(
+            customerId = author,
+            attachments = listOf(AttachmentRef("gen-1", "customers/$author/attachments/gen-1", "application/pdf", "summary.pdf")),
+            activityJson = """[{"v":2,"at":0,"type":"step.end","id":"m1:1","kind":"memory","node":"m1","name":"Memory","counts":{"core":1},"memories":{"core":["Allergic to penicillin"]}}]""",
+            toolCallsJson = """[{"id":"c1","name":"search_notes","args":{"q":"penicillin"}}]""",
+            toolResultsJson = """[{"tool_call_id":"c1","content":"Allergy noted"}]""",
+            inputTokens = 10, outputTokens = 20, totalTokens = 30, costUsd = 0.5,
+            instructionId = "INS-grace", instructionVersion = "1",
+        )
+        val mine = engineMessage(fork.conversationId, "user", theirs.messageId, text = "My follow-up", sequence = 2).copy(
+            attachments = listOf(AttachmentRef("att-1", "customers/$cid/attachments/att-1", "image/png")),
+            toolResultsJson = """[{"tool_call_id":"c2","content":"mine"}]""", costUsd = 0.1, instructionId = "INS-ada",
+        )
+        engineTurn(fork.conversationId, theirs, mine)
+
+        val rows = pullAll(null, 50).rows("messages").associateBy { it.field("id") }
+        val pulledTheirs = assertNotNull(rows[theirs.messageId])
+        assertEquals("Their reply", pulledTheirs.field("text"))
+        for (field in listOf("toolCallsJson", "toolResultsJson", "inputTokens", "outputTokens", "totalTokens", "costUsd", "instructionId", "instructionVersion")) {
+            assertNull(pulledTheirs[field], field)
+        }
+        assertEquals("", pulledTheirs["attachments"]!!.jsonArray.single().jsonObject.field("s3Key"))
+        val activity = pulledTheirs.field("activityJson").orEmpty()
+        assertFalse("penicillin" in activity)
+        assertTrue("\"counts\"" in activity)
+        assertFalse(author in pulledTheirs.toString())
+
+        val pulledMine = assertNotNull(rows[mine.messageId])
+        assertEquals("customers/$cid/attachments/att-1", pulledMine["attachments"]!!.jsonArray.single().jsonObject.field("s3Key"))
+        assertNotNull(pulledMine["toolResultsJson"])
+        assertEquals("INS-ada", pulledMine.field("instructionId"))
     }
 }

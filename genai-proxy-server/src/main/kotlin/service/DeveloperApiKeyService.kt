@@ -1,39 +1,63 @@
 package com.genflowly.service
 
+import com.genflowly.config.AppConfig
 import com.genflowly.di.AppScope
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.api.DeveloperApiKeyCreatedResponse
 import com.genflowly.models.api.DeveloperApiKeySummary
-import com.genflowly.providers.KeyContext
+import com.genflowly.observability.Metrics
 import com.genflowly.repository.DeveloperApiKeyRepository
 import com.genflowly.repository.UsageRollupRepository
-import com.genflowly.providers.KMSProvider
+import io.ktor.server.application.ApplicationCall
+import com.genflowly.utils.DEVELOPER_API_ROUTES
+import com.genflowly.utils.developerApiRouteAllowed
+import io.ktor.util.AttributeKey
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
+/** Set on a call whose bearer was a developer API key past its expiry, for the 401's message code. */
+val DEVELOPER_API_KEY_EXPIRED = AttributeKey<Unit>("DeveloperApiKeyExpired")
+
+/** What a presented developer API key is: a customer's live key, an expired one, or nothing. */
+sealed interface DeveloperApiKeyCheck {
+    data class Accepted(val principal: ApiKeyPrincipal) : DeveloperApiKeyCheck
+    data object Expired : DeveloperApiKeyCheck
+    data object Rejected : DeveloperApiKeyCheck
+}
+
 /**
- * Developer API keys: an alternative to Auth0 JWTs for programmatic access.
+ * Developer API keys: an alternative to Auth0 JWTs for programmatic access, on the routes that
+ * opt in (never the Mac app's, the credential routes or admin).
  *
  * Format: "gfy_" + 40 random base62 chars, shown to the user exactly once.
- * Storage: partition key is the SHA-256 hash of the full key (for O(1) auth lookup);
- * the key itself is stored KMS-encrypted (same key as the AI vendor API keys table).
+ * Storage: partition key is the SHA-256 hash of the full key (for O(1) auth lookup); the key
+ * itself is never stored. A key works until its expiresAt, [AppConfig.developerApiKeyTtlDays]
+ * after it was made; a key from before expiry gets one the first time it is used.
  */
 class DeveloperApiKeyService(
     private val developerApiKeyRepository: DeveloperApiKeyRepository,
-    private val kmsProvider: KMSProvider,
+    private val appConfig: AppConfig,
     private val appScope: AppScope,
     private val usageRollupRepository: UsageRollupRepository,
     private val clock: Clock = Clock.systemUTC()
 ) {
     private val logger = LoggerFactory.getLogger("DeveloperApiKeyService")
     private val secureRandom = SecureRandom()
+    private val ttl: Duration = Duration.ofDays(
+        appConfig.developerApiKeyTtlDays.takeIf { it > 0 } ?: AppConfig.DEFAULT_DEVELOPER_API_KEY_TTL_DAYS
+    )
+    /** Keys from before expiry this process has already given one, so each is reported once. */
+    private val expiryGiven: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     companion object {
         const val KEY_PREFIX = "gfy_"
@@ -50,16 +74,16 @@ class DeveloperApiKeyService(
         }
         val keyId = UUID.randomUUID().toString()
         val prefix = apiKey.take(DISPLAY_PREFIX_LENGTH)
-        val createdAt = Instant.now().toString()
+        val now = clock.instant()
+        val expiresAt = now.plus(ttl).toString()
 
-        val encryptedKey = kmsProvider.encrypt(apiKey, KeyContext.UNBOUND)
         developerApiKeyRepository.saveDeveloperApiKey(
             keyHash = sha256(apiKey),
             keyId = keyId,
             customerId = customerId,
             name = name,
             prefix = prefix,
-            encryptedKey = encryptedKey
+            expiresAt = expiresAt
         )
 
         logger.info("Created developer API key {} for customer {}", keyId, customerId)
@@ -69,7 +93,8 @@ class DeveloperApiKeyService(
             name = name,
             apiKey = apiKey,
             prefix = prefix,
-            createdAt = createdAt
+            createdAt = now.toString(),
+            expiresAt = expiresAt
         )
     }
 
@@ -108,6 +133,7 @@ class DeveloperApiKeyService(
                 prefix = item["prefix"]?.s() ?: "",
                 createdAt = item["createdAt"]?.s(),
                 lastUsedAt = item["lastUsedAt"]?.s(),
+                expiresAt = item[DeveloperApiKeyRepository.EXPIRES_AT]?.s(),
                 requests30d = usage?.let { recent?.first ?: 0L },
                 costUsd30d = usage?.let { recent?.second ?: 0.0 },
                 requestsAllTime = usage?.let { allTime?.requestCount ?: 0L },
@@ -134,34 +160,88 @@ class DeveloperApiKeyService(
     /**
      * Resolves an API key presented as a bearer token to the principal it
      * stands for: the customer, and which of their keys it is.
-     * @return the principal, or null if the key is unknown or revoked
+     * @return the principal, or null if the key is unknown, revoked or expired
      */
-    suspend fun authenticate(apiKey: String): ApiKeyPrincipal? {
-        if (!apiKey.startsWith(KEY_PREFIX)) return null
+    suspend fun authenticate(apiKey: String): ApiKeyPrincipal? =
+        (check(apiKey) as? DeveloperApiKeyCheck.Accepted)?.principal
+
+    /**
+     * What [apiKey] is: a customer's live key, one past its expiresAt, or nothing (unknown,
+     * revoked, not a key, or the lookup failed). A key without expiresAt is from before
+     * expiry: it is accepted and given one, [ttl] from now, reported once per process.
+     */
+    suspend fun check(apiKey: String): DeveloperApiKeyCheck {
+        if (!apiKey.startsWith(KEY_PREFIX)) return DeveloperApiKeyCheck.Rejected
 
         return try {
             val keyHash = sha256(apiKey)
-            val item = developerApiKeyRepository.getDeveloperApiKeyByHash(keyHash) ?: return null
-            if (item["revoked"]?.bool() == true) return null
+            val item = developerApiKeyRepository.getDeveloperApiKeyByHash(keyHash) ?: return DeveloperApiKeyCheck.Rejected
+            if (item["revoked"]?.bool() == true) return DeveloperApiKeyCheck.Rejected
 
-            val customerId = item["customerId"]?.s() ?: return null
+            val customerId = item["customerId"]?.s() ?: return DeveloperApiKeyCheck.Rejected
             val keyId = item["keyId"]?.s()
+            val now = clock.instant()
+            val expiresAt = item[DeveloperApiKeyRepository.EXPIRES_AT]?.s()
+            if (expiresAt == null) {
+                giveExpiry(keyHash, keyId, now)
+            } else {
+                val expiry = runCatching { Instant.parse(expiresAt) }.getOrNull()
+                if (expiry == null || !now.isBefore(expiry)) {
+                    Metrics.count("developer_api_key_auth_total", 1.0, "status" to "expired")
+                    return DeveloperApiKeyCheck.Expired
+                }
+            }
 
             // Best-effort usage tracking; must not block or fail the request
             appScope.launch {
                 developerApiKeyRepository.updateDeveloperApiKeyLastUsed(keyHash)
             }
 
-            ApiKeyPrincipal(customerId = customerId, keyId = keyId)
+            DeveloperApiKeyCheck.Accepted(ApiKeyPrincipal(customerId = customerId, keyId = keyId))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Fail closed: any lookup error means the key is not accepted
             logger.error("Developer API key lookup failed", e)
-            null
+            DeveloperApiKeyCheck.Rejected
+        }
+    }
+
+    private fun giveExpiry(keyHash: String, keyId: String?, now: Instant) {
+        if (!expiryGiven.add(keyHash)) return
+        val expiresAt = now.plus(ttl).toString()
+        logger.warn("Developer API key {} had no expiry; it now expires at {}", keyId, expiresAt)
+        appScope.launch {
+            runCatching { developerApiKeyRepository.setExpiryIfAbsent(keyHash, expiresAt) }
+                .onFailure {
+                    expiryGiven.remove(keyHash)
+                    logger.warn("Developer API key {} expiry not written ({})", keyId, it.javaClass.simpleName)
+                }
         }
     }
 
     private fun sha256(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+}
+
+/**
+ * The "apiKey" provider's answer for [token]: the key's principal, or null. A route outside
+ * [DEVELOPER_API_ROUTES] never takes a key, so the key isn't even looked up there. An expired
+ * key also marks the call ([DEVELOPER_API_KEY_EXPIRED]) so the 401 carries KEY_DEVELOPER_EXPIRED.
+ */
+suspend fun ApplicationCall.developerApiKeyPrincipal(service: DeveloperApiKeyService, token: String): ApiKeyPrincipal? {
+    if (!developerApiRouteAllowed()) {
+        Metrics.count("developer_api_key_auth_total", 1.0, "status" to "route_refused")
+        return null
+    }
+    return when (val result = service.check(token)) {
+        is DeveloperApiKeyCheck.Accepted -> result.principal
+        DeveloperApiKeyCheck.Expired -> {
+            attributes.put(DEVELOPER_API_KEY_EXPIRED, Unit)
+            null
+        }
+        DeveloperApiKeyCheck.Rejected -> null
     }
 }

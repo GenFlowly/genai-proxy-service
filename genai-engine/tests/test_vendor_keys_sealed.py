@@ -18,11 +18,10 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from encoding_library.utils import secrets_cache
 from encoding_library.utils.sealed_keys import SEALED_PREFIX, SEALING_ALGORITHM, vendor_key_aad
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 import graph.credentials as credentials
 import routes.validate_key as validate_key_module
+from tests.service_auth_support import guarded_app, signed_client
 
 KEY_ID = "arn:aws:kms:us-east-1:000000000000:key/test-sealing"
 OAEP = padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
@@ -125,9 +124,7 @@ class ValidateSealedKeyRouteTest(unittest.TestCase):
         patcher = patch.dict(validate_key_module._CHECKERS, {"voyage": check})
         patcher.start()
         self.addCleanup(patcher.stop)
-        app = FastAPI()
-        app.include_router(validate_key_module.router)
-        self.client = TestClient(app)
+        self.client = signed_client(guarded_app(validate_key_module.router))
 
     def test_a_sealed_staged_key_is_opened_here_and_checked(self):
         ddb, kms, calls = fake_clients({("CU1", "VOYAGE#PENDING"): seal("pa-sealed", "CU1", "VOYAGE")})

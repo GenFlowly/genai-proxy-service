@@ -73,7 +73,7 @@ class EngineTurnRelay(
     suspend fun cancel(customerId: String, id: String): Boolean {
         val (owner, runId) = active[id] ?: return false
         if (owner != customerId) return false
-        return runsClient.cancelRun(runId)
+        return runsClient.cancelRun(owner, runId)
     }
 
     /** The run's frames from [fromSeq] for its owner, or null when the engine has none. */

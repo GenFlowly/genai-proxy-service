@@ -36,6 +36,10 @@ class ConversationPinTest {
 
     private fun stubRole(customerId: String, role: ShareRole?) {
         coEvery { conversationService.getConversationRole(conv, customerId) } returns role
+        if (role == ShareRole.OWNER) {
+            coEvery { conversationRepo.getConversationById(conv) } returns
+                com.genflowly.models.Conversation(conversationId = conv, customerId = customerId, client = "REACT_APP")
+        }
     }
 
     @Test

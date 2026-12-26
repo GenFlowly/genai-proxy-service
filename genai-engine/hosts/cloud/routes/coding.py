@@ -1,6 +1,8 @@
 """
 Coding job API, called only by the proxy, which authenticates the person and passes
-their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py.
+their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py. The
+customer and the runner are the signed X-Customer-Id and X-Runner-Id (service_auth):
+a customer_id or runner_id in the body or query must be those.
 
   POST /coding/runners/register                 register or update a runner
   POST /coding/runners/heartbeat                mark it online; jobs it should stop
@@ -26,12 +28,13 @@ import logging
 import re
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 import coding_jobs
 import durable_runtime
 import mcp_bridge
+from service_auth import require_customer, require_runner
 
 logger = logging.getLogger(__name__)
 
@@ -95,25 +98,32 @@ def _not_found(job_id: str) -> HTTPException:
     return HTTPException(status_code=404, detail={"error": "job not found", "job_id": job_id})
 
 
+def _signed(request: Request, body) -> tuple[str, str]:
+    return require_customer(request, body.customer_id), require_runner(request, body.runner_id)
+
+
 @router.post("/runners/register")
-async def register_runner(body: RunnerBody):
+async def register_runner(body: RunnerBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     return await coding_jobs.register_runner(
-        body.customer_id, body.runner_id, body.device_name, body.app_version, body.adapters or [])
+        customer_id, runner_id, body.device_name, body.app_version, body.adapters or [])
 
 
 @router.post("/runners/heartbeat")
-async def heartbeat(body: RunnerBody):
+async def heartbeat(body: RunnerBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     holding = {"holding": body.job_id} if "job_id" in body.model_fields_set else {}
-    reply = await coding_jobs.heartbeat(body.customer_id, body.runner_id, body.adapters, **holding)
+    reply = await coding_jobs.heartbeat(customer_id, runner_id, body.adapters, **holding)
     if reply is None:
         raise HTTPException(status_code=404, detail={"error": "runner not registered"})
     return reply
 
 
 @router.get("/runners/next-job")
-async def next_job(customer_id: str, runner_id: str, wait: float = MAX_WAIT_SEC):
+async def next_job(customer_id: str, runner_id: str, request: Request, wait: float = MAX_WAIT_SEC):
+    customer_id, runner_id = require_customer(request, customer_id), require_runner(request, runner_id)
     _require_ready()
     if not await coding_jobs.is_registered(customer_id, runner_id):
         raise HTTPException(status_code=404, detail={"error": "runner not registered"})
@@ -126,7 +136,9 @@ async def next_job(customer_id: str, runner_id: str, wait: float = MAX_WAIT_SEC)
 
 
 @router.get("/jobs/{job_id}")
-async def get_job(job_id: str, customer_id: str, runner_id: Optional[str] = None):
+async def get_job(job_id: str, customer_id: str, request: Request, runner_id: Optional[str] = None):
+    customer_id = require_customer(request, customer_id)
+    runner_id = require_runner(request, runner_id) if runner_id is not None else None
     _require_ready()
     row = await coding_jobs.get_job(customer_id, job_id, runner_id)
     if row is None:
@@ -135,14 +147,15 @@ async def get_job(job_id: str, customer_id: str, runner_id: Optional[str] = None
 
 
 @router.post("/jobs/{job_id}/events")
-async def accept_events(job_id: str, body: EventsBody):
+async def accept_events(job_id: str, body: EventsBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     if len(body.events) > MAX_EVENTS_PER_BATCH:
         raise HTTPException(status_code=413, detail={"error": "too many events", "max": MAX_EVENTS_PER_BATCH})
     if any(not isinstance(e.get("seq"), int) or e["seq"] < 1 for e in body.events):
         raise HTTPException(status_code=422, detail={"error": "every event needs a positive integer seq"})
     try:
-        job, fresh = await coding_jobs.accept_events(body.customer_id, body.runner_id, job_id, body.events)
+        job, fresh = await coding_jobs.accept_events(customer_id, runner_id, job_id, body.events)
     except coding_jobs.JobNotFound:
         raise _not_found(job_id)
     except coding_jobs.JobNotRunning as e:
@@ -154,10 +167,11 @@ async def accept_events(job_id: str, body: EventsBody):
 
 
 @router.post("/jobs/{job_id}/finish")
-async def finish_job(job_id: str, body: FinishBody):
+async def finish_job(job_id: str, body: FinishBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     try:
-        return await coding_jobs.finish_job(body.customer_id, body.runner_id, job_id, body.result)
+        return await coding_jobs.finish_job(customer_id, runner_id, job_id, body.result)
     except coding_jobs.JobNotFound:
         raise _not_found(job_id)
     except coding_jobs.InvalidTransition as e:
@@ -165,10 +179,11 @@ async def finish_job(job_id: str, body: FinishBody):
 
 
 @router.post("/jobs/{job_id}/fail")
-async def fail_job(job_id: str, body: FailBody):
+async def fail_job(job_id: str, body: FailBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     try:
-        return await coding_jobs.fail_job(body.customer_id, job_id, body.code, body.params, runner_id=body.runner_id)
+        return await coding_jobs.fail_job(customer_id, job_id, body.code, body.params, runner_id=runner_id)
     except coding_jobs.JobNotFound:
         raise _not_found(job_id)
     except coding_jobs.InvalidTransition as e:
@@ -195,17 +210,18 @@ class BridgeCallBody(BaseModel):
 
 
 @router.post("/mcp/tools")
-async def bridge_tools(body: BridgeToolsBody):
+async def bridge_tools(body: BridgeToolsBody, request: Request):
     """No server is called: the tools are the manifests approved when each connector was connected."""
-    return await mcp_bridge.list_tools(body.customer_id, body.connectors)
+    return await mcp_bridge.list_tools(require_customer(request, body.customer_id), body.connectors)
 
 
 @router.post("/jobs/{job_id}/mcp/call")
-async def bridge_call(job_id: str, body: BridgeCallBody):
+async def bridge_call(job_id: str, body: BridgeCallBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     try:
         return await mcp_bridge.bridge_call(
-            body.customer_id, body.runner_id, job_id, connector=body.connector, server=body.server,
+            customer_id, runner_id, job_id, connector=body.connector, server=body.server,
             tool=body.tool, arguments=body.arguments, seq=body.seq, refused_code=body.refused_code,
         )
     except coding_jobs.JobNotFound:
@@ -221,10 +237,11 @@ class ServersBody(BaseModel):
 
 
 @router.post("/jobs/{job_id}/servers")
-async def allow_servers(job_id: str, body: ServersBody):
+async def allow_servers(job_id: str, body: ServersBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     try:
-        return await coding_jobs.allow_servers(body.customer_id, body.runner_id, job_id, body.mcp_servers)
+        return await coding_jobs.allow_servers(customer_id, runner_id, job_id, body.mcp_servers)
     except coding_jobs.JobNotFound:
         raise _not_found(job_id)
     except coding_jobs.JobNotRunning as e:
@@ -264,10 +281,11 @@ def _may_have_rows(customer_id: str, ids: Optional[list[str]] = None) -> bool:
 
 
 @router.post("/jobs/{job_id}/start", status_code=204)
-async def start_job(job_id: str, body: StartBody):
+async def start_job(job_id: str, body: StartBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     try:
-        job = await coding_jobs.start_job(body.customer_id, body.runner_id, job_id)
+        job = await coding_jobs.start_job(customer_id, runner_id, job_id)
     except coding_jobs.JobNotFound:
         raise _not_found(job_id)
     except coding_jobs.JobNotRunning as e:
@@ -277,10 +295,11 @@ async def start_job(job_id: str, body: StartBody):
 
 
 @router.post("/jobs/{job_id}/questions")
-async def ask_question(job_id: str, body: QuestionBody):
+async def ask_question(job_id: str, body: QuestionBody, request: Request):
+    customer_id, runner_id = _signed(request, body)
     _require_ready()
     try:
-        job, question = await coding_jobs.ask_question(body.customer_id, body.runner_id, job_id, body.request)
+        job, question = await coding_jobs.ask_question(customer_id, runner_id, job_id, body.request)
     except coding_jobs.JobNotFound:
         raise _not_found(job_id)
     except coding_jobs.JobNotRunning as e:
@@ -291,8 +310,10 @@ async def ask_question(job_id: str, body: QuestionBody):
 
 
 @router.get("/jobs/{job_id}/questions/{question_id}")
-async def question_answer(job_id: str, question_id: str, customer_id: str, runner_id: str, wait: float = 0.0):
+async def question_answer(job_id: str, question_id: str, customer_id: str, runner_id: str, request: Request,
+                          wait: float = 0.0):
     """200 with the answer, 204 while the person hasn't answered, 410 once the job ended first."""
+    customer_id, runner_id = require_customer(request, customer_id), require_runner(request, runner_id)
     _require_ready()
     question = await coding_jobs.wait_for_answer(customer_id, runner_id, job_id, question_id, min(max(wait, 0.0), MAX_WAIT_SEC))
     if question is None:
@@ -304,29 +325,32 @@ async def question_answer(job_id: str, question_id: str, customer_id: str, runne
     return {"questionId": question["questionId"], "reply": question["reply"], "selections": question["selections"]}
 
 @router.post("/delete-conversation-jobs")
-async def delete_conversation_jobs(body: DeleteConversationJobsBody):
+async def delete_conversation_jobs(body: DeleteConversationJobsBody, request: Request):
     """The jobs of the chats the owner deleted, theirs and those of anyone they shared a chat with
     to edit."""
-    if not _may_have_rows(body.customer_id, body.conversation_ids):
+    customer_id = require_customer(request, body.customer_id)
+    if not _may_have_rows(customer_id, body.conversation_ids):
         return {"deleted": 0}
     deleted = await coding_jobs.delete_conversation_jobs(body.conversation_ids)
-    logger.info("Deleted %d coding job(s) of %d chat(s) of %s", deleted, len(body.conversation_ids), body.customer_id)
+    logger.info("Deleted %d coding job(s) of %d chat(s) of %s", deleted, len(body.conversation_ids), customer_id)
     return {"deleted": deleted}
 
 
 @router.post("/delete-run-jobs")
-async def delete_run_jobs(body: DeleteRunJobsBody):
-    if not _may_have_rows(body.customer_id, body.run_ids):
+async def delete_run_jobs(body: DeleteRunJobsBody, request: Request):
+    customer_id = require_customer(request, body.customer_id)
+    if not _may_have_rows(customer_id, body.run_ids):
         return {"deleted": 0}
-    deleted = await coding_jobs.delete_run_jobs(body.customer_id, body.run_ids)
-    logger.info("Deleted %d coding job(s) of %d run(s) of %s", deleted, len(body.run_ids), body.customer_id)
+    deleted = await coding_jobs.delete_run_jobs(customer_id, body.run_ids)
+    logger.info("Deleted %d coding job(s) of %d run(s) of %s", deleted, len(body.run_ids), customer_id)
     return {"deleted": deleted}
 
 
 @router.post("/delete-customer")
-async def delete_customer(body: DeleteCustomerBody):
-    if not _may_have_rows(body.customer_id):
+async def delete_customer(body: DeleteCustomerBody, request: Request):
+    customer_id = require_customer(request, body.customer_id)
+    if not _may_have_rows(customer_id):
         return {"jobs": 0, "runners": 0}
-    deleted = await coding_jobs.delete_customer(body.customer_id)
-    logger.info("Deleted %d coding job(s) and %d runner(s) of %s", deleted["jobs"], deleted["runners"], body.customer_id)
+    deleted = await coding_jobs.delete_customer(customer_id)
+    logger.info("Deleted %d coding job(s) and %d runner(s) of %s", deleted["jobs"], deleted["runners"], customer_id)
     return deleted

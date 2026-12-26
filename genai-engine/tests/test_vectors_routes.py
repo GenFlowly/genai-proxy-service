@@ -7,13 +7,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from graph import chunker
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
 from routes import vectors as route
+from tests.service_auth_support import guarded_app, signed_client
 
 CUSTOMER = "cust-1"
 MODEL = "voyage/voyage-4-large"
@@ -126,9 +125,7 @@ class _Routes(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         reembed._runs.clear()
-        app = FastAPI()
-        app.include_router(route.router)
-        self.client = TestClient(app)
+        self.client = signed_client(guarded_app(route.router))
 
     def post(self, path, body, customer=CUSTOMER):
         headers = {"X-Customer-Id": customer} if customer else {}

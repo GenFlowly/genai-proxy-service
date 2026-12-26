@@ -191,4 +191,8 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_NODE_TYPE_UNKNOWN("Node '{node}' has unknown node type '{nodeType}'. Allowed types: {allowed}."),
     AGENT_NODE_HELPER_UNKNOWN("Node '{nodeId}' lists unknown helper '{helperId}'."),
     AGENT_NODE_PRESET_TYPE_UNKNOWN("Preset '{name}' has unknown node type '{nodeType}'. Allowed types: {allowed}."),
+    /** A developer API key writing an agent that has, or would have, a Coding step: the step runs on the user's Mac. */
+    AGENT_CODING_STEP_NEEDS_SESSION("Step '{nodeId}' is a Coding step, which runs on your Mac: change its agent while signed in to the app, not with an API key."),
+    /** A developer API key changing an instruction, part or helper that can steer a Coding step ([com.genflowly.service.DeveloperKeyWrites]). */
+    AGENT_CODING_INPUT_NEEDS_SESSION("This can steer a Coding step, which runs on your Mac: while your account has an agent with one, or while it is shared, change it while signed in to the app, not with an API key."),
 }

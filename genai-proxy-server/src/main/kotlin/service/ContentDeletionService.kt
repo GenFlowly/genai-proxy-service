@@ -16,6 +16,7 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
+import software.amazon.awssdk.services.s3.model.S3Exception
 
 /**
  * Permanent deletion of one conversation or note, everywhere we store it, and
@@ -30,20 +31,35 @@ import org.slf4j.LoggerFactory
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
- *   runs made, whoever ran them), then its vectors.
+ *   runs made, whoever ran them, the excerpt and title of reports on it),
+ *   then its vectors.
  * - Note: its batch-mode document, every version, then its vectors.
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
+ *
+ * The vectors live in the customer's vector DB, which may be unreachable: the
+ * job then stays open and retries until they are gone, and
+ * [PurgeEscalation] tells support once it has taken too long; an admin can
+ * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
  *
  * A reply still generating, or an encoding run still in flight, can write
  * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
  * runs once more. Facts learned from the item stay: they are managed in
  * Settings, and other conversations may have taught them too.
  *
- * Files are shared along forks (a fork copies its messages' file
- * references), so a file still used by another conversation in the same fork
- * tree is kept, and checked again by the final sweep.
+ * Files are shared along the owner's own forks (a fork copies the file
+ * references of the messages its caller wrote), so a file still used by
+ * another conversation in the same fork tree is kept, and checked again by
+ * the final sweep. A fork someone else made holds no reference to the
+ * owner's files and none of their private fields
+ * ([com.genflowly.utils.SharedMessageView.forkCopy]). A fork made before
+ * that keeps its copies, old fields and keys included, until its own owner
+ * deletes it; those fields reach no one but the message's author: every read
+ * and every generation's history give anyone else the shared view
+ * ([com.genflowly.models.retrieval.toConversationMessage]), and a file is
+ * fetched only under the caller's own prefix. The keys outlive the files:
+ * this deletion and the account purge remove the objects themselves.
  */
 class ContentDeletionService(
     private val purgeJobs: PurgeJobRepository,
@@ -57,6 +73,8 @@ class ContentDeletionService(
     private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     /** The retrieval server's copies of the coding jobs (prompt and result, diff included), deleted with them. */
     private val codingJobs: CodingJobsClient? = null,
+    /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
+    private val escalation: PurgeEscalation? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -150,6 +168,7 @@ class ContentDeletionService(
                 purge.deleteMemoryUsageOfConversation(job.customerId, itemId)
                 purge.deleteInstructionUsageSeen(job.customerId, itemId)
                 purge.deleteCodingPreferenceOfConversation(job.customerId, itemId)
+                purge.scrubReportsOn(itemId)
                 codingAudit?.deleteJobsOfConversation(itemId)
                 codingJobs?.deleteConversationJobs(job.customerId, listOf(itemId))
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)
@@ -176,7 +195,7 @@ class ContentDeletionService(
         if (candidates.isEmpty()) return
         val used = fileKeysUsedByForkTree(job, conversationId)
         val kept = candidates.intersect(used)
-        deleteFiles(candidates - kept)
+        deleteFiles(job, candidates - kept)
         purgeJobs.recordKeptFiles(job, kept)
     }
 
@@ -191,11 +210,13 @@ class ContentDeletionService(
         if (!s3Provider.isConfigured) return
         try {
             val authors = purge.messageAuthorIds(conversationId) + job.customerId
-            val keys = authors.mapNotNull { ActivityDetailRepository.conversationPrefix(it, conversationId) }
-                .flatMap { s3Provider.listKeys(it) }
-            if (keys.isEmpty()) return
-            val failed = s3Provider.deleteObjects(keys)
-            if (failed.isNotEmpty()) logger.warn("{} step text record(s) of conversation {} could not be deleted", failed.size, conversationId)
+            val prefixes = authors.mapNotNull { ActivityDetailRepository.conversationPrefix(it, conversationId) }
+            val keys = prefixes.flatMap { s3Provider.listKeys(it) }
+            if (keys.isNotEmpty()) {
+                val failed = s3Provider.deleteObjects(keys)
+                if (failed.isNotEmpty()) logger.warn("{} step text record(s) of conversation {} could not be deleted", failed.size, conversationId)
+            }
+            prefixes.forEach { deleteVersions(job) { s3Provider.deleteAllVersions(it) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -208,15 +229,31 @@ class ContentDeletionService(
         val kept = purgeJobs.get(job.type, job.customerId, conversationId)?.keptFileKeys.orEmpty()
         if (kept.isEmpty()) return
         val unused = kept - fileKeysUsedByForkTree(job, conversationId)
-        deleteFiles(unused)
+        deleteFiles(job, unused)
         purgeJobs.forgetKeptFiles(job, unused)
     }
 
-    private suspend fun deleteFiles(keys: Set<String>) {
+    /** Deletes [keys] and the noncurrent versions the versioned bucket keeps of them. */
+    private suspend fun deleteFiles(job: PurgeJob, keys: Set<String>) {
         if (keys.isEmpty()) return
         check(s3Provider.isConfigured) { "ATTACHMENTS_BUCKET is not set" }
         val failed = s3Provider.deleteObjects(keys.toList())
         check(failed.isEmpty()) { "${failed.size} file(s) could not be deleted" }
+        for (key in keys) deleteVersions(job) { s3Provider.deleteAllVersions(key) { it == key } }
+    }
+
+    /**
+     * Runs [delete], a version purge. Without s3:ListBucketVersions and
+     * s3:DeleteObjectVersion (403) the job says so and goes on: the bucket's
+     * lifecycle rule expires noncurrent versions.
+     */
+    private suspend fun deleteVersions(job: PurgeJob, delete: suspend () -> Int) {
+        try {
+            delete()
+        } catch (e: S3Exception) {
+            if (e.statusCode() != 403) throw e
+            purgeJobs.addWarning(job, AccountDeletionService.VERSIONS_NOT_PERMITTED)
+        }
     }
 
     /** The file keys the other conversations in [conversationId]'s fork tree still reference. */
@@ -227,6 +264,10 @@ class ContentDeletionService(
 
     private suspend fun deleteVectors(job: PurgeJob) {
         val itemId = job.itemId ?: return
+        if (job.vectorsWaived) {
+            logger.warn("Deletion job {}: an admin waived its vectors", job.jobKey)
+            return purgeJobs.addWarning(job, AccountDeletionService.VECTORS_WAIVED)
+        }
         try {
             when (job.type) {
                 PurgeJobType.CONVERSATION -> retrievalServerClient.deleteConversationVectors(job.customerId, itemId)
@@ -238,11 +279,9 @@ class ContentDeletionService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // The vector DB is the customer's own: its cluster may be gone or
-            // its credentials revoked. After enough attempts, finish without it.
-            if (job.attempts < AccountDeletionService.VECTOR_ATTEMPTS) throw e
-            logger.warn("Deletion job {}: the customer's vector DB could not be reached", job.jobKey)
-            purgeJobs.addWarning(job, "vectors_not_deleted: the customer's vector DB could not be reached")
+            // Never finished without the vectors: the job retries until they
+            // are gone, and support is told once it has taken too long.
+            escalation?.failed(job, e) ?: throw e
         }
     }
 

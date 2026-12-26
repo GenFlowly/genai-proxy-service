@@ -21,7 +21,12 @@ implementation.
 
 ## Running
 
+Every engine route checks the proxy's signature (`hosts/cloud/service_auth.py`).
+With `ENGINE_SERVICE_KEY` set to the server's key the runner signs each request;
+against a local server started with `ENGINE_SERVICE_AUTH=off` it needs none.
+
 ```bash
+ENGINE_SERVICE_KEY=… \
 EVAL_BASE_URL=http://localhost:8000 \
 EVAL_CUSTOMER_ID=CU… \
 EVAL_GRAPH_ID=GRP… \

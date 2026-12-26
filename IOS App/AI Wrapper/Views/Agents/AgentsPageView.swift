@@ -542,7 +542,7 @@ struct AgentDesktopNoticeView: View {
                 .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                 .accessibilityIdentifier("agent-desktop-url")
             Button {
-                UIPasteboard.general.string = url
+                UIPasteboard.general.string = url // nosemgrep: ios-pasteboard-general -- the editor's web address, to open on the person's computer through Universal Clipboard; it holds no content (UA-712)
                 copied = true
             } label: {
                 Text(L(copied ? "common.copyToClipboard.copied" : "common.copyToClipboard.copy"))

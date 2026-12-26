@@ -14,9 +14,13 @@ on:
     - cron: '0 */6 * * *'   # every 6 hours (00/06/12/18 UTC)
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   ping:
     name: Ping Grafana
+    # The production token only from main's copy of this workflow.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:

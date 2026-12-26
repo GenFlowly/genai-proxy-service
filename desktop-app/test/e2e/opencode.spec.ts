@@ -6,7 +6,7 @@ import path from 'path';
 import { LEVEL_DETAILS } from '../../src/adapters/opencode';
 import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { closeApp, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, runDialog, runFoldersOf, runnerState, screenshotOnFailure } from './app';
+import { chosenLevel, closeApp, DIALOG_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, localServerDialog, runDialog, runFoldersOf, runnerState, screenshotOnFailure, sinceClaim } from './app';
 
 function gitRepo(): string {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));
@@ -65,7 +65,8 @@ test.describe('OpenCode jobs, CI mode', () => {
     const dialog = await runDialog(launched.app, job, 'Run OpenCode?');
     await expect(dialog.getByText('OpenCode', { exact: true })).toBeVisible();
     await expect(dialog.locator('input[name=level]')).toHaveCount(3);
-    await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
+    await expect(dialog.locator('input[name=level][value=read]')).toBeChecked();
+    await dialog.locator('input[name=level][value=edit]').check();
     for (const detail of Object.values(LEVEL_DETAILS)) await expect(dialog.getByText(detail, { exact: true })).toBeVisible();
     await expect(dialog.locator('p.note')).toHaveCount(0);
     if (process.env.E2E_SHOT_DIR) await dialog.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'opencode-run-dialog.png') });
@@ -87,7 +88,7 @@ test.describe('OpenCode jobs, CI mode', () => {
   test('a saved "Edit files and run commands" runs OpenCode at that level: its commands run, and nothing is capped', async () => {
     test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode_commands', preferences: { ...SAVED_FOR_CHAT, level: 'edit_and_run' } }, SETTINGS));
-    launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('happy-path', repo) });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('happy-path', repo), profileFiles: chosenLevel(repo, 'edit_and_run') });
     await jobEnded(job, 'finished');
     expect(job.start).toMatchObject({ level: 'edit_and_run', approval: { source: 'chat' } });
     expect(job.start!.approval).not.toHaveProperty('cappedFrom');
@@ -106,10 +107,12 @@ test.describe('OpenCode jobs, CI mode', () => {
         { kind: 'local', id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] },
       ] },
     }, SETTINGS));
+    // The servers were ticked on this Mac before, for this chat (UA-689).
     launched = await launchApp({ startUrl: `${server.url}/`, env: {
       ...openCodeEnv('mcp', repo),
       GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': secret }),
-    } });
+    }, profileFiles: chosenLevel(repo, 'read', ['connector:mcp-github', 'local:lms_fake']) });
+    await (await localServerDialog(launched.app, 'Fake local', await sinceClaim(job, DIALOG_MS))).getByRole('button', { name: 'Allow once' }).click();
     await jobEnded(job, 'finished');
 
     expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);

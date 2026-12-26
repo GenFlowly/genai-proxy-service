@@ -9,6 +9,7 @@ import {
 describe('defaultsCacheService (SeededCache)', () => {
     beforeEach(() => {
         localStorage.clear();
+        sessionStorage.clear();
     });
 
     test('save stores a versioned envelope under a per-customer key and getEnvelope serves it for the same customer only', () => {
@@ -21,15 +22,16 @@ describe('defaultsCacheService (SeededCache)', () => {
             data,
         });
         expect(requestAgentsCache.getEnvelope('CU_SOMEONE_ELSE')).toBeNull();
-        expect(JSON.parse(localStorage.getItem('CU_A_request_agents_cache')!)).toEqual({
+        expect(localStorage.getItem('CU_A_request_agents_cache')).toBeNull();
+        expect(JSON.parse(sessionStorage.getItem('CU_A_request_agents_cache')!)).toEqual({
             customerId: 'CU_A',
             version: 7,
             data,
         });
     });
 
-    test('getEnvelope falls back to a previous session copy in localStorage', () => {
-        localStorage.setItem(
+    test('getEnvelope falls back to the copy the tab stored before a reload', () => {
+        sessionStorage.setItem(
             'CU_LS_customer_agents_cache',
             JSON.stringify({ customerId: 'CU_LS', version: 3, data: { agents: [{ graphId: 'G1' }] } })
         );
@@ -42,7 +44,7 @@ describe('defaultsCacheService (SeededCache)', () => {
     });
 
     test('pre-versioning envelopes normalize to version null (never satisfy a version match)', () => {
-        localStorage.setItem(
+        sessionStorage.setItem(
             'CU_OLD_customer_agents_cache',
             JSON.stringify({ customerId: 'CU_OLD', data: { agents: [] } })
         );
@@ -50,13 +52,13 @@ describe('defaultsCacheService (SeededCache)', () => {
         expect(customerAgentsCache.getEnvelope('CU_OLD')?.version).toBeNull();
     });
 
-    test('getEnvelope survives a corrupt localStorage entry', () => {
-        localStorage.setItem('CU_CORRUPT_customer_agents_cache', 'not json');
+    test('getEnvelope survives a corrupt stored entry', () => {
+        sessionStorage.setItem('CU_CORRUPT_customer_agents_cache', 'not json');
         expect(customerAgentsCache.getEnvelope('CU_CORRUPT')).toBeNull();
     });
 
     test('an envelope stored under another customer id never leaks across customers', () => {
-        localStorage.setItem(
+        sessionStorage.setItem(
             'CU_X_embedding_models_cache',
             JSON.stringify({ customerId: 'CU_OTHER', version: 1, data: { vendorModels: [] } })
         );

@@ -468,7 +468,7 @@ private struct ResponseSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     SectionLabel(text: L("conversation.activity.evidence.response"), chips: chips, note: note) {
                         if let text, !running {
-                            Button { UIPasteboard.general.string = text } label: {
+                            Button { Clipboard.copy(text) } label: {
                                 Text(L("conversation.activity.steps.copy")).webText(13, 500, lineHeight: 16)
                                     .foregroundStyle(AppTheme.primary)
                                     .padding(.vertical, 2)
@@ -1661,7 +1661,7 @@ struct StepReaderSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
                 }
                 Spacer(minLength: 0)
-                Button { UIPasteboard.general.string = shown } label: {
+                Button { Clipboard.copy(shown) } label: {
                     Text(L("conversation.activity.reader.copyAll")).webText(13).foregroundStyle(AppTheme.primary)
                         .frame(minHeight: 30).padding(.horizontal, 4)
                 }

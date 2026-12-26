@@ -16,7 +16,8 @@
  *   {"mcpCall": {"server": "github", "tool": "search_code", "arguments": {}, "id": "toolu_1"}}
  *                                             call a tool on a server from the --mcp-config it
  *                                             was given, really, and print the call and its
- *                                             result as Claude Code's stream-json does
+ *                                             result as Claude Code's stream-json does; ${HOME}
+ *                                             in its arguments is this Mac's home folder
  *   {"mcpCall": {..., "format": "opencode"}}   the same from OpenCode's config (the mcp.servers
  *                                             of OPENCODE_CONFIG_CONTENT), printed as OpenCode's
  *                                             run --format json does
@@ -50,6 +51,7 @@
 const { Buffer } = require('buffer');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -66,7 +68,8 @@ function mcpServer(server, format) {
 }
 
 /** Calls a tool the way the CLI does: starts the server from the MCP setup and talks MCP to it. */
-async function mcpCall({ server, tool, arguments: input = {}, id, format }) {
+async function mcpCall({ server, tool, arguments: given = {}, id, format }) {
+  const input = JSON.parse(JSON.stringify(given).split('${HOME}').join(os.homedir()));
   const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
   const config = mcpServer(server, format);

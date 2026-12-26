@@ -16,6 +16,9 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 
 data class ReceivedShare(val entityId: String, val sharedBy: String?)
 
+/** One share of an item: who it is shared with, as what, and who added it (null on rows from before that was recorded). */
+data class ShareRow(val sharedWith: String, val role: ShareRole, val sharedBy: String?)
+
 /**
  * Data access for the SharedInstructions (generic entity shares) and
  * SharedConversations tables. Returns raw (customerId, role) share pairs —
@@ -122,6 +125,18 @@ class ShareRepository(
         }
     }
 
+    /** Every share of an entity, with who added each, role defaulting to VIEW. */
+    suspend fun getShareRowsForEntity(entityId: String): List<ShareRow> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
+                .indexName(DynamoDBConstants.SHARED_INSTRUCTIONS_GSI_KEY)
+                .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
+                .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(entityId).build()))
+                .build()
+        ).items().mapNotNull { item -> shareRowOf(item, ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())) }.toList()
+    }
+
     suspend fun shareConversationWithCustomer(
         conversationId: String,
         sharedWithCustomerId: String,
@@ -216,8 +231,7 @@ class ShareRepository(
         val response = dynamoDbClient.query(request)
         response.items().mapNotNull { item ->
             val id = item[CONVERSATION_ID_KEY]?.s()
-            val role = ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
-            if (id != null) id to role else null
+            if (id != null) id to conversationRoleOf(item) else null
         }
     }
 
@@ -236,7 +250,33 @@ class ShareRepository(
             .build()
         val item = dynamoDbClient.getItem(request).item()
         if (item.isNullOrEmpty()) null
-        else ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+        else conversationRoleOf(item)
+    }
+
+    /** [customerId]'s direct share of [conversationId] with who added it, or null; PUBLIC is a customer id here like any other. */
+    suspend fun getConversationShareRow(conversationId: String, customerId: String): ShareRow? = withContext(Dispatchers.IO) {
+        val item = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(DynamoDBConstants.SHARED_CONVERSATIONS_TABLE)
+                .key(mapOf(
+                    DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+                ))
+                .build()
+        ).item()
+        if (item.isNullOrEmpty()) null else shareRowOf(item, conversationRoleOf(item))
+    }
+
+    /** Every share of a conversation, with who added each. */
+    suspend fun getShareRowsForConversation(conversationId: String): List<ShareRow> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(DynamoDBConstants.SHARED_CONVERSATIONS_TABLE)
+                .indexName(DynamoDBConstants.SHARED_CONVERSATIONS_GSI_KEY)
+                .keyConditionExpression("$CONVERSATION_ID_KEY = :id")
+                .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(conversationId).build()))
+                .build()
+        ).items().mapNotNull { item -> shareRowOf(item, conversationRoleOf(item)) }.toList()
     }
 
     /** Raw (sharedWithCustomerId, role) pairs for a conversation, role defaulting to VIEW. */
@@ -252,7 +292,16 @@ class ShareRepository(
 
         dynamoDbClient.query(request).items().mapNotNull { item ->
             val customerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null
-            customerId to ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+            customerId to conversationRoleOf(item)
         }
     }
+
+    private fun shareRowOf(item: Map<String, AttributeValue>, role: ShareRole): ShareRow? {
+        val sharedWith = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s() ?: return null
+        return ShareRow(sharedWith, role, item[DynamoDBConstants.SHARED_BY_CUSTOMER_ID_KEY]?.s())
+    }
+
+    /** A conversation share's role. Ownership comes from the conversation's own row only: a share row that says OWNER reads as EDIT. */
+    private fun conversationRoleOf(item: Map<String, AttributeValue>): ShareRole =
+        ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s()).let { if (it == ShareRole.OWNER) ShareRole.EDIT else it }
 }

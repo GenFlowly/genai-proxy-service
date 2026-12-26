@@ -92,7 +92,7 @@ def _set(node_type_map: dict, node_configs: dict, node_id: str, config: dict) ->
         node_configs[node_type] = config
 
 
-def _runs_as(profile: dict, config: dict) -> dict:
+def _runs_as(profile: dict, config: dict, customer_id: str | None = None) -> dict:
     """A step that runs as a helper: the helper's instruction, vendor, model
     and round cap, wherever the step doesn't set its own. Its tools stay the
     step's own (a top-level step's tool loop is part of the graph)."""
@@ -102,7 +102,7 @@ def _runs_as(profile: dict, config: dict) -> dict:
     if not (config.get("system_prompt") or "").strip():
         prompt = profile.get("prompt")
         if not prompt and profile.get("instruction_id"):
-            prompt = get_instruction_text(profile["instruction_id"], profile.get("instruction_version"))
+            prompt = get_instruction_text(profile["instruction_id"], profile.get("instruction_version"), customer_id)
         if prompt:
             config["system_prompt"] = prompt
     if not config.get("vendor") and profile.get("vendor"):
@@ -137,7 +137,8 @@ def attach_helpers(customer_id: str, node_type_map: dict, node_configs: dict) ->
 
     for node_id, helper_id in runs_as.items():
         if helper_id in rows:
-            _set(node_type_map, node_configs, node_id, _runs_as(_profile(rows[helper_id]), node_configs.get(node_id) or {}))
+            runs = _runs_as(_profile(rows[helper_id]), node_configs.get(node_id) or {}, customer_id)
+            _set(node_type_map, node_configs, node_id, runs)
 
     if not helper_ids:
         return

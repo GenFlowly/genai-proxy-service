@@ -38,7 +38,7 @@ export function buildHandlers(store: BuildStore, options: HandlerOptions = {}): 
     ...conversationHandlers(store, { activeRun: options.activeRun }),
     ...projectHandlers(store),
     ...preferenceHandlers(store, (partition, id) => catalog.name(partition, id)),
-    ...mcpServerHandlers(store),
+    ...mcpServerHandlers(store, { forgetApproval: options.connectors?.forgetApproval }),
     ...connectorHandlers(store, options.connectors),
     ...agentHandlers(catalog),
     ...versioningByType(agentsEditHandlers(store, { catalog, startTestRun: options.startTestRun }), itemVersioningHandlers(items)),

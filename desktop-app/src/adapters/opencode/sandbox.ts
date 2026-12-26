@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { appProfilesPrefix, credentialPaths as savedCredentials, personalPaths, workspaceInPersonalFolder } from '../commandRules';
+import { appProfilesPrefix, credentialPaths as savedCredentials, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, workspaceInPersonalFolder } from '../commandRules';
 
 /** macOS's sandbox tool, which Claude Code's own sandbox is built on too. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -12,8 +12,11 @@ export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
  * password of their own OpenCode server, which runs outside any sandbox), plus PyPI's token file.
  */
 export function credentialPaths(home: string): string[] {
-  return [...savedCredentials(home), path.join(home, '.pypirc')];
+  return [...new Set([...savedCredentials(home), path.join(home, '.pypirc')])];
 }
+
+/** Every history file at the top of the home folder (`.<name>_history`), as a sandbox regular expression. */
+export const historyFiles = (home: string) => `^${regexQuote(home)}/\\.[^/]*_history$`;
 
 /**
  * The app's own profiles (its window's sign-in among them), as a regular expression: every folder
@@ -101,6 +104,7 @@ export function shutIn(): string {
 export function deniedReads(home: string): string {
   return `(deny file-read*
   ${subpaths([...credentialPaths(home), ...personalPaths(home)])}
+  (regex #"${historyFiles(home)}")
   (regex #"${appProfiles(home)}"))
 `;
 }
@@ -135,6 +139,25 @@ export interface ProfileOptions {
   socketDirs?: string[];
   /** The commands' shared cache folder (commandCacheFolder). */
   commandCache: string;
+  /** The app's own data folders, by their path: never read or written, wherever they are (UA-681). */
+  appDirs?: string[];
+}
+
+/** A name as a sandbox regular expression that matches it in any case, as macOS's file system does. */
+function anyCase(name: string): string {
+  return [...name].map((c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : regexQuote(c))).join('');
+}
+
+/**
+ * The folder's protected folders and files (commandRules' PROTECTED_WORKSPACE_DIRS and _FILES), at
+ * its top and below, by its path and its real path, in any case, as sandbox regular expressions:
+ * OpenCode may write none of them, nor make, rename or replace one (UA-689, UA-711).
+ */
+export function protectedWorkspaceRegexes(folder: string): string[] {
+  return spellings(folder).flatMap((root) => [
+    ...PROTECTED_WORKSPACE_DIRS.map((dir) => `^${regexQuote(root)}(/.*)?/${anyCase(dir)}(/|$)`),
+    ...PROTECTED_WORKSPACE_FILES.map((file) => `^${regexQuote(root)}(/.*)?/${anyCase(file)}$`),
+  ]);
 }
 
 /** The folders in a run's own folder OpenCode writes: not its config, the agent's note or the profiles. */
@@ -174,8 +197,9 @@ export function openCodeProfile(options: ProfileOptions): string {
     ${writable.map((root) => `(subpath ${quote(root)})`).join('\n    ')}
     ${DEVICES})))
 (deny file-write*
-  ${subpaths(gitPaths(folder))})
-${deniedReads(home)}${reopened.length ? `(allow file-read*\n  ${subpaths(reopened)})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${subpaths(linked)})\n` : ''}(deny network-outbound)
+  ${subpaths(gitPaths(folder))}
+  ${protectedWorkspaceRegexes(folder).map((pattern) => `(regex #"${pattern}")`).join('\n  ')})
+${deniedReads(home)}${(options.appDirs ?? []).length ? `(deny file-read* file-write*\n  ${subpaths((options.appDirs ?? []).flatMap(spellings))})\n` : ''}${reopened.length ? `(allow file-read*\n  ${subpaths(reopened)})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${subpaths(linked)})\n` : ''}(deny network-outbound)
 (allow network-outbound
   (remote ip ${quote(`localhost:${options.proxyPort}`)})
   ${sockets.map((dir) => `(remote unix-socket (subpath ${quote(dir)}))`).join('\n  ')})

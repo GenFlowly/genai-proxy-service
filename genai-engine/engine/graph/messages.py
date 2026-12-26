@@ -14,7 +14,10 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_CLI_MISSING": "{agent} isn't installed on this Mac.",
     "CODING_AGENT_CLI_SIGNED_OUT": "{agent} isn't signed in on this Mac.",
     "CODING_AGENT_NOT_APPROVED": "The coding agent's run wasn't approved on the Mac.",
+    # Nobody answered the run's dialog on the Mac (or the Mac is unattended), so nothing ran.
+    "CODING_AGENT_APPROVAL_NEEDED": "Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.",
     "CODING_AGENT_WORKSPACE_MISSING": "This Mac has no folder for the workspace '{workspace}'.",
+    "CODING_AGENT_WORKSPACE_REFUSED": "The folder for the workspace '{workspace}' holds the app's own data or saved credentials, so no coding agent runs there. Choose the project's own folder in Settings.",
     "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
     "CODING_AGENT_MODEL_UNKNOWN": "{agent} doesn't know the model '{model}'. Choose another model in the step.",
     "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {agent} isn't supported yet. Update Unbiase Code, or use a version it supports.",
@@ -41,6 +44,19 @@ _HOST: dict[str, str] = {
     "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
     # The vendor refused the Mac's WebRTC offer for a voice call, or answered no call.
     "VOICE_CALL_FAILED": "The voice call couldn't be started. Try again.",
+    # A live voice session's connection to the vendor broke; the vendor's own words stay in the log.
+    "VOICE_SESSION_FAILED": "The voice session stopped with an error. Try again.",
+    # A call's sideband was asked to post the model's function calls to a URL: the engine posts nowhere
+    # a caller names; tool outputs go back as conversation.item.create events.
+    "VOICE_WEBHOOK_UNSUPPORTED": "Voice calls don't post to a tool webhook. Send tool outputs as call events instead.",
+    # A request failed inside the engine; the body names the code, never the exception's text.
+    "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
+    "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",
+    # Search can't run until the account has these set up.
+    "SEARCH_EMBEDDING_KEY_MISSING": "Search needs an embedding provider key. Add one in Settings.",
+    "SEARCH_VECTOR_DB_NOT_CONFIGURED": "Search needs a vector database. Set one up in Settings.",
+    # The account's own vector DB address isn't a public https address on port 443 or 19530.
+    "VECTOR_DB_ENDPOINT_REFUSED": "Your vector database's address ({host}) can't be used: it must be a public https address on port 443 or 19530.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",
@@ -242,3 +258,35 @@ def of_failure(e: BaseException, provider: str) -> dict:
     from streaming import user_facing_llm_error
 
     return user_facing_llm_error(e, provider)[1]
+
+
+def vendor_reason(words, *secrets) -> str | None:
+    """A vendor's own words as a caller may see them: redact(strict=True), which
+    masks key-shaped tokens (and `secrets`), collapses whitespace and caps the
+    length; None when nothing is left."""
+    if words is None:
+        return None
+    from encoding_library.observability import redact
+
+    return redact(str(words), *secrets, strict=True)
+
+
+def vendor_failure_text(status, words, *secrets) -> str:
+    """"<status>: <vendor reason>" for a vendor reply that refused us."""
+    reason = vendor_reason(words, *secrets)
+    head = str(status) if status is not None else "error"
+    return f"{head}: {reason}" if reason else head
+
+
+def safe_detail(e: BaseException | None = None, fallback: str = "ENGINE_REQUEST_FAILED", *,
+                vendor_text=None, secrets=()) -> dict:
+    """The `detail` of a failed request (see payload): a message code and its
+    English, never the exception's text, which can quote a key, a URL with its
+    query string, or a prompt. An exception that is a CodedMessage of this
+    catalog keeps its own code and params (the engine wrote those for a person);
+    anything else is `fallback`. `vendor_text`, a vendor's own reason, goes out
+    only through vendor_reason. Log `e` before calling this; it is not returned."""
+    code, params = fallback, {}
+    if isinstance(e, CodedMessage) and getattr(e, "code", None) in ENGLISH:
+        code, params = e.code, dict(getattr(e, "params", {}) or {})
+    return payload(code, params, detail=vendor_reason(vendor_text, *secrets) if vendor_text else None)

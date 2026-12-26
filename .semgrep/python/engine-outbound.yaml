@@ -1,0 +1,171 @@
+rules:
+  # F-09, F-20: the engine reaches URLs that callers, customers or the model
+  # chose only through engine/graph_tools/providers/safe_client.py
+  # (validate_url + request: https, public addresses only, no redirects,
+  # capped body). A raw httpx call with a computed URL bypasses all of it.
+  - id: httpx-outside-safe-client
+    languages: [python]
+    severity: ERROR
+    message: >-
+      httpx is called with a URL that is not a literal. If any part of the URL
+      comes from a request, a stored customer record, a tool argument or the
+      model, call safe_client.request(...) instead (it validates the address
+      on every call and never follows redirects). A URL built only from
+      configuration we own is fine: say so in review and keep
+      follow_redirects=False (AGENTS.md section 0, rule 5).
+    metadata:
+      finding: F-09, F-20
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+    paths:
+      include:
+        - "genai-engine/**/*.py"
+        - "encoding-server/**/*.py"
+        - "encoding-library/**/*.py"
+      exclude:
+        - "**/safe_client.py"
+        - "genai-engine/evals/**"
+        - "**/tests/**"
+        - "**/test_*.py"
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      async with httpx.AsyncClient(...) as $C:
+                          ...
+                  - pattern-inside: |
+                      with httpx.Client(...) as $C:
+                          ...
+                  - pattern-inside: |
+                      $C = httpx.AsyncClient(...)
+                      ...
+                  - pattern-inside: |
+                      $C = httpx.Client(...)
+                      ...
+                  - pattern-inside: |
+                      def $F(..., $C: httpx.AsyncClient, ...):
+                          ...
+                  - pattern-inside: |
+                      async def $F(..., $C: httpx.AsyncClient, ...):
+                          ...
+                  - pattern-inside: |
+                      def $F(..., $C: httpx.Client, ...):
+                          ...
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: $C.$VERB($URL, ...)
+                          - pattern: $C.$VERB(..., url=$URL, ...)
+                      - metavariable-regex:
+                          metavariable: $VERB
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern: $C.request($METHOD, $URL, ...)
+                  - pattern: $C.request(..., url=$URL, ...)
+                  - pattern: $C.stream($METHOD, $URL, ...)
+                  - pattern: $C.stream(..., url=$URL, ...)
+                  - pattern: $C.build_request($METHOD, $URL, ...)
+                  - pattern: $C.build_request(..., url=$URL, ...)
+          # A client kept on the instance (self._client = httpx.AsyncClient(...)
+          # in __init__) and used from another method.
+          - patterns:
+              - pattern-inside: |
+                  class $K(...):
+                      ...
+              - pattern-either:
+                  - pattern-inside: |
+                      class $K(...):
+                          ...
+                          def __init__(self, ...):
+                              ...
+                              self.$ATTR = httpx.$CLIENT(...)
+                          ...
+                  - pattern-inside: |
+                      class $K:
+                          ...
+                          def __init__(self, ...):
+                              ...
+                              self.$ATTR = httpx.$CLIENT(...)
+                          ...
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: self.$ATTR.$VERB($URL, ...)
+                          - pattern: self.$ATTR.$VERB(..., url=$URL, ...)
+                      - metavariable-regex:
+                          metavariable: $VERB
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern: self.$ATTR.request($METHOD, $URL, ...)
+                  - pattern: self.$ATTR.request(..., url=$URL, ...)
+                  - pattern: self.$ATTR.stream($METHOD, $URL, ...)
+                  - pattern: self.$ATTR.stream(..., url=$URL, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern: httpx.$VERB($URL, ...)
+                  - pattern: httpx.$VERB(..., url=$URL, ...)
+              - metavariable-regex:
+                  metavariable: $VERB
+                  regex: ^(get|post|put|patch|delete|head|options)$
+          - pattern: httpx.request($METHOD, $URL, ...)
+          - pattern: httpx.request(..., url=$URL, ...)
+          - pattern: httpx.stream($METHOD, $URL, ...)
+          - pattern: httpx.stream(..., url=$URL, ...)
+      - metavariable-pattern:
+          metavariable: $URL
+          patterns:
+            - pattern-not: |
+                "..."
+
+  # F-09, F-20: following a redirect lets any server the engine reaches send
+  # it on to an address nobody validated (the metadata endpoint, a private
+  # range). Only safe_client follows nothing and checks every hop itself.
+  - id: httpx-follow-redirects
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This httpx client or call follows redirects, so a reachable server can
+      bounce the request to an address nobody validated (a private range, the
+      cloud metadata endpoint). Use safe_client.request(...) for any URL that
+      is not a constant we own, and keep follow_redirects=False everywhere
+      else (AGENTS.md section 0, rule 5).
+    metadata:
+      finding: F-09, F-20
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+    paths:
+      include:
+        - "genai-engine/**/*.py"
+        - "encoding-server/**/*.py"
+        - "encoding-library/**/*.py"
+      exclude:
+        - "**/safe_client.py"
+        - "genai-engine/evals/**"
+        - "**/tests/**"
+        - "**/test_*.py"
+    pattern-either:
+      - pattern: httpx.$CLIENT(..., follow_redirects=True, ...)
+      - pattern: $C.$VERB(..., follow_redirects=True, ...)
+      - pattern: $C.follow_redirects = True
+
+  # F-08: xhtml2pdf fetches every <img>/<link>/@font-face URL itself (urllib,
+  # redirects on) and opens bare paths from disk unless link_callback decides.
+  - id: pisa-without-link-callback
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pisa.CreatePDF without link_callback lets the document fetch any URL
+      and read local files while it renders. Pass a link_callback that allows
+      only data: URIs (or routes fetches through safe_client), and strip raw
+      HTML from model-written markdown before rendering.
+    metadata:
+      finding: F-08
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+    patterns:
+      - pattern-either:
+          - pattern: pisa.CreatePDF(...)
+          - pattern: xhtml2pdf.pisa.CreatePDF(...)
+          - pattern: CreatePDF(...)
+      - pattern-not: pisa.CreatePDF(..., link_callback=$CB, ...)
+      - pattern-not: xhtml2pdf.pisa.CreatePDF(..., link_callback=$CB, ...)
+      - pattern-not: CreatePDF(..., link_callback=$CB, ...)

@@ -82,7 +82,7 @@ class CallControlRegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(control.last_error, "socket torn down")
 
     async def test_sweep_purges_closed_entry_on_next_attach(self):
-        stale = call_control.CallControl("stale", "cust-1", _FakeWS(), None, None)
+        stale = call_control.CallControl("stale", "cust-1", _FakeWS())
         stale.closed = True
         call_control._registry["stale"] = stale
 
@@ -95,7 +95,7 @@ class CallControlRegistryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sweep_closes_and_purges_idle_entry_on_next_attach(self):
         idle_ws = _FakeWS()
-        idle = call_control.CallControl("idle", "cust-1", idle_ws, None, None)
+        idle = call_control.CallControl("idle", "cust-1", idle_ws)
         idle.last_activity = time.time() - call_control.IDLE_REAP_SECONDS - 1
         call_control._registry["idle"] = idle
 
@@ -109,7 +109,7 @@ class CallControlRegistryTests(unittest.IsolatedAsyncioTestCase):
         await _settle(control)
 
     async def test_sweep_keeps_live_recent_entries(self):
-        live = call_control.CallControl("live", "cust-1", _FakeWS(), None, None)
+        live = call_control.CallControl("live", "cust-1", _FakeWS())
         call_control._registry["live"] = live
 
         control = await self._attach("call-5")
@@ -132,8 +132,8 @@ class CallControlRegistryTests(unittest.IsolatedAsyncioTestCase):
         await _settle(control)
 
     async def test_stale_leg_never_evicts_reattached_control(self):
-        old = call_control.CallControl("call-7", "cust-1", _FakeWS(), None, None)
-        replacement = call_control.CallControl("call-7", "cust-1", _FakeWS(), None, None)
+        old = call_control.CallControl("call-7", "cust-1", _FakeWS())
+        replacement = call_control.CallControl("call-7", "cust-1", _FakeWS())
         call_control._registry["call-7"] = replacement
 
         await call_control._reader(old)
@@ -141,6 +141,47 @@ class CallControlRegistryTests(unittest.IsolatedAsyncioTestCase):
 
         await call_control.detach(old)
         self.assertIs(call_control._registry.get("call-7"), replacement)
+
+
+class NoWebhookTests(unittest.IsolatedAsyncioTestCase):
+    """The engine posts a call's function calls to no URL a caller names (F-09)."""
+
+    def setUp(self):
+        call_control._registry.clear()
+
+    def tearDown(self):
+        call_control._registry.clear()
+
+    async def test_a_webhook_url_is_refused_before_anything_opens(self):
+        connect = AsyncMock(return_value=_FakeWS())
+        with patch.object(call_control.websockets, "connect", connect):
+            for url in ("http://genai-retrieval-server-production.flycast/runs/r1/cancel",
+                        "http://169.254.169.254/latest/meta-data/", "https://example.com/hook"):
+                with self.assertRaises(call_control.WebhookRefused) as ctx:
+                    await call_control.attach("call-w", "sk-test", "cust-1", None, url, "s3cret")
+                self.assertIsInstance(ctx.exception, PermissionError)
+                self.assertEqual(ctx.exception.code, "VOICE_WEBHOOK_UNSUPPORTED")
+        connect.assert_not_awaited()
+        self.assertNotIn("call-w", call_control._registry)
+
+    async def test_a_function_call_is_answered_without_any_http_request(self):
+        import json
+
+        import httpx
+
+        done = json.dumps({"type": "response.done", "response": {"output": [
+            {"type": "function_call", "name": "lookup", "call_id": "fc-1",
+             "arguments": '{"url": "http://169.254.169.254/"}'}]}})
+        ws = _FakeWS([done])
+        with patch.object(call_control.websockets, "connect", AsyncMock(return_value=ws)), \
+                patch.object(httpx, "AsyncClient", side_effect=AssertionError("no HTTP from a voice call")):
+            control = await call_control.attach("call-f", "sk-test", "cust-1", None)
+            await control.reader_task
+        outputs = [json.loads(m) for m in ws.sent]
+        self.assertEqual(outputs[0]["item"]["call_id"], "fc-1")
+        self.assertIn("No tool webhook configured", outputs[0]["item"]["output"])
+        self.assertEqual(outputs[1], {"type": "response.create"})
+        self.assertEqual(control.tool_calls_relayed, 1)
 
 
 if __name__ == "__main__":

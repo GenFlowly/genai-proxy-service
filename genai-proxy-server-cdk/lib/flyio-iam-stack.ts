@@ -1,14 +1,41 @@
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import { IKey } from 'aws-cdk-lib/aws-kms';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { RESOURCE_NAMES } from './constants';
-import { STAGES } from '@genflowly/cdk-commons';
+import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
 
 // IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
 const DYNAMODB_TABLES_PER_POLICY = 40;
+
+// Tables deleted from AWS whose entries stay in the DynamoDB stack's list only to hold their
+// place in the grant groups below. They get no grant: a table created later under the same
+// name would otherwise inherit read/write for both Fly apps.
+const DELETED_TABLES = new Set(['SystemVendorApiKeys']);
+
+export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
+
+// Each Fly user holds one access key per generation listed for its stage, and the secrets
+// below carry the newest one. A rotation takes two deploys so the apps never hold a deleted
+// key: first add a generation (the apps move to its key while the old key still works), then
+// drop the old generation. Generation 0 is the key each user was created with. Generation 1
+// replaces the keys printed in CI logs before UA-678; generation 0 is dropped by a later push.
+export const FLY_ACCESS_KEY_GENERATIONS: Record<STAGES, number[]> = {
+    [STAGES.BETA]: [0, 1],
+    [STAGES.GAMMA]: [0],
+    [STAGES.PROD]: [0, 1],
+};
+
+// The Fly apps' credentials live only in these Secrets Manager secrets: never in a stack
+// output, which CloudFormation keeps and every `cdk deploy` prints (UA-678).
+export const flyioSecretNames = (stage: STAGES) => ({
+    proxyAwsAccessKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-proxy-aws-access-key`,
+    retrievalAwsAccessKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-retrieval-aws-access-key`,
+    engineServiceKey: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-engine-service-key`,
+});
 
 export interface FlyioIamStackProps extends cdk.StackProps {
     stage: STAGES;
@@ -17,6 +44,8 @@ export interface FlyioIamStackProps extends cdk.StackProps {
     sealingKey: IKey;
     attachmentsBucket: IBucket;
     desktopReleasesBucket: IBucket;
+    /** Defaults to FLY_ACCESS_KEY_GENERATIONS for the stage. */
+    accessKeyGenerations?: number[];
 }
 
 export class FlyioIamStack extends cdk.Stack {
@@ -66,10 +95,12 @@ export class FlyioIamStack extends cdk.Stack {
                             'dynamodb:DeleteItem',
                             'dynamodb:DescribeTable',
                         ],
-                        resources: group.flatMap((table) => [
-                            table.tableArn,
-                            `${table.tableArn}/index/*`,
-                        ]),
+                        resources: group
+                            .filter((table) => !DELETED_TABLES.has(table.tableName))
+                            .flatMap((table) => [
+                                table.tableArn,
+                                `${table.tableArn}/index/*`,
+                            ]),
                     }),
                 ],
             });
@@ -104,12 +135,14 @@ export class FlyioIamStack extends cdk.Stack {
                 new iam.PolicyStatement({
                     // Tag/delete is deliberately limited to customer-owned
                     // keys — the purge pipeline tags and removes customer
-                    // attachments but never touches other prefixes.
-                    actions: ['s3:DeleteObject', 's3:GetObjectTagging', 's3:PutObjectTagging'],
+                    // attachments but never touches other prefixes. The bucket
+                    // is versioned, so an erasure deletes the noncurrent versions
+                    // of those keys too (UA-704).
+                    actions: ['s3:DeleteObject', 's3:DeleteObjectVersion', 's3:GetObjectTagging', 's3:PutObjectTagging'],
                     resources: [props.attachmentsBucket.arnForObjects('customers/*')],
                 }),
                 new iam.PolicyStatement({
-                    actions: ['s3:ListBucket'],
+                    actions: ['s3:ListBucket', 's3:ListBucketVersions'],
                     resources: [props.attachmentsBucket.bucketArn],
                 }),
             ],
@@ -196,38 +229,87 @@ export class FlyioIamStack extends cdk.Stack {
         props.sealingKey.grant(flyioUser, 'kms:GetPublicKey');
         props.sealingKey.grant(retrievalServerUser, 'kms:Decrypt');
 
-        // Grant access to invoke Lambda functions
+        // The admin audit log is append-only for both apps, whatever the table grants above say:
+        // the proxy only puts and queries rows (AdminAuditLogRepository) and the engine never
+        // touches the table. DynamoDB's TTL expires rows without either user's permissions.
+        const adminAuditLogArn = `arn:${cdk.Aws.PARTITION}:dynamodb:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:table/${ADMIN_AUDIT_LOG_TABLE}`;
+        const auditLogRewrites = [
+            'dynamodb:UpdateItem',
+            'dynamodb:DeleteItem',
+            'dynamodb:BatchWriteItem',
+            'dynamodb:PartiQLUpdate',
+            'dynamodb:PartiQLDelete',
+        ];
         flyioUser.addToPrincipalPolicy(new iam.PolicyStatement({
-            actions: ['lambda:InvokeFunction'],
-            resources: ['*'], // Can be scoped down to specific lambda ARNs if known
+            effect: iam.Effect.DENY,
+            actions: auditLogRewrites,
+            resources: [adminAuditLogArn],
+        }));
+        retrievalServerUser.addToPrincipalPolicy(new iam.PolicyStatement({
+            effect: iam.Effect.DENY,
+            actions: [...auditLogRewrites, 'dynamodb:PutItem', 'dynamodb:PartiQLInsert'],
+            resources: [adminAuditLogArn],
         }));
 
-        // Create access keys for the users
-        const accessKey = new iam.AccessKey(this, 'FlyioUserAccessKey', { user: flyioUser });
-        const retrievalAccessKey = new iam.AccessKey(this, 'RetrievalServerAccessKey', { user: retrievalServerUser });
+        const generations = [...new Set(props.accessKeyGenerations ?? FLY_ACCESS_KEY_GENERATIONS[props.stage])];
+        if (generations.length < 1 || generations.length > 2 || generations.some((g) => !Number.isInteger(g) || g < 0)) {
+            throw new Error('Each Fly user holds one or two access key generations, numbered from 0');
+        }
+        const newest = Math.max(...generations);
+        const newestKeyOf = (user: iam.User, id: string) => {
+            const keys = new Map(generations.map((g) => [g, new iam.AccessKey(this, g === 0 ? id : `${id}G${g}`, { user })]));
+            return keys.get(newest)!;
+        };
+        const accessKey = newestKeyOf(flyioUser, 'FlyioUserAccessKey');
+        const retrievalAccessKey = newestKeyOf(retrievalServerUser, 'RetrievalServerAccessKey');
 
-        // Output the credentials so they can be securely added to Fly.io.
-        // The proxy deploy reads the FlyioAws* pair (the Proxy* pair is the
-        // same key under its per-app name); the retrieval deploy reads the
-        // Retrieval* pair.
-        new cdk.CfnOutput(this, 'FlyioAwsAccessKeyId', {
-            value: accessKey.accessKeyId,
-            description: 'Set this as AWS_ACCESS_KEY_ID in Fly.io secrets',
+        const secretNames = flyioSecretNames(props.stage);
+        const proxyKeySecret = new secretsmanager.Secret(this, 'ProxyAwsAccessKeySecret', {
+            secretName: secretNames.proxyAwsAccessKey,
+            description: 'AWS access key of the proxy server Fly.io app',
+            secretObjectValue: {
+                accessKeyId: cdk.SecretValue.unsafePlainText(accessKey.accessKeyId),
+                secretAccessKey: accessKey.secretAccessKey,
+            },
+        });
+        const retrievalKeySecret = new secretsmanager.Secret(this, 'RetrievalAwsAccessKeySecret', {
+            secretName: secretNames.retrievalAwsAccessKey,
+            description: 'AWS access key of the retrieval server Fly.io app',
+            secretObjectValue: {
+                accessKeyId: cdk.SecretValue.unsafePlainText(retrievalAccessKey.accessKeyId),
+                secretAccessKey: retrievalAccessKey.secretAccessKey,
+            },
         });
 
-        new cdk.CfnOutput(this, 'FlyioAwsSecretAccessKey', {
-            value: accessKey.secretAccessKey.unsafeUnwrap(), // Only outputs once at creation time
-            description: 'Set this as AWS_SECRET_ACCESS_KEY in Fly.io secrets',
+        // The key the proxy signs its engine requests with and the engine verifies them by
+        // (ENGINE_SERVICE_KEY on both Fly apps). Generated by Secrets Manager, so it never
+        // appears in the template.
+        const engineServiceKeySecret = new secretsmanager.Secret(this, 'EngineServiceKeySecret', {
+            secretName: secretNames.engineServiceKey,
+            description: 'Key the proxy server signs its requests to the engine with',
+            generateSecretString: {
+                passwordLength: 64,
+                excludePunctuation: true,
+                includeSpace: false,
+            },
         });
 
+        // The deploy workflows read these secrets, and only these, to set the Fly apps' keys.
+        new iam.ManagedPolicy(this, 'GitHubActionsFlyioSecretsRead', {
+            users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
+            statements: [
+                new iam.PolicyStatement({
+                    actions: ['secretsmanager:GetSecretValue'],
+                    resources: [proxyKeySecret.secretArn, retrievalKeySecret.secretArn, engineServiceKeySecret.secretArn],
+                }),
+            ],
+        });
+
+        // Not secret: the workflows find the secrets by these ARNs, and a changed key id
+        // tells the production deploy that this deploy replaced the keys.
         new cdk.CfnOutput(this, 'ProxyAwsAccessKeyId', {
             value: accessKey.accessKeyId,
             description: 'AWS_ACCESS_KEY_ID of the proxy server Fly.io app',
-        });
-
-        new cdk.CfnOutput(this, 'ProxyAwsSecretAccessKey', {
-            value: accessKey.secretAccessKey.unsafeUnwrap(),
-            description: 'AWS_SECRET_ACCESS_KEY of the proxy server Fly.io app',
         });
 
         new cdk.CfnOutput(this, 'RetrievalAwsAccessKeyId', {
@@ -235,9 +317,19 @@ export class FlyioIamStack extends cdk.Stack {
             description: 'AWS_ACCESS_KEY_ID of the retrieval server Fly.io app',
         });
 
-        new cdk.CfnOutput(this, 'RetrievalAwsSecretAccessKey', {
-            value: retrievalAccessKey.secretAccessKey.unsafeUnwrap(),
-            description: 'AWS_SECRET_ACCESS_KEY of the retrieval server Fly.io app',
+        new cdk.CfnOutput(this, 'ProxyAwsAccessKeySecretArn', {
+            value: proxyKeySecret.secretArn,
+            description: 'Secrets Manager secret holding the proxy server Fly.io app AWS key',
+        });
+
+        new cdk.CfnOutput(this, 'RetrievalAwsAccessKeySecretArn', {
+            value: retrievalKeySecret.secretArn,
+            description: 'Secrets Manager secret holding the retrieval server Fly.io app AWS key',
+        });
+
+        new cdk.CfnOutput(this, 'EngineServiceKeySecretArn', {
+            value: engineServiceKeySecret.secretArn,
+            description: 'Secrets Manager secret holding ENGINE_SERVICE_KEY of both Fly.io apps',
         });
     }
 }

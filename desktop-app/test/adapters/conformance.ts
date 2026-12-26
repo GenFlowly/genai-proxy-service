@@ -14,6 +14,8 @@ export interface ConformanceSpec {
   cliPathEnv: string;
   /** The exact flags each permission level gives, and the CLI's skip-everything flags none may contain. */
   levelFlags: Record<PermissionLevel, string[]>;
+  /** The folder the level flags are given for (/tmp when left out): Codex's profile reads what is in it, so its spec names an empty one. */
+  flagsFolder?: string;
   forbiddenFlags: string[];
   /** The version its version fixture reports. */
   version: string;
@@ -245,7 +247,7 @@ export function describeConformance(spec: ConformanceSpec): void {
     });
 
     it.each(PERMISSION_LEVELS)('the %s level gives exactly the recorded flags, and never a skip-everything flag', (level) => {
-      const args = spec.make().args({ prompt: 'p', folder: '/tmp', level });
+      const args = spec.make().args({ prompt: 'p', folder: spec.flagsFolder ?? '/tmp', level });
       const flags = spec.levelFlags[level];
       const at = args.findIndex((_, i) => flags.every((flag, j) => args[i + j] === flag));
       expect(at).toBeGreaterThan(-1);

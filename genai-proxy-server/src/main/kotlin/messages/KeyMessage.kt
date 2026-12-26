@@ -21,8 +21,11 @@ enum class KeyMessage(override val english: String) : ServerMessage {
     KEY_SEALING_KEY_CHANGED("This key was encrypted with an older setup. Save it again."),
     KEY_SEALING_UNAVAILABLE("Keys can't be saved right now. Try again shortly."),
     KEY_PLAINTEXT_REFUSED("This version of the app can't save keys any more. Update the app, then save the key again."),
+    KEY_VECTOR_DB_ENDPOINT_REFUSED("The vector database endpoint must be https on a public host name, port 443 or 19530 ({reason})."),
     KEY_DEVELOPER_NAME_LENGTH_INVALID("Key name must be between 1 and 100 characters"),
     KEY_DEVELOPER_NOT_FOUND("API key not found"),
+    /** A developer API key past its expiresAt: 401, the caller makes a new key. */
+    KEY_DEVELOPER_EXPIRED("This API key has expired. Create a new one in Settings → Developer."),
     KEY_REJECTED("The provider rejected this key. Check the key and your account with the provider, then try again."),
     KEY_VALIDATION_UNAVAILABLE("The key couldn't be checked with the provider right now. Try again shortly."),
 }

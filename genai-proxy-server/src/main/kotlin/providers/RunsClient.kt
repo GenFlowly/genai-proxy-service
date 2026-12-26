@@ -194,6 +194,7 @@ class RunsClient(
         )
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/runs") {
+                engineCustomer(customerId)
                 contentType(ContentType.Application.Json)
                 setBody(payload)
                 timeout { requestTimeoutMillis = 30_000L }
@@ -228,8 +229,11 @@ class RunsClient(
      * answer step doesn't stream tokens, e.g. a pipeline's report). A run that can't
      * be reached again, or ends without its terminal event, ends on
      * [STOP_REASON_INTERRUPTED].
+     *
+     * [customerId] is the account the run belongs to: the engine serves a
+     * run's routes only for the customer it was started for.
      */
-    fun streamRun(runId: String, fromSeq: Long = 0): Flow<StreamChunk> = channelFlow {
+    fun streamRun(customerId: String, runId: String, fromSeq: Long = 0): Flow<StreamChunk> = channelFlow {
         logger.info { "Reattaching to durable run $runId from seq $fromSeq" }
         var lastSeq = fromSeq
         var restarted = false
@@ -242,6 +246,7 @@ class RunsClient(
         while (true) {
             try {
                 httpClient.prepareGet("$retrievalServerUrl/runs/$runId/stream?from_seq=$lastSeq") {
+                    engineCustomer(customerId)
                     // A durable run can outlive the request timeout; only the socket
                     // timeout (gap between events) guards against a stalled tail.
                     timeout {
@@ -329,7 +334,7 @@ class RunsClient(
                 // The run went terminal without publishing its outcome (an
                 // exception in the workflow, or recovery attempts exhausted). A
                 // user cancel also ends this way and is already handled upstream.
-                if (getRunStatus(runId)?.status != "CANCELLED") {
+                if (getRunStatus(customerId, runId)?.status != "CANCELLED") {
                     logger.error { "Durable run $runId ended without its terminal event" }
                     send(StreamChunk.StopReason(STOP_REASON_INTERRUPTED))
                 }
@@ -349,8 +354,9 @@ class RunsClient(
      * (POST /runs/{id}/resume). The in-graph consumer arrives in P2; this wires
      * the durable delivery channel. [resultsJson] is sent as the request body.
      */
-    suspend fun resumeRun(runId: String, resultsJson: String): Boolean = try {
+    suspend fun resumeRun(customerId: String, runId: String, resultsJson: String): Boolean = try {
         val response = httpClient.post("$retrievalServerUrl/runs/$runId/resume") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(resultsJson)
         }
@@ -363,8 +369,8 @@ class RunsClient(
     }
 
     /** Cancels a run and drops its event channel (POST /runs/{id}/cancel). */
-    suspend fun cancelRun(runId: String): Boolean = try {
-        val response = httpClient.post("$retrievalServerUrl/runs/$runId/cancel")
+    suspend fun cancelRun(customerId: String, runId: String): Boolean = try {
+        val response = httpClient.post("$retrievalServerUrl/runs/$runId/cancel") { engineCustomer(customerId) }
         response.status.isSuccess().also {
             if (!it) logger.warn { "Cancel run $runId returned ${response.status}" }
         }
@@ -374,8 +380,8 @@ class RunsClient(
     }
 
     /** Fetches a run's status/result (GET /runs/{id}); null if unknown/unreachable. */
-    suspend fun getRunStatus(runId: String): RunStatus? = try {
-        val response = httpClient.get("$retrievalServerUrl/runs/$runId")
+    suspend fun getRunStatus(customerId: String, runId: String): RunStatus? = try {
+        val response = httpClient.get("$retrievalServerUrl/runs/$runId") { engineCustomer(customerId) }
         if (!response.status.isSuccess()) {
             null
         } else {

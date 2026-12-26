@@ -74,8 +74,8 @@ class ProviderStatsRecordingTest {
                 entitlements = any(), turnId = any(), testRun = any()
             )
         } answers { "run_compare" }
-        every { runsClient.streamRun(any(), any()) } answers {
-            flowOf(StreamChunk.RunStarted(firstArg(), 0, null), *events.map { StreamChunk.Activity(it) }.toTypedArray(),
+        every { runsClient.streamRun(any(), any(), any()) } answers {
+            flowOf(StreamChunk.RunStarted(secondArg(), 0, null), *events.map { StreamChunk.Activity(it) }.toTypedArray(),
                 StreamChunk.Content("The report."))
         }
     }

@@ -4,7 +4,8 @@
  *
  *   { "currentRelease": "0.2.1", "minimumVersion": "0.2.0",
  *     "releases": [ { "version": "0.2.1", "build": "57", "pubDate": "2026-12-22T10:00:00Z", "commit": "8cd7b7cb…",
- *                     "arch": "arm64", "notes": "…", "zip": "0.2.1/Unbiase Code-0.2.1.zip", "dmg": "0.2.1/Unbiase Code-0.2.1.dmg" } ] }
+ *                     "arch": "arm64", "notes": "…", "zip": "0.2.1/Unbiase Code-0.2.1.zip", "sha256": "…",
+ *                     "dmg": "0.2.1/Unbiase Code-0.2.1.dmg" } ] }
  *
  * Newest release first. Versions are major.minor.patch, compared number by number. minimumVersion
  * is optional: apps below it must update. `commit` is what the release was built from; the next
@@ -12,7 +13,9 @@
  * update toast then names only the version. `arch` is which Macs the release runs on: "arm64"
  * (Apple silicon only, every release since 2026-12-23) or "universal" (Apple silicon and Intel);
  * a release without it is universal, from before the key. The proxy passes it through the feed and
- * an Intel Mac's app declines a release it can't run instead of downloading it.
+ * an Intel Mac's app declines a release it can't run instead of downloading it. `sha256` is the
+ * zip's SHA-256, computed by `add` from the built zip (--zip-file); the proxy passes it through the
+ * feed and the app refuses an update whose zip doesn't match it, or that has none (UA-711).
  *
  * `models` (optional) lists the embedding model packages the Mac app may download (UA-475,
  * UA-476), one entry per model id, as scripts/models/fetch.mjs --entry writes them plus the
@@ -36,7 +39,7 @@
  *   node scripts/manifest.js last-commit [--in releases.json]
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
  *     --version 0.2.1 --build 57 [--commit <sha>] [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
- *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>] [--arch arm64|universal]
+ *     [--commit-notes "…"] --zip <key> --zip-file <the built zip> --dmg <key> [--pub-date <ISO>] [--arch arm64|universal]
  *     [--engine <engine version>] [--minimum-macos 14.0]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
  *   git log --format=%B%x00 <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
@@ -59,6 +62,7 @@
  * stage must have one already. `add-engine` does the same for an engine package, by version; an
  * entry for a version already listed replaces it. A release given --engine needs that version listed.
  */
+const crypto = require('crypto');
 const fs = require('fs');
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -226,9 +230,9 @@ function required(value, what) {
  * above the newest release, when the arch isn't one of ARCHES, or when the minimum is malformed or
  * above the new version.
  */
-function addRelease(manifest, release, { minimumVersion } = {}) {
+function addRelease(manifest, release, { minimumVersion, requireSha256 = true } = {}) {
   if (manifest !== null && manifest !== undefined) checkManifest(manifest);
-  const { version, build, pubDate, commit, notes, zip, dmg, arch = DEFAULT_ARCH, engine, minimumMacOS = MINIMUM_MACOS } = release || {};
+  const { version, build, pubDate, commit, notes, zip, sha256, dmg, arch = DEFAULT_ARCH, engine, minimumMacOS = MINIMUM_MACOS } = release || {};
   parseVersion(version);
   parseArch(arch);
   parseMacOS(minimumMacOS);
@@ -250,6 +254,8 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
   const sha = typeof commit === 'string' ? commit.trim().toLowerCase() : '';
   if (sha && !COMMIT.test(sha)) throw new Error(`The commit "${commit}" isn't a git SHA.`);
   const text = typeof notes === 'string' ? notes.trim() : '';
+  const digest = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+  if (digest ? !SHA256.test(digest) : requireSha256) throw new Error("The ZIP's SHA-256 is missing or isn't 64 hex digits: give --zip-file, the built zip.");
   const entry = {
     version,
     build: buildNumber,
@@ -260,6 +266,7 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
     ...(engine ? { engine } : {}),
     ...(text ? { notes: text } : {}),
     zip: required(zip, 'the ZIP\'s key'),
+    ...(digest ? { sha256: digest } : {}),
     dmg: required(dmg, 'the DMG\'s key'),
   };
 
@@ -394,6 +401,20 @@ function given(value) {
   return typeof value === 'string' && value.trim() !== '';
 }
 
+/** A file's SHA-256, lowercase hex, read a piece at a time. */
+function fileSha256(file) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = new Uint8Array(1 << 20);
+    let read;
+    while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, read));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
 /** The time now as the manifest writes it: ISO 8601 in UTC, to the second. */
 function releaseDate(now = new Date()) {
   return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -418,7 +439,7 @@ function parseArgs(argv) {
 }
 
 const KNOWN = {
-  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'arch', 'engine', 'minimum-macos', 'dryRun'],
+  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'zip-file', 'dmg', 'pub-date', 'arch', 'engine', 'minimum-macos', 'dryRun'],
   'add-model': ['in', 'out', 'entry', 'package', 'pub-date', 'dryRun'],
   'add-engine': ['in', 'out', 'entry', 'package', 'pub-date', 'dryRun'],
   released: ['in', 'version'],
@@ -426,7 +447,7 @@ const KNOWN = {
   'last-commit': ['in'],
   'commit-notes': [],
 };
-const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] [--commit-notes …] --zip … --dmg … [--arch arm64|universal]\n'
+const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] [--commit-notes …] --zip … --zip-file … --dmg … [--arch arm64|universal]\n'
   + '       node scripts/manifest.js released [--in releases.json] --version …\n'
   + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
   + '       node scripts/manifest.js last-commit [--in releases.json]\n'
@@ -503,6 +524,9 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
       + `Raise package.json's version to ${unreached[0]} so this release is ${unreached[0]}.`);
   }
   const fromFile = notesFile ? notesFor(notesFile, options.version) : {};
+  // A dry run before the build checks the rest; the release written always carries the zip's SHA-256.
+  if (!options.dryRun && !given(options['zip-file'])) throw new Error('Give --zip-file, the built zip, so its SHA-256 goes in the release.');
+  const sha256 = given(options['zip-file']) ? fileSha256(options['zip-file']) : undefined;
   const arch = parseArch(given(options.arch) ? options.arch.trim() : DEFAULT_ARCH, 'arch');
   const notes = notesForArch([options.notes, fromFile.notes, options['commit-notes']].find(given) ?? '', arch);
   const next = addRelease(current, {
@@ -513,10 +537,11 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
     arch,
     notes,
     zip: options.zip,
+    sha256,
     dmg: options.dmg,
     ...(given(options.engine) && { engine: options.engine.trim() }),
     ...(given(options['minimum-macos']) && { minimumMacOS: options['minimum-macos'].trim() }),
-  }, { minimumVersion: given(options.minimum) ? options.minimum : fromFile.minimumVersion });
+  }, { minimumVersion: given(options.minimum) ? options.minimum : fromFile.minimumVersion, requireSha256: !options.dryRun });
 
   const minimum = next.minimumVersion ? `, minimum ${next.minimumVersion}` : '';
   const first = current ? `after ${current.currentRelease}` : 'the first release';
@@ -529,7 +554,7 @@ function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.r
   return next;
 }
 
-module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, addModel, addEngine, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, unreachedNotes, releaseDate, cli };
+module.exports = { ARCHES, ARCH_NOTE, compareVersions, isVersion, addRelease, addModel, addEngine, isReleased, nextVersion, lastCommit, notesFor, notesForArch, notesFromCommits, unreachedNotes, releaseDate, fileSha256, cli };
 
 if (require.main === module) {
   try {

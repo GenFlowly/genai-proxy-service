@@ -8,6 +8,8 @@ export interface McpServerOption {
   name: string;
   /** A local server that is started with secrets. */
   hasSecrets?: boolean;
+  /** Ticked when the dialog opens: a saved preference's servers, which the person confirms (UA-689). */
+  ticked?: boolean;
 }
 
 export type LocalServer = Extract<JobMcpServer, { kind: 'local' }>;

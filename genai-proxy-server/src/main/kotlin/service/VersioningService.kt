@@ -138,6 +138,8 @@ class VersioningService(
     private val repo: EntityVersionRepository,
     private val profiles: CustomerProfileRepository?,
     adapters: List<VersionedAdapter>,
+    /** Refuses a developer key's writes of what can steer a Coding step; without it, none is refused here. */
+    private val keyWrites: DeveloperKeyWrites? = null,
 ) {
     private val adapters = adapters.associateBy { it.type }
 
@@ -159,7 +161,7 @@ class VersioningService(
             type = type.path,
             entityId = id,
             publishedVersion = published.version,
-            versions = shown.map { summary(it, names) },
+            versions = shown.map { summary(it, names, AuthorView(customerId, published.editable || admin)) },
             nextBefore = if (rows.size > page) shown.last().version else null,
             draft = draft?.let(::draftSummary),
         )
@@ -171,7 +173,11 @@ class VersioningService(
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to version)
         val snapshot = parse(row.snapshot ?: "null")
-        return VersionDetailResponse(summary(row, usernames(listOf(row.authorId))), snapshot, adapter.render(customerId, snapshot))
+        return VersionDetailResponse(
+            summary(row, usernames(listOf(row.authorId)), AuthorView(customerId, published.editable || admin)),
+            snapshot,
+            adapter.render(customerId, snapshot),
+        )
     }
 
     suspend fun draft(customerId: String, type: VersionedType, id: String, admin: Boolean = false): DraftResponse {
@@ -188,7 +194,9 @@ class VersioningService(
 
     /** Starts [customerId]'s draft of a new item [id] with [snapshot]: version 0, which nobody else sees, until its first commit. */
     suspend fun startDraft(customerId: String, type: VersionedType, id: String, snapshot: JsonElement): DraftResponse {
-        val text = adapter(type).normalize(snapshot).toString()
+        val normalized = adapter(type).normalize(snapshot)
+        keyWrites?.requireMayWrite(customerId, type, id, null, normalized)
+        val text = normalized.toString()
         requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
         val saved = repo.saveDraft(type, id, customerId, 0, text, expectedRev = null) ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         logger.info { "Started a draft of new ${type.name} $id for $customerId" }
@@ -201,7 +209,9 @@ class VersioningService(
     ): DraftResponse {
         val adapter = adapter(type)
         val published = editable(adapter, customerId, id, admin)
-        val text = adapter.normalize(req.snapshot).toString()
+        val normalized = adapter.normalize(req.snapshot)
+        keyWrites?.requireMayWrite(customerId, type, id, published, normalized)
+        val text = normalized.toString()
         requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
         adopt(adapter, id, published)
         val current = repo.getDraft(type, id, customerId)
@@ -214,6 +224,7 @@ class VersioningService(
     suspend fun discardDraft(customerId: String, type: VersionedType, id: String, rev: Long?, admin: Boolean = false): DraftResponse {
         val adapter = adapter(type)
         val published = editable(adapter, customerId, id, admin)
+        keyWrites?.requireMayWrite(customerId, type, id, published, repo.getDraft(type, id, customerId)?.snapshot?.let(::parse))
         if (!repo.deleteDraft(type, id, customerId, rev)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         adapter.draftChanged(customerId, id)
         return draftResponse(type, id, published, null)
@@ -224,7 +235,9 @@ class VersioningService(
         val published = editable(adapter, customerId, id, admin)
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, req.version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to req.version)
-        val snapshot = row.snapshot?.let { adapter.restorable(parse(it)).toString() } ?: "null"
+        val restored = row.snapshot?.let { adapter.restorable(parse(it)) }
+        keyWrites?.requireMayWrite(customerId, type, id, published, restored)
+        val snapshot = restored?.toString() ?: "null"
         val saved = repo.saveDraft(type, id, customerId, published.version, snapshot, req.rev, req.version)
             ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         if (req.rev == null) adapter.draftChanged(customerId, id)
@@ -250,6 +263,7 @@ class VersioningService(
             conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to published.version)
         }
         val snapshot = parse(draft.snapshot)
+        keyWrites?.requireMayWrite(customerId, type, id, published, snapshot)
         val created = published.version == 0
         if (!created && canonical(adapter.comparable(snapshot)) == canonical(adapter.comparable(published.snapshot))) {
             repo.deleteDraft(type, id, customerId, draft.rev)
@@ -308,6 +322,7 @@ class VersioningService(
         val adapter = adapter(type)
         val published = editable(adapter, authorId, id)
         val normalized = adapter.normalize(snapshot)
+        keyWrites?.requireMayWrite(authorId, type, id, published, normalized)
         if (canonical(adapter.comparable(normalized)) == canonical(adapter.comparable(published.snapshot))) return published.version
         adopt(adapter, id, published)
         val next = published.version + 1
@@ -404,11 +419,25 @@ class VersioningService(
 
     private fun draftSummary(draft: DraftRow) = DraftSummary(draft.baseVersion, draft.rev, draft.updatedAt, draft.restoredFrom)
 
-    private fun summary(row: VersionRow, names: Map<String, String>) = VersionSummary(
+    /**
+     * Who reads a version's author: [viewer], and whether they can edit the
+     * item ([editor]: its owner, an editor it is shared with, or an admin on
+     * a System item).
+     */
+    private data class AuthorView(val viewer: String, val editor: Boolean)
+
+    /**
+     * A version as [view] may see it. The author's customer id goes only to
+     * the author ("System" to everyone): anyone else gets "", which still
+     * reads as someone else's. The author's username goes to the item's
+     * editors and the author, not to someone who only reads it (a public
+     * link's reader, say), as a shared item's owner lookup does.
+     */
+    private fun summary(row: VersionRow, names: Map<String, String>, view: AuthorView) = VersionSummary(
         version = row.version,
         createdAt = row.createdAt,
-        authorId = row.authorId,
-        authorName = names[row.authorId],
+        authorId = row.authorId.takeIf { it == view.viewer || it == DynamoDBConstants.SYSTEM_GRAPH_OWNER } ?: "",
+        authorName = names[row.authorId]?.takeIf { view.editor || row.authorId == view.viewer },
         reason = row.reason,
         message = row.message,
         details = row.details,

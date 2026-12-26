@@ -42,6 +42,18 @@ struct LoggingErrorReporter: ErrorReporter {
     }
 }
 
+/// A failure as telemetry receives it from `AppObservability.reportable`: no text of its own.
+nonisolated struct ReportedFailure: Error, CustomNSError, CustomStringConvertible {
+    let kind: String
+    var status: Int?
+    var code: String?
+
+    static var errorDomain: String { "ReportedFailure" }
+    var errorCode: Int { status ?? 0 }
+    var errorUserInfo: [String: Any] { code.map { ["code": $0] } ?? [:] }
+    var description: String { ([kind] + [status.map(String.init), code].compactMap { $0 }).joined(separator: " ") }
+}
+
 enum AppObservability {
     private(set) nonisolated(unsafe) static var reporter: ErrorReporter = LoggingErrorReporter()
     private nonisolated(unsafe) static var started = false
@@ -63,7 +75,27 @@ enum AppObservability {
     /// A dropped connection isn't a fault: the reply resumes, so only its giving up is reported.
     static func capture(_ error: Error, context: [String: String] = [:]) {
         guard !NetworkLoss.matches(error) else { return }
-        reporter.capture(error, context: context)
+        reporter.capture(reportable(error), context: context)
+    }
+
+    /// The error as telemetry may see it. A failure whose text came from a server or a vendor, or
+    /// was written for the person, keeps only its kind, status and server message code: the text
+    /// can quote a prompt, a key or the account's data.
+    static func reportable(_ error: Error) -> Error {
+        switch error {
+        case let failure as APIError:
+            return ReportedFailure(kind: "APIError", status: failure.status, code: failure.body.flatMap(ServerMessage.init(body:))?.code)
+        case let failure as StreamGenerationError:
+            return ReportedFailure(kind: "StreamGenerationError", code: failure.serverMessage?.code)
+        case let failure as ReplyRecoveryFailed:
+            return ReplyRecoveryFailed(underlying: reportable(failure.underlying))
+        case is UserFacingError:
+            return ReportedFailure(kind: "UserFacingError")
+        case is DraftSaveFailed:
+            return ReportedFailure(kind: "DraftSaveFailed")
+        default:
+            return error
+        }
     }
     static func captureMessage(_ message: String) { reporter.captureMessage(message) }
 

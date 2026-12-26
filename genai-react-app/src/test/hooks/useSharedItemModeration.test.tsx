@@ -2,7 +2,7 @@ import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
-import { blockUser, getSharedItemOwner, reportContent } from '../../services/moderationService'
+import { blockSharedItemOwner, getSharedItemOwner, reportContent } from '../../services/moderationService'
 import { deleteConversation } from '../../services/conversationHistoryService'
 import { unshareInstruction } from '../../services/instructionService'
 import { unsharePart } from '../../services/partService'
@@ -23,7 +23,7 @@ jest.mock('../../hooks/useResponsiveBreakpoints', () => ({ useResponsiveBreakpoi
 jest.mock('../../services/moderationService', () => ({
     ...jest.requireActual('../../services/moderationService'),
     getSharedItemOwner: jest.fn(),
-    blockUser: jest.fn(),
+    blockSharedItemOwner: jest.fn(),
     reportContent: jest.fn(),
 }))
 jest.mock('../../services/conversationHistoryService', () => ({ deleteConversation: jest.fn() }))
@@ -31,7 +31,7 @@ jest.mock('../../services/instructionService', () => ({ unshareInstruction: jest
 jest.mock('../../services/partService', () => ({ unsharePart: jest.fn() }))
 
 const mockOwner = getSharedItemOwner as jest.Mock
-const mockBlock = blockUser as jest.Mock
+const mockBlock = blockSharedItemOwner as jest.Mock
 const owner = { ownerCustomerId: 'CU-M', ownerUsername: 'mara', ownerName: 'Mara', canBlock: true, canRemove: true, alreadyReported: false }
 
 function Harness({ entityType = 'CONVERSATION', enabled = true, onGone }: { entityType?: 'CONVERSATION' | 'INSTRUCTION' | 'PART'; enabled?: boolean; onGone: () => void }) {
@@ -102,7 +102,7 @@ describe('useSharedItemModeration', () => {
         expect(mockBlock).not.toHaveBeenCalled()
         fireEvent.click(screen.getByTestId('block-confirm-button'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CU-M')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
         expect(mockRefresh).toHaveBeenCalled()
         expect(changed).toHaveBeenCalled()
         expect(mockToast).toHaveBeenCalledWith('Blocked @mara.')
@@ -165,11 +165,26 @@ describe('useSharedItemModeration', () => {
         expect(onGone).not.toHaveBeenCalled()
     })
 
+    test.each([
+        ['no owner id', {}],
+        ["the item's stand-in for the owner id", { ownerCustomerId: 'item:CONVERSATION:item-1' }],
+    ])('a public-link reader, who gets %s, names the owner and still blocks them by the item', async (_, id) => {
+        mockOwner.mockResolvedValue({ ...id, ownerName: 'Mara', canBlock: true, canRemove: false, alreadyReported: false })
+        const onGone = renderHarness()
+        expect(await screen.findByTestId('conversation-block')).toHaveTextContent('Block Mara')
+        fireEvent.click(screen.getByTestId('conversation-block'))
+        fireEvent.click(screen.getByTestId('block-confirm-button'))
+        await waitFor(() => expect(onGone).toHaveBeenCalled())
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockToast).toHaveBeenCalledWith('Blocked Mara.')
+        expect(document.body).not.toHaveTextContent('item:')
+    })
+
     test('Block on the confirmation blocks straight away', async () => {
         const onGone = renderHarness()
         await sendReport('conversation-report')
         fireEvent.click(screen.getByTestId('report-block'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CU-M')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
     })
 })

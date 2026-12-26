@@ -105,6 +105,7 @@ export function guardNavigation(
   contents.on('will-attach-webview', (event) => event.preventDefault());
 }
 
+/** What the web app asks for: the clipboard, full screen, the microphone for voice, and notifications. */
 const ALLOWED_PERMISSIONS = new Set([
   'clipboard-read',
   'clipboard-sanitized-write',
@@ -113,8 +114,12 @@ const ALLOWED_PERMISSIONS = new Set([
   'notifications',
 ]);
 
-/** Grants the few permissions the web app uses, and only to our origins; `denied` names ones refused this run (hidden mode's notifications). */
-export function permissionHandler(allowedOrigins: readonly string[], denied: readonly string[] = []) {
+/**
+ * Grants the few permissions the web app uses, and only to the app's own origins (`appOrigins`, never
+ * a sign-in page the window may show, UA-711); `denied` names ones refused this run (hidden mode's
+ * notifications).
+ */
+export function permissionHandler(appOrigins: readonly string[], denied: readonly string[] = []) {
   return (
     webContents: { getURL(): string } | null,
     permission: string,
@@ -122,7 +127,7 @@ export function permissionHandler(allowedOrigins: readonly string[], denied: rea
     details?: { requestingUrl?: string },
   ): void => {
     const origin = details?.requestingUrl ?? webContents?.getURL() ?? '';
-    callback(ALLOWED_PERMISSIONS.has(permission) && !denied.includes(permission) && isAllowedUrl(origin, allowedOrigins));
+    callback(ALLOWED_PERMISSIONS.has(permission) && !denied.includes(permission) && isAllowedUrl(origin, appOrigins));
   };
 }
 

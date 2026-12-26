@@ -228,6 +228,26 @@ class VersioningServiceTest {
     }
 
     @Test
+    fun `a reader sees whose versions they are by name only to the item's editors, and the author's id only as the author (UA-688)`() = runTest {
+        val profiles = mockk<com.genflowly.repository.CustomerProfileRepository>()
+        coEvery { profiles.getCustomerProfileByCustomerId("CU1") } returns
+            mapOf(com.genflowly.DynamoDBConstants.USERNAME_KEY to software.amazon.awssdk.services.dynamodb.model.AttributeValue.builder().s("ana").build())
+        val named = VersioningService(repo, profiles, listOf(adapter))
+        versions[3] = VersionRow(3, owner, owner, "t", "BASELINE", snapshot = text("v3 text").toString())
+
+        val asReader = named.history("CU2", type, id, null, 10).versions.single()
+        assertEquals("" to null, asReader.authorId to asReader.authorName)
+        val readerDetail = named.version("CU2", type, id, 3).summary
+        assertEquals("" to null, readerDetail.authorId to readerDetail.authorName)
+
+        val asAuthor = named.history("CU1", type, id, null, 10).versions.single()
+        assertEquals("CU1" to "ana", asAuthor.authorId to asAuthor.authorName)
+
+        versions[3] = VersionRow(3, owner, "System", "t", "PART_UPDATED", snapshot = text("v3 text").toString())
+        assertEquals("System", named.history("CU2", type, id, null, 10).versions.single().authorId)
+    }
+
+    @Test
     fun `a system commit skips whose item it is and nothing else`() = runTest {
         versions[3] = VersionRow(3, owner, owner, "t", "BASELINE", snapshot = text("v3 text").toString())
 

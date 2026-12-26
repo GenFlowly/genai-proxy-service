@@ -7,7 +7,7 @@ import { searchNavCards, visibleNavCards } from './navConfig'
 import NavCards from './NavCards'
 import { useNavCounts } from './useNavCounts'
 import { useShell } from './ShellContext'
-import { useSignOut } from './useSignOut'
+import { useSignOut } from './SignOutContext'
 import styles from './PhoneMenu.module.css'
 
 /**

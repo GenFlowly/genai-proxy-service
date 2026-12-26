@@ -6,7 +6,7 @@ through `AppConfig`.
 
 | Build | Stage |
 |---|---|
-| Debug (Xcode Run, simulator) | The `#include` line in `../Debug.xcconfig` |
+| Debug (Xcode Run, simulator) | Development, set by the `#include` line in `../Debug.xcconfig` (local for a backend on this Mac; never production) |
 | Release (Archive, TestFlight, App Store) | Always production, set in `../Release.xcconfig` |
 
 **To switch a Debug build:** change that one `#include` line. Log out of the app first, because a

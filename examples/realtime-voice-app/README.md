@@ -27,8 +27,9 @@ parameter fallback is for Auth0 JWTs).
 ## Setup
 
 1. Have the genai-proxy-server running (default `http://127.0.0.1:8080`) with
-   an OpenAI API key stored for your customer account (`POST /api/v1/store-api-key`
-   or the web app) — the voice models list is derived from your stored keys.
+   an OpenAI API key stored for your customer account (in the web app's Settings;
+   storing keys needs a signed-in session, not a developer key) — the voice models
+   list is derived from your stored keys.
 2. Create a developer API key in the web app under **Settings → Developer**.
 3. Configure and run:
 

@@ -259,6 +259,17 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     }));
     beforeEach(() => { vaulted.clear(); secretsHeld.clear(); });
 
+    it("a removal of a Mac-run server through the sidecar forgets its \"Always allow\" on this Mac (UA-681)", async () => {
+      const forgotten: string[] = [];
+      const half = vaultHalf({ keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
+      const request = (method: string, target: string) => ({ method, path: target, headers: new Headers() }) as unknown as Parameters<typeof half.before>[0];
+      await half.before(request('DELETE', '/v1/local-mcp-servers/lms_1'), null);
+      await half.before(request('DELETE', '/v1/connectors/lms%202'), null);
+      await half.before(request('GET', '/v1/connectors/lms_3'), null);
+      await half.before(request('DELETE', '/v1/connectors/lms_4/tools'), null);
+      expect(forgotten).toEqual(['lms_1', 'lms 2']);
+    });
+
     it('keeps the value in the vault and sends the sidecar the name and settings only', async () => {
       const value = ['sk', 'live', 'Zx81'].join('-');
       const answer = await send('POST', '/v1/tool-credentials', { toolType: 'pets_key', authType: 'api_key', credentials: { api_key: value }, settings: { region: 'eu' } });

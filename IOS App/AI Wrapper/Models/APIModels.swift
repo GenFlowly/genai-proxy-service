@@ -1055,6 +1055,11 @@ struct DeleteAccountRequest: Codable, Equatable {
     var confirmation = DeleteAccountRequest.confirmationWord
 }
 
+/// DELETE /api/v1/account: what the deletion can't do for the person to know (ACCOUNT_LOGIN_NOT_DELETED).
+nonisolated struct DeleteAccountResponse: Decodable {
+    var notices: [ServerMessage]?
+}
+
 struct DeleteCredentialsResponse: Codable {
     var deleted: Int?
 }

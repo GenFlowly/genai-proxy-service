@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { PillButton } from '@genflowly/component-library'
 import { useAuth } from '../../../context/AuthContext'
 import { BLOCKED_USERS_QUERY_KEY } from '../../../hooks/queries/queryKeys'
-import { BlockedUser, getBlockedUsers, unblockUser } from '../../../services/moderationService'
+import { BlockedUser, blockKey, getBlockedUsers, unblock as unblockBlock } from '../../../services/moderationService'
 import { formatServerDateOnly } from '../../../utils/timeUtils'
 import styles from './BlockedUsersList.module.scss'
 
@@ -38,11 +38,12 @@ export function BlockedUsersList(): React.ReactElement {
 
     const unblock = async (user: BlockedUser) => {
         const name = displayName(user, t('moderation.blockedUsers.unknownUser'))
-        setUnblockingId(user.customerId)
+        const key = blockKey(user)
+        setUnblockingId(key)
         setMessage(null)
         try {
-            await unblockUser(await getAccessTokenSilently(), user.customerId)
-            queryClient.setQueryData(queryKey, (current: BlockedUser[] | undefined) => current?.filter(existing => existing.customerId !== user.customerId))
+            await unblockBlock(await getAccessTokenSilently(), user)
+            queryClient.setQueryData(queryKey, (current: BlockedUser[] | undefined) => current?.filter(existing => blockKey(existing) !== key))
             setMessage({ text: t('moderation.blockedUsers.unblocked', { name }), failed: false })
         } catch (error) {
             console.error('Failed to unblock user', error)
@@ -65,7 +66,7 @@ export function BlockedUsersList(): React.ReactElement {
             {users && users.length > 0 && (
                 <ul className={styles.list}>
                     {users.map(user => (
-                        <li key={user.customerId} className={styles.row}>
+                        <li key={blockKey(user)} className={styles.row}>
                             <span className={styles.avatar} aria-hidden="true">{initials(user)}</span>
                             <span className={styles.text}>
                                 <span className={styles.name}>{displayName(user, t('moderation.blockedUsers.unknownUser'))}</span>
@@ -75,10 +76,10 @@ export function BlockedUsersList(): React.ReactElement {
                                 type="button"
                                 className={styles.unblock}
                                 onClick={() => unblock(user)}
-                                disabled={unblockingId === user.customerId}
-                                data-testid={`unblock-${user.customerId}`}
+                                disabled={unblockingId === blockKey(user)}
+                                data-testid={`unblock-${blockKey(user)}`}
                             >
-                                {unblockingId === user.customerId ? t('moderation.blockedUsers.unblocking') : t('moderation.blockedUsers.unblock')}
+                                {unblockingId === blockKey(user) ? t('moderation.blockedUsers.unblocking') : t('moderation.blockedUsers.unblock')}
                             </button>
                         </li>
                     ))}

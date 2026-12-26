@@ -5,6 +5,22 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as cdk from 'aws-cdk-lib';
 import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
 import { RESOURCE_NAMES } from './constants';
+import { stageSettings } from './stage-settings';
+import { acknowledgeNag } from './nag';
+
+/** The bucket that receives the S3 server access logs of every bucket of the stage's app. */
+export const accessLogsBucketName = (stage: STAGES) => `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-access-logs`;
+/** Customer attachments: uploads, generated files and agent scratch files. */
+export const attachmentsBucketName = (stage: STAGES) => `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${stage}-attachments`;
+
+/** Sends a bucket's server access logs to the access-logs bucket under `prefix`, once its policy lets S3 deliver them. */
+function logAccessTo(bucket: s3.Bucket, accessLogs: s3.Bucket, prefix: string) {
+    (bucket.node.defaultChild as s3.CfnBucket).loggingConfiguration = {
+        destinationBucketName: accessLogs.bucketName,
+        logFilePrefix: prefix,
+    };
+    if (accessLogs.policy) bucket.node.addDependency(accessLogs.policy);
+}
 
 export interface S3StackProps extends cdk.StackProps {
     stage: STAGES;
@@ -13,17 +29,59 @@ export interface S3StackProps extends cdk.StackProps {
 export class S3Stack extends Stack {
     public readonly attachmentsBucket: s3.Bucket;
     public readonly desktopReleasesBucket: s3.Bucket;
+    public readonly accessLogsBucket: s3.Bucket;
 
     constructor(scope: Construct, id: string, props: S3StackProps) {
         super(scope, id, props);
 
+        const corsOrigins = stageSettings(this, props.stage).attachmentsCorsOrigins ?? [];
+        if (corsOrigins.some((origin) => origin.includes('*'))) {
+            throw new Error(`attachmentsCorsOrigins for ${props.stage} must name origins, not patterns: ${corsOrigins}`);
+        }
+
+        // S3 delivers server access logs only to an SSE-S3 bucket. Log delivery is granted by
+        // bucket policy (ACLs are disabled), to this account's buckets of this stage's app only.
+        this.accessLogsBucket = new s3.Bucket(this, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-access-logs`, {
+            bucketName: accessLogsBucketName(props.stage),
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+            objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+            enforceSSL: true,
+            versioned: true,
+            removalPolicy: RemovalPolicy.RETAIN,
+            lifecycleRules: [
+                {
+                    id: 'expire-access-logs',
+                    expiration: cdk.Duration.days(400),
+                    noncurrentVersionExpiration: cdk.Duration.days(30),
+                    abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
+                },
+            ],
+        });
+        acknowledgeNag(this.accessLogsBucket, 'HIPAA.Security-S3DefaultEncryptionKMS', 'S3 delivers server access logs only to SSE-S3 buckets');
+        acknowledgeNag(this.accessLogsBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'A second copy of request logs; the audit trail\'s data events are the six-year record (UA-693)');
+        this.accessLogsBucket.addToResourcePolicy(new iam.PolicyStatement({
+            principals: [new iam.ServicePrincipal('logging.s3.amazonaws.com')],
+            actions: ['s3:PutObject'],
+            resources: [this.accessLogsBucket.arnForObjects('*')],
+            conditions: {
+                StringEquals: { 'aws:SourceAccount': cdk.Aws.ACCOUNT_ID },
+                ArnLike: {
+                    'aws:SourceArn': `arn:${cdk.Aws.PARTITION}:s3:::${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-*`,
+                },
+            },
+        }));
+
         this.attachmentsBucket = new s3.Bucket(this, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-attachments`, {
-            bucketName: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-attachments`,
+            bucketName: attachmentsBucketName(props.stage),
             encryption: s3.BucketEncryption.S3_MANAGED,
             blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
             enforceSSL: true,
             // Customer images: never auto-delete, and keep the bucket if the stack is torn down
             removalPolicy: RemovalPolicy.RETAIN,
+            // An overwritten or deleted attachment stays restorable for 30 days.
+            versioned: true,
             lifecycleRules: [
                 {
                     // Agent scratch files (genai-engine graph/fs_tools.py tags
@@ -33,23 +91,35 @@ export class S3Stack extends Stack {
                     id: 'expire-agent-scratch',
                     tagFilters: { retention: 'scratch' },
                     expiration: cdk.Duration.days(1),
+                    noncurrentVersionExpiration: cdk.Duration.days(1),
+                },
+                {
+                    id: 'expire-noncurrent-versions',
+                    noncurrentVersionExpiration: cdk.Duration.days(30),
+                    expiredObjectDeleteMarker: true,
+                    abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
                 },
             ],
-            cors: [
+            // Browser uploads/downloads go through presigned URLs, which carry their own
+            // auth; CORS only lets the stage's own pages make the call. No origins, no rule.
+            cors: corsOrigins.length === 0 ? undefined : [
                 {
-                    // Browser uploads/downloads go through presigned URLs, which carry
-                    // their own auth — CORS here only has to let the browser make the call.
                     allowedMethods: [
                         s3.HttpMethods.PUT,
                         s3.HttpMethods.GET,
                         s3.HttpMethods.HEAD,
                     ],
-                    allowedOrigins: ['*'],
+                    allowedOrigins: corsOrigins,
                     allowedHeaders: ['*'],
                     maxAge: 3600,
                 },
             ],
         });
+        logAccessTo(this.attachmentsBucket, this.accessLogsBucket, 'attachments/');
+        acknowledgeNag(this.attachmentsBucket, 'HIPAA.Security-S3DefaultEncryptionKMS',
+            'Browsers PUT and GET through presigned URLs; SSE-KMS would need KMS grants on every presigning user. SSE-S3 is kept by decision (UA-713)');
+        acknowledgeNag(this.attachmentsBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'One region by decision; the off-bucket copy is the AWS Backup plan tracked in UA-692');
 
         new CfnOutput(this, 'AttachmentsBucketName', {
             value: this.attachmentsBucket.bucketName,
@@ -72,12 +142,17 @@ export class S3Stack extends Stack {
             versioned: true,
             removalPolicy: RemovalPolicy.RETAIN,
         });
+        logAccessTo(this.desktopReleasesBucket, this.accessLogsBucket, 'desktop-releases/');
+        acknowledgeNag(this.desktopReleasesBucket, 'HIPAA.Security-S3DefaultEncryptionKMS',
+            'App builds handed out by presigned URL, no customer data; SSE-S3 is enough');
+        acknowledgeNag(this.desktopReleasesBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
+            'Versioned, and every build can be published again from the release workflows');
 
         // The Mac app's release workflows (mac-app-release.yml, mac-engine-publish.yml and
         // mac-model-publish.yml) run as the user the CDK deploys
         // use: it reads releases.json, uploads the release's files, then writes releases.json. It
         // never deletes. ListBucket makes a missing manifest a 404, not a 403.
-        new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {
+        const releasesWrite = new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {
             users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
             statements: [
                 new iam.PolicyStatement({
@@ -90,6 +165,10 @@ export class S3Stack extends Stack {
                 }),
             ],
         });
+
+        acknowledgeNag(releasesWrite, 'HIPAA.Security-IAMUserNoPolicies',
+            'GitHub Actions deploys as a static IAM user with access keys; an OIDC role replaces it (UA-694)');
+        acknowledgeNag(releasesWrite, 'AwsSolutions-IAM5', 'The wildcard is the objects of the releases bucket; no action is a wildcard');
 
         new CfnOutput(this, 'DesktopReleasesBucketName', {
             value: this.desktopReleasesBucket.bucketName,

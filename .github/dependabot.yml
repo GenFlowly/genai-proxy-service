@@ -1,0 +1,140 @@
+# Dependabot version updates (UA-733). Security updates stay on in the repository
+# settings. Pull requests go to development, the branch every change lands on
+# first. Minor and patch bumps come grouped, one pull request per directory and
+# week; majors come one by one.
+version: 2
+
+registries:
+  # @genflowly packages live on GitHub Packages. DEPENDABOT_PACKAGES_TOKEN is a
+  # Dependabot secret holding a token with read:packages only.
+  github-packages:
+    type: npm-registry
+    url: https://npm.pkg.github.com
+    token: ${{ secrets.DEPENDABOT_PACKAGES_TOKEN }}
+
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/github-packages-token
+      - /.github/actions/mac-signing
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories:
+      - /genai-react-app
+      - /admin-panel
+      - /genai-proxy-server-cdk
+      - /encoding-server-cdk
+    registries:
+      - github-packages
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      # component-library-bump.yml bumps it every day.
+      - dependency-name: "@genflowly/component-library"
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /desktop-app
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directories:
+      - /genai-engine
+      - /genai-engine/hosts/mac
+      - /encoding-server
+      - /encoding-library
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      # Published from this repo; its pin moves in the same push that publishes it.
+      - dependency-name: genflowly-encoding-library
+    groups:
+      pip-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gradle
+    directory: /genai-proxy-server
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      gradle-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directories:
+      - /genai-engine
+      - /genai-proxy-server
+      - /encoding-server
+    target-branch: development
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before an update proposes it, so a hijacked
+    # version is usually caught and pulled before it reaches a pull request.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      docker-minor-and-patch:
+        update-types: [minor, patch]

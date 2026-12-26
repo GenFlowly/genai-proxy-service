@@ -25,10 +25,13 @@ from encoding_library.utils.vector_db import (
 from handlers.keyed_items import delete_prior_chunks, mark_synced
 from handlers.vector_sync_pending import clear_pending
 from services.content_logging import default_log_level
+from services import vector_db_endpoints
 from services.content_source import content_sha256, load_raw_data
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
+# Before any connection to a customer's own vector DB (services/vector_db_endpoints.py).
+vector_db_endpoints.install()
 
 
 def _reload_batch_chunks(

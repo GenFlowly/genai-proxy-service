@@ -772,9 +772,16 @@ enum UserService {
 
 enum AccountService {
     /// Starts deleting the account. The server cuts the login off before it answers, so the
-    /// caller signs out right after.
-    static func deleteAccount(token: String) async throws {
-        _ = try await APIClient.request(Endpoints.deleteAccount, method: .delete, token: token, body: DeleteAccountRequest())
+    /// caller signs out right after, once it has shown the returned notices: what the deletion
+    /// can't do (ACCOUNT_LOGIN_NOT_DELETED, the sign-in stays).
+    static func deleteAccount(token: String) async throws -> [ServerMessage] {
+        let (data, _) = try await APIClient.request(Endpoints.deleteAccount, method: .delete, token: token, body: DeleteAccountRequest())
+        return notices(from: data)
+    }
+
+    /// The notices in a deletion's response body; none when it has none or isn't JSON.
+    nonisolated static func notices(from data: Data) -> [ServerMessage] {
+        (try? JSONDecoder().decode(DeleteAccountResponse.self, from: data))?.notices ?? []
     }
 
     /// Removes every key and credential the user stored; returns how many. The model lists

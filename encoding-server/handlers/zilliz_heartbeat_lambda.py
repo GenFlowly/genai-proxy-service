@@ -41,9 +41,12 @@ from encoding_library.utils.vector_db import (
     vector_db_table,
 )
 from services.content_logging import default_log_level
+from services import vector_db_endpoints
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
+# Before any connection to a customer's own vector DB (services/vector_db_endpoints.py).
+vector_db_endpoints.install()
 
 CALL_TIMEOUT_SECONDS = 10.0
 # A ping against an unreachable cluster can spend ~40 s in connect/call

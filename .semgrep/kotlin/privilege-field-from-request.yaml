@@ -1,0 +1,63 @@
+rules:
+  # F-03, F-04, F-06: identity and privilege come from the credential and
+  # server-side state, never from what the client sends.
+  - id: privilege-field-from-request
+    languages: [kotlin]
+    severity: ERROR
+    message: >-
+      A privilege-bearing field ($REQ.$FIELD) of a request body reaches the
+      server's logic. Derive identity from the token (getAuthenticatedCustomerId,
+      authenticatedSub, adminCustomerId), whitelist privilege enums on input
+      (e.g. ShareRole in {VIEW, EDIT}), and resolve commands/levels against
+      server-side state. A target id is named targetCustomerId, never
+      customerId (AGENTS.md section 0, rule 3).
+    metadata:
+      finding: F-03, F-04, F-06
+      category: security
+      cwe: "CWE-639: Authorization Bypass Through User-Controlled Key"
+    paths:
+      include:
+        - "genai-proxy-server/src/main/**/*.kt"
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              val $REQ = call.receive<$T>()
+              ...
+          - pattern-inside: |
+              val $REQ = call.receiveNullable<$T>()
+              ...
+          - pattern-inside: |
+              val $REQ: $T = call.receive()
+              ...
+      - pattern: $REQ.$FIELD
+      - metavariable-regex:
+          metavariable: $FIELD
+          regex: ^(email|emailVerified|role|roles|isAdmin|admin|customerId|ownerId|owner|ownerCustomerId|command|level|maxLevel|permission|permissions)$
+
+  - id: request-dto-privilege-field
+    languages: [kotlin]
+    severity: ERROR
+    message: >-
+      Request DTO $CLASS declares the privilege-bearing field $FIELD. Clients
+      must not send identity or privilege: drop the field, or rename a target
+      id to targetCustomerId, or make it an enum the activity whitelists
+      (AGENTS.md section 0, rule 3). Keep display-only fields out of every
+      authorization decision.
+    metadata:
+      finding: F-03, F-04, F-06
+      category: security
+      cwe: "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes"
+    paths:
+      include:
+        - "genai-proxy-server/src/main/**/*.kt"
+    patterns:
+      - pattern-either:
+          - pattern: "class $CLASS(..., val $FIELD: $TYPE, ...)"
+          - pattern: "class $CLASS(..., val $FIELD: $TYPE = $DEFAULT, ...)"
+      - metavariable-regex:
+          metavariable: $CLASS
+          regex: .*Request$
+      - metavariable-regex:
+          metavariable: $FIELD
+          regex: ^(email|emailVerified|role|roles|isAdmin|admin|customerId|ownerId|owner|ownerCustomerId|command|level|maxLevel|permission|permissions)$
+      - focus-metavariable: $FIELD

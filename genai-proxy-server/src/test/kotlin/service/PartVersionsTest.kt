@@ -62,9 +62,10 @@ class PartVersionsTest {
             frozen += instructionId to partId
         }
     }
+    private val purge = mockk<com.genflowly.repository.PurgeRepository>(relaxed = true)
     private val service = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(listOf("badword")), profiles, store.repo,
-        followers = followers, users = users,
+        followers = followers, users = users, purge = purge,
     )
     private val versioning = VersioningService(store.repo, null, listOf(PartVersionAdapter(service)))
 
@@ -218,6 +219,17 @@ class PartVersionsTest {
         assertTrue(store.drafts.isEmpty())
         assertTrue(parts.shares[prt].orEmpty().isEmpty())
         coVerify { followers.deleteForPart(prt) }
+        coVerify(exactly = 1) { purge.scrubReportsOn(prt) }
+    }
+
+    @Test
+    fun `a refused delete leaves the reports on the part as they are (F-24)`() = runTest {
+        seedShared("one")
+        assertFailsWith<ForbiddenException> { service.deletePart(editor, prt) }
+        parts.seed("PRT-used", owner, "Used", "one")
+        coEvery { followers.followersOf("PRT-used") } returns listOf(PartFollower("PRT-used", "INS-theirs", "latest"))
+        assertFailsWith<ConflictException> { service.deletePart(owner, "PRT-used", freezeOwn = true) }
+        coVerify(exactly = 0) { purge.scrubReportsOn(any()) }
     }
 
     @Test

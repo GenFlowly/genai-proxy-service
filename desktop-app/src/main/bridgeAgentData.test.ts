@@ -17,9 +17,10 @@ function setup() {
     reveal: jest.fn(),
     removeImported: jest.fn(() => ({ files: 1, conversations: 1 })),
     planRemoveOriginals: jest.fn(() => ({ id: 'plan-1', offered: true, goes: [], stays: [] })),
+    removalPlan: jest.fn(() => null),
     removeOriginals: jest.fn(async () => ({ trashed: 0, bytes: 0, failed: [] })),
     adoptProposalSecrets: jest.fn(async () => ({ stored: 2 })),
-    terminalSwitch: jest.fn(() => ({ on: false })),
+    terminalSwitch: jest.fn(() => ({ on: false, shellFile: '/Users/someone/.zshrc', lines: [] })),
     setTerminalSwitch: jest.fn(async (on: boolean) => ({ on })),
     addTerminalSwitchToShell: jest.fn(() => ({ inShell: true })),
     removeTerminalSwitchFromShell: jest.fn(() => ({ inShell: false })),
@@ -30,7 +31,7 @@ function setup() {
     setReviewRuns: jest.fn((on: boolean) => on),
   };
   const log = jest.fn();
-  const deps = { agentData: agentData as unknown as AgentDataService, log } as unknown as SettingsBridgeDeps;
+  const deps = { agentData: agentData as unknown as AgentDataService, confirm: jest.fn(async () => true), localServers: async () => [], log } as unknown as SettingsBridgeDeps;
   return { bridge: settingsBridge(deps), agentData, log };
 }
 
@@ -52,7 +53,7 @@ describe('the agent data bridge calls', () => {
     await expect(t.bridge.planRemoveOriginals('emacs')).rejects.toThrow('Not a coding tool.');
     expect(await t.bridge.adoptProposalSecrets('claude-code:grafana', 'lms_1')).toEqual({ stored: 2 });
     await expect(t.bridge.adoptProposalSecrets('', 'lms_1')).rejects.toThrow('Not a proposal.');
-    expect(await t.bridge.terminalSwitch()).toEqual({ on: false });
+    expect(await t.bridge.terminalSwitch()).toEqual({ on: false, shellFile: '/Users/someone/.zshrc', lines: [] });
     expect(await t.bridge.setTerminalSwitch(true)).toEqual({ on: true });
     await expect(t.bridge.setTerminalSwitch('yes')).rejects.toThrow('Not a switch position.');
     expect(await t.bridge.addTerminalSwitchToShell()).toEqual({ inShell: true });

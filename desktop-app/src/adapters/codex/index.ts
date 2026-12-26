@@ -3,7 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { cliEnv, startCli } from '../cliProcess';
-import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
+import {
+  appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, foldCase, HISTORY_GLOB, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES,
+  protectedWorkspacePaths,
+} from '../commandRules';
 import { codexModelsFile, readCodexModels } from '../models';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
@@ -45,11 +48,249 @@ export function toml(value: unknown): string {
  * themselves, the other ("/**" after it) what is inside them. Each alone leaves the other open
  * (probed).
  */
-const deniedReads = (home: string) => Object.fromEntries([
-  ...credentialPaths(home),
-  `${appProfilesPrefix(home)}*`, `${appProfilesPrefix(home)}*/**`,
+const deniedReads = (home: string, appDirs: readonly string[] = []) => Object.fromEntries([
+  ...credentialPaths(home), `${globLiteral(home)}/${HISTORY_GLOB}`,
+  `${globLiteral(appProfilesPrefix(home))}*`, `${globLiteral(appProfilesPrefix(home))}*/**`,
+  ...appDirs.flatMap((dir) => [dir, realPath(dir)]).flatMap((dir) => [dir, `${dir}/**`]),
   ...personalPaths(home),
 ].map((target) => [target, 'deny']));
+
+/**
+ * A literal path for a Codex glob: each glob character in a class of its own (probed: a folder
+ * named "w{a,b}" otherwise reads as a choice of two, and its nested entries cover neither). Codex
+ * refuses a run whose folder's own path holds `*`, `?` or `[` (it reads the exact entry as a glob
+ * and allows a glob only a deny), so those never reach a glob here.
+ */
+export const globLiteral = (literal: string) => literal.replace(/[*?[\]{}]/g, (c) => `[${c}]`);
+
+/** How far a run's start looks for the folder's protected folders and files below its top: folders read, entries kept. */
+export const NESTED_LOOK = { folders: 2_000, entries: 64 };
+
+/** Folders not looked in: installed packages' own copies, never the person's settings. */
+const NOT_LOOKED_IN = new Set(['node_modules']);
+
+/** A name the nested globs spell as it is (no glob syntax, no comma): what is under any other stays denied, as every nested entry was. */
+const PLAIN_NAME = /^[A-Za-z0-9._ @+=~#%&()'-]+$/;
+
+const PROTECTED_NAMES = [...PROTECTED_WORKSPACE_DIRS, ...PROTECTED_WORKSPACE_FILES];
+
+/**
+ * The folder's protected folders and files below its top that are there when the run starts (a
+ * submodule's or a nested repository's .git, a package's .npmrc or .vscode), relative to the
+ * folder, as named on disk: looked for breadth first within NESTED_LOOK, never inside a protected
+ * folder, an installed package or a link, and never a link itself, whose read would reach past the
+ * folder.
+ */
+export function nestedProtected(folder: string, look = NESTED_LOOK): string[] {
+  const found: string[] = [];
+  const queue = [''];
+  for (let read = 0; queue.length && read < look.folders; read++) {
+    const dir = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(folder, dir), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    } catch {
+      continue;
+    }
+    const foldedDir = foldCase(dir);
+    for (const entry of entries.filter((item) => PLAIN_NAME.test(item.name))) {
+      const relative = dir ? `${dir}/${entry.name}` : entry.name;
+      const folded = dir ? `${foldedDir}/${foldCase(entry.name)}` : foldCase(entry.name);
+      const name = PROTECTED_NAMES.find((protectedName) => folded === protectedName || folded.endsWith(`/${protectedName}`));
+      if (name) {
+        if (folded !== name && !entry.isSymbolicLink() && found.length < look.entries) found.push(relative);
+      } else if (entry.isDirectory() && !NOT_LOOKED_IN.has(entry.name)) {
+        queue.push(relative);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * A Codex glob class of any character but these (PLAIN_NAME characters), and the globs for what it
+ * must leave out besides. The macOS sandbox ignores case and misreads a negated class that lists two
+ * neighbouring letters or digits in any case (`[^fg]` and `[^bC]` take a g and a c; probed), so
+ * letters go in lowercase and neighbours as a range (`[^f-g]`); `-`, which can't start one, goes
+ * first, or into `,-.` beside a `.`, and a part starting with `,` then needs a glob of its own.
+ */
+function anyBut(chars: readonly string[]): { glob: string; besides: string[] } {
+  const codes = [...new Set(chars.map((c) => c.toLowerCase()))].map((c) => c.codePointAt(0)!);
+  const besides = codes.includes(0x2d) && codes.includes(0x2e) ? ['[,]*'] : [];
+  if (besides.length) codes.push(0x2c);
+  codes.sort((a, b) => a - b);
+  const runs: [number, number][] = [];
+  for (const code of codes) {
+    const last = runs[runs.length - 1];
+    if (last && code === last[1] + 1) last[1] = code;
+    else runs.push([code, code]);
+  }
+  const lone = runs.filter(([from, to]) => from === 0x2d && to === 0x2d);
+  const body = [...lone, ...runs.filter((run) => !lone.includes(run))]
+    .map(([from, to]) => (from === to ? String.fromCodePoint(from) : `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`)).join('');
+  return { glob: `[!${body}]*`, besides };
+}
+
+/** Every path part that is none of these names (each a PLAIN_NAME, in lowercase, as the sandbox ignores case), as Codex globs spelled out letter by letter. */
+export function noneOf(names: readonly string[]): string[] {
+  interface Letters { end: boolean; next: Map<string, Letters> }
+  const first: Letters = { end: false, next: new Map() };
+  for (const name of names) {
+    let at = first;
+    for (const c of name) {
+      if (!at.next.has(c)) at.next.set(c, { end: false, next: new Map() });
+      at = at.next.get(c)!;
+    }
+    at.end = true;
+  }
+  const choices: string[] = [];
+  const spell = (at: Letters, start: string) => {
+    const next = [...at.next.keys()].sort();
+    if (start && !at.end) choices.push(start);
+    if (next.length) {
+      const { glob, besides } = anyBut(next);
+      choices.push(`${start}${glob}`, ...besides.map((other) => `${start}${other}`));
+    } else {
+      choices.push(`${start}?*`);
+    }
+    for (const c of next) spell(at.next.get(c)!, start + c);
+  };
+  spell(first, '');
+  return choices;
+}
+
+/** A Codex glob's choices, in braces when there is more than one. */
+const choice = (items: readonly string[]) => (items.length === 1 ? items[0] : `{${items.join(',')}}`);
+
+/** The longest a nested glob's regular expression may be: the macOS sandbox reads no string over 1,023 bytes (probed). */
+const REGEX_BUDGET = 960;
+
+/** How long Codex writes a glob out as a sandbox regular expression (seatbelt_regex_for_glob). */
+function regexLength(glob: string): number {
+  let length = 2;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') {
+      length += glob[i + 2] === '/' ? 6 : 2;
+      i += glob[i + 2] === '/' ? 2 : 1;
+    } else if (c === '*' || c === '?') {
+      length += 5;
+    } else if (c === '[') {
+      length += glob.indexOf(']', i) - i + 1;
+      i = glob.indexOf(']', i);
+    } else {
+      length += /[\\.+()|^$#&\-~]/.test(c) ? 2 : 1;
+    }
+  }
+  return length;
+}
+
+/**
+ * The protected names as the nested globs name them: all of them, and the folders, each in one
+ * choice. Codex takes a path for a glob only when it holds `*`, `?`, `[` or `]` (braces alone
+ * are a name), so in a glob of their own each name's first letter is a class.
+ */
+function nameChoices(names: readonly string[], ownGlob = false): { all: string; dirs: string | null } {
+  const spelled = (name: string) => (ownGlob ? `[${name[0]}]${name.slice(1)}` : name);
+  const dirs = names.filter((name) => PROTECTED_WORKSPACE_DIRS.includes(name));
+  return { all: choice(names.map(spelled)), dirs: dirs.length ? choice(dirs.map(spelled)) : null };
+}
+
+/**
+ * Codex globs, each for a deny, of the folder's protected folders and files below its top (one
+ * folder down or more), but for those that were there at the start (nestedProtected): along the
+ * way to each, every other name is denied, so none of those is in any glob. The choices go in as
+ * few globs as REGEX_BUDGET allows.
+ */
+export function nestedDenies(root: string, nested: readonly string[]): string[] {
+  // Each folder on the way by its name in lowercase, as the sandbox ignores case, and as named on disk.
+  interface Way { named: string; here: Set<string>; under: Map<string, Way> }
+  const top: Way = { named: '', here: new Set(), under: new Map() };
+  for (const entry of nested) {
+    const name = PROTECTED_NAMES.find((protectedName) => foldCase(entry).endsWith(`/${protectedName}`));
+    if (!name) continue;
+    let at = top;
+    for (const part of entry.split('/').slice(0, -name.split('/').length)) {
+      if (!at.under.has(part.toLowerCase())) at.under.set(part.toLowerCase(), { named: part, here: new Set(), under: new Map() });
+      at = at.under.get(part.toLowerCase())!;
+    }
+    at.here.add(name);
+  }
+  const globs: string[] = [];
+  const add = (start: string, names: { all: string; dirs: string | null }) => globs.push(`${start}${names.all}`, ...(names.dirs ? [`${start}${names.dirs}/**`] : []));
+  const every = nameChoices(PROTECTED_NAMES);
+  const visit = (start: string, at: Way, depth: number) => {
+    const parts = at.under.size ? noneOf([...at.under.keys()]) : ['*'];
+    const room = REGEX_BUDGET - Math.max(regexLength(`${start}//**/${every.all}`), regexLength(`${start}//**/${every.dirs}/**`));
+    for (let i = 0; i < parts.length;) {
+      const pack = [parts[i++]];
+      while (i < parts.length && regexLength(`{${[...pack, parts[i]].join(',')}}`) <= room) pack.push(parts[i++]);
+      add(`${start}/${choice(pack)}/**/`, every);
+    }
+    const missing = PROTECTED_NAMES.filter((name) => !at.here.has(name));
+    if (depth > 0 && missing.length) add(`${start}/`, nameChoices(missing, true));
+    for (const below of at.under.values()) visit(`${start}/${below.named}`, below, depth + 1);
+  };
+  visit(root, top, 0);
+  return globs;
+}
+
+/**
+ * About how much of the sandbox policy Codex writes for one deny glob (seatbelt.rs): a read and a
+ * write deny of its regular expression, and a rule against moving each folder above it.
+ */
+function policyCost(glob: string): number {
+  let cost = 2 * (regexLength(glob) + 40);
+  for (let at = glob; path.dirname(at) !== at; at = path.dirname(at)) cost += regexLength(path.dirname(at)) + 70;
+  return cost;
+}
+
+/**
+ * How much policy the nested denies may cost (policyCost). Codex hands the whole sandbox policy to
+ * sandbox-exec as one argument, and the sandbox takes a profile only so large: past about 600,000
+ * here every command stops (probed). Entries past it stay denied, as all were before.
+ */
+export const NESTED_POLICY = 300_000;
+
+/** The nested entries the profile keeps readable: a submodule's or nested repository's .git first, then the rest, nearer the top first, as many as NESTED_POLICY holds. */
+function readableNested(roots: readonly string[], nested: readonly string[]): string[] {
+  const depth = (entry: string) => entry.split('/').length;
+  const order = [...nested].sort((a, b) => Number(!foldCase(a).endsWith('/.git')) - Number(!foldCase(b).endsWith('/.git')) || depth(a) - depth(b));
+  const kept: string[] = [];
+  for (const entry of order) {
+    const cost = roots.map(globLiteral).flatMap((root) => nestedDenies(root, [...kept, entry])).reduce((sum, glob) => sum + policyCost(glob), 0);
+    if (cost <= NESTED_POLICY) kept.push(entry);
+  }
+  return kept;
+}
+
+/**
+ * The folder's protected folders and files (PROTECTED_WORKSPACE_DIRS and _FILES), read only inside
+ * the writable folder (the more specific entry wins): at its top, and below it those there when the
+ * run starts (readableNested), so git still reads a submodule's .git and tools a package's .npmrc.
+ * Every other one below the top is denied by glob (nestedDenies), as Codex takes a glob for a deny
+ * only; so none can be made during the run. Codex matches them in any case and on paths made during
+ * the run (probed).
+ */
+const protectedEntries = (folder: string): Record<string, string> => {
+  const roots = [...new Set([folder, realPath(folder)])];
+  const nested = readableNested(roots, nestedProtected(folder));
+  return Object.fromEntries([
+    ...protectedWorkspacePaths(folder).map((target) => [target, 'read']),
+    ...roots.flatMap((root) => nested.map((entry) => [path.join(root, entry), 'read'])),
+    ...roots.map(globLiteral).flatMap((root) => nestedDenies(root, nested)).map((target) => [target, 'deny']),
+  ]);
+};
+
+/**
+ * At Read only and in a review, commands read nothing in the home folder but the run's folder (and
+ * the learned notes folder, when it has one): its entry, more specific, wins. git reads the
+ * person's ~/.gitconfig, which this denies, so READ_ONLY_ENV points it at none.
+ */
+const homeDenied = (home: string) => Object.fromEntries([...new Set([home, realPath(home)])].map((target) => [target, 'deny']));
+
+/** The environment of a run at Read only or a review: git starts without the person's global config, which it can't read there. */
+export const READ_ONLY_ENV = { GIT_CONFIG_GLOBAL: '/dev/null' };
 
 function realPath(target: string): string {
   try {
@@ -78,18 +319,20 @@ function folderEntries(folder: string, access: 'read' | 'write'): Record<string,
  * may be in one). Never `:danger-full-access`. (Codex starts the job's MCP servers outside this
  * sandbox, as Claude Code does, so their relays reach the runner's sockets.)
  */
-export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string, review = false): Record<string, unknown> {
-  const denied = deniedReads(home);
+export function permissionProfile(
+  level: PermissionLevel, home: string, folder: string, learnedDir?: string, review = false, domains: readonly string[] = COMMAND_DOMAINS, appDirs: readonly string[] = [],
+): Record<string, unknown> {
+  const denied = deniedReads(home, appDirs);
   // A review pass (UA-404): read-only everywhere, except the learned notes folder, which it may write.
-  if (review && learnedDir) return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read'), ...folderEntries(learnedDir, 'write') } };
-  if (level === 'read') return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read') } };
+  if (review && learnedDir) return { extends: ':read-only', filesystem: { ...homeDenied(home), ...denied, ...folderEntries(folder, 'read'), ...folderEntries(learnedDir, 'write') } };
+  if (level === 'read') return { extends: ':read-only', filesystem: { ...homeDenied(home), ...denied, ...folderEntries(folder, 'read') } };
   // The learned notes folder is inside the app's profile, which is denied; its own entry, more specific, wins.
-  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write'), ...(learnedDir && folderEntries(learnedDir, 'write')) };
+  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write'), ...protectedEntries(folder), ...(learnedDir && folderEntries(learnedDir, 'write')) };
   if (level === 'edit') return { extends: ':workspace', filesystem: { ...filesystem, ':tmpdir': 'read' } };
   return {
     extends: ':workspace',
     filesystem: { ...filesystem, [commandCacheFolder(home)]: 'write' },
-    network: { enabled: true, domains: Object.fromEntries(COMMAND_DOMAINS.map((domain) => [domain, 'allow'])) },
+    network: { enabled: true, domains: Object.fromEntries(domains.map((domain) => [domain, 'allow'])) },
   };
 }
 
@@ -107,7 +350,7 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 
 /** Each level in words, for the agent, so it answers within it instead of trying what it won't get. */
 export const LEVEL_NOTES: Record<PermissionLevel, string> = {
-  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read personal folders (such as Documents and Desktop, other than this folder) or saved credentials. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If the task needs an edit, say what you would change instead of trying.",
+  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read anything in the home folder other than this folder (so no personal folders, saved credentials or git's global config). Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If the task needs an edit, say what you would change instead of trying.",
   edit: "In this run you can edit files with apply_patch, but you can't run commands, so you can't list, read or test files with them. If the task needs a command, say which one instead of trying.",
   edit_and_run: "In this run you can edit files and run commands. Commands run in a sandbox: they can change files only in this folder (not its .git folder) and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If a command is blocked, say so instead of looking for a way around it.",
 };
@@ -117,7 +360,7 @@ export const LEVEL_NOTES: Record<PermissionLevel, string> = {
  * happens through commands, so at Edit files, with no commands, Codex edits without reading first.
  */
 export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
-  read: "It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
+  read: "It reads files in the folder, and nothing else in your home folder, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
   edit: 'It edits files in the folder with patches. It runs no commands, so it can\'t read or test files first.',
   edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
 };
@@ -187,7 +430,7 @@ export function skillsText(start: StartOptions): string {
 /** The review pass in words (UA-404). */
 export const REVIEW_NOTE = "In this run you can read files, and write only in your notes folder named below. You can't change the folder's files or run commands.";
 
-export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
+export function codexArgs(start: StartOptions, home = os.homedir(), domains: readonly string[] = COMMAND_DOMAINS, appDirs: readonly string[] = []): string[] {
   const { model, effort } = modelAndEffort(start.model);
   const instructions = [
     start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level],
@@ -203,7 +446,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', 'agents.enabled=false',
     '-c', 'skills.include_instructions=false',
     '-c', `default_permissions=${toml(PROFILE)}`,
-    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir, start.review))}`,
+    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir, start.review, domains, appDirs))}`,
     ...(start.review ? LEVEL_FLAGS.edit : LEVEL_FLAGS[start.level]),
     ...mcpOverride(start.mcp?.servers ?? []),
     '-c', `developer_instructions=${toml(instructions)}`,
@@ -249,8 +492,10 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
  */
 const OWN_ENV = ['CODEX_HOME', 'CODEX_API_KEY'];
 
-/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
-export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
+/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture); `commandDomains`: where commands may connect, COMMAND_DOMAINS by default. */
+export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; commandDomains?: readonly string[]; appDirs?: readonly string[] }): Adapter {
+  const domains = options.commandDomains ?? COMMAND_DOMAINS;
+  const appDirs = options.appDirs ?? [];
   const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
 
   return {
@@ -260,7 +505,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
     reviews: true,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
     contextBudget: 24_000,
-    args: (start) => codexArgs(start),
+    args: (start) => codexArgs(start, os.homedir(), domains, appDirs),
 
     async check(): Promise<CheckResult> {
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
@@ -282,6 +527,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
       if (!file) return failedRun('CODING_AGENT_CLI_MISSING', {});
       const home = os.homedir();
       const env = cliEnv(searchPath, passEnv);
+      if (start.level === 'read' || start.review) Object.assign(env, READ_ONLY_ENV);
       // Commands write temporary files only in this run's own folder, which goes with the run.
       let runTmp: string | null = null;
       if (start.level === 'edit_and_run') {
@@ -289,7 +535,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
         fs.mkdirSync(commandCacheFolder(home), { recursive: true });
         Object.assign(env, commandCacheEnv(home), { TMPDIR: `${fs.realpathSync(runTmp)}/` });
       }
-      const cli = startCli(file, codexArgs(start, home), { cwd: start.folder, env });
+      const cli = startCli(file, codexArgs(start, home, domains, appDirs), { cwd: start.folder, env });
       const parser = new CodexParser(start.mcp?.servers ?? []);
       const queue = new EventQueue<AgentEvent>();
       let unsupported = false;

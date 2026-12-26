@@ -31,7 +31,7 @@ fun Route.registerToolCredentialsRoutes(
     customerCredentialsService: CustomerCredentialsService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
 
         post(Routes.TOOL_CREDENTIALS, {
             tags("Tool Credentials")

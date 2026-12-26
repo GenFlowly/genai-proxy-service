@@ -90,9 +90,9 @@ class GenerationTestRunTest {
                 turnId = any(), testRun = capture(testRunFlags)
             )
         } answers { runIds.last() ?: "run_plain" }
-        every { runsClient.streamRun(any(), any()) } answers {
+        every { runsClient.streamRun(any(), any(), any()) } answers {
             flowOf(
-                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.RunStarted(secondArg(), 0, null),
                 StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
                 StreamChunk.Content("Hello"),
                 StreamChunk.Content(" there"),
@@ -228,9 +228,9 @@ class GenerationTestRunTest {
             coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-4.3") } returns
                 com.genflowly.models.ModelCatalogEntry("grok-4.3", null, null, inputCostPerMTok = 10.0, outputCostPerMTok = 20.0)
         }
-        every { runsClient.streamRun(any(), any()) } answers {
+        every { runsClient.streamRun(any(), any(), any()) } answers {
             flowOf(
-                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.RunStarted(secondArg(), 0, null),
                 StreamChunk.Content("Hello"),
                 StreamChunk.Usage(
                     inputTokens = 3_000_000, outputTokens = 1_000_000, totalTokens = 4_000_000, tokensReadFromCache = 0,
@@ -321,6 +321,31 @@ class GenerationTestRunTest {
         coVerify(exactly = 2) { conversationService.addMessageInConversation(any()) }
         coVerify(exactly = 1) { conversationService.addPendingRun(cust, "conv-1", any()) }
         coVerify(exactly = 1) { conversationManagement.launchTitleGenerationAsync("conv-1", cust, "hi", any()) }
+    }
+
+    @Test
+    fun `a turn's pending run records whether a Mac started it, which a developer key may then not answer`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+        val pending = mutableListOf<com.genflowly.repository.PendingRun>()
+        coEvery { conversationService.addPendingRun(cust, "conv-1", capture(pending)) } returns true
+        coEvery {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = agent, thinkingLevel = any(), runId = any(), memoryContext = any(),
+                entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
+                runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", codingPreference = any(),
+            )
+        } returns "run_mac"
+
+        orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent).flow.toList()
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+        ).flow.toList()
+
+        assertEquals(listOf(false, true), pending.map { it.onMac })
     }
 
     @Test

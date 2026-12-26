@@ -16,7 +16,8 @@ import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import type { LogFields } from '../log';
 import type { SecretStore } from '../secrets';
-import { baseEnv, connectLocal } from './localServer';
+import type { LocalServerGate } from './localApproval';
+import { connectLocal, serverEnv } from './localServer';
 import { isRecallTool, recallHandlers, Searcher } from './recall';
 
 /** The runner's calls the bridge makes for a job (RunnerApi, with the runner's id). */
@@ -57,6 +58,8 @@ const UNANSWERED: AskReply = { behavior: 'deny', message: "The person didn't ans
 export const LEFT_OUT_MESSAGES = {
   /** UA-233, UA-571: at this level the run's commands could read what a local server starts with, its secrets among it. */
   LOCAL_MCP_SERVER_KEY_READABLE: '{name} is left out of this run: at this level, commands could read its key.',
+  /** UA-681: the person didn't allow the server's command line on this Mac. */
+  LOCAL_MCP_SERVER_NOT_ALLOWED: "{name} is left out of this run: its command wasn't allowed on this Mac.",
 } as const;
 
 export type LeftOutCode = keyof typeof LEFT_OUT_MESSAGES;
@@ -93,8 +96,12 @@ export interface McpHostOptions {
   recall?: RecallOptions;
   /** The local servers whose tools this Mac already reported, by id and command line. */
   reported: { has(key: string): boolean; add(key: string): void };
-  /** A local server's environment before its secrets: PATH and the system basics. */
+  /** A local server's environment before its secrets: PATH and the system basics (SERVER_ENV); nothing else is passed on. */
   env: NodeJS.ProcessEnv;
+  /** Whether each local server's command line may start here: the person's approval on this Mac (UA-681). */
+  gate: Pick<LocalServerGate, 'allow'>;
+  /** Aborts when the job ends, so a dialog the host waits on closes. */
+  signal?: AbortSignal;
   log(event: string, fields?: LogFields): void;
   /** Where the job's folder goes; the system's temporary folder by default. */
   tempDir?: string;
@@ -197,9 +204,10 @@ interface Served {
  *   which never goes into the CLI's setup, command line or environment (UA-570).
  * - Any other connector's tools are listed and called through our server (the MCP bridge), so its
  *   key and address never reach this Mac.
- * - A local server is started here, with the secrets kept for it (secrets.ts) in its own
- *   environment only, and the CLI's calls go to it. At a level whose commands can read another
- *   program's environment, one with secrets is left out instead (UA-571).
+ * - A local server is started here once the person allowed its exact command line on this Mac
+ *   (localApproval.ts, UA-681), with the secrets kept for it (secrets.ts) in its own environment
+ *   only, and the CLI's calls go to it. At a level whose commands can read another program's
+ *   environment, one with secrets is left out instead (UA-571).
  */
 export class McpHost {
   readonly servers: McpStdioServer[] = [];
@@ -440,7 +448,11 @@ export class McpHost {
     };
   }
 
-  /** Starts the local server with its secrets, and reports its tools the first time; one with secrets its commands could read is left out. */
+  /**
+   * Starts the local server with its secrets once the person allowed its command line on this Mac,
+   * and reports its tools the first time; one with secrets its commands could read, or one not
+   * allowed, is left out.
+   */
   private async local(server: Extract<JobMcpServer, { kind: 'local' }>) {
     const { secrets, askSecret, log, level, secretsReadableAt } = this.options;
     if (server.secretNames.length && level && secretsReadableAt?.includes(level)) {
@@ -449,7 +461,14 @@ export class McpHost {
       log('mcp server skipped', { server: server.id, reason: 'secrets readable at this level', level });
       return null;
     }
-    const env = baseEnv(this.options.env);
+    const approved = await this.options.gate.allow(server, 'run', this.options.signal);
+    if (!approved) {
+      const params = { name: server.name };
+      this.skipped.push({ name: server.name, reason: "its command wasn't allowed on this Mac", message: { code: 'LOCAL_MCP_SERVER_NOT_ALLOWED', params, text: leftOutText('LOCAL_MCP_SERVER_NOT_ALLOWED', params) } });
+      log('mcp server skipped', { server: server.id, reason: 'not allowed on this Mac' });
+      return null;
+    }
+    const env = serverEnv(this.options.env);
     for (const name of server.secretNames) {
       let value = await secrets.get(server.id, name);
       if (value === null) {
@@ -465,14 +484,14 @@ export class McpHost {
     }
     let client: Client;
     try {
-      client = await connectLocal(server, env);
+      client = await connectLocal(approved, env);
     } catch {
       this.skipped.push({ name: server.name, reason: "it didn't start" });
       log('mcp server skipped', { server: server.id, reason: 'did not start' });
       return null;
     }
     this.clients.push(client);
-    const key = `${server.id} ${[server.command, ...server.args].join(' ')}`;
+    const key = `${server.id} ${[approved.server.command, ...approved.server.args].join(' ')}`;
     if (!this.options.reported.has(key)) {
       try {
         const { tools } = await client.listTools();

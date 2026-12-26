@@ -25,6 +25,7 @@ function setup() {
   const deps = {
     identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
     sync,
+    confirm: jest.fn(async () => true),
     log,
   } as unknown as SettingsBridgeDeps;
   return { bridge: settingsBridge(deps), sync, log };

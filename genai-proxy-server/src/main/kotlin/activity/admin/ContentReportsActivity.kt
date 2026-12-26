@@ -39,6 +39,7 @@ fun Route.registerContentReportsAdminRoutes(
                 val status = call.request.queryParameters["status"]
                     ?.let { runCatching { ReportStatus.valueOf(it) }.getOrNull() }
                     ?: ReportStatus.OPEN
+                call.auditRead("content reports ${status.name}")
                 val limit = PageCursor.limit(call.request.queryParameters["limit"])
                 call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.REPORTS) {
                     contentReportService.listReports(status, limit, call.request.queryParameters["cursor"])

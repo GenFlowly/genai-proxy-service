@@ -46,7 +46,7 @@ class ConversationDeleteTest {
 
     @Test
     fun `the owner's delete is permanent and carries the fork parent`() = runTest {
-        stubRole(owner, ShareRole.OWNER)
+        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns
             ConversationAttributes(parentConversationId = "conv-0")
 

@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import path from 'path';
-import { JobDialogs } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
+import { JobDialogs, PathRequest } from '../runner/jobLoop';
+import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
+import { APPROVE_URL, approvalPage, CONFIRM_URL, RUN_BUTTON, RUN_HOLD_MS, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
@@ -115,6 +116,70 @@ export class ElectronJobDialogs implements JobDialogs {
     });
   }
 
+  /** Whether the coding agent may use one path outside the job's folder (UA-681); null when the window closes or `signal` aborts first. */
+  allowPath(request: PathRequest, signal: AbortSignal): Promise<'allow' | 'deny' | null> {
+    if (signal.aborted) return Promise.resolve(null);
+    const window = localWindow({ title: pathTitle(request), width: 540, height: 380 }, this.presence);
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: 'allow' | 'deny' | null) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+        if (!window.isDestroyed()) window.close();
+      };
+      closeOnAbort(window, signal, answer);
+      window.webContents.on('will-navigate', (event, url) => {
+        event.preventDefault();
+        answer(url.startsWith(PATH_URL) ? parsePathAnswer(url) : null);
+      });
+      window.on('closed', () => answer(null));
+      void window.loadURL(pathPage(request));
+    });
+  }
+
+  /** Whether a destructive call from the page may go ahead (UA-719): yes only for its button; closing the window is no. */
+  confirm(request: ConfirmRequest): Promise<boolean> {
+    const window = localWindow({ title: request.title, width: 520, height: 360 }, this.presence);
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: boolean) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+        if (!window.isDestroyed()) window.close();
+      };
+      window.webContents.on('will-navigate', (event, url) => {
+        event.preventDefault();
+        answer(url.startsWith(CONFIRM_URL) && parseConfirm(url));
+      });
+      window.on('closed', () => answer(false));
+      void window.loadURL(confirmPage(request));
+    });
+  }
+
+  /** Whether a local MCP server's command line may run (UA-681); null when the window closes or `signal` aborts first. */
+  approveLocalServer(request: LocalServerApprovalRequest, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    const window = localWindow({ title: localServerTitle(request), width: 560, height: 470 }, this.presence);
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: LocalServerAnswer | null) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+        if (!window.isDestroyed()) window.close();
+      };
+      closeOnAbort(window, signal, answer);
+      window.webContents.on('will-navigate', (event, url) => {
+        event.preventDefault();
+        answer(url.startsWith(LOCAL_SERVER_URL) ? parseLocalServerAnswer(url) : null);
+      });
+      window.on('closed', () => answer(null));
+      void window.loadURL(localServerPage(request));
+    });
+  }
+
   approve(request: Parameters<JobDialogs['approve']>[0], signal?: AbortSignal): ReturnType<JobDialogs['approve']> {
     if (signal?.aborted) return Promise.resolve(null);
     const window = localWindow({ title: `Run ${request.cli}?`, width: 520, height: 600 }, this.presence);
@@ -127,8 +192,19 @@ export class ElectronJobDialogs implements JobDialogs {
         if (!window.isDestroyed()) window.close();
       };
       closeOnAbort(window, signal, answer);
+      // Run is enabled RUN_HOLD_MS after the page loads; a Run before that is ignored.
+      let released = false;
+      window.webContents.once('did-finish-load', () => {
+        const timer = setTimeout(() => {
+          if (window.isDestroyed()) return;
+          released = true;
+          void window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(RUN_BUTTON)}).disabled = false`).catch(() => undefined);
+        }, RUN_HOLD_MS);
+        window.once('closed', () => clearTimeout(timer));
+      });
       window.webContents.on('will-navigate', (event, url) => {
         event.preventDefault();
+        if (url.startsWith(`${APPROVE_URL}run`) && !released) return;
         answer(url.startsWith(APPROVE_URL) ? parseApproval(url, request) : null);
       });
       window.on('closed', () => answer(null));

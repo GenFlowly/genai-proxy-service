@@ -56,7 +56,7 @@ function validated(body: Record<string, unknown>): { server: Omit<NewLocalMcpSer
  * The local MCP server routes (UA-451): the definitions and their tool lists, in the Build store.
  * A server's secret values are the secret store's (runner/secrets.ts); nothing here ever sees one.
  */
-export function mcpServerHandlers(store: BuildStore): Record<string, Handler> {
+export function mcpServerHandlers(store: BuildStore, deps: { forgetApproval?: (serverId: string) => void } = {}): Record<string, Handler> {
   const nameTaken = (partition: string, name: string, except: string | null) =>
     store.localServers(partition).some((s) => s.id !== except && s.name.toLowerCase() === name.toLowerCase());
 
@@ -93,8 +93,11 @@ export function mcpServerHandlers(store: BuildStore): Record<string, Handler> {
     },
 
     /** DELETE /local-mcp-servers/:serverId → 204; every preference that allowed it forgets it. */
-    'mcp.delete': async (request, params) =>
-      store.deleteLocalServer(request.partition, params.serverId) ? noContent() : refuse(404, 'LOCAL_MCP_SERVER_NOT_FOUND', { id: params.serverId }),
+    'mcp.delete': async (request, params) => {
+      if (!store.deleteLocalServer(request.partition, params.serverId)) return refuse(404, 'LOCAL_MCP_SERVER_NOT_FOUND', { id: params.serverId });
+      deps.forgetApproval?.(params.serverId);
+      return noContent();
+    },
 
     /** PUT /local-mcp-servers/:serverId/tools {tools: [{name, description?}]} */
     'mcp.setTools': async (request, params) => {

@@ -28,12 +28,15 @@ import io.mockk.mockk
 import io.mockk.slot
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertNull
 
 class ContentReportServiceTest {
     private val reports = mockk<ContentReportRepository>(relaxed = true)
@@ -75,10 +78,10 @@ class ContentReportServiceTest {
     private val request = CreateContentReportRequest(ReportedEntityType.CONVERSATION, conv, reason = ReportReason.HARASSMENT, details = "  rude  ")
 
     @Test
-    fun `a recipient's report stores usernames and a snapshot and emails support`() = runTest {
+    fun `a recipient's report stores usernames and an excerpt and emails support`() = runTest {
         stubConversation(ShareRole.VIEW)
         val saved = slot<ContentReportResponse>()
-        coEvery { reports.createIfAbsent(capture(saved)) } returns true
+        coEvery { reports.createIfAbsent(capture(saved), any()) } returns true
 
         assertTrue(service.createReport(reporter, request))
 
@@ -88,7 +91,7 @@ class ContentReportServiceTest {
             assertEquals("Launch", title)
             assertEquals("rude", details)
             assertEquals(ReportStatus.OPEN, status)
-            assertTrue(contentSnapshot.contains("hi there") && contentSnapshot.contains("hello"))
+            assertEquals("assistant: hi there", contentSnapshot)
         }
         coVerify { sns.notifySupport(match { it.contains("conversation") && it.contains("harassment") }, any()) }
         coVerify(exactly = 1) { cacheVersions.bumpSystem(CacheVersionRepository.Resource.REPORTS) }
@@ -97,7 +100,7 @@ class ContentReportServiceTest {
     @Test
     fun `a second report keeps the first and sends no email`() = runTest {
         stubConversation(ShareRole.VIEW)
-        coEvery { reports.createIfAbsent(any()) } returns false
+        coEvery { reports.createIfAbsent(any(), any()) } returns false
 
         assertFalse(service.createReport(reporter, request))
 
@@ -111,7 +114,7 @@ class ContentReportServiceTest {
         assertFailsWith<ReportNotAllowedException> { service.createReport(reporter, request) }
         stubConversation(null)
         assertFailsWith<ReportNotAllowedException> { service.createReport(reporter, request) }
-        coVerify(exactly = 0) { reports.createIfAbsent(any()) }
+        coVerify(exactly = 0) { reports.createIfAbsent(any(), any()) }
     }
 
     @Test
@@ -125,7 +128,7 @@ class ContentReportServiceTest {
     @Test
     fun `a failed email doesn't lose the report`() = runTest {
         stubConversation(ShareRole.VIEW)
-        coEvery { reports.createIfAbsent(any()) } returns true
+        coEvery { reports.createIfAbsent(any(), any()) } returns true
         coEvery { sns.notifySupport(any(), any()) } throws RuntimeException("sns down")
 
         assertTrue(service.createReport(reporter, request))
@@ -139,7 +142,7 @@ class ContentReportServiceTest {
             InstructionResponse(id = id, version = 2, name = "n", instruction = "t", role = ShareRole.VIEW)
         coEvery { instructions.getInstruction(id, 2) } returns Instruction(id = id, creator = owner, name = "Persona", instructions = "Be rude")
         val saved = slot<ContentReportResponse>()
-        coEvery { reports.createIfAbsent(capture(saved)) } returns true
+        coEvery { reports.createIfAbsent(capture(saved), any()) } returns true
 
         service.createReport(reporter, CreateContentReportRequest(ReportedEntityType.INSTRUCTION, id, reason = ReportReason.SPAM))
 
@@ -156,11 +159,11 @@ class ContentReportServiceTest {
     @Test
     fun `dismiss leaves the shares alone`() = runTest {
         coEvery { reports.get(conv, reporter) } returns openReport()
-        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any()) } returns true
+        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any(), any()) } returns true
 
         service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.DISMISS, " no issue "))
 
-        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.DISMISSED, "no issue", "admin", now.toString()) }
+        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.DISMISSED, "no issue", "admin", now.toString(), any()) }
         coVerify(exactly = 0) { purge.deleteConversationShares(any()) }
         coVerify(exactly = 1) { cacheVersions.bumpSystem(CacheVersionRepository.Resource.REPORTS) }
     }
@@ -173,8 +176,8 @@ class ContentReportServiceTest {
         service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.MAKE_PRIVATE))
 
         coVerify { purge.deleteConversationShares(conv) }
-        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.MADE_PRIVATE, null, "admin", now.toString()) }
-        coVerify { reports.resolveIfOpen(conv, "CU-OTHER", ReportResolution.MADE_PRIVATE, null, "admin", now.toString()) }
+        coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.MADE_PRIVATE, null, "admin", now.toString(), any()) }
+        coVerify { reports.resolveIfOpen(conv, "CU-OTHER", ReportResolution.MADE_PRIVATE, null, "admin", now.toString(), any()) }
     }
 
     @Test
@@ -191,7 +194,7 @@ class ContentReportServiceTest {
             service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.RESOLVE))
         }
         coEvery { reports.get(conv, reporter) } returns openReport()
-        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any()) } returns false
+        coEvery { reports.resolveIfOpen(any(), any(), any(), any(), any(), any(), any()) } returns false
         assertFailsWith<ReportAlreadyResolvedException> {
             service.resolveReport("admin", conv, reporter, ResolveContentReportRequest(ReportAction.RESOLVE))
         }
@@ -208,6 +211,33 @@ class ContentReportServiceTest {
         assertEquals("mara", response.ownerUsername)
         assertTrue(response.canBlock)
         assertTrue(response.alreadyReported)
+    }
+
+    @Test
+    fun `a public-link reader learns no owner id or username, only the display name and the item's stand-in (F-10 follow-up)`() = runTest {
+        stubConversation(ShareRole.VIEW)
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf(
+            "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("Mara").build()
+        )
+        coEvery { shares.getConversationShare(conv, reporter) } returns null
+        val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
+        assertEquals("item:CONVERSATION:$conv", response.ownerCustomerId)
+        assertNull(response.ownerUsername)
+        assertEquals("Mara", response.ownerName)
+        assertTrue(response.canBlock)
+        assertFalse(response.canRemove)
+        val json = Json.encodeToString(response)
+        assertFalse(owner in json || "mara" in json, json)
+    }
+
+    @Test
+    fun `blocking from a shared item resolves its owner server-side, for readers who may see it only (F-10 follow-up)`() = runTest {
+        stubConversation(ShareRole.VIEW)
+        assertEquals(owner, service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv))
+        stubConversation(null)
+        assertFailsWith<ReportNotAllowedException> { service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv) }
+        stubConversation(ShareRole.OWNER)
+        assertFailsWith<ReportNotAllowedException> { service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv) }
     }
 
     @Test

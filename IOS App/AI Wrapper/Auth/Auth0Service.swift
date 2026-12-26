@@ -233,7 +233,7 @@ final class Auth0Service: NSObject {
         let (data, response) = try await send(request)
         guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
-            throw APIError(status: http.statusCode, message: String(data: data, encoding: .utf8) ?? L("auth.tokenExchangeFailed"))
+            throw APIError(status: http.statusCode, message: L("auth.tokenExchangeFailed"), body: data)
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],

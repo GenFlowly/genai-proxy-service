@@ -5,6 +5,7 @@ import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import type { Job, JobMcpServer } from '../runner/job';
 import { LocalJobApi, STOPPED_CODE } from '../runner/localJobApi';
 import type { LocalServer } from '../runner/mcpServers';
+import type { ApprovedServer, LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import type { Secrets, SecretStore, VendorKeyNamespace } from '../runner/secrets';
 import type { BuildStore, McpServerRef } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from './gateway';
@@ -202,13 +203,27 @@ export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; it
 }
 
 /** Runs one tool of a Mac-run server: started over stdio with its secrets, called, stopped. */
-export type LocalToolCall = (server: LocalServer, env: Record<string, string>, tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
+export type LocalToolCall = (server: ApprovedServer, env: Record<string, string>, tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
+
+/** What an agent's call to a Mac-run server answers when the person didn't allow its command line here (UA-681). */
+export function notAllowedResult(name: string): McpCallResult {
+  return { content: [{ type: 'text', text: `${name} wasn't allowed to start on this Mac.` }], isError: true };
+}
 
 /**
  * The MCP port over the partition's Mac-run servers, their secrets from the vault: from `items` (the
- * engine's item layer while it runs, loaded before each call), else the Build store.
+ * engine's item layer while it runs, loaded before each call), else the Build store. A server's
+ * definition is synced from the cloud, so it starts only once the person allowed its command line
+ * on this Mac (`gate`).
  */
-export function localMcpPort(deps: { store?: BuildStore; items?: Pick<ItemSource, 'load' | 'localServers' | 'localServer'>; secrets: SecretStore; env(): Promise<Record<string, string>>; call: LocalToolCall }): McpPort {
+export function localMcpPort(deps: {
+  store?: BuildStore;
+  items?: Pick<ItemSource, 'load' | 'localServers' | 'localServer'>;
+  secrets: SecretStore;
+  env(): Promise<Record<string, string>>;
+  gate: Pick<LocalServerGate, 'allow'>;
+  call: LocalToolCall;
+}): McpPort {
   const items = deps.items ?? storeItems(deps.store!);
   return {
     async servers(partition): Promise<McpServerManifest[]> {
@@ -224,14 +239,16 @@ export function localMcpPort(deps: { store?: BuildStore; items?: Pick<ItemSource
       await items.load(partition);
       const stored = items.localServer(partition, serverId);
       if (!stored) return null;
+      const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };
+      const approved = await deps.gate.allow(server, 'agent');
+      if (!approved) return notAllowedResult(server.name);
       const env = { ...(await deps.env()) };
       for (const name of stored.secretNames) {
         const value = await deps.secrets.get(stored.id, name);
         if (value === null) return { content: [{ type: 'text', text: `${name} isn't set on this Mac.` }], isError: true };
         env[name] = value;
       }
-      const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };
-      return deps.call(server, env, tool, args);
+      return deps.call(approved, env, tool, args);
     },
   };
 }

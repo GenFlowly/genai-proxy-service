@@ -30,6 +30,8 @@ export interface StepFunctionsV2StackProps extends cdk.StackProps {
     createAndStoreLambda: lambda.IFunction;
     // Comma-separated emails subscribed to the pipeline-alerts SNS topic.
     alertEmails?: string;
+    /** Retention of the trigger lambda's log group. */
+    logRetention: cdk.aws_logs.RetentionDays;
 }
 
 export class StepFunctionsV2Stack extends cdk.Stack {
@@ -175,6 +177,8 @@ export class StepFunctionsV2Stack extends cdk.Stack {
             memorySize: 256,
             timeout: cdk.Duration.seconds(900),
             architecture: lambda.Architecture.X86_64,
+            // Its /aws/lambda/<name> group already exists: retention via Custom::LogRetention.
+            logRetention: props.logRetention,
             environment: {
                 STATE_MACHINE_ARN: this.processingStateMachine.stateMachineArn,
                 // Log level + content gating — see genai-proxy-server/development.md

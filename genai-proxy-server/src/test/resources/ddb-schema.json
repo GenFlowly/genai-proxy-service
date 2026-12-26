@@ -274,7 +274,8 @@
             "ProjectionType": "ALL"
           }
         }
-      ]
+      ],
+      "TimeToLiveAttribute": "expiresAt"
     },
     {
       "TableName": "ContextSnapshots",

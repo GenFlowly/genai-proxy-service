@@ -43,3 +43,11 @@ data class AdminCustomerClassResponse(
     val tier: String? = null,
     val updatedRows: Int,
 )
+
+/**
+ * POST /admin/customers/{customerId}/purge-jobs/{type}/waive-vectors: why the
+ * deletion job's vectors are waived (their vector DB is gone for good). Kept
+ * on the job.
+ */
+@Serializable
+data class WaivePurgeVectorsRequest(val reason: String)

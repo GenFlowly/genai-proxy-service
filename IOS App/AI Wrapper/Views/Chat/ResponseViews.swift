@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 /// Response.tsx: the vendor toggle plus one card per selected vendor (two side by side
@@ -924,6 +925,8 @@ struct AttachmentCard: View {
 
     @State private var isLoading = false
     @State private var failed = false
+    /// The downloaded file while the preview shows it.
+    @State private var preview: URL?
 
     private var filename: String { attachment.filename ?? fallbackName }
 
@@ -975,6 +978,10 @@ struct AttachmentCard: View {
             .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         }
         .buttonStyle(WebPressStyle())
+        .quickLookPreview($preview)
+        .onChange(of: preview) { closed, _ in
+            if let closed { AttachmentFiles.remove(closed) }
+        }
     }
 
     private func open() {
@@ -986,7 +993,8 @@ struct AttachmentCard: View {
             do {
                 let token = try await auth.getAccessTokenSilently()
                 let url = try await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId)
-                await UIApplication.shared.open(url)
+                let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: fallbackName)
+                preview = try await AttachmentFiles.download(url, named: name)
             } catch {
                 failed = true
             }
@@ -1000,6 +1008,8 @@ struct ResolvedAttachmentThumbnails: View {
     @EnvironmentObject var auth: AuthStore
     let attachments: [AttachmentRef]
     @State private var urls: [String: URL] = [:]
+    /// The downloaded image while the preview shows it.
+    @State private var preview: URL?
 
     private var images: [AttachmentRef] { attachments.filter { !$0.isPDF } }
     private var pdfs: [AttachmentRef] { attachments.filter(\.isPDF) }
@@ -1008,7 +1018,7 @@ struct ResolvedAttachmentThumbnails: View {
         WebFlowLayout(spacing: 8) {
             ForEach(images.filter { urls[$0.attachmentId] != nil }, id: \.attachmentId) { attachment in
                 if let url = urls[attachment.attachmentId] {
-                    Button { UIApplication.shared.open(url) } label: {
+                    Button { Task { await open(attachment, from: url) } } label: {
                         AsyncImage(url: url) { phase in
                             switch phase {
                             case .success(let image): image.resizable().scaledToFill()
@@ -1034,6 +1044,15 @@ struct ResolvedAttachmentThumbnails: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
         .task(id: images.map(\.attachmentId).joined(separator: ",")) { await loadURLs() }
+        .quickLookPreview($preview)
+        .onChange(of: preview) { closed, _ in
+            if let closed { AttachmentFiles.remove(closed) }
+        }
+    }
+
+    private func open(_ attachment: AttachmentRef, from url: URL) async {
+        let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: "image")
+        preview = try? await AttachmentFiles.download(url, named: name)
     }
 
     private func loadURLs() async {

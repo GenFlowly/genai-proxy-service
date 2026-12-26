@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
-import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, windowTitled } from './app';
+import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 const API = new URL(process.env.E2E_API_ORIGIN ?? 'http://localhost:8083').origin;
@@ -20,17 +20,13 @@ type Proposal = { id: string; name: string; env?: Record<string, string>; adopte
 
 function apiOf(window: Page) {
   return (method: string, apiPath: string, body?: object) =>
-    window.evaluate(async ({ api, method, apiPath, body }) => {
-      let token = '';
-      for (const [key, value] of Object.entries(localStorage)) {
-        if (key.includes('auth0spajs') && !key.includes('@@user@@')) token = JSON.parse(value).body?.access_token ?? token;
-      }
+    window.evaluate(async ({ api, token, method, apiPath, body }) => {
       const reply = await fetch(`${api}/api/v1${apiPath}`, {
         method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
       });
       const text = await reply.text();
       return { status: reply.status, body: text ? JSON.parse(text) : null };
-    }, { api: API, method, apiPath, body });
+    }, { api: API, token: sentBearer(window), method, apiPath, body });
 }
 type Api = ReturnType<typeof apiOf>;
 
@@ -134,14 +130,16 @@ test.describe('An imported MCP server, adopted and used by a Codex run, live mod
           await remove('Build pick', 'POST', '/save-ai-config', { aiConfigPreferences: { preferredCodeAgentId: previousCodeAgentId } });
         }
         if (made.serverId) {
-          // The secrets first, while the server is still known to the bridge; then the server itself.
-          const names = (await page().evaluate(async (id) => {
-            const bridge = (window as unknown as { unbiaseCode: { localSecrets(): Promise<Record<string, { name: string }[]>>; forgetLocalSecret(s: string, n: string): Promise<void> } }).unbiaseCode;
-            const all = await bridge.localSecrets();
-            const mine = (all[id] ?? []).map((s) => s.name);
-            for (const name of mine) await bridge.forgetLocalSecret(id, name);
-            return mine;
-          }, made.serverId)) as string[];
+          // The secrets first, while the server is still known to the bridge; then the server itself. Each is
+          // removed from Settings and confirmed in the Mac app's own window, as a person does (UA-719).
+          await page().goto(new URL('/settings', page().url()).href);
+          type Bridge = { unbiaseCode: { localSecrets(): Promise<Record<string, { name: string }[]>>; forgetLocalSecret(s: string, n: string): Promise<void> } };
+          const names = (await page().evaluate(async (id) => ((await (window as unknown as Bridge).unbiaseCode.localSecrets())[id] ?? []).map((s) => s.name), made.serverId)) as string[];
+          for (const name of names) {
+            const forgetting = page().evaluate(([id, secret]) => (window as unknown as Bridge).unbiaseCode.forgetLocalSecret(id, secret), [made.serverId, name] as const);
+            await (await windowTitled(app(), `Remove ${name} from this Mac?`)).getByRole('button', { name: 'Remove' }).click();
+            await forgetting;
+          }
           test.info().annotations.push({ type: 'secrets forgotten', description: names.join(', ') || 'none' });
           await remove('local server', 'DELETE', `/local-mcp-servers/${encodeURIComponent(made.serverId)}`);
         }

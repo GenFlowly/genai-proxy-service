@@ -12,8 +12,7 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.service.ChatKeyResolver
-import com.genflowly.utils.MemoryRedaction
-import com.genflowly.utils.SourceRedaction
+import com.genflowly.utils.isDeveloperApiKey
 import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationOpensInMacAppException
@@ -95,6 +94,12 @@ fun Route.registerRunRoutes(
                 return@get
             }
             val isTestRun = TestRuns.isTestRun(runId)
+            // Whose turn started the run, as recorded when it started: they
+            // watch it whole, anyone else through nonAuthorFrame.
+            var turnAuthor = customerId
+            // The account the run ran as: the engine serves a run only to it, and a
+            // shared conversation's runs are its owner's.
+            var runOwner = customerId
             if (isTestRun) {
                 if (!TestRuns.belongsTo(runId, customerId)) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
@@ -116,22 +121,12 @@ fun Route.registerRunRoutes(
                     call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
                     return@get
                 }
-                if (runId !in pending) {
+                if (runId !in pending.runIds) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
                     return@get
                 }
-            }
-            // Memory privacy: the activity log's memory step and developer
-            // excerpts carry the turn author's memory texts, and the sources
-            // (`ws` frames, tool calls) name their notes, conversations and
-            // emails. The in-flight turn's author is the
-            // customerId of the conversation's latest persisted message (the
-            // turn's user message lands before generation starts, and any
-            // already-persisted sibling response inherits the same author).
-            // Anyone else watching a shared conversation live gets counts only;
-            // an unresolvable author redacts rather than leaks.
-            val turnAuthor = if (isTestRun) customerId else conversationId?.let { cid ->
-                conversationService.getLatestMessageId(cid)?.let { conversationService.getMessage(cid, it)?.customerId }
+                runOwner = pending.owner
+                turnAuthor = pending.authorOf(runId)
             }
             val redactForViewer = turnAuthor != customerId
             call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
@@ -142,20 +137,13 @@ fun Route.registerRunRoutes(
                 try {
                     write(" ")  // heartbeat so the client sees TTFB immediately
                     flush()
-                    runsClient.streamRun(runId, fromSeq).collect { received ->
+                    runsClient.streamRun(runOwner, runId, fromSeq).collect { received ->
                         // The same vendor-detail scrub as the live relay: a
                         // reconnecting client is no more entitled to the
                         // vendor's words (which can quote the key) than the
                         // first connection was.
                         val chunk = ChatKeyResolver.scrub(received)
-                        val safeChunk = when {
-                            !redactForViewer -> chunk
-                            chunk is StreamChunk.Activity ->
-                                MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
-                            chunk is StreamChunk.WebSources ->
-                                SourceRedaction.redactSourcesJson(chunk.json)?.let { chunk.copy(json = it) }
-                            else -> chunk
-                        }
+                        val safeChunk = if (redactForViewer) nonAuthorFrame(chunk) else chunk
                         safeChunk?.let(framer::frame)?.let { write(it); flush() }
                     }
                     // Terminal frame so a client reconnecting via reattach can
@@ -176,7 +164,9 @@ fun Route.registerRunRoutes(
             tags("Generation")
             summary = "Resume a durable run paused for human/client input"
             description = "Delivers the reply (raw JSON body) to a run paused on an in-graph " +
-                    "interrupt(); the run resumes from its checkpoint."
+                    "interrupt(); the run resumes from its checkpoint. A developer API key may not answer a run " +
+                    "a Mac app or a test started (403 GENERATION_RUN_ANSWER_NEEDS_SESSION): its answer may approve " +
+                    "a Coding step on the user's Mac."
             request {
                 queryParameter<String>("conversationId") { description = "Conversation the run belongs to; omitted for a test run"; required = false }
             }
@@ -189,6 +179,11 @@ fun Route.registerRunRoutes(
                 return@post
             }
             val body = call.receiveText()
+            var runOwner = customerId
+            if (call.isDeveloperApiKey() && (com.genflowly.service.EngineRuns.isEngineRun(runId) || TestRuns.isTestRun(runId))) {
+                call.respondMessage(HttpStatusCode.Forbidden, GenerationMessage.GENERATION_RUN_ANSWER_NEEDS_SESSION)
+                return@post
+            }
             if (engineRelay != null && com.genflowly.service.EngineRuns.isEngineRun(runId)) {
                 if (!com.genflowly.service.EngineRuns.belongsTo(runId, customerId)) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
@@ -218,14 +213,38 @@ fun Route.registerRunRoutes(
                     call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
                     return@post
                 }
-                if (runId !in pending) {
+                if (runId !in pending.runIds) {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
                     return@post
                 }
+                if (call.isDeveloperApiKey() && runId in pending.macRunIds) {
+                    call.respondMessage(HttpStatusCode.Forbidden, GenerationMessage.GENERATION_RUN_ANSWER_NEEDS_SESSION)
+                    return@post
+                }
+                runOwner = pending.owner
             }
-            val ok = runsClient.resumeRun(runId, body.ifBlank { "{}" })
+            val ok = runsClient.resumeRun(runOwner, runId, body.ifBlank { "{}" })
             logger.info("Resume run {} by {} -> {}", runId, customerId, ok)
             call.respond(if (ok) HttpStatusCode.OK else HttpStatusCode.InternalServerError, mapOf("resumed" to ok))
         }
     }
+}
+
+/**
+ * What someone other than the turn's author sees of a run they watch live:
+ * an allowlist, so a frame type the engine adds later stays hidden. They get
+ * the reply's text as it streams (and its resets), how it ended, the run's
+ * position, keepalives, and a failure as the generic TURN_FAILED; the rest
+ * (the activity log, whose tool steps carry calls' arguments, result
+ * excerpts and file keys, coding steps and approval questions; tool calls;
+ * input requests; sources; generated files; usage) is the author's. The
+ * finished reply reaches them through the shared view
+ * ([com.genflowly.utils.SharedMessageView]) when they reload it.
+ */
+internal fun nonAuthorFrame(chunk: StreamChunk): StreamChunk? = when (chunk) {
+    is StreamChunk.Content, StreamChunk.ContentReset, StreamChunk.RunRestarted, is StreamChunk.StopReason,
+    is StreamChunk.RunStarted, is StreamChunk.Position, StreamChunk.KeepAlive -> chunk
+    is StreamChunk.Error -> StreamChunk.Error.of(TurnMessage.TURN_FAILED, chunk.errorType ?: "error")
+    is StreamChunk.Activity, is StreamChunk.ActivityDetail, is StreamChunk.ToolCalls, is StreamChunk.GeneratedArtifacts,
+    is StreamChunk.WebSources, is StreamChunk.Usage, is StreamChunk.AwaitingInput -> null
 }

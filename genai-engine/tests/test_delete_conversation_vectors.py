@@ -9,6 +9,7 @@ from fastapi import HTTPException
 import routes.notes as notes_module
 from encoding_library.utils.vector_db import TenantGuardedClient, VectorDBNotConfigured
 from routes.notes import DeleteConversationVectorsRequest, delete_conversation_vectors
+from tests.service_auth_support import signed_call
 
 
 class _FakeMilvus:
@@ -30,7 +31,7 @@ class _FakeMilvus:
 class DeleteConversationVectorsTests(unittest.TestCase):
     def _run(self, client, conversation_key="conv-1"):
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
-            return delete_conversation_vectors(
+            return signed_call(delete_conversation_vectors,
                 DeleteConversationVectorsRequest(customer_id="CU1", conversation_key=conversation_key)
             )
 
@@ -59,7 +60,7 @@ class DeleteConversationVectorsTests(unittest.TestCase):
 
     def test_no_vector_db_means_nothing_to_delete(self):
         with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
-            result = delete_conversation_vectors(
+            result = signed_call(delete_conversation_vectors,
                 DeleteConversationVectorsRequest(customer_id="CU1", conversation_key="conv-1")
             )
 
@@ -76,7 +77,7 @@ class DeleteConversationVectorsTests(unittest.TestCase):
         guarded = TenantGuardedClient(platform, "CU1", "SAKcluster000001")
 
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[guarded]):
-            result = delete_conversation_vectors(
+            result = signed_call(delete_conversation_vectors,
                 DeleteConversationVectorsRequest(customer_id="CU1", conversation_key="conv-1")
             )
 

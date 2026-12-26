@@ -1,4 +1,5 @@
 import { InstructionResponse } from '../models/instruction.models'
+import { contentStorage } from '../utils/contentStorage'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
 
 /**
@@ -9,9 +10,10 @@ import { customerKey, StorageSuffix } from '../utils/storageKeys'
  * instruction" — update it without ad-hoc mirroring at call sites. Older
  * versions come from the versioning history.
  *
- * Persisted per customer at `${customerId}_instructions` with the cache
- * version the list was fetched at, for the stale-while-revalidate paint on
- * the next session and the version-gated refresh (useInstructionsList).
+ * Persisted per customer at `${customerId}_instructions` in the tab's content
+ * storage (utils/contentStorage.ts) with the cache version the list was
+ * fetched at, for the stale-while-revalidate paint on a reload and the
+ * version-gated refresh (useInstructionsList).
  */
 
 const EMPTY: InstructionResponse[] = []
@@ -38,7 +40,7 @@ function persist(): void {
     if (!activeCustomerId) return
     try {
         const stored: Persisted = { version: listVersion, instructions }
-        localStorage.setItem(customerKey(activeCustomerId, StorageSuffix.instructions), JSON.stringify(stored))
+        contentStorage()?.setItem(customerKey(activeCustomerId, StorageSuffix.instructions), JSON.stringify(stored))
     } catch {
         // Best-effort — next session refills from /onboard
     }
@@ -83,7 +85,7 @@ export function setInstructionsCustomer(customerId: string | null): void {
     hasFullList = false
     if (customerId) {
         try {
-            const raw = localStorage.getItem(customerKey(customerId, StorageSuffix.instructions))
+            const raw = contentStorage()?.getItem(customerKey(customerId, StorageSuffix.instructions))
             if (raw) {
                 const parsed = JSON.parse(raw) as Persisted | InstructionResponse[]
                 if (Array.isArray(parsed)) instructions = latestOnly(parsed)

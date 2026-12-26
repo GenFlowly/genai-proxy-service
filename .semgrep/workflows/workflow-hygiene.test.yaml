@@ -1,0 +1,81 @@
+name: Fixture
+
+on:
+  push:
+    branches: [development]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set Fly secrets
+        # ruleid: workflow-secret-in-run
+        run: |
+          if [ -n "${{ secrets.SUPABASE_URL }}" ]; then
+            flyctl secrets set --app "$APP" --stage DATABASE_URL="${{ secrets.SUPABASE_URL }}"
+          fi
+
+      - name: Set Fly secrets through env
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_URL }}
+        # ok: workflow-secret-in-run
+        run: |
+          if [ -n "$DATABASE_URL" ]; then
+            flyctl secrets set --app "$APP" --stage DATABASE_URL="$DATABASE_URL"
+          fi
+
+      - name: Install web dependencies
+        working-directory: genai-react-app
+        # ruleid: npm-install-in-ci
+        run: npm install && npm run build:mac:production
+
+      - name: Install CDK
+        # ruleid: npm-install-in-ci
+        run: npm install -g aws-cdk
+
+      - name: Install pinned CDK
+        # ok: npm-install-in-ci
+        run: npm install -g aws-cdk@2.1031.0
+
+      - name: Install from the lock
+        # ok: npm-install-in-ci
+        run: npm ci
+
+      - name: Install pinned global tools with flags
+        # ok: npm-install-in-ci
+        run: npm install -g --no-fund --no-audit @openai/codex@0.177.4 @anthropic-ai/sandbox-runtime@0.0.84
+
+      - name: Bump one named package without its scripts
+        # ok: npm-install-in-ci
+        run: npm install "$PACKAGE@$latest" --ignore-scripts --no-audit --no-fund
+
+      - name: Install everything without scripts
+        # ruleid: npm-install-in-ci
+        run: npm install --ignore-scripts
+
+      - name: Install a global tool at a major version only
+        # ruleid: npm-install-in-ci
+        run: npm install -g aws-cdk@2
+
+      - name: Install a global tool next to an unpinned one
+        # ruleid: npm-install-in-ci
+        run: npm install -g @openai/codex@0.177.4 left-pad
+
+      - name: Install the latest of a named package without scripts
+        # ruleid: npm-install-in-ci
+        run: npm install evil@latest --ignore-scripts
+
+      - name: Install a named package without a version
+        # ruleid: npm-install-in-ci
+        run: npm install @types/node --ignore-scripts
+
+      - name: Bump without turning scripts off
+        # ruleid: npm-install-in-ci
+        run: npm install "$PACKAGE@$latest" --no-audit
+
+      - name: Bump inside a subshell
+        # ok: npm-install-in-ci
+        run: (cd "$app" && npm install "$PACKAGE@$latest" --ignore-scripts --no-audit --no-fund)

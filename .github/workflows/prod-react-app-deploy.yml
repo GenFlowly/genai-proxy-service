@@ -20,14 +20,23 @@ concurrency:
 jobs:
   deploy:
     name: Production
+    # A run by hand from another branch would deploy code main doesn't have.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
+      # @genflowly packages from GitHub Packages, and the AWS OIDC role.
+      packages: read
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -37,8 +46,24 @@ jobs:
           directory: genai-react-app
           fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
 
+      # Before any cloud credential is in the job: install scripts run here.
+      - name: Install dependencies
+        working-directory: genai-react-app
+        run: npm ci
+
+      # OIDC once the stage's AWS_DEPLOY_ROLE_ARN_<STAGE> repository variable names its deploy role; the
+      # environment's static keys until then (UA-694).
+      - name: Configure AWS credentials (OIDC role)
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION }}
+          role-duration-seconds: 7200
+          aws-region: us-east-1
+
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        if: vars.AWS_DEPLOY_ROLE_ARN_PRODUCTION == ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -59,10 +84,8 @@ jobs:
           done
           echo "::error::gen-ai-proxy-service-SupportStack has no SupportRequestUrl output"; exit 1
 
-      - name: Deploy
+      - name: Build
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           REACT_APP_AUTH0_DOMAIN: ${{ secrets.AUTH0_SPA_DOMAIN }}
           REACT_APP_AUTH0_CLIENT_ID: ${{ secrets.AUTH0_SPA_CLIENT_ID }}
           REACT_APP_AUTH0_AUDIENCE: ${{ secrets.AUTH0_API_AUDIENCE }}
@@ -72,20 +95,36 @@ jobs:
           REACT_APP_DESKTOP_SIGNIN_CALLBACK: "http://127.0.0.1:47103/callback"
           REACT_APP_SENTRY_DSN: ${{ secrets.WEB_SENTRY_DSN }}
           REACT_APP_SENTRY_RELEASE: ${{ github.sha }}
+        working-directory: genai-react-app
+        run: npm run build
+
+      # Source maps turn minified stack traces back into source lines. inject
+      # writes a debug id into each script, so it runs before the deploy.
+      - name: Upload source maps to Sentry
+        env:
+          REACT_APP_SENTRY_DSN: ${{ secrets.WEB_SENTRY_DSN }}
+          REACT_APP_SENTRY_RELEASE: ${{ github.sha }}
           # One organization token uploads for both the iOS and web projects.
           SENTRY_AUTH_TOKEN: ${{ secrets.IOS_SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.IOS_SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.WEB_SENTRY_PROJECT }}
         working-directory: genai-react-app
         run: |
-          npm install
-          npm run build
-          # Source maps turn minified stack traces back into source lines. inject
-          # writes a debug id into each script, so it runs before the deploy.
           if [ -n "$REACT_APP_SENTRY_DSN" ]; then
             npx --yes @sentry/cli@3.8.2 sourcemaps inject build
             npx --yes @sentry/cli@3.8.2 sourcemaps upload --release "$REACT_APP_SENTRY_RELEASE" build
           fi
-          # wrangler must stay pinned to v3: in v4 the `pages` commands deploy
-          # to Workers instead of the classic Pages project.
-          npx wrangler@3 pages deploy build --project-name=genflowly-react-app --branch=main --commit-dirty=true
+
+      # The maps go to Sentry only: the public site serves no source (UA-722).
+      - name: Remove source maps
+        working-directory: genai-react-app
+        run: find build -type f -name '*.map' -delete
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        working-directory: genai-react-app
+        # wrangler must stay on v3: in v4 the `pages` commands deploy
+        # to Workers instead of the classic Pages project.
+        run: npx --yes wrangler@3.114.17 pages deploy build --project-name=genflowly-react-app --branch=main --commit-dirty=true
