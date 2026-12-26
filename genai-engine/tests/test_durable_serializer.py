@@ -218,35 +218,48 @@ class DatabaseTlsTest(unittest.TestCase):
                     self.URL + "?sslmode=disable", self.URL + "?sslmode=verify-ca",
                     "host=db.example.com sslmode=verify-full"):
             with self.assertRaises(durable_runtime.DatabaseTlsError, msg=url) as ctx:
-                self.check(url, production=True, root_cert_pem=self.PEM)
+                self.check(url, required=True, root_cert_pem=self.PEM)
             self.assertIn("DATABASE_TLS_UNVERIFIED", str(ctx.exception))
 
     def test_verify_full_needs_a_ca(self):
         with self.assertRaises(durable_runtime.DatabaseTlsError):
-            self.check(self.URL + "?sslmode=verify-full", production=True)
+            self.check(self.URL + "?sslmode=verify-full", required=True)
 
     def test_verify_full_with_the_ca_passes_and_points_libpq_at_it(self):
-        url, written = self.check(self.URL + "?sslmode=verify-full", production=True, root_cert_pem=self.PEM)
+        url, written = self.check(self.URL + "?sslmode=verify-full", required=True, root_cert_pem=self.PEM)
         self.assertIn("sslmode=verify-full", url)
         self.assertIn("sslrootcert=%2Frun%2Fca%2Froot.crt", url)
         self.assertEqual(written, [self.PEM])
-        own, written = self.check(self.URL + "?sslmode=verify-full&sslrootcert=system", production=True)
+        own, written = self.check(self.URL + "?sslmode=verify-full&sslrootcert=system", required=True)
         self.assertIn("sslrootcert=system", own)
         self.assertEqual(written, [])
-        via_env, _ = self.check(self.URL, production=True, root_cert_pem=self.PEM, pgsslmode="verify-full")
+        via_env, _ = self.check(self.URL, required=True, root_cert_pem=self.PEM, pgsslmode="verify-full")
         self.assertIn("sslmode=verify-full", via_env)
 
-    def test_outside_production_the_url_is_unchanged(self):
-        self.assertEqual(self.check(self.URL, production=False)[0], self.URL)
-        self.assertEqual(self.check("sqlite:///tmp/x.db", production=False)[0], "sqlite:///tmp/x.db")
-        self.assertIsNone(self.check(None, production=True)[0])
+    def test_a_space_in_a_parameter_stays_one_libpq_reads(self):
+        url, _ = self.check(self.URL + "?sslmode=verify-full&options=-c%20search_path%3Dapp",
+                            required=True, root_cert_pem=self.PEM)
+        self.assertIn("options=-c%20search_path%3Dapp", url)
+        self.assertNotIn("+", url)
 
-    def test_startup_in_production_keeps_durable_runs_off_with_a_clear_error(self):
-        env = {"APP_ENV": "production", "DATABASE_URL": self.URL + "?sslmode=require"}
-        with patch.dict(os.environ, env), self.assertLogs(durable_runtime.logger, level="ERROR") as logs:
-            self.assertIsNone(durable_runtime._database_url())
-        self.assertIn("DATABASE_TLS_UNVERIFIED", "\n".join(logs.output))
-        self.assertNotIn(":pw@", "\n".join(logs.output))
+    def test_unless_required_the_url_is_unchanged(self):
+        self.assertEqual(self.check(self.URL, required=False)[0], self.URL)
+        self.assertEqual(self.check("sqlite:///tmp/x.db", required=False)[0], "sqlite:///tmp/x.db")
+        self.assertIsNone(self.check(None, required=True)[0])
+
+    def test_startup_in_the_cloud_keeps_durable_runs_off_with_a_clear_error(self):
+        for cloud in ({"APP_ENV": "production"}, {"APP_ENV": "development", "FLY_APP_NAME": "genai-retrieval-server-development"}):
+            with self.subTest(cloud=cloud):
+                env = {"FLY_APP_NAME": "", **cloud, "DATABASE_URL": self.URL + "?sslmode=require"}
+                with patch.dict(os.environ, env), self.assertLogs(durable_runtime.logger, level="ERROR") as logs:
+                    self.assertIsNone(durable_runtime._database_url())
+                self.assertIn("DATABASE_TLS_UNVERIFIED", "\n".join(logs.output))
+                self.assertNotIn(":pw@", "\n".join(logs.output))
+
+    def test_on_a_laptop_the_url_is_used_as_it_is(self):
+        env = {"APP_ENV": "development", "FLY_APP_NAME": "", "DATABASE_URL": self.URL + "?sslmode=require"}
+        with patch.dict(os.environ, env):
+            self.assertEqual(durable_runtime._database_url(), self.URL + "?sslmode=require")
 
     def test_the_ca_file_is_private(self):
         path = durable_runtime._write_root_cert(self.PEM)

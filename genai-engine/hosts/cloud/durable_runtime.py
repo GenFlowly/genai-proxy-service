@@ -33,7 +33,7 @@ import os
 import stat
 import tempfile
 import time
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +50,11 @@ class DatabaseTlsError(RuntimeError):
     code = TLS_REFUSED_CODE
 
 
-def _is_production() -> bool:
-    return (os.getenv("APP_ENV") or "development").strip().lower() == "production"
+def _verifies_database() -> bool:
+    """Whether durable runs need a connection that verifies the database: on Fly (FLY_APP_NAME is set on
+    every machine, development's and production's) or with APP_ENV=production; not on a laptop."""
+    production = (os.getenv("APP_ENV") or "development").strip().lower() == "production"
+    return production or bool((os.getenv("FLY_APP_NAME") or "").strip())
 
 
 def _write_root_cert(pem: str) -> str:
@@ -64,15 +67,15 @@ def _write_root_cert(pem: str) -> str:
     return path
 
 
-def tls_checked_url(url: str | None, *, production: bool, root_cert_pem: str | None = None,
+def tls_checked_url(url: str | None, *, required: bool, root_cert_pem: str | None = None,
                     pgsslmode: str | None = None, write_cert=_write_root_cert) -> str | None:
-    """`url` as durable runs may connect with it. Outside production it is
-    returned as it is. In production it must be a postgres URL with
+    """`url` as durable runs may connect with it. Unless `required` it is
+    returned as it is. When required it must be a postgres URL with
     sslmode=verify-full (in the URL, or PGSSLMODE) and a CA to verify against:
     its own sslrootcert, or `root_cert_pem`, which is written to a private file
-    and added as sslrootcert. Raises DatabaseTlsError otherwise. A sqlite URL
-    (the tests' local durable runs) is never production's."""
-    if not url or not production:
+    and added as sslrootcert. Raises DatabaseTlsError otherwise, a sqlite URL
+    (the tests' local durable runs) included."""
+    if not url or not required:
         return url
     parts = urlsplit(url)
     if parts.scheme not in ("postgres", "postgresql", "postgresql+psycopg"):
@@ -89,14 +92,14 @@ def tls_checked_url(url: str | None, *, production: bool, root_cert_pem: str | N
                 "DATABASE_URL or DATABASE_SSL_ROOT_CERT")
         query["sslrootcert"] = write_cert(root_cert_pem)
     query["sslmode"] = sslmode
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, quote_via=quote), parts.fragment))
 
 
 def _database_url() -> str | None:
     try:
         return tls_checked_url(
             os.getenv("DATABASE_URL"),
-            production=_is_production(),
+            required=_verifies_database(),
             root_cert_pem=os.getenv("DATABASE_SSL_ROOT_CERT"),
             pgsslmode=os.getenv("PGSSLMODE"),
         )
