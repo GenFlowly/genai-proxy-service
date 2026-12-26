@@ -17,6 +17,7 @@
  * - 'theme'                    — device display preference; the one logout survivor
  * - 'provider_catalog_cache'   — platform-wide vendor catalog, identical for all customers
  * - 'i18nextLng'               — written by i18next's language detector
+ * - 'signed_out'               — set and removed at once to tell the other tabs of a sign-out (utils/signOut.ts)
  * - UI layout preferences written via component-library storageKey props:
  *   'conversation_history_split_fraction', 'conversation_history_width_rem',
  *   'settings_sidebar_width_rem', 'memory_sidebar_width_rem',

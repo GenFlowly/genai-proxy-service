@@ -40,6 +40,7 @@ import {
     upsertInstruction,
 } from '../stores/instructionsStore'
 import { replacePaygoAccount, setPaygoCustomer } from '../stores/paygoStore'
+import { endAuth0Session, openSignOutChannel, SignOutChannel } from '../utils/signOut'
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -51,6 +52,35 @@ const AuthContext = createContext<AuthContextType | null>(null)
 // Delay before a failed background onboard is re-attempted (also re-attempted
 // sooner if the tab regains visibility)
 const ONBOARD_RETRY_DELAY_MS = 45_000
+
+/**
+ * Wipes ALL of localStorage so no user data survives the session on this machine — a `${customerId}_`
+ * prefix sweep proved leaky (unprefixed cache keys survived it). The Auth0 SDK's localstorage token cache
+ * goes too; safe because the session ends right after. The device-level theme preference is the one
+ * deliberate survivor. The tab's content caches (utils/contentStorage.ts) go the same way.
+ */
+function forgetStoredAccount(): void {
+    let theme: string | null = null
+    try {
+        theme = localStorage.getItem('theme')
+        localStorage.clear()
+    } catch (e) {
+        console.warn('Failed to clear localStorage on logout', e)
+    }
+    if (theme) {
+        try { localStorage.setItem('theme', theme) } catch { /* best-effort */ }
+    }
+    try {
+        sessionStorage.clear()
+    } catch (e) {
+        console.warn('Failed to clear sessionStorage on logout', e)
+    }
+}
+
+/** What a token request answers once the tab is signing out: the shape every caller already treats as a session that ended. */
+function signedOutError(): Error & { error: string } {
+    return Object.assign(new Error('Login required'), { error: 'login_required' })
+}
 
 /**
  * The identity the host announces through its bridge: undefined while the bridge is still
@@ -94,7 +124,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     const isAuthenticated = hostIdentity ? true : auth0.isAuthenticated
     // Without an Auth0 application there is no session to wait for: the page is signed out.
     const auth0Loading = hostIdentity ? false : hostIdentityState === undefined || (config.auth0.configured && auth0.isLoading)
-    const { logout: auth0Logout, getAccessTokenSilently: originalGetAccessTokenSilently } = auth0
+    const { logout: auth0Logout, revokeRefreshToken, getAccessTokenSilently: originalGetAccessTokenSilently } = auth0
+    // Set once this tab ends its session (its own Log out, or one in another tab): from then on it asks
+    // for no token, starts no sign-in and applies no account it was still fetching, until the page leaves.
+    const signingOutRef = useRef(false)
+    const signOutChannelRef = useRef<SignOutChannel | null>(null)
 
     const [customerId, setCustomerId] = useState<string | null>(() =>
         localStorage.getItem('customerId')
@@ -174,42 +208,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setCustomerPicture(undefined)
     }, [hostUserId])
 
-    const logout = useCallback(({ returnTo, localOnly }: { returnTo: string; localOnly?: boolean }): void => {
-        // Under a host identity the page holds no session of its own: a refusal from the host is
-        // not an expired session, and only the person's own Log out reaches the host's sign-out.
-        if (hostBridge) {
-            if (!localOnly) hostBridge.signOut().catch(error => console.error('The host could not sign out', error))
-            return
-        }
-        // Wipe ALL of localStorage so no user data survives the session on
-        // this machine — a `${customerId}_` prefix sweep proved leaky
-        // (unprefixed cache keys survived it). The Auth0 SDK's localstorage
-        // token cache goes too; safe because auth0Logout ends the session
-        // right after. The device-level theme preference is the one
-        // deliberate survivor.
-        const theme = localStorage.getItem('theme')
-        // Module-level caches hold the departing customer's data in memory,
-        // out of localStorage.clear()'s reach.
+    // Everything of the account this tab holds: module caches, storage, the react-query cache and state.
+    const forgetAccount = useCallback((): void => {
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
         // The departing account's conversations, which Chat and Build link back to in this tab
         forgetAllConversationPaths()
-        try {
-            localStorage.clear()
-        } catch (e) {
-            console.warn('Failed to clear localStorage on logout', e)
-        }
-        if (theme) {
-            try { localStorage.setItem('theme', theme) } catch { /* best-effort */ }
-        }
-        // The tab's content caches (utils/contentStorage.ts) go the same way
-        try {
-            sessionStorage.clear()
-        } catch (e) {
-            console.warn('Failed to clear sessionStorage on logout', e)
-        }
-        // The react-query cache holds the same per-customer data in memory
+        forgetStoredAccount()
         queryClient.clear()
         setCustomerId(null)
         setAiVendorAPIKeyStatusList([])
@@ -218,23 +224,68 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setPaygoCustomer(null)
         setVectorDBConfigStatusList([])
         setCacheVersions(null)
+    }, [])
 
-        auth0Logout({
-            logoutParams: { returnTo },
-            ...(localOnly ? { openUrl: false } : {})
-        })
-    }, [auth0Logout, hostBridge])
+    // Revokes this tab's refresh token and goes through Auth0's logout, which ends the session a new tab
+    // would sign in from. A reply still arriving before the page leaves can't keep the account in storage.
+    const endSessionHere = useCallback((returnTo: string): void => {
+        signingOutRef.current = true
+        window.addEventListener('pagehide', forgetStoredAccount, { once: true })
+        endAuth0Session({ revokeRefreshToken, logout: auth0Logout }, { logoutParams: { returnTo } })
+            .catch(error => console.error('Auth0 could not sign this tab out', error))
+    }, [auth0Logout, revokeRefreshToken])
+
+    const logout = useCallback(({ returnTo, localOnly }: { returnTo: string; localOnly?: boolean }): void => {
+        // Under a host identity the page holds no session of its own: a refusal from the host is
+        // not an expired session, and only the person's own Log out reaches the host's sign-out.
+        if (hostBridge) {
+            if (!localOnly) hostBridge.signOut().catch(error => console.error('The host could not sign out', error))
+            return
+        }
+        if (signingOutRef.current) return
+        forgetAccount()
+        if (localOnly) {
+            auth0Logout({ logoutParams: { returnTo }, openUrl: false })
+            return
+        }
+        // Every other tab holds tokens of its own and ends its session too
+        signOutChannelRef.current?.announce()
+        endSessionHere(returnTo)
+    }, [auth0Logout, hostBridge, forgetAccount, endSessionHere])
+
+    // A tab still signing in, or signed in, ends its session as the tab that signed out did. A signed-out
+    // tab only forgets what it holds.
+    const onSignOutElsewhereRef = useRef<() => void>(() => {})
+    onSignOutElsewhereRef.current = () => {
+        if (signingOutRef.current) return
+        forgetAccount()
+        if (!auth0Loading && !isAuthenticated) return
+        endSessionHere(window.location.origin)
+    }
+    const underHostIdentity = !!hostIdentity
+    useEffect(() => {
+        // The host owns a host identity's session
+        if (underHostIdentity) return
+        const channel = openSignOutChannel(() => onSignOutElsewhereRef.current())
+        signOutChannelRef.current = channel
+        return () => {
+            channel.close()
+            if (signOutChannelRef.current === channel) signOutChannelRef.current = null
+        }
+    }, [underHostIdentity])
 
     const loginWithRedirect = useCallback(async (options?: any): Promise<void> => {
         if (hostBridge) {
             await hostBridge.signIn()
             return
         }
+        if (signingOutRef.current) return
         await auth0.loginWithRedirect(options)
     }, [hostBridge, auth0])
 
     const getAccessTokenSilently = useCallback(async (): Promise<string> => {
         if (hostBridge) return HOST_TOKEN_MARKER
+        if (signingOutRef.current) throw signedOutError()
         try {
             return await originalGetAccessTokenSilently()
         } catch (error: any) {
@@ -268,6 +319,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                     }
 
                     const onboardData = await onboardCustomer(userInfo, token)
+                    if (signingOutRef.current) return
                     if (onboardData) {
                         if (onboardData.customerId) {
                             setCustomerId(onboardData.customerId)
