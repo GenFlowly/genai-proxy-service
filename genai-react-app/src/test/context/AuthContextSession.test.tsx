@@ -207,9 +207,9 @@ describe('AuthContext session handling', () => {
 
         fireEvent.click(screen.getByTestId('logout-full'))
 
-        expect(mockAuth0Logout).toHaveBeenCalledWith({
+        await waitFor(() => expect(mockAuth0Logout).toHaveBeenCalledWith({
             logoutParams: { returnTo: 'http://localhost' },
-        })
+        }))
         expect(localStorage.getItem('customerId')).toBeNull()
         // The next account in this tab doesn't land on this one's conversations
         expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull()
