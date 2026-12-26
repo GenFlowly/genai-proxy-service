@@ -74,11 +74,18 @@ fun Route.registerModerationRoutes(
                 val request = call.receive<CreateBlockRequest>()
                 val entityType = request.entityType
                 val entityId = request.entityId
-                if (entityType != null && !entityId.isNullOrBlank()) {
-                    val owner = contentReportService.ownerToBlock(customerId, entityType, entityId)
-                    blockService.block(customerId, owner, via = BlockedItem(entityType, entityId))
+                val target = request.targetCustomerId?.takeIf { it.isNotBlank() }
+                val item = when {
+                    entityType != null && !entityId.isNullOrBlank() -> BlockedItem(entityType, entityId)
+                    target != null && BlockedItem.isStandIn(target) -> BlockedItem.fromStandIn(target)
+                        ?: return@handleModerationErrors call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST)
+                    else -> null
+                }
+                if (item != null) {
+                    val owner = contentReportService.ownerToBlock(customerId, item.entityType, item.entityId)
+                    blockService.block(customerId, owner, via = item)
                 } else {
-                    val blocked = request.targetCustomerId?.takeIf { it.isNotBlank() } ?: return@handleModerationErrors call.respondMessage(
+                    val blocked = target ?: return@handleModerationErrors call.respondMessage(
                         HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "targetCustomerId, or entityType and entityId"
                     )
                     blockService.block(customerId, blocked)
@@ -104,11 +111,18 @@ fun Route.registerModerationRoutes(
             }
         }
 
+        // Installed apps lift a block made from an item by the stand-in GET /blocks listed for its id.
         delete(Routes.BLOCK, { hidden = true }) {
             call.handleModerationErrors("delete block") {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val blocked = call.parameters["customerId"].orEmpty()
-                blockService.unblock(customerId, blocked)
+                if (BlockedItem.isStandIn(blocked)) {
+                    val item = BlockedItem.fromStandIn(blocked)
+                        ?: return@handleModerationErrors call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST)
+                    blockService.unblockByItem(customerId, item)
+                } else {
+                    blockService.unblock(customerId, blocked)
+                }
                 call.respond(StatusResponse("success"))
             }
         }

@@ -61,6 +61,9 @@ describe('moderationService', () => {
         await unblock('token', { customerId: 'CU2', blockedAt: 'now' })
         expect((global.fetch as jest.Mock).mock.calls[2][0]).toBe(`${endpoints.blocks}/CU2`)
         expect(blockKey({ blockedAt: 'now', entityType: 'PART', entityId: 'p-1' })).toBe('PART:p-1')
+        await unblock('token', { customerId: 'item:PART:p-1', blockedAt: 'now', entityType: 'PART', entityId: 'p-1' })
+        expect((global.fetch as jest.Mock).mock.calls[3][0]).toBe(`${endpoints.blocks}/item%3APART%3Ap-1`)
+        expect((global.fetch as jest.Mock).mock.calls[3][1].method).toBe('DELETE')
     })
 
     test('blocked users, block and unblock call their endpoints', async () => {

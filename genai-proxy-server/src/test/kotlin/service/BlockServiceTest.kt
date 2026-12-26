@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
+import com.genflowly.models.generateCustomerId
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlock
 import com.genflowly.repository.CustomerBlockRepository
@@ -113,7 +114,7 @@ class BlockServiceTest {
     }
 
     @Test
-    fun `a block made from an item keeps no username, and lists by the name and the item, never an id (F-50)`() = runTest {
+    fun `a block made from an item keeps no username, and lists by the name and the item, never the person's id (F-50)`() = runTest {
         stubProfile(b, "mara")
         coEvery { shares.conversationSharesWith(any()) } returns emptyList()
         coEvery { shares.entitySharesWith(any()) } returns emptyList()
@@ -126,11 +127,24 @@ class BlockServiceTest {
         coEvery { blocks.blocksBy(a) } returns listOf(saved.captured)
         val listed = service.blockedUsers(a).single()
         assertEquals(
-            BlockedUserResponse(name = "Name $b", blockedAt = now.toString(), entityType = ReportedEntityType.CONVERSATION, entityId = "conv-1"),
+            BlockedUserResponse("item:CONVERSATION:conv-1", name = "Name $b", blockedAt = now.toString(), entityType = ReportedEntityType.CONVERSATION, entityId = "conv-1"),
             listed,
         )
         val json = Json.encodeToString(listed)
-        assertFalse("\"customerId\"" in json || "\"username\"" in json || "mara" in json, json)
+        assertFalse("\"$b\"" in json || "\"username\"" in json || "mara" in json, json)
+    }
+
+    @Test
+    fun `an item's stand-in reads back as the item, and no customer id has its form`() {
+        for (item in ReportedEntityType.entries.map { BlockedItem(it, "id:with:colons") } + BlockedItem(ReportedEntityType.CONVERSATION, "conv-1")) {
+            assertTrue(BlockedItem.isStandIn(item.standInId))
+            assertEquals(item, BlockedItem.fromStandIn(item.standInId))
+        }
+        assertEquals("item:PART:PRT-1", BlockedItem(ReportedEntityType.PART, "PRT-1").standInId)
+        assertFalse(BlockedItem.isStandIn(generateCustomerId()) || BlockedItem.isStandIn("PUBLIC"))
+        for (id in listOf("CU-B", "item:", "item:NOTE:x", "item:CONVERSATION", "item:CONVERSATION:", "item:CONVERSATION: ", "ITEM:CONVERSATION:conv-1")) {
+            assertEquals(null, BlockedItem.fromStandIn(id), id)
+        }
     }
 
     @Test

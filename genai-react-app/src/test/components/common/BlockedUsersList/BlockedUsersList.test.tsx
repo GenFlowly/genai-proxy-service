@@ -66,6 +66,20 @@ describe('BlockedUsersList', () => {
         expect(mockUnblock).toHaveBeenCalledWith('token', byItem)
     })
 
+    test("a block made from a shared item, listed with the item's stand-in for its id, shows the name, never the stand-in", async () => {
+        const byItem = { customerId: 'item:CONVERSATION:conv-1', name: 'Mara K', blockedAt: '2026-11-01T10:00:00Z', entityType: 'CONVERSATION', entityId: 'conv-1' }
+        mockList.mockResolvedValue([byItem, { customerId: 'CU3', name: 'Sam O', blockedAt: '2026-11-02T10:00:00Z' }])
+        mockUnblock.mockResolvedValue(undefined)
+        renderList()
+        expect(await screen.findByText('Mara K')).toBeInTheDocument()
+        expect(screen.getByTestId('blocked-users')).not.toHaveTextContent('item:')
+
+        fireEvent.click(screen.getByTestId('unblock-item:CONVERSATION:conv-1'))
+        await waitFor(() => expect(screen.queryByText('Mara K')).not.toBeInTheDocument())
+        expect(mockUnblock).toHaveBeenCalledWith('token', byItem)
+        expect(screen.getByText('Sam O')).toBeInTheDocument()
+    })
+
     test('keeps the person and says so when Unblock fails', async () => {
         mockList.mockResolvedValue([{ customerId: 'CU2', username: 'mara', blockedAt: '2026-11-01T10:00:00Z' }])
         mockUnblock.mockRejectedValue(new Error('nope'))

@@ -36,13 +36,15 @@ data class CreateContentReportResponse(
 
 /**
  * Who owns an item shared with the caller, which the Report and Block actions name.
- * [ownerCustomerId] and [ownerUsername] go only to someone it is shared with directly;
- * a public-link reader gets the display name, and blocks by the item
+ * The owner's id and [ownerUsername] go only to someone it is shared with directly;
+ * a public-link reader gets the display name, and [ownerCustomerId] is the item's
+ * stand-in (`item:<ENTITY_TYPE>:<entityId>`), which installed apps read as required
+ * and send back to block and unblock. Apps block by the item
  * ([CreateBlockRequest.entityType] and [CreateBlockRequest.entityId]).
  */
 @Serializable
 data class SharedItemOwnerResponse(
-    val ownerCustomerId: String? = null,
+    val ownerCustomerId: String,
     val ownerUsername: String? = null,
     val ownerName: String? = null,
     /** False for items with no person behind them, such as System instructions. */
@@ -54,7 +56,8 @@ data class SharedItemOwnerResponse(
 
 /**
  * POST /blocks: the person to block ([targetCustomerId]; installed apps send it as
- * `customerId`), or an item the caller can see whose owner the server blocks.
+ * `customerId`), or an item the caller can see whose owner the server blocks, named
+ * by [entityType] and [entityId] or by the item's stand-in in [targetCustomerId].
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -66,12 +69,14 @@ data class CreateBlockRequest(
 
 /**
  * One block in GET /blocks. A block made from an item ([entityType],
- * [entityId]: a public link, say) carries no [customerId] or [username], which
- * the blocker was never shown; it is lifted with DELETE /blocks?entityType&entityId.
+ * [entityId]: a public link, say) carries no [username], and its [customerId]
+ * is the item's stand-in (`item:<ENTITY_TYPE>:<entityId>`), not the person's
+ * id, which the blocker was never shown; it is lifted with
+ * DELETE /blocks?entityType&entityId or DELETE /blocks/{stand-in}.
  */
 @Serializable
 data class BlockedUserResponse(
-    val customerId: String? = null,
+    val customerId: String,
     val username: String? = null,
     val name: String? = null,
     val blockedAt: String,
