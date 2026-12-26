@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { Auth0Client } from '@auth0/auth0-spa-js'
+import { endAuth0Session } from './signOut'
 
 const ORIGIN = 'http://localhost:4000'
 const encode = (part: object) => btoa(JSON.stringify(part)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -11,6 +12,7 @@ const REFRESH_TOKEN = 'synthetic-refresh-token-0123456789'
 
 async function options(env: Record<string, string> = {}) {
     vi.resetModules()
+    vi.unstubAllEnvs()
     vi.stubEnv('VITE_AUTH0_DOMAIN', 'auth.test.invalid')
     vi.stubEnv('VITE_AUTH0_CLIENT_ID', 'admin-client')
     vi.stubEnv('VITE_AUTH0_AUDIENCE', 'https://api.test.invalid')
@@ -88,5 +90,58 @@ describe("the admin panel's Auth0 session", () => {
         await signIn(props)
 
         expect(deviceStorage()).toContain(REFRESH_TOKEN)
+    })
+
+    describe('signing out', () => {
+        /** Signs out as the panel does, recording what reaches the tenant. */
+        async function signOut(client: Auth0Client) {
+            const calls: { url: string; body: string }[] = []
+            vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+                calls.push({ url, body: String(init?.body ?? '') })
+                return new Response('', { status: 200 })
+            }))
+            const opened: string[] = []
+            await endAuth0Session(client, { logoutParams: { returnTo: ORIGIN }, openUrl: async (url: string) => { opened.push(url) } })
+            return { calls, opened }
+        }
+
+        test('revokes the refresh token while the SDK still holds it, then goes through Auth0\'s logout', async () => {
+            const { client } = await signIn(await options({
+                VITE_AUTH0_REFRESH_TOKENS: 'true',
+                VITE_AUTH0_SCOPE: 'openid profile email offline_access',
+            }))
+
+            const { calls, opened } = await signOut(client)
+
+            const revocations = calls.filter(call => call.url === 'https://auth.test.invalid/oauth/revoke')
+            expect(revocations).toHaveLength(1)
+            const sent = new URLSearchParams(revocations[0].body)
+            expect(sent.get('client_id')).toBe('admin-client')
+            expect(sent.get('token')).toBe(REFRESH_TOKEN)
+            expect(revocations[0].body).not.toContain('client_secret')
+            expect(opened.map(url => new URL(url).pathname)).toEqual(['/v2/logout'])
+            await expect(client.getTokenSilently({ cacheMode: 'cache-only' })).resolves.toBeUndefined()
+        })
+
+        test('without refresh tokens, the deployed default, it goes straight through Auth0\'s logout', async () => {
+            const { client } = await signIn(await options())
+
+            const { calls, opened } = await signOut(client)
+
+            expect(calls).toEqual([])
+            expect(opened.map(url => new URL(url).pathname)).toEqual(['/v2/logout'])
+        })
+
+        test('a refused revocation still signs out', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+            const logout = vi.fn(async () => undefined)
+
+            await endAuth0Session({ logout, revokeRefreshToken: async () => { throw new Error('revoke_error') } }, { logoutParams: { returnTo: ORIGIN } })
+            await endAuth0Session({ logout, revokeRefreshToken: () => { throw new Error('no client') } }, { logoutParams: { returnTo: ORIGIN } })
+
+            expect(logout).toHaveBeenCalledTimes(2)
+            expect(logout).toHaveBeenCalledWith({ logoutParams: { returnTo: ORIGIN } })
+            warn.mockRestore()
+        })
     })
 })

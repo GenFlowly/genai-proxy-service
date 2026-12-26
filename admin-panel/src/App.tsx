@@ -6,6 +6,7 @@ import { createQueryClient } from './api/queryClient'
 import { onboardCustomer } from './services/onboardService'
 import AdminShell from './shell/AdminShell'
 import { ConfirmProvider } from './shell/ConfirmContext'
+import { SignOutProvider, useSigningOut } from './shell/SignOutContext'
 import { ToastProvider, useToast } from './shell/ToastContext'
 import AdminRoutes from './AdminRoutes'
 import SignInPage from './pages/SignInPage'
@@ -78,13 +79,28 @@ function ApiProvider({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
-    const { isAuthenticated, isLoading, error, loginWithRedirect, logout, user, getAccessTokenSilently } = useAuth0()
+    return (
+        <SignOutProvider>
+            <Panel />
+        </SignOutProvider>
+    )
+}
 
-    // Before any page's first read, which children start in their effects
+function Panel() {
+    const { isAuthenticated, isLoading, error, loginWithRedirect, logout, user, getAccessTokenSilently } = useAuth0()
+    const signingOut = useSigningOut()
+
+    // Before any page's first read, which children start in their effects. A tab ending its session has
+    // no token source, so a call still on its way is refused.
     useLayoutEffect(() => {
+        if (signingOut) return
         setAccessTokenSource(() => getAccessTokenSilently())
         return () => setAccessTokenSource(null)
-    }, [getAccessTokenSilently])
+    }, [getAccessTokenSilently, signingOut])
+
+    if (signingOut) {
+        return <div className={styles.centered} data-testid="signing-out">Signing out…</div>
+    }
 
     if (isLoading) {
         return <div className={styles.centered}>Loading…</div>

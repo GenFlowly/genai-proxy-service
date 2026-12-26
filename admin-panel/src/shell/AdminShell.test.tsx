@@ -120,7 +120,9 @@ describe('the admin shell', () => {
         await user.click(await screen.findByTestId('user-avatar-button'))
         expect(screen.getByTestId('account-menu')).toHaveTextContent('admin@genflowly.com')
         await user.click(screen.getByTestId('sign-out'))
-        expect(auth0State.logout).toHaveBeenCalledWith({ logoutParams: { returnTo: window.location.origin } })
+        await waitFor(() => expect(auth0State.logout).toHaveBeenCalledWith({ logoutParams: { returnTo: window.location.origin } }))
+        expect(auth0State.revokeRefreshToken).toHaveBeenCalled()
+        expect(screen.getByTestId('signing-out')).toBeInTheDocument()
     })
 
     it('switches and remembers the theme the way the web app does', async () => {
