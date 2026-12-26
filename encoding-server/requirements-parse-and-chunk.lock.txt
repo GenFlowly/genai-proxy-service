@@ -173,7 +173,7 @@ multidict==7.2.1
     #   yarl
 networkx==3.6.1
     # via torch
-numpy==1.26.4
+numpy==2.5.5
     # via
     #   genflowly-encoding-library
     #   langchain-community
