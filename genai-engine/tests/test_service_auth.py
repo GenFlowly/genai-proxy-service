@@ -625,6 +625,16 @@ class RunOwnerTest(unittest.IsolatedAsyncioTestCase):
         with patch("dbos.DBOS.list_workflows_async", AsyncMock(side_effect=RuntimeError("db down"))):
             self.assertIsNone(await runs_route._owner("run_10"))
 
+    async def test_a_run_the_previous_release_pickled_has_no_owner_and_is_not_found(self):
+        import routes.runs as runs_route
+
+        runs_route._owners.clear()
+        for stored in ("gASVKAAAAAAAAAB9lC4=", b"\x80\x04}\x94.", {"args": "gASV", "kwargs": "gASV"},
+                       {"args": ("run_11", "gASV"), "kwargs": {}}, None):
+            with self.subTest(stored=stored), \
+                    patch("dbos.DBOS.list_workflows_async", AsyncMock(return_value=[SimpleNamespace(input=stored)])):
+                self.assertIsNone(await runs_route._owner("run_11"))
+
 
 class CodingScopingTest(unittest.TestCase):
     def setUp(self):

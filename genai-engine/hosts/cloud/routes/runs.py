@@ -89,8 +89,13 @@ async def _owner(run_id: str):
     except Exception:
         logger.warning("Run %s: could not read its owner", run_id, exc_info=True)
         return None
-    inputs = (found[0].input if found else None) or {}
-    args, kwargs = inputs.get("args") or (), inputs.get("kwargs") or {}
+    # A run the previous release stored was pickled; DBOS hands its input back unread, as text.
+    inputs = found[0].input if found else None
+    if not isinstance(inputs, dict):
+        return None
+    args, kwargs = inputs.get("args"), inputs.get("kwargs")
+    args = args if isinstance(args, (list, tuple)) else ()
+    kwargs = kwargs if isinstance(kwargs, dict) else {}
     run_input = args[1] if len(args) > 1 else kwargs.get("run_input")
     owner = run_input.get("customer_id") if isinstance(run_input, dict) else None
     if not isinstance(owner, str) or not owner:
