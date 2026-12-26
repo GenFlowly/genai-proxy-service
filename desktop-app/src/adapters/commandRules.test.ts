@@ -1,7 +1,10 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, parseCommandDomains, PERSONAL_PATHS, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES, globAnyCase, globEscape, isProtectedWorkspacePath, protectedWorkspacePaths, workspaceInPersonalFolder } from './commandRules';
+import {
+  APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, foldCase, parseCommandDomains, PERSONAL_PATHS, personalPaths, PROTECTED_WORKSPACE_DIRS, PROTECTED_WORKSPACE_FILES,
+  globAnyCase, globEscape, isProtectedWorkspacePath, MAX_SPELLINGS, protectedWorkspacePaths, workspaceInPersonalFolder,
+} from './commandRules';
 
 describe('the command rules', () => {
   it("names the person's own folders, which no command may read", () => {
@@ -113,7 +116,37 @@ describe("a deployment's command domains (UA-689)", () => {
 
   it('turns a literal path into a gitignore-style pattern: its glob characters escaped, or every letter in both cases', () => {
     expect(globEscape('/a/[b] (c)*?{d}!#e')).toBe('/a/\\[b\\] (c)\\*?{d}!#e');
-    expect(globAnyCase('.Git/[x]')).toBe('.[gG][iI][tT]/\\[[xX]\\]');
+    expect(globAnyCase('.Git/[x]')).toEqual(['.[gG][iI][tT]/\\[[xX]\\]']);
+  });
+
+  it("compares names as macOS's file system does, by Unicode's full case folding: ſ is an s, the Kelvin sign a k, ß ss, a ligature its letters", () => {
+    expect(foldCase('.V\u017FCode')).toBe('.vscode');
+    expect(foldCase('.hus\u212Ay')).toBe('.husky');
+    expect(foldCase('.github/work\uFB02ows')).toBe('.github/workflows');
+    expect(foldCase('.pre-commit-con\uFB01g.yaml')).toBe('.pre-commit-config.yaml');
+    expect(foldCase('.\u1E9Eh')).toBe('.ssh');
+    // What APFS keeps apart stays apart: the dotless i and İ are no i.
+    expect(foldCase('.g\u0131t')).not.toBe('.git');
+    expect(foldCase('.g\u0130t')).not.toBe('.git');
+    for (const yes of ['.v\u017Fcode/tasks.json', '.hus\u212Ay/pre-commit', 'web/.github/work\uFB02ows/ci.yml', '.pre-commit-con\uFB01g.yaml', 'pkg/.mcp.j\u017Fon', 'mi\u017Fe.toml', '.githoo\u212A\u017F/x']) {
+      expect([yes, isProtectedWorkspacePath(yes)]).toEqual([yes, true]);
+    }
+    expect(isProtectedWorkspacePath('src/\u017Fcript.ts')).toBe(false);
+  });
+
+  it('spells a literal path every way macOS takes it, as patterns: a class for each letter, and each character that stands for two or three letters', () => {
+    expect(globAnyCase('.vscode')).toEqual(['.[vV][sS\u017F][cC][oO][dD][eE]']);
+    expect(globAnyCase('.husky')).toEqual(['.[hH][uU][sS\u017F][kK\u212A][yY]']);
+    expect(globAnyCase('.github/workflows')).toEqual([
+      '.[gG][iI][tT][hH][uU][bB]/[wW][oO][rR][kK\u212A][fF][lL][oO][wW][sS\u017F]',
+      '.[gG][iI][tT][hH][uU][bB]/[wW][oO][rR][kK\u212A][\uFB02][oO][wW][sS\u017F]',
+    ]);
+    expect(globAnyCase('.ssh')).toEqual(['.[sS\u017F][sS\u017F][hH]', '.[\u00DF\u1E9E][hH]']);
+    expect(globAnyCase('Stra\u00DFe')).toEqual(['[sS\u017F][tT][rR][aA][sS\u017F][sS\u017F][eE]', '[sS\u017F][tT][rR][aA][\u00DF\u1E9E][eE]', '[\uFB05\uFB06][rR][aA][sS\u017F][sS\u017F][eE]', '[\uFB05\uFB06][rR][aA][\u00DF\u1E9E][eE]']);
+    // More spellings than MAX_SPELLINGS: the strict one, and one loose pattern with any run of characters where a character can stand for letters.
+    const many = globAnyCase('/Users/jessica/first-steps/stuff');
+    expect(many).toEqual(['/[uU][sS\u017F][eE][rR][sS\u017F]/[jJ][eE][sS\u017F][sS\u017F][iI][cC][aA]/[fF][iI][rR][sS\u017F][tT]-[sS\u017F][tT][eE][pP][sS\u017F]/[sS\u017F][tT][uU][fF][fF]', '/[uU][sS\u017F][eE][rR][sS\u017F]/[jJ][eE]*[iI][cC][aA]/*[rR]*-*[eE][pP][sS\u017F]/*[uU]*']);
+    expect(MAX_SPELLINGS).toBe(4);
   });
 
   it("matches a folder whose name holds the matcher's syntax (`?`, `*`, `[`, `]`, `\\`, braces, `!`, `#`), in node-ignore as Claude Code reads its rules (round 3)", () => {
@@ -122,7 +155,7 @@ describe("a deployment's command domains (UA-689)", () => {
     for (const name of ['what?', 'a*b', '[draft]', 'back\\slash', 'x{1,2}', 'Q? (copy) #2 !', 'plain']) {
       const folder = `/Users/u/${name}`;
       const target = `${folder}/.git/config`.slice(1);
-      for (const pattern of [globEscape(folder), globAnyCase(folder)]) {
+      for (const pattern of [globEscape(folder), ...globAnyCase(folder)]) {
         expect([name, ignore().add(`${pattern}/.git/**`.slice(1)).ignores(target)]).toEqual([name, true]);
         expect([name, ignore().add(`${pattern}/**`.slice(1)).ignores('Users/other/.git/config')]).toEqual([name, false]);
       }

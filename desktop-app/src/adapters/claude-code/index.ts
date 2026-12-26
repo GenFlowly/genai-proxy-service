@@ -137,7 +137,7 @@ const ISOLATED = ['--setting-sources', '', '--strict-mcp-config', '--no-session-
 /** An absolute path as Claude Code's rule pattern (`//` is the file system's root): its glob characters escaped, as written and in any case. */
 function absolutePatterns(literal: string): string[] {
   const trimmed = literal.replace(/^\/+/, '').replace(/\/+$/, '');
-  return [...new Set([`//${globEscape(trimmed)}`, `//${globAnyCase(trimmed)}`])];
+  return [...new Set([globEscape(trimmed), ...globAnyCase(trimmed)].map((pattern) => `//${pattern}`))];
 }
 
 const rules = (tools: readonly string[], targets: readonly string[]) => tools.flatMap((tool) => targets.map((target) => `${tool}(${target})`));
@@ -150,8 +150,8 @@ const rules = (tools: readonly string[], targets: readonly string[]) => tools.fl
  */
 export function protectedFileRules(folder: string): string[] {
   const targets = folderPaths(folder).flatMap(absolutePatterns).flatMap((base) => [
-    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [globEscape(dir), globAnyCase(dir)]).flatMap((dir) => [`${base}/${dir}`, `${base}/${dir}/**`, `${base}/**/${dir}`, `${base}/**/${dir}/**`]),
-    ...PROTECTED_WORKSPACE_FILES.flatMap((file) => [globEscape(file), globAnyCase(file)]).flatMap((file) => [`${base}/${file}`, `${base}/**/${file}`]),
+    ...PROTECTED_WORKSPACE_DIRS.flatMap((dir) => [globEscape(dir), ...globAnyCase(dir)]).flatMap((dir) => [`${base}/${dir}`, `${base}/${dir}/**`, `${base}/**/${dir}`, `${base}/**/${dir}/**`]),
+    ...PROTECTED_WORKSPACE_FILES.flatMap((file) => [globEscape(file), ...globAnyCase(file)]).flatMap((file) => [`${base}/${file}`, `${base}/**/${file}`]),
   ]);
   return rules(['Edit', 'Write'], [...new Set(targets)]);
 }
@@ -166,7 +166,7 @@ export function guardedPathRules(home: string, appDirs: readonly string[] = [], 
   const below = (patterns: string[]) => patterns.flatMap((pattern) => [pattern, `${pattern}/**`]);
   const saved = [...below(credentialPaths(home, env).flatMap(absolutePatterns)), ...absolutePatterns(home).map((pattern) => `${pattern}/${HISTORY_GLOB}`)];
   const prefix = appProfilesPrefix(home).replace(/^\/+/, '');
-  const profiles = [`//${globEscape(prefix)}*`, `//${globAnyCase(prefix)}*`, ...appDirs.flatMap(absolutePatterns)];
+  const profiles = [globEscape(prefix), ...globAnyCase(prefix)].map((pattern) => `//${pattern}*`).concat(appDirs.flatMap(absolutePatterns));
   const guarded = below(profiles.flatMap((profile) => APP_PROFILE_GUARDED.map((entry) => `${profile}/${entry}`)));
   return rules(['Read', 'Edit', 'Write'], [...new Set([...saved, ...guarded])]);
 }

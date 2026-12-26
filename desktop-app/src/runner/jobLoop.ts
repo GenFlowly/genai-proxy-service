@@ -106,6 +106,7 @@ export const PATH_REFUSALS = {
   app: 'This run may not read or change the Unbiase Code app\'s own data.',
   credentials: 'This run may not read or change saved credentials.',
   workspace: "This run may not change the folder's git data, tool settings, hooks or CI workflows.",
+  loop: "This path's links go round in a loop.",
   outside: 'The person on this Mac did not allow this path outside the folder.',
 } as const;
 
@@ -758,13 +759,8 @@ export class JobLoop {
         this.options.log('permission refused by level', { jobId: job.jobId, tool: request.toolName, level });
         return { behavior: 'deny', message: outside };
       }
-      // A file outside the folder is this Mac's to allow, never the cloud's; the app's data and credentials no one's (UA-681).
-      const paths = judgePaths(request, scope);
-      if (paths?.kind === 'refused') {
-        this.options.log('permission refused by path', { jobId: job.jobId, tool: request.toolName, why: paths.why });
-        return { behavior: 'deny', message: PATH_REFUSALS[paths.why] };
-      }
-      if (paths?.kind === 'outside') return this.askPathHere(job, signal, { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder });
+      const byPath = this.byPath(job, signal, cli, request, scope);
+      if (byPath) return byPath;
       if (request.toolName === 'AskUserQuestion') {
         const questions = (Array.isArray(request.input.questions) ? request.input.questions : []) as Record<string, unknown>[];
         const answers: Record<string, string> = {};
@@ -788,9 +784,25 @@ export class JobLoop {
         options: [{ label: 'Allow' }, { label: 'Deny' }],
       });
       if (!answer) return unanswered;
-      if (answer.reply.trim().toLowerCase() === 'allow') return { behavior: 'allow' };
+      // Judged again on the answer: a link put in the path's place while the person was asked is judged where it now leads.
+      if (answer.reply.trim().toLowerCase() === 'allow') return (await this.byPath(job, signal, cli, request, scope)) ?? { behavior: 'allow' };
       return { behavior: 'deny', message: answer.reply.trim().toLowerCase() === 'deny' ? 'The person said no.' : answer.reply };
     };
+  }
+
+  /**
+   * Where a file tool's request goes by its paths, or null when the cloud's question decides it (a
+   * path inside the folder, or no file tool): a file outside the folder is this Mac's to allow,
+   * never the cloud's; the app's data and credentials no one's (UA-681).
+   */
+  private byPath(job: Job, signal: AbortSignal, cli: string, request: AskRequest, scope: PathScope): Promise<AskReply> | null {
+    const paths = judgePaths(request, scope);
+    if (paths?.kind === 'refused') {
+      this.options.log('permission refused by path', { jobId: job.jobId, tool: request.toolName, why: paths.why });
+      return Promise.resolve({ behavior: 'deny', message: PATH_REFUSALS[paths.why] });
+    }
+    if (paths?.kind === 'outside') return this.askPathHere(job, signal, { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder });
+    return null;
   }
 
   /** Why a folder can't be a run's: it holds, or is inside, the app's own data or saved credentials; null when neither. */

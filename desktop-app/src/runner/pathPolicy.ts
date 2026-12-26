@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { credentialPaths, isProtectedWorkspacePath } from '../adapters/commandRules';
+import { credentialPaths, foldCase, isProtectedWorkspacePath } from '../adapters/commandRules';
 
 /**
  * Where a coding run's file tools may go when the CLI asks first (UA-681, UA-689). A CLI asks
@@ -40,23 +40,66 @@ export interface PathScope {
 
 export type PathVerdict =
   | { kind: 'inside' }
-  | { kind: 'refused'; path: string; why: 'app' | 'credentials' | 'workspace' }
+  | { kind: 'refused'; path: string; why: 'app' | 'credentials' | 'workspace' | 'loop' }
   | { kind: 'outside'; path: string; access: 'read' | 'write' };
 
-/** The path as the file system finds it: the deepest part that exists by its real path (links followed, its case as on disk), the rest as given. */
-export function realTarget(target: string): string {
+/** How many links one path may go through, as macOS allows (MAXSYMLINKS); more is a loop. */
+export const MAX_LINKS = 32;
+
+/** The deepest part of a path that exists by its real path (its case as on disk), the rest as given. */
+function onDisk(target: string): string {
   const rest: string[] = [];
-  let existing = path.resolve(target);
+  let existing = target;
   for (;;) {
     try {
       return path.join(fs.realpathSync.native(existing), ...rest.reverse());
     } catch {
       const parent = path.dirname(existing);
-      if (parent === existing) return path.resolve(target);
+      if (parent === existing) return target;
       rest.push(path.basename(existing));
       existing = parent;
     }
   }
+}
+
+/**
+ * Where a path leads, part by part, or null when its links go round in a loop: each link is
+ * followed to the path it names (a relative one from the link's folder), even when nothing is
+ * there, as a write through a link to a missing file creates that file.
+ */
+export function linkTarget(target: string): string | null {
+  const absolute = path.resolve(target);
+  const parts = absolute.split(path.sep).filter(Boolean);
+  let at = path.parse(absolute).root;
+  let links = 0;
+  while (parts.length) {
+    const part = parts.shift()!;
+    if (part === '.') continue;
+    if (part === '..') {
+      at = path.dirname(at);
+      continue;
+    }
+    const next = path.join(at, part);
+    let link: string | null = null;
+    try {
+      if (fs.lstatSync(next).isSymbolicLink()) link = fs.readlinkSync(next);
+    } catch {
+      link = null;
+    }
+    if (link === null) {
+      at = next;
+      continue;
+    }
+    if (++links > MAX_LINKS) return null;
+    parts.unshift(...link.split(path.sep).filter(Boolean));
+    if (path.isAbsolute(link)) at = path.parse(link).root;
+  }
+  return onDisk(at);
+}
+
+/** The path as the file system finds it: every link followed, a missing destination included, the parts that exist in their case on disk; a path whose links loop, as given. */
+export function realTarget(target: string): string {
+  return linkTarget(target) ?? path.resolve(target);
 }
 
 function within(target: string, dir: string): boolean {
@@ -64,14 +107,14 @@ function within(target: string, dir: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/** Containment for what is refused: case ignored, so a differently cased path can't slip past on macOS. */
-const withinAnyCase = (target: string, dir: string) => within(target.toLowerCase(), dir.toLowerCase());
+/** Containment for what is refused: case ignored as macOS's file system ignores it (`ſ` is an s), so a differently spelled path can't slip past. */
+const withinAnyCase = (target: string, dir: string) => within(foldCase(target), foldCase(dir));
 
 /** The app's profiles by the start of their folder's name ("Unbiase Code", "Unbiase Code E2E", ...), beside the app's own. */
 function inAppProfile(target: string, home: string): boolean {
   const support = path.join(home, 'Library', 'Application Support');
   if (!withinAnyCase(target, support)) return false;
-  const first = path.relative(support.toLowerCase(), target.toLowerCase()).split(path.sep)[0] ?? '';
+  const first = path.relative(foldCase(support), foldCase(target)).split(path.sep)[0] ?? '';
   return first.startsWith('unbiase ');
 }
 
@@ -130,14 +173,15 @@ export function guardedWorkspace(folder: string, scope: Omit<PathScope, 'folder'
   if (holds) return holds;
   const spellings = [...new Set([path.resolve(folder), realTarget(folder)])];
   for (const { dir, why } of guardedFolders(full)) {
-    if (why === 'app' && dir.toLowerCase() === path.join(scope.home, 'Library', 'Application Support').toLowerCase()) continue;
+    if (why === 'app' && foldCase(dir) === foldCase(path.join(scope.home, 'Library', 'Application Support'))) continue;
     if (spellings.some((p) => withinAnyCase(p, dir))) return why;
   }
   return spellings.some((p) => inAppProfile(p, scope.home)) ? 'app' : null;
 }
 
 function judgeOne(given: string, access: 'read' | 'write', scope: PathScope): PathVerdict {
-  const real = realTarget(given);
+  const real = linkTarget(given);
+  if (real === null) return { kind: 'refused', path: given, why: 'loop' };
   const spellings = [...new Set([given, real])];
   const inExtra = scope.extra.some((dir) => spellings.every((p) => within(p, realTarget(dir)) || within(p, path.resolve(dir))));
   if (!inExtra) {

@@ -61,9 +61,27 @@ export function protectedWorkspacePaths(folder: string): string[] {
   return folderPaths(folder).flatMap((root) => [...PROTECTED_WORKSPACE_DIRS, ...PROTECTED_WORKSPACE_FILES].map((name) => path.join(root, name)));
 }
 
+/**
+ * The characters macOS's file system takes for a letter, or for two or three letters in a row,
+ * besides their two cases: APFS compares names by Unicode's full case folding (probed on every code
+ * point), so `ſ` is an s, the Kelvin sign a k, `ß` and `ẞ` are ss, and each Latin ligature is its
+ * letters. Seatbelt compares paths the same way (probed); a matcher of our own or a CLI's does not.
+ */
+export const CASE_FOLDS: Readonly<Record<string, readonly string[]>> = {
+  k: ['\u212A'], s: ['\u017F'],
+  ss: ['\u00DF', '\u1E9E'], ff: ['\uFB00'], fi: ['\uFB01'], fl: ['\uFB02'], ffi: ['\uFB03'], ffl: ['\uFB04'], st: ['\uFB05', '\uFB06'],
+};
+
+const FOLDED_TO = new Map(Object.entries(CASE_FOLDS).flatMap(([letters, chars]) => chars.map((c) => [c, letters] as const)));
+
+/** A name as macOS's file system compares it: lowercase, each character in CASE_FOLDS as its letters. */
+export function foldCase(name: string): string {
+  return [...name.toLowerCase()].map((c) => FOLDED_TO.get(c) ?? c).join('');
+}
+
 /** Whether a path inside the folder (relative to it) is one a run may not write: a protected folder, inside one, or a protected file, at any depth. Case is ignored, as macOS's file system does. */
 export function isProtectedWorkspacePath(relative: string): boolean {
-  const parts = relative.split(/[\\/]+/).filter((part) => part && part !== '.').map((part) => part.toLowerCase());
+  const parts = relative.split(/[\\/]+/).filter((part) => part && part !== '.').map(foldCase);
   for (let i = 0; i < parts.length; i++) {
     const rest = parts.slice(i).join('/');
     if (PROTECTED_WORKSPACE_DIRS.some((dir) => rest === dir || rest.startsWith(`${dir}/`))) return true;
@@ -84,9 +102,36 @@ export function globEscape(literal: string): string {
   return literal.replace(GLOB_SYNTAX, (c) => `\\${c}`);
 }
 
-/** A literal path as a gitignore-style pattern that matches it in any case, as macOS's file system does: each letter a class of both cases. */
-export function globAnyCase(literal: string): string {
-  return [...literal].map((c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : globEscape(c))).join('');
+/** How many spellings globAnyCase writes out for one path before it takes one loose pattern instead. */
+export const MAX_SPELLINGS = 4;
+
+/**
+ * A literal path as gitignore-style patterns that match it in any case, as macOS's file system
+ * does: each letter a class of both cases and the characters CASE_FOLDS takes for it, and where two
+ * or three letters in a row have a character of their own (`fl`, `ss`, ...) a spelling with that
+ * character too. A path with more than MAX_SPELLINGS of them gets one loose pattern instead, with
+ * any run of characters in each such place: a deny rule that also covers a neighbour is still safe.
+ */
+export function globAnyCase(literal: string): string[] {
+  // Each character as the letters it folds to, one by one, or, escaped, as itself when it folds to anything else.
+  const tokens = [...literal].flatMap((c): (string | { raw: string })[] => (/^[a-z]+$/.test(foldCase(c)) ? [...foldCase(c)] : [{ raw: globEscape(c) }]));
+  const piece = (token: string | { raw: string }) => (typeof token === 'string' ? `[${token}${token.toUpperCase()}${(CASE_FOLDS[token] ?? []).join('')}]` : token.raw);
+  // The runs of letters that start at each token and have a character of their own.
+  const runs = tokens.map((_, at) => Object.keys(CASE_FOLDS).filter((run) => {
+    const next = tokens.slice(at, at + run.length);
+    return run.length > 1 && next.every((token) => typeof token === 'string') && next.join('') === run;
+  }));
+  const counts: number[] = [];
+  for (let at = tokens.length; at >= 0; at--) {
+    counts[at] = at === tokens.length ? 1 : Math.min(MAX_SPELLINGS + 1, counts[at + 1] + runs[at].reduce((sum, run) => sum + counts[at + run.length], 0));
+  }
+  const spell = (at: number): string[] => (at === tokens.length ? [''] : [
+    ...spell(at + 1).map((rest) => piece(tokens[at]) + rest),
+    ...runs[at].flatMap((run) => spell(at + run.length).map((rest) => `[${CASE_FOLDS[run].join('')}]${rest}`)),
+  ]);
+  if (counts[0] <= MAX_SPELLINGS) return spell(0);
+  const inRun = tokens.map((_, i) => runs.some((starting, at) => starting.some((run) => at <= i && i < at + run.length)));
+  return [tokens.map(piece).join(''), tokens.map((token, i) => (!inRun[i] ? piece(token) : i > 0 && inRun[i - 1] ? '' : '*')).join('')];
 }
 
 /** The folder by its path and by its real path, the one a tool's check may see. */
