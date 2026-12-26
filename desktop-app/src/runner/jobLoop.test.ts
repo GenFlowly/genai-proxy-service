@@ -1071,6 +1071,43 @@ describe('JobLoop', () => {
         t.loop.stopJobs(['job_1']);
       });
 
+      it("judges a path again when the person on this Mac allows it: a link swapped while the dialog was open is refused, or asked about anew where it now leads", async () => {
+        const t = pathSetup({ path: 'allow' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const handle = t.mcp.handlers[0];
+        const link = path.join(t.repo, 'link');
+        const point = (to: string) => {
+          fs.rmSync(link, { force: true });
+          fs.symlinkSync(to, link);
+        };
+        /** The dialog's next answer is Allow, after the link is pointed elsewhere while it is open. */
+        const swapWhileAsked = (to: string) => t.dialogs.allowPath.mockImplementationOnce(async (request: PathRequest) => {
+          t.pathAsks.push(request);
+          point(to);
+          return 'allow';
+        });
+        const write = () => handle(ask('Write', { file_path: link, content: 'ssh-ed25519 AAAA' }));
+        point(path.join(t.elsewhere, 'x.txt'));
+        swapWhileAsked(path.join(t.home, '.ssh', 'authorized_keys'));
+        expect(await write()).toEqual({ behavior: 'deny', message: PATH_REFUSALS.credentials });
+        expect(t.pathAsks.map((asked) => asked.path)).toEqual([path.join(t.elsewhere, 'x.txt')]);
+        point(path.join(t.elsewhere, 'a.txt'));
+        swapWhileAsked(path.join(t.elsewhere, 'b.txt'));
+        expect(await write()).toEqual({ behavior: 'allow' });
+        expect(t.pathAsks.slice(1).map((asked) => asked.path)).toEqual([path.join(t.elsewhere, 'a.txt'), path.join(t.elsewhere, 'b.txt')]);
+        point(path.join(t.elsewhere, 'c.txt'));
+        swapWhileAsked(path.join(t.repo, 'notes.md'));
+        expect(await write()).toEqual({ behavior: 'deny', message: PATH_REFUSALS.changed });
+        // Unchanged, the person's Allow holds.
+        point(path.join(t.elsewhere, 'd.txt'));
+        expect(await write()).toEqual({ behavior: 'allow' });
+        expect(t.pathAsks.at(-1)).toMatchObject({ tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'd.txt') });
+        expect(t.questions).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
       it('no answer on this Mac in time is a refusal, and so is the job ending while it waits', async () => {
         const t = pathSetup({ path: 'hang' });
         cleanup = t.cleanup;
