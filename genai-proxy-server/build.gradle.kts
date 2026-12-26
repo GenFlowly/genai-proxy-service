@@ -71,7 +71,7 @@ dependencies {
     implementation("io.ktor:ktor-client-content-negotiation:$ktor_version")
 
 
-    implementation("io.insert-koin:koin-ktor:3.5.6") // or latest stable
+    implementation("io.insert-koin:koin-ktor:4.2.2") // or latest stable
     implementation("io.insert-koin:koin-logger-slf4j:3.5.6")
 
     // Kotlin‑logging (nice DSL) + SLF4J API
