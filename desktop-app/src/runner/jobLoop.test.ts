@@ -1046,6 +1046,31 @@ describe('JobLoop', () => {
         t.loop.stopJobs(['job_1']);
       });
 
+      it('judges a link in the folder by where it leads, one to a missing file too, and again when the person answers, so a link put in place meanwhile is caught', async () => {
+        const t = pathSetup({ path: 'deny' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const handle = t.mcp.handlers[0];
+        const linked = (name: string, to: string) => {
+          fs.symlinkSync(to, path.join(t.repo, name));
+          return path.join(t.repo, name);
+        };
+        expect(await handle(ask('Write', { file_path: linked('keys', path.join(t.home, '.ssh', 'authorized_keys')), content: 'ssh-ed25519 AAAA' }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.credentials });
+        expect(await handle(ask('Write', { file_path: linked('approvals.json', path.join(t.profile, 'mcp-server-approvals.json')), content: '{}' }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.app });
+        expect(await handle(ask('Write', { file_path: linked('hook', '.git/hooks/pre-push') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.workspace });
+        expect(await handle(ask('Write', { file_path: linked('away.txt', path.join(t.elsewhere, 'missing.txt')) }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'missing.txt'), folder: t.repo }]);
+        expect(t.questions).toEqual([]);
+        const writing = handle(ask('Write', { file_path: path.join(t.repo, 'notes.md') }));
+        await until(() => t.questions.length === 1);
+        linked('notes.md', path.join(t.elsewhere, 'later.txt'));
+        t.answerQuestion('cq_1', 'Allow', ['Allow']);
+        expect(await writing).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks[1]).toMatchObject({ tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'later.txt') });
+        t.loop.stopJobs(['job_1']);
+      });
+
       it('no answer on this Mac in time is a refusal, and so is the job ending while it waits', async () => {
         const t = pathSetup({ path: 'hang' });
         cleanup = t.cleanup;
