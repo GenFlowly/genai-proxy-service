@@ -75,7 +75,7 @@ class GenerationFailedTest {
     }
 
     private fun generate(stream: Flow<StreamChunk>): Pair<Message, List<String>> = runBlocking {
-        every { runsClient.streamRun("run_1", any()) } returns stream
+        every { runsClient.streamRun(any(), "run_1", any()) } returns stream
         val result = orchestrator.processTextGenerateStreamRequest(
             aiConfig, "", "", "hi", "conv-1", null, "REACT_APP", cust
         )

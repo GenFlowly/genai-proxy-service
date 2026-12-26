@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { Icon, UserAvatarButton } from '@genflowly/component-library'
 import { ICONS } from '../constants/icons'
-import { useSignOut } from './useSignOut'
+import { useSignOut } from './SignOutContext'
 import styles from './AccountMenu.module.css'
 
 /** The navbar avatar; Sign out sits behind it, under the signed-in email. */

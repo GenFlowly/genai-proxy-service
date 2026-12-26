@@ -9,21 +9,19 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 import coding_jobs
 import durable_runtime
 import routes.runs as runs_route
+from tests.service_auth_support import guarded_app, signed_client
 
 
 class CodingQuestionResumeTest(unittest.TestCase):
     def setUp(self):
-        app = FastAPI()
-        app.include_router(runs_route.router)
-        self.client = TestClient(app)
+        self.client = signed_client(guarded_app(runs_route.router))
         self.patches = [
             patch.object(runs_route, "_require_ready", lambda: None),
+            patch.object(runs_route, "_owner", AsyncMock(return_value="CU1")),
             patch.object(runs_route, "_status", AsyncMock(return_value=SimpleNamespace(status="PENDING"))),
         ]
         for p in self.patches:
@@ -33,7 +31,7 @@ class CodingQuestionResumeTest(unittest.TestCase):
     def resume(self, body, answered):
         with patch.object(coding_jobs, "answer_question", AsyncMock(return_value=answered)) as answer, \
                 patch("dbos.DBOS.send_async", AsyncMock()) as send:
-            response = self.client.post("/runs/run_1/resume", json=body)
+            response = self.client.post("/runs/run_1/resume", json=body, headers={"X-Customer-Id": "CU1"})
         return response, answer, send
 
     def test_a_reply_answers_the_open_coding_question_and_the_run_is_left_waiting(self):

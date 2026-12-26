@@ -8,6 +8,7 @@ from unittest.mock import patch
 from encoding_library.utils.vector_db import customer_filter
 
 from routes.search import SearchRequest, _row_filter, search
+from tests.service_auth_support import signed_call
 
 
 def _req(**kwargs) -> SearchRequest:
@@ -72,7 +73,7 @@ class PartsSearchTests(unittest.TestCase):
         with patch("routes.search.get_milvus_client", return_value=client), \
                 patch("routes.search.customer_embedding_model"), \
                 patch("routes.search.create_embeddings", return_value=[{"vector": [0.1, 0.2]}]):
-            return asyncio.run(search(SearchRequest(customer_id="CU-1", query="cite sources", **kwargs)))
+            return asyncio.run(signed_call(search, SearchRequest(customer_id="CU-1", query="cite sources", **kwargs)))
 
     def test_parts_are_searched_by_their_allow_list_and_grouped_by_part(self):
         client = _FakeMilvus({"parts_voyage_4_large": [

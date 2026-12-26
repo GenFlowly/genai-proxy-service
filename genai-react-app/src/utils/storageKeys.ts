@@ -1,8 +1,10 @@
 /**
- * Single builder for every per-customer localStorage key: all user data
- * persisted on this machine must be keyed `${customerId}_<suffix>` and built
- * through customerKey(), so per-customer data is greppable and attributable.
- * Logout wipes ALL of localStorage regardless (AuthContext.logout) — this
+ * Single builder for every per-customer storage key: all user data kept in
+ * the browser must be keyed `${customerId}_<suffix>` and built through
+ * customerKey(), so per-customer data is greppable and attributable. The
+ * account's content (utils/contentStorage.ts CONTENT_SUFFIXES) is kept only
+ * in the tab's sessionStorage; localStorage holds preferences and ids.
+ * Logout wipes ALL of both regardless (AuthContext.logout) — this
  * convention is defense-in-depth, not the cleanup mechanism.
  *
  * NEVER persist credentials or credential-adjacent data to localStorage:
@@ -12,9 +14,11 @@
  *
  * Deliberately global keys, exempt from the convention (no user data):
  * - 'customerId'               — owner marker for the active session
- * - 'theme'                    — device display preference; the one logout survivor
+ * - 'theme'                    — device display preference; survives logout
  * - 'provider_catalog_cache'   — platform-wide vendor catalog, identical for all customers
  * - 'i18nextLng'               — written by i18next's language detector
+ * - 'signed_out_at', 'signed_in_at' — when a tab last signed out and when the newest session began,
+ *   for the other tabs (utils/signOut.ts); they survive logout's wipe
  * - UI layout preferences written via component-library storageKey props:
  *   'conversation_history_split_fraction', 'conversation_history_width_rem',
  *   'settings_sidebar_width_rem', 'memory_sidebar_width_rem',

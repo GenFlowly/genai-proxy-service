@@ -58,6 +58,7 @@ import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.UsageSyncRepository
+import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
 import com.genflowly.utils.isRunnerId
 import java.math.BigDecimal
@@ -409,9 +410,9 @@ class BuildSyncService(
             val request = try {
                 agentSpecs.importRequest(context.customerId, text, format, null)
             } catch (e: AgentSpecInvalidException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { it.message }); continue
+                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) }); continue
             } catch (e: IllegalArgumentException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.message.orEmpty()); continue
+                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e)); continue
             }
             // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
             val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
@@ -445,7 +446,7 @@ class BuildSyncService(
                     },
                 )
             } catch (e: IllegalArgumentException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.message.orEmpty())
+                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e))
             }
         }
     }
@@ -1071,7 +1072,7 @@ class BuildSyncService(
     ): JsonObject {
         val chat = Space.CHAT in spaces
         val cursor = decode(customerId, since, chat) ?: Cursor.History(sequence.current(customerId), null)
-        val out = PullPage()
+        val out = PullPage(customerId)
         val ops = SyncKind.MEMORY_OPS in kinds && memorySync != null
         val memoryHistory = ops && !cursor.memories
         out.includeMemoryOps = ops
@@ -1266,8 +1267,8 @@ class BuildSyncService(
         }
     }
 
-    /** One pull's answer as it is gathered. */
-    private inner class PullPage {
+    /** One pull's answer for [customerId]'s Mac as it is gathered. */
+    private inner class PullPage(val customerId: String) {
         val conversations = mutableListOf<JsonObject>()
         val messages = mutableListOf<JsonObject>()
         val projects = mutableListOf<JsonObject>()
@@ -1352,7 +1353,7 @@ class BuildSyncService(
             this@BuildSyncService.conversations.getMessagesForConversation(id)
                 .filter(carries)
                 .sortedBy { it.sequence ?: 0 }
-                .forEach { messages += messageJson(it, space) }
+                .forEach { messages += messageJson(it, space, customerId) }
         }
 
         /** A project row of [space]; a tombstone when deleted. A chat row's clock is its sync clock, when a push set one. */
@@ -1405,7 +1406,14 @@ class BuildSyncService(
         put("deletedAt", deletedAt)
     }
 
-    private fun messageJson(message: Message, space: Space): JsonObject = buildJsonObject {
+    /**
+     * [message] as [viewer]'s Mac gets it: whole when [viewer] wrote it, else
+     * as the shared view shows it (no attachment keys, tool calls or results,
+     * tokens, costs or instruction, the activity log memory-redacted), as for
+     * the copies in a fork of someone else's conversation.
+     */
+    private fun messageJson(message: Message, space: Space, viewer: String): JsonObject = buildJsonObject {
+        val own = message.customerId == viewer
         put("id", message.messageId)
         put("conversationId", message.conversationId)
         put("space", space.wire)
@@ -1418,24 +1426,29 @@ class BuildSyncService(
             message.aiConfig.forEach { add(buildJsonObject { put("aiVendor", it.aiVendor.name); put("model", it.model) }) }
         })
         if (message.attachments.isNotEmpty()) put("attachments", buildJsonArray {
-            message.attachments.forEach { ref ->
+            (if (own) message.attachments else SharedMessageView.withoutKeys(message.attachments)).forEach { ref ->
                 add(buildJsonObject {
                     put("attachmentId", ref.attachmentId); put("s3Key", ref.s3Key); put("mediaType", ref.mediaType); put("filename", ref.filename)
                 })
             }
         })
-        message.activityJson?.let { put("activityJson", StoredTextScrub.json(it, Json::parseToJsonElement, StoredTextScrub::activity)) }
-        message.toolCallsJson?.let { put("toolCallsJson", it) }
-        message.toolResultsJson?.let { put("toolResultsJson", it) }
+        message.activityJson?.let { raw ->
+            val activity = if (own) StoredTextScrub.json(raw, Json::parseToJsonElement, StoredTextScrub::activity) else SharedMessageView.activityJson(raw)
+            activity?.let { put("activityJson", it) }
+        }
         message.stopReason?.let { put("stopReason", it) }
         message.errorJson?.let { put("errorJson", StoredTextScrub.json(it, Json::parseToJsonElement, StoredTextScrub::error)) }
-        message.inputTokens?.let { put("inputTokens", it) }
-        message.outputTokens?.let { put("outputTokens", it) }
-        message.totalTokens?.let { put("totalTokens", it) }
-        message.costUsd?.let { put("costUsd", it) }
         message.forkedFromMessageId?.let { put("forkedFromMessageId", it) }
-        message.instructionId?.let { put("instructionId", it) }
-        message.instructionVersion?.let { put("instructionVersion", it) }
+        if (own) {
+            message.toolCallsJson?.let { put("toolCallsJson", it) }
+            message.toolResultsJson?.let { put("toolResultsJson", it) }
+            message.inputTokens?.let { put("inputTokens", it) }
+            message.outputTokens?.let { put("outputTokens", it) }
+            message.totalTokens?.let { put("totalTokens", it) }
+            message.costUsd?.let { put("costUsd", it) }
+            message.instructionId?.let { put("instructionId", it) }
+            message.instructionVersion?.let { put("instructionVersion", it) }
+        }
     }
 
     private fun Map<String, AttributeValue>.seq(): Long? = this[SYNC_SEQ_KEY]?.n()?.toLongOrNull()
@@ -1531,3 +1544,16 @@ class BuildSyncService(
         private val serverRefsSerializer = ListSerializer(McpServerRef.serializer())
     }
 }
+
+/**
+ * What a refused agent's sync reply says: a coded failure's own text (the server wrote it), never
+ * an uncoded exception's message, which can quote the spec (a parser's) or name server classes.
+ */
+internal fun rejectionDetail(e: Throwable): String =
+    if (e is com.genflowly.messages.HasServerMessage) e.serverMessage.text(e.params) else "it is not an agent this server can read"
+
+private val SERVER_MESSAGES_BY_CODE by lazy { com.genflowly.messages.ALL_SERVER_MESSAGES.associateBy { it.name } }
+
+/** A spec issue in the sync reply: its code's own text with its params, a fixed one when it has no code. */
+internal fun issueText(issue: com.genflowly.models.api.ValidationIssue): String =
+    issue.code?.let { SERVER_MESSAGES_BY_CODE[it] }?.text(issue.params.orEmpty()) ?: "it is not an agent this server can read"

@@ -1,5 +1,8 @@
 package com.genflowly.activity
 
+import io.ktor.server.auth.jwt.JWTPrincipal
+import com.auth0.jwt.algorithms.Algorithm
+import com.auth0.jwt.JWT
 import com.genflowly.Routes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerGenerateTextRoutes
@@ -78,7 +81,7 @@ class EnginePathRoutesTest {
             EngineStream(emptyMap(), flowOf("{\"t\":\"c\",\"v\":\"from the engine\"}\n"))
         }
         coEvery { engine.completeTurn(any(), any()) } returns "{\"results\":[{\"text\":\"from the engine\"}]}"
-        coEvery { runs.resumeRun(any(), any()) } returns true
+        coEvery { runs.resumeRun(any(), any(), any()) } returns true
         coEvery {
             orchestrator.processTextGenerateStreamRequest(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -87,20 +90,25 @@ class EnginePathRoutesTest {
             )
         } returns GenerationOrchestrator.StreamExecutionResult("CONV-K", "MSG-K", flowOf("from kotlin"), "RESP-K")
         coEvery { orchestrator.cancelGeneration(any(), any()) } returns false
+        coEvery { orchestrator.validateCallerInput(any(), any(), any(), any(), any(), any(), any()) } returns Unit
     }
 
-    private fun ApplicationTestBuilder.app(switch: EnginePathSwitch, caller: String = customer) {
+    /** [session]: the caller is a signed-in session of [caller]'s, as the Mac app is; else a developer key of theirs. */
+    private fun ApplicationTestBuilder.app(switch: EnginePathSwitch, caller: String = customer, session: Boolean = false) {
+        val profiles = mockk<com.genflowly.service.CustomerProfileService>(relaxed = true).also {
+            coEvery { it.getCustomerIdForToken(any(), any()) } returns caller
+        }
         application {
             install(ContentNegotiation) { json() }
             install(Authentication) {
-                bearer("auth0") { authenticate { null } }
-                bearer("apiKey") { authenticate { ApiKeyPrincipal(caller) } }
+                bearer("auth0") { authenticate { if (session) JWTPrincipal(JWT.decode(JWT.create().withClaim("sub", "u").sign(Algorithm.none()))) else null } }
+                bearer("apiKey") { authenticate { if (session) null else ApiKeyPrincipal(caller) } }
             }
             routing {
                 registerGenerateTextStreamRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerGenerateTextRoutes(orchestrator, mockk(relaxed = true), sideEffects, enginePath = switch, engineRelay = relay)
                 registerCancelGenerationRoute(orchestrator, mockk(relaxed = true), relay)
-                registerRunRoutes(runs, mockk(relaxed = true), mockk(relaxed = true), relay)
+                registerRunRoutes(runs, profiles, mockk(relaxed = true), relay)
             }
         }
     }
@@ -169,7 +177,7 @@ class EnginePathRoutesTest {
     fun `an engine run reattaches and resumes for its owner only`() = testApplication {
         val mine = EngineRuns.newRunId(customer)
         val theirs = EngineRuns.newRunId("CU-2")
-        app(onEngine)
+        app(onEngine, session = true)
         val reattached = client.get("/api/v1/runs/$mine/stream") { bearerAuth("gfy_test") }
         assertEquals(HttpStatusCode.OK, reattached.status)
         assertContains(reattached.bodyAsText(), "from the engine")
@@ -178,6 +186,73 @@ class EnginePathRoutesTest {
         val resumed = client.post("/api/v1/runs/$mine/resume") { bearerAuth("gfy_test"); setBody("{}") }
         assertEquals(HttpStatusCode.OK, resumed.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/api/v1/runs/$theirs/resume") { bearerAuth("gfy_test"); setBody("{}") }.status)
-        coVerify(exactly = 1) { runs.resumeRun(mine, "{}") }
+        coVerify(exactly = 1) { runs.resumeRun(customer, mine, "{}") }
+    }
+
+    /** The real checks: the orchestrator's own validation, with a real GenerationRequestValidator. */
+    private val s3 = mockk<com.genflowly.providers.S3Provider>()
+    private val validating = GenerationOrchestrator(
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        com.genflowly.service.GenerationRequestValidator(s3), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), AppScope(), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true),
+    )
+
+    private fun ApplicationTestBuilder.validatingApp() {
+        application {
+            install(ContentNegotiation) { json() }
+            install(Authentication) {
+                bearer("auth0") { authenticate { null } }
+                bearer("apiKey") { authenticate { ApiKeyPrincipal(customer) } }
+            }
+            routing {
+                registerGenerateTextStreamRoutes(validating, mockk(relaxed = true), sideEffects, enginePath = onEngine, engineRelay = relay)
+                registerGenerateTextRoutes(validating, mockk(relaxed = true), sideEffects, enginePath = onEngine, engineRelay = relay)
+            }
+        }
+    }
+
+    private fun foreign(path: String, attachments: String = "[]", toolResults: String = "[]") = """
+        {"aiConfig":$path,
+         "prompt":{"instructionId":"","instructionVersion":"","prompt":"describe it","attachments":$attachments},
+         "toolResults":$toolResults,
+         "selectedResponseId":null,"conversationId":null,"client":"web"}
+    """.trimIndent()
+
+    private val victimImage = """[{"attachmentId":"a1","s3Key":"customers/CU-VICTIM/attachments/a1","mediaType":"image/png"}]"""
+
+    @Test
+    fun `the engine path refuses another customer's attachment before relaying (UA-718)`() = testApplication {
+        validatingApp()
+        val streamed = client.post(Routes.GENERATE_TEXT_STREAM) {
+            bearerAuth("gfy_test"); contentType(ContentType.Application.Json)
+            setBody(foreign("""{"aiVendor":"OPENAI","model":"gpt-5.4-nano"}""", attachments = victimImage))
+        }
+        val batch = client.post(Routes.GENERATE_TEXT) {
+            bearerAuth("gfy_test"); contentType(ContentType.Application.Json)
+            setBody(foreign("""[{"aiVendor":"OPENAI","model":"gpt-5.4-nano"}]""", attachments = victimImage))
+        }
+        listOf(streamed, batch).forEach { response ->
+            assertEquals(HttpStatusCode.BadRequest, response.status)
+            assertContains(response.bodyAsText(), "GENERATION_ATTACHMENT_NOT_OWNED")
+        }
+        coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
+        coVerify(exactly = 0) { engine.completeTurn(any(), any()) }
+        coVerify(exactly = 0) { s3.head(any()) }
+    }
+
+    @Test
+    fun `the engine path refuses another customer's tool-result image before relaying (UA-718)`() = testApplication {
+        validatingApp()
+        val response = client.post(Routes.GENERATE_TEXT_STREAM) {
+            bearerAuth("gfy_test"); contentType(ContentType.Application.Json)
+            setBody(foreign(
+                """{"aiVendor":"CLAUDE","model":"claude-sonnet-4-6"}""",
+                toolResults = """[{"toolCallId":"t1","content":"","images":[{"s3Key":"customers/CU-VICTIM/attachments/a1","mediaType":"image/png"}]}]""",
+            ))
+        }
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertContains(response.bodyAsText(), "GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED")
+        coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
     }
 }

@@ -3,6 +3,7 @@ package com.genflowly.activity.conversation
 import com.genflowly.Routes
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
@@ -28,7 +29,7 @@ fun Route.registerCreateConversationShareRoutes(
     customerProfileService: CustomerProfileService,
     conversationManagementService: ConversationManagementService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         post(Routes.CREATE_CONVERSATION_SHARE, {
             tags("Conversations")
             summary = "Share a conversation with another user"
@@ -45,11 +46,12 @@ fun Route.registerCreateConversationShareRoutes(
                     body<StatusResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Conversation is archived and cannot be shared"
+                    description = "The role isn't VIEW or EDIT (INVALID_REQUEST), or the conversation is archived (CONVERSATION_ARCHIVED_SHARE)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
-                    description = "Caller does not own this conversation"
+                    description = "Only the owner shares the public link or grants EDIT; a collaborator adds people as VIEW " +
+                        "and changes only the shares they added (CONVERSATION_SHARE_FORBIDDEN)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
@@ -70,6 +72,8 @@ fun Route.registerCreateConversationShareRoutes(
                 )
 
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized conversation share attempt: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
@@ -109,7 +113,8 @@ fun Route.registerCreateConversationShareRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
-                    description = "Caller does not own this conversation"
+                    description = "Only the owner removes others and the public link; a collaborator removes only the " +
+                        "shares they added; anyone may take themselves off (CONVERSATION_UNSHARE_FORBIDDEN)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {

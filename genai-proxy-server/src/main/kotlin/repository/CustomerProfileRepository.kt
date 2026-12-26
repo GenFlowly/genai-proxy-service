@@ -77,14 +77,16 @@ class CustomerProfileRepository(
 
     /**
      * Writes a new profile row (PK sub, SK client) after reserving a
-     * username. [accountClass] and [tier] are written only when given; a row
-     * without them is unclassified (BYOK).
+     * username. [verifiedEmail] is an address Auth0 marked verified, written
+     * with [EMAIL_VERIFIED] true; nothing else may fill the email.
+     * [accountClass] and [tier] are written only when given; a row without
+     * them is unclassified (BYOK).
      */
     suspend fun onboardCustomer(
         sub: String,
         client: String,
         customerId: String,
-        email: String?,
+        verifiedEmail: String?,
         name: String?,
         picture: String?,
         accountClass: AccountClass? = null,
@@ -97,11 +99,17 @@ class CustomerProfileRepository(
             put(CLIENT_SORT_KEY, AttributeValue.builder().s(client).build())
             put("customerId", AttributeValue.builder().s(customerId).build())
 
-            email?.takeIf { it.isNotBlank() }?.let { put("email", AttributeValue.builder().s(it).build()) }
+            verifiedEmail?.takeIf { it.isNotBlank() }?.let {
+                put("email", AttributeValue.builder().s(it).build())
+                put(EMAIL_VERIFIED, AttributeValue.builder().bool(true).build())
+            }
             // The emailIndex key; never blank, since DynamoDB refuses an empty index key.
-            emailLowerOf(email)?.let { put(CUSTOMER_PROFILE_EMAIL_LOWER_KEY, AttributeValue.builder().s(it).build()) }
+            emailLowerOf(verifiedEmail)?.let { put(CUSTOMER_PROFILE_EMAIL_LOWER_KEY, AttributeValue.builder().s(it).build()) }
             name?.let { put("name", AttributeValue.builder().s(it).build()) }
-            picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
+            picture?.let {
+                put("picture", AttributeValue.builder().s(it).build())
+                put(PICTURE_FROM_USERINFO, AttributeValue.builder().bool(true).build())
+            }
 
             put("username", AttributeValue.builder().s(generatedUsername).build())
             put("isDiscoverable", AttributeValue.builder().bool(false).build())
@@ -189,8 +197,9 @@ class CustomerProfileRepository(
 
     /**
      * The attributes the auth path needs from the (sub, client) profile:
-     * GetItem on the table key, projected to customerId, email, accountClass
-     * and tier, eventually consistent. Null when there is no profile.
+     * GetItem on the table key, projected to customerId, email,
+     * emailVerified, accountClass and tier, eventually consistent. Null when
+     * there is no profile.
      */
     suspend fun getAuthProfile(sub: String, client: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
@@ -202,9 +211,12 @@ class CustomerProfileRepository(
                         CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
                     )
                 )
-                .projectionExpression("#cid, #email, #class, #tier")
+                .projectionExpression("#cid, #email, #verified, #class, #tier")
                 .expressionAttributeNames(
-                    mapOf("#cid" to CUSTOMER_ID_KEY, "#email" to "email", "#class" to "accountClass", "#tier" to "tier")
+                    mapOf(
+                        "#cid" to CUSTOMER_ID_KEY, "#email" to "email", "#verified" to EMAIL_VERIFIED,
+                        "#class" to "accountClass", "#tier" to "tier"
+                    )
                 )
                 .build()
             dynamoDbClient.getItem(request).item().takeIf { !it.isNullOrEmpty() }
@@ -448,6 +460,90 @@ class CustomerProfileRepository(
         }
     }
 
+    /**
+     * Replaces the profile's identity attributes with what Auth0 says of the
+     * person: [verifiedEmail] (with emailLower and [EMAIL_VERIFIED] true), or
+     * no email at all when Auth0 has no verified one; [name] when given;
+     * [picture], or none. Only an existing row is changed.
+     */
+    suspend fun refreshIdentity(
+        sub: String,
+        client: String,
+        verifiedEmail: String?,
+        name: String?,
+        picture: String?,
+    ): Unit = withContext(Dispatchers.IO) {
+        val names = mutableMapOf("#sub" to SUB_PARTITION_KEY, "#email" to "email", "#emailLower" to CUSTOMER_PROFILE_EMAIL_LOWER_KEY,
+            "#verified" to EMAIL_VERIFIED, "#picture" to "picture", "#fromUserinfo" to PICTURE_FROM_USERINFO)
+        val values = mutableMapOf<String, AttributeValue>()
+        val set = mutableListOf<String>()
+        val remove = mutableListOf<String>()
+        val emailLower = emailLowerOf(verifiedEmail)
+        if (verifiedEmail != null && emailLower != null) {
+            set += listOf("#email = :email", "#emailLower = :emailLower", "#verified = :verified")
+            values[":email"] = AttributeValue.builder().s(verifiedEmail.trim()).build()
+            values[":emailLower"] = AttributeValue.builder().s(emailLower).build()
+            values[":verified"] = AttributeValue.builder().bool(true).build()
+        } else {
+            remove += listOf("#email", "#emailLower", "#verified")
+        }
+        if (name != null) {
+            names["#name"] = "name"
+            set += "#name = :name"
+            values[":name"] = AttributeValue.builder().s(name).build()
+        }
+        if (picture != null) {
+            set += listOf("#picture = :picture", "#fromUserinfo = :fromUserinfo")
+            values[":picture"] = AttributeValue.builder().s(picture).build()
+            values[":fromUserinfo"] = AttributeValue.builder().bool(true).build()
+        } else {
+            remove += listOf("#picture", "#fromUserinfo")
+        }
+        val expression = listOfNotNull(
+            set.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "SET "),
+            remove.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "REMOVE "),
+        ).joinToString(" ")
+        dynamoDbClient.updateItem(
+            UpdateItemRequest.builder()
+                .tableName(CUSTOMER_PROFILE_TABLE)
+                .key(mapOf(
+                    SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                    CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                ))
+                .updateExpression(expression)
+                .conditionExpression("attribute_exists(#sub)")
+                .expressionAttributeNames(names)
+                .apply { if (values.isNotEmpty()) expressionAttributeValues(values) }
+                .build()
+        )
+        Unit
+    }
+
+    /**
+     * Removes the (sub, client) row's picture unless Auth0's /userinfo gave it
+     * ([PICTURE_FROM_USERINFO]), as one an older app sent at sign-up. True when
+     * one was removed; a picture written from /userinfo meanwhile stays.
+     */
+    suspend fun removePictureNotFromUserinfo(sub: String, client: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_PROFILE_TABLE)
+                    .key(mapOf(
+                        SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                        CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                    ))
+                    .updateExpression("REMOVE #picture")
+                    .conditionExpression("attribute_exists(#picture) AND attribute_not_exists(#fromUserinfo)")
+                    .expressionAttributeNames(mapOf("#picture" to "picture", "#fromUserinfo" to PICTURE_FROM_USERINFO))
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     suspend fun updateDiscoverability(
         sub: String,
         client: String,
@@ -554,7 +650,7 @@ class CustomerProfileRepository(
                     customerId = profileItem["customerId"]?.s() ?: "",
                     name = profileItem["name"]?.s(),
                     username = username,
-                    picture = profileItem["picture"]?.s()
+                    picture = shownPicture(profileItem)
                 )
             )
         }
@@ -1302,6 +1398,14 @@ class CustomerProfileRepository(
         internal const val EMAIL_LOWER_BACKFILL_ITEM_ID = "SYSTEM#MIGRATION#PROFILE_EMAIL_LOWER"
         private const val CLASS_SCAN_PAGE_SIZE = 200
         internal const val CUSTOMER_CLASS_BACKFILL_ITEM_ID = "SYSTEM#MIGRATION#CUSTOMER_CLASS"
+        /** Profile attribute: true when the stored email is one Auth0 marked verified. Admin status needs it. */
+        const val EMAIL_VERIFIED = "emailVerified"
+        /** True on a row whose picture Auth0's /userinfo gave; a picture without it came from an older app's sign-up request. */
+        const val PICTURE_FROM_USERINFO = "pictureFromUserinfo"
+
+        /** The profile [row]'s picture as other people see it: only one Auth0's /userinfo gave ([PICTURE_FROM_USERINFO]). */
+        fun shownPicture(row: Map<String, AttributeValue>): String? =
+            row["picture"]?.s()?.takeIf { row[PICTURE_FROM_USERINFO]?.bool() == true }
         /** Profile attributes: [AccountClass] and, for PAYGO, [AccountTier]. */
         const val ACCOUNT_CLASS = "accountClass"
         const val ACCOUNT_TIER = "tier"

@@ -32,12 +32,19 @@ entry point was renamed. Depending on the SDK we actually use keeps us current.
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict
-from graph_tools.providers.safe_client import UnsafeRequestError, redact, validate_url
+from graph_tools.providers.safe_client import (
+    UnsafeRequestError,
+    pinned_transport,
+    redact,
+    validate_url,
+    validated_destination,
+)
 from graph_tools.providers.template import (
     TemplateError,
     has_placeholder,
@@ -170,6 +177,9 @@ class McpTool(GraphTool):
         )
         try:
             result = await asyncio.wait_for(self._call(headers, args or {}), timeout=self.timeout)
+        except UnsafeRequestError as e:
+            logger.warning("McpTool %s: refused at connect — %s", self.name, e)
+            return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
         except Exception as e:
             # An upstream error can quote the credential back at us.
             logger.error(
@@ -195,26 +205,41 @@ class McpTool(GraphTool):
         session worth keeping, and a long-lived connection per customer per
         server would be state this process must not own.
         """
-        from mcp import Client
-        from mcp.client.streamable_http import (
-            create_mcp_http_client,
-            streamable_http_client,
-        )
-
-        # The transport is built explicitly rather than handing Client a URL
-        # string: that convenience path constructs its own http client, so the
-        # auth headers would never be sent.
-        transport = streamable_http_client(
-            self.url,
-            http_client=create_mcp_http_client(headers=headers or None),
-        )
-        async with Client(
-            transport,
-            read_timeout_seconds=self.timeout,
-            # No sampling callback, no roots, no elicitation: the server gets no
-            # way to call back into us or to read anything it was not asked for.
-        ) as client:
+        async with mcp_session(self.url, headers, self.timeout) as client:
             return await client.call_tool(self.remote_name, args)
+
+
+def mcp_http_client(url: str, headers: dict | None):
+    """The httpx2 client for one MCP connection to `url`. The URL is validated
+    now (https, every address public) and the client connects only to the
+    addresses that check approved, never follows a redirect and ignores proxy
+    environment variables. Raises UnsafeRequestError before anything is sent."""
+    import httpx2
+    from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
+
+    destination = validated_destination(url)
+    return httpx2.AsyncClient(
+        headers=headers or None,
+        timeout=httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
+        follow_redirects=False,
+        trust_env=False,
+        transport=pinned_transport(httpx2, destination),
+    )
+
+
+@asynccontextmanager
+async def mcp_session(url: str, headers: dict | None, read_timeout: float):
+    """A connected MCP Client for `url` over mcp_http_client. No sampling
+    callback, no roots, no elicitation: the server gets no way to call back
+    into us or to read anything it was not asked for."""
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    http_client = mcp_http_client(url, headers)
+    async with http_client:
+        transport = streamable_http_client(url, http_client=http_client)
+        async with Client(transport, read_timeout_seconds=read_timeout) as client:
+            yield client
 
 
 def _tool_name(record_name: str, remote_name: str) -> str:

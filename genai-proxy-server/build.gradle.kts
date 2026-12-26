@@ -2,7 +2,7 @@
 plugins {
     kotlin("jvm") version "2.0.21"
     kotlin("plugin.serialization") version "2.0.21"
-    id("io.ktor.plugin") version "3.0.0"
+    id("io.ktor.plugin") version "3.1.3"
     application
 }
 
@@ -17,7 +17,13 @@ repositories {
     mavenCentral()
 }
 
+// Ktor's version (gradle.properties ktor_version) for the modules named with one; the rest take
+// it from the Ktor plugin's BOM, which must stay on the same version.
+val ktor_version: String by project
+
 dependencies {
+    // Netty, which ktor-server-netty brings in, on the latest patch of its 4.1 line.
+    implementation(platform("io.netty:netty-bom:4.1.142.Final"))
     implementation("io.ktor:ktor-server-core-jvm")
     implementation("io.ktor:ktor-server-netty")
     implementation("io.ktor:ktor-server-core")
@@ -29,18 +35,18 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testImplementation("io.mockk:mockk:1.13.13")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
-    testImplementation("io.ktor:ktor-client-mock:3.0.0")
+    testImplementation("io.ktor:ktor-client-mock:$ktor_version")
     // DynamoDB contract tests: repositories against DynamoDB Local in Docker
     testImplementation("org.testcontainers:testcontainers:2.0.5")
     // Log capture (ListAppender) in tests that prove a secret is never logged
     testImplementation("ch.qos.logback:logback-classic:1.5.13")
 
-    implementation("io.ktor:ktor-server-cors:3.0.0")
-    implementation("io.ktor:ktor-server-call-logging:3.0.0")
-    implementation("io.ktor:ktor-server-call-id:3.0.0")
+    implementation("io.ktor:ktor-server-cors:$ktor_version")
+    implementation("io.ktor:ktor-server-call-logging:$ktor_version")
+    implementation("io.ktor:ktor-server-call-id:$ktor_version")
 
     // Metrics: Prometheus registry + /metrics, scraped by Fly's org Prometheus
-    implementation("io.ktor:ktor-server-metrics-micrometer:3.0.0")
+    implementation("io.ktor:ktor-server-metrics-micrometer:$ktor_version")
     implementation("io.micrometer:micrometer-registry-prometheus:1.13.6")
     // Structured JSON logs (Grafana/Loki-queryable), request_id via MDC.
     // Compile scope: utils/LogValueMasker implements its ValueMasker.
@@ -56,13 +62,13 @@ dependencies {
     // Compile-time access to the OpenAPI model for the postBuild spec hook
     // (transitive runtime dep of ktor-openapi; version matched to its parser)
     implementation("io.swagger.core.v3:swagger-models:2.2.26")
-    api("io.ktor:ktor-server-content-negotiation:3.0.0")
-    api("io.ktor:ktor-serialization-kotlinx-json:3.0.0")
+    api("io.ktor:ktor-server-content-negotiation:$ktor_version")
+    api("io.ktor:ktor-serialization-kotlinx-json:$ktor_version")
 
     // Ktor Client
-    implementation("io.ktor:ktor-client-core:3.0.0")
-    implementation("io.ktor:ktor-client-cio:3.0.0")
-    implementation("io.ktor:ktor-client-content-negotiation:3.0.0")
+    implementation("io.ktor:ktor-client-core:$ktor_version")
+    implementation("io.ktor:ktor-client-cio:$ktor_version")
+    implementation("io.ktor:ktor-client-content-negotiation:$ktor_version")
 
 
     implementation("io.insert-koin:koin-ktor:3.5.6") // or latest stable
@@ -84,12 +90,12 @@ dependencies {
     // Core HTTP client (Netty works well in Ktor)
     implementation("software.amazon.awssdk:url-connection-client")
 
-    implementation("io.ktor:ktor-server-auth-jvm:3.0.0")
-    implementation("io.ktor:ktor-server-auth-jwt-jvm:3.0.0")
+    implementation("io.ktor:ktor-server-auth-jvm:$ktor_version")
+    implementation("io.ktor:ktor-server-auth-jwt-jvm:$ktor_version")
 
     // Voice session relay: client <-> proxy <-> retrieval-server WebSockets
-    implementation("io.ktor:ktor-server-websockets:3.0.0")
-    implementation("io.ktor:ktor-client-websockets:3.0.0")
+    implementation("io.ktor:ktor-server-websockets:$ktor_version")
+    implementation("io.ktor:ktor-client-websockets:$ktor_version")
 
     // ✅ Auth0 JWK
     implementation("com.auth0:jwks-rsa:0.22.1")

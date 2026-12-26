@@ -101,9 +101,11 @@ class AdminTestWorld(
             JWT.decode(JWT.create().withSubject(sub).withClaim("sub", sub).withClaim("azp", azp).sign(Algorithm.none()))
         )
 
-        fun profile(customerId: String, email: String): Map<String, AttributeValue> = mapOf(
+        /** A profile row; [emailVerified] is whether Auth0 verified the email, which admin status needs. */
+        fun profile(customerId: String, email: String, emailVerified: Boolean = true): Map<String, AttributeValue> = mapOf(
             "customerId" to AttributeValue.builder().s(customerId).build(),
             "email" to AttributeValue.builder().s(email).build(),
+            CustomerProfileRepository.EMAIL_VERIFIED to AttributeValue.builder().bool(emailVerified).build(),
         )
     }
 }

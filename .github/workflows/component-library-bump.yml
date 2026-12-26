@@ -6,13 +6,18 @@ name: Component Library Bump
 # development, where the dev deploys pick it up and the next development →
 # main PR carries it. Runs daily; "Run workflow" checks now. Nothing is
 # pushed when an app fails to build on the new version.
+#
+# The account token that pushes never shares a job with the apps'
+# dependencies: the bump job rewrites the manifests and lockfiles with install
+# scripts off and keeps them as an artifact before anything runs them, and the
+# push job commits that artifact on the same base commit (UA-697, UA-716).
 on:
   schedule:
     - cron: '17 13 * * *'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: component-library-bump
@@ -25,25 +30,31 @@ jobs:
   bump:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      latest: ${{ steps.bump.outputs.latest }}
+      apps: ${{ steps.bump.outputs.apps }}
     steps:
-      # Checked out and pushed with the account token, not the workflow's own:
-      # a push made with GITHUB_TOKEN starts no workflow, and the deploys must
-      # run on the bump.
       - name: Checkout development
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ env.BASE }}
-          token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+          persist-credentials: false
 
-      # The registry token goes in the runner's npmrc, outside the checkout,
-      # because this job commits.
+      - name: Base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The registry token goes in the runner's npmrc, outside the checkout.
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           registry-url: https://npm.pkg.github.com/
           scope: '@genflowly'
 
+      # The account token reads the package (GITHUB_TOKEN can't yet); no
+      # install script runs while it is in the environment.
       - name: Move the apps to the newest library
         id: bump
         env:
@@ -54,7 +65,7 @@ jobs:
           for app in genai-react-app admin-panel; do
             current=$(jq -r --arg p "node_modules/$PACKAGE" '.packages[$p].version' "$app/package-lock.json")
             if [ "$current" = "$latest" ]; then continue; fi
-            (cd "$app" && npm install "$PACKAGE@$latest" --no-audit --no-fund)
+            (cd "$app" && npm install "$PACKAGE@$latest" --ignore-scripts --no-audit --no-fund)
             apps="$apps $app"
             echo "$app: $current → $latest" >> "$GITHUB_STEP_SUMMARY"
           done
@@ -62,25 +73,69 @@ jobs:
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "apps=${apps# }" >> "$GITHUB_OUTPUT"
 
+      # Kept before any install script or build runs, so neither can change what is pushed.
+      - name: Keep the bumped manifests and lockfiles
+        if: steps.bump.outputs.apps != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: component-library-bump
+          path: |
+            genai-react-app/package.json
+            genai-react-app/package-lock.json
+            admin-panel/package.json
+            admin-panel/package-lock.json
+          if-no-files-found: error
+          retention-days: 1
+
+      # The install scripts the bump skipped (the dependencies' and the app's
+      # patch-package), without any token.
       - name: Build and test the React app
         if: contains(steps.bump.outputs.apps, 'genai-react-app')
         working-directory: genai-react-app
         run: |
+          npm rebuild
+          npm run postinstall
           npm run build
           npm test
 
       - name: Build the admin panel
         if: contains(steps.bump.outputs.apps, 'admin-panel')
         working-directory: admin-panel
-        run: npm run build
-
-      # Only the lockfiles and manifests the install changed; a push that loses
-      # the race with another push to development is tried again from its new tip.
-      - name: Commit and push the bump
-        if: steps.bump.outputs.apps != ''
-        env:
-          LATEST: ${{ steps.bump.outputs.latest }}
         run: |
+          npm rebuild
+          npm run build
+
+  push:
+    needs: bump
+    if: needs.bump.outputs.apps != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the bump's base commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.bump.outputs.base }}
+          persist-credentials: false
+
+      - name: The bumped manifests and lockfiles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: component-library-bump
+
+      # Pushed with the account token, not the workflow's own: a push made with
+      # GITHUB_TOKEN starts no workflow, and the deploys must run on the bump.
+      # The token reaches git through this step's environment only. Only the
+      # lockfiles and manifests the install changed; a push that loses the race
+      # with another push to development is tried again from its new tip.
+      - name: Commit and push the bump
+        env:
+          LATEST: ${{ needs.bump.outputs.latest }}
+          PUSH_TOKEN: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+        run: |
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
+          # shellcheck disable=SC2016 # git's helper reads the token from the environment
+          export GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='!f() { echo username=x-access-token; echo "password=$PUSH_TOKEN"; }; f'
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -- genai-react-app/package.json genai-react-app/package-lock.json admin-panel/package.json admin-panel/package-lock.json

@@ -133,8 +133,9 @@ describe("the page's policy (probe 3)", () => {
     expect(policy['worker-src']).toEqual(["'self'", 'blob:']);
   });
 
-  it('keeps API calls on the scheme: connect-src is self alone, so a script fetching the API origin is refused', () => {
-    expect(policy['connect-src']).toEqual(["'self'"]);
+  it('keeps API calls on the scheme: connect-src is self and the attachments bucket alone, so a script fetching the API origin is refused', () => {
+    expect(policy['connect-src']).toEqual(["'self'", 'https://*.s3.amazonaws.com']);
+    expect(policy['connect-src'].some((source) => /api(-development)?\.genflowly\.com|^https:$|^\*$/.test(source))).toBe(false);
   });
 
   it("allows what the composer and avatars need, and no more: inline styles and https images", () => {

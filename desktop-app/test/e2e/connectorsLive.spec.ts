@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, launchApp, LaunchedApp, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
+import { closeApp, launchApp, LaunchedApp, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
 import { fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
@@ -89,12 +89,18 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     // A key typed as an argument is refused (UA-571).
     expect(await api(window, 'POST', '/v1/local-mcp-servers', { name: 'Typed', command: 'npx', args: [decoys.key] })).toMatchObject({ status: 400, body: { code: 'LOCAL_MCP_SERVER_ARG_SECRET' } });
 
+    // Secrets are set and servers tested from Settings, where the web app does it (UA-719).
+    await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
+    await pageReady(window);
     const setting = bridge(window, 'setLocalSecret', throwawayId, 'FAKE_TOKEN');
     const dialog = await windowTitled(app, 'FAKE_TOKEN for Throwaway');
     await dialog.locator('#secret').fill(decoys.password);
     await dialog.getByRole('button', { name: 'Save' }).click();
     expect(await setting).toBe(true);
-    expect(await bridge(window, 'testLocalServer', throwawayId)).toEqual({ tools: ['secret_present', 'echo', 'fail'], reported: true });
+    // Its command line comes from the account: it starts once allowed on this Mac (UA-681).
+    const testing = bridge(window, 'testLocalServer', throwawayId);
+    await (await localServerDialog(app, 'Throwaway')).getByRole('button', { name: 'Allow once' }).click();
+    expect(await testing).toEqual({ tools: ['secret_present', 'echo', 'fail'], reported: true });
     expect((await api(window, 'GET', '/v1/connectors')).body).toMatchObject({ connectors: [{ id: throwawayId, toolCount: 3, macs: [device] }] });
     await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
     await pageReady(window);
@@ -164,6 +170,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     await run.locator('input[name=level][value=edit]').check();
     await run.screenshot({ path: path.join(shots(), 'mac-live-run-dialog-edit.png') });
     await run.getByRole('button', { name: 'Run' }).click();
+    await (await localServerDialog(app, 'Fake local', 60_000)).getByRole('button', { name: 'Allow once' }).click();
     const all = await turnFrames(window, TURN_MS);
     expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
     const events = codingEvents(all);
@@ -198,7 +205,10 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
       await screenshot(app, path.join(shots(), 'mac-live-haiku-deepwiki-run.png'));
     }
     // This launch's folder is a new one: the step's workspace is asked for again.
-    if ((await bridge(window, 'folders') as { name: string }[]).some((f) => f.name === 'ua570-live')) await bridge(window, 'forgetFolder', 'ua570-live');
+    if ((await bridge(window, 'folders') as { name: string }[]).some((f) => f.name === 'ua570-live')) {
+      await window.goto(new URL('/settings', window.url()).href);
+      await bridge(window, 'forgetFolder', 'ua570-live');
+    }
     await window.goto(new URL('/build', window.url()).href);
     await pageReady(window);
     await recordFrames(window);
@@ -209,6 +219,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     await expect(run.locator('[data-testid="secrets-exposed"]')).toHaveText('Fake local is left out of this run: at this level, commands could read its key.');
     await run.screenshot({ path: path.join(shots(), 'mac-live-run-dialog-edit-and-run.png') });
     await run.getByRole('button', { name: 'Run' }).click();
+    await (await localServerDialog(app, 'Fake local', 60_000)).getByRole('button', { name: 'Allow once' }).click();
     const all = await turnFrames(window, TURN_MS);
     expect(codingEvents(all).map((e) => e.text)).toContain('Fake local is left out of this run: at this level, commands could read its key.');
     expect(fs.readFileSync(input, 'utf8')).not.toContain('fake-mcp/server.js');

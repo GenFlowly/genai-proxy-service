@@ -23,7 +23,7 @@ fun Route.registerGetInstructionSharedUsersRoutes(
     instructionService: InstructionService,
     customerProfileService: CustomerProfileService
 ) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.GET_INSTRUCTION_SHARED_USERS, {
             tags("Instructions")
             summary = "List users an instruction is shared with"

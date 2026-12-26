@@ -45,6 +45,7 @@ from routes.retrieve import (
     _render_agent_variables,
     execute_agent_graph,
 )
+from tests.service_auth_support import signed_call
 
 
 def _generation_node(node_id="NOD1", config: dict | None = None) -> dict:
@@ -148,7 +149,7 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_body_that_carries_a_key_is_refused_before_the_graph_is_read(self):
         with patch.object(retrieve_module, "get_graph_and_nodes_by_id") as lookup:
             with self.assertRaises(HTTPException) as refused:
-                await execute_agent_graph(_request(llm_credentials={"openai_api_key": "sk-secret"}))
+                await signed_call(execute_agent_graph, _request(llm_credentials={"openai_api_key": "sk-secret"}))
         self.assertEqual((refused.exception.status_code, refused.exception.detail),
                          (400, {"code": "BODY_KEY_NOT_ACCEPTED"}))
         lookup.assert_not_called()
@@ -160,7 +161,7 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(retrieve_module.durable_runtime, "is_ready", return_value=True),
             patch.object(runs_module, "request_agent_run", workflow),
         ):
-            response = await execute_agent_graph(_request(durable=True))
+            response = await signed_call(execute_agent_graph, _request(durable=True))
 
         self.assertEqual(json.loads(response.body)["generated_response"], "done")
         run_id, run_input = workflow.await_args.args
@@ -177,11 +178,39 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(runs_module, "request_agent_run", workflow),
             patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
         ):
-            response = await execute_agent_graph(_request(durable=True))
+            response = await signed_call(execute_agent_graph, _request(durable=True))
 
         workflow.assert_not_awaited()
         graph.ainvoke.assert_awaited_once()
         self.assertEqual(json.loads(response.body)["generated_response"], "ok")
+
+    async def test_a_failed_graph_answers_a_code_never_the_exceptions_text(self):
+        graph = _FakeGraph()
+        leak = "Incorrect API key provided: " + "sk-proj-" + "Z9y8X7w6V5u4T3s2R1q0" * 2 + " for patient Jane Doe"
+        graph.ainvoke = AsyncMock(side_effect=RuntimeError(leak))
+        with (
+            patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
+            patch.object(retrieve_module.durable_runtime, "is_ready", return_value=False),
+            patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
+        ):
+            with self.assertRaises(HTTPException) as failed:
+                await signed_call(execute_agent_graph, _request(durable=False))
+        self.assertEqual(failed.exception.status_code, 500)
+        self.assertEqual(failed.exception.detail["code"], "ENGINE_GRAPH_FAILED")
+        self.assertNotIn("sk-proj", json.dumps(failed.exception.detail))
+        self.assertNotIn("Jane Doe", json.dumps(failed.exception.detail))
+
+    async def test_the_plain_path_resolves_instructions_for_the_signed_customer(self):
+        graph = _FakeGraph()
+        with (
+            patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
+            patch.object(retrieve_module.durable_runtime, "is_ready", return_value=False),
+            patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
+            patch.object(retrieve_module, "_prepare_agent_node_configs",
+                         wraps=retrieve_module._prepare_agent_node_configs) as prepare,
+        ):
+            await signed_call(execute_agent_graph, _request(durable=False))
+        self.assertEqual(prepare.call_args.args[2], _request().customer_id)
 
     async def test_non_durable_never_touches_the_workflow(self):
         graph = _FakeGraph()
@@ -192,7 +221,7 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(runs_module, "request_agent_run", workflow),
             patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
         ):
-            await execute_agent_graph(_request(durable=False))
+            await signed_call(execute_agent_graph, _request(durable=False))
 
         workflow.assert_not_awaited()
         state = graph.ainvoke.await_args.args[0]
@@ -357,7 +386,7 @@ class EncodeMemoryRouteTests(unittest.TestCase):
             patch("graph.nodes.retrieval.customer_embedding_model", return_value=MagicMock()),
             patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=embeddings),
         ):
-            result = encode_memory(req)
+            result = signed_call(encode_memory, req)
         return result, client
 
     def test_creates_the_collection_on_first_use_with_the_mirrored_schema(self):
@@ -398,7 +427,7 @@ class EncodeMemoryRouteTests(unittest.TestCase):
         from fastapi import HTTPException
 
         with self.assertRaises(HTTPException) as ctx:
-            encode_memory(self._request(memory_value="   "))
+            signed_call(encode_memory, self._request(memory_value="   "))
         self.assertEqual(ctx.exception.status_code, 400)
 
     def test_embedding_failure_is_a_500(self):
@@ -411,7 +440,7 @@ class EncodeMemoryRouteTests(unittest.TestCase):
             patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=[]),
         ):
             with self.assertRaises(HTTPException) as ctx:
-                encode_memory(self._request())
+                signed_call(encode_memory, self._request())
         self.assertEqual(ctx.exception.status_code, 500)
         self.assertIsNone(client.inserted)
 
@@ -429,7 +458,7 @@ class EncodeMemoryRouteTests(unittest.TestCase):
             ),
         ):
             with self.assertRaises(HTTPException) as ctx:
-                encode_memory(self._request())
+                signed_call(encode_memory, self._request())
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertIsNone(client.inserted)
 
@@ -445,7 +474,7 @@ class EncodeMemoryRouteTests(unittest.TestCase):
             patch("encoding_library.utils.embedding_utils.create_embeddings", return_value=[]) as embed,
         ):
             with self.assertRaises(HTTPException) as ctx:
-                encode_memory(self._request())
+                signed_call(encode_memory, self._request())
         self.assertEqual(ctx.exception.status_code, 409)
         encoder.assert_not_called()
         embed.assert_not_called()

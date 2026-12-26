@@ -175,13 +175,30 @@ describe('DeleteDataSettings', () => {
         });
 
         test('a confirmed deletion signs the user out', async () => {
-            mockDeleteAccount.mockResolvedValue(undefined);
+            mockDeleteAccount.mockResolvedValue([]);
             renderSettingsPage(<DeleteDataSettings />);
             await userEvent.type(await openAccountDialog(), 'DELETE');
 
             await userEvent.click(screen.getByTestId('delete-account-dialog-confirm'));
 
             await waitFor(() => expect(mockDeleteAccount).toHaveBeenCalledWith('tok'));
+            expect(logout).toHaveBeenCalledWith({ returnTo: window.location.origin });
+        });
+
+        test('what the deletion cannot do is shown, in the app\'s words, before the user is signed out (F-25)', async () => {
+            mockDeleteAccount.mockResolvedValue([
+                { code: 'ACCOUNT_LOGIN_NOT_DELETED', error: 'server English', params: {} },
+            ]);
+            renderSettingsPage(<DeleteDataSettings />);
+            await userEvent.type(await openAccountDialog(), 'DELETE');
+
+            await userEvent.click(screen.getByTestId('delete-account-dialog-confirm'));
+
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                "Your data is being deleted, but your sign-in can't be removed automatically. Contact support to have it removed."
+            );
+            expect(logout).not.toHaveBeenCalled();
+            await userEvent.click(screen.getByTestId('delete-account-notices-sign-out'));
             expect(logout).toHaveBeenCalledWith({ returnTo: window.location.origin });
         });
 

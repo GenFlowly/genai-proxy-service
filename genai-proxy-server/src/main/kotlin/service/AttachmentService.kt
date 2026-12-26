@@ -7,6 +7,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import com.genflowly.models.AttachmentUpload
+import com.genflowly.models.MAX_ATTACHMENT_SIZE_BYTES
 import com.genflowly.models.MAX_PDF_SIZE_BYTES
 import com.genflowly.models.attachmentS3Key
 import com.genflowly.models.isPdfAttachmentMediaType
@@ -27,17 +28,17 @@ class AttachmentService(
     private val logger = LoggerFactory.getLogger("AttachmentService")
 
     /**
-     * Mints an attachment id and presigns the upload. Any media type and size
-     * are accepted: the declared type is normalized (blank or malformed values
+     * Mints an attachment id and presigns the upload. Any media type is
+     * accepted: the declared type is normalized (blank or malformed values
      * become application/octet-stream, never rejected) and the retrieval-server
      * later converts/compresses the image for each LLM vendor. The returned
      * [AttachmentUpload.mediaType] is the effective type bound into the
      * presigned PUT — the client must upload with exactly that Content-Type.
      * Throws IllegalArgumentException with a client-facing message for a
-     * non-positive size or a PDF over [MAX_PDF_SIZE_BYTES]. Images stay
-     * uncapped. The declared size is advisory (a presigned PUT can't enforce a
-     * size at S3), so the generation validator HEADs the stored object and
-     * re-checks the real size before the PDF ever reaches the model.
+     * non-positive size, a PDF over [MAX_PDF_SIZE_BYTES] or anything else over
+     * [MAX_ATTACHMENT_SIZE_BYTES]. The declared size is advisory (a presigned
+     * PUT can't enforce a size at S3), so the generation validator HEADs the
+     * stored object and re-checks the real size before it reaches the model.
      */
     suspend fun createUploadUrl(customerId: String, mediaType: String?, sizeBytes: Long): AttachmentUpload {
         requireInput(sizeBytes >= 1, AttachmentMessage.ATTACHMENT_SIZE_TOO_SMALL)
@@ -48,6 +49,12 @@ class AttachmentService(
                 sizeBytes <= MAX_PDF_SIZE_BYTES,
                 AttachmentMessage.ATTACHMENT_UPLOAD_PDF_TOO_LARGE,
                 "maxMb" to MAX_PDF_SIZE_BYTES / (1024 * 1024)
+            )
+        } else {
+            requireInput(
+                sizeBytes <= MAX_ATTACHMENT_SIZE_BYTES,
+                AttachmentMessage.ATTACHMENT_UPLOAD_TOO_LARGE,
+                "maxMb" to MAX_ATTACHMENT_SIZE_BYTES / (1024 * 1024)
             )
         }
         val attachmentId = UUID.randomUUID().toString()

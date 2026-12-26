@@ -190,7 +190,7 @@ struct SupportView: View {
 
         help(SupportForm.linked(L("supportPage.privacyNote"), tag: "policy", to: Self.privacyURL))
             .environment(\.openURL, OpenURLAction { url in
-                guard url == Self.privacyURL else { return .systemAction }
+                guard url == Self.privacyURL else { return ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded }
                 router.navigate(.privacyPolicy)
                 return .handled
             })

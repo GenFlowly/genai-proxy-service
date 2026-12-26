@@ -7,7 +7,7 @@ import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { fixturePath } from '../fake-cli/fakeCli';
-import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, runnerState, screenshotOnFailure, tickedMenuItems, windowTitled } from './app';
+import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, runnerState, screenshotOnFailure, sentBearer, tickedMenuItems, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 /** The Open items of the page menus, in their order (UA-562). */
@@ -18,20 +18,16 @@ const OPEN_IDS = ['open-chat', 'open-build', 'open-memory', 'open-agents', 'open
  */
 const API = new URL(process.env.E2E_API_ORIGIN ?? 'http://localhost:8083').origin;
 
-/** Calls our API from the page, with its own sign-in; the token stays in the page. */
+/** Calls our API from the page, with the token the page itself last sent it. */
 function apiOf(window: Page) {
   return (method: string, path: string, body?: object) =>
-    window.evaluate(async ({ api, method, path, body }) => {
-      let token = '';
-      for (const [key, value] of Object.entries(localStorage)) {
-        if (key.includes('auth0spajs') && !key.includes('@@user@@')) token = JSON.parse(value).body?.access_token ?? token;
-      }
+    window.evaluate(async ({ api, token, method, path, body }) => {
       const reply = await fetch(`${api}/api/v1${path}`, {
         method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
       });
       const text = await reply.text();
       return { status: reply.status, body: text ? JSON.parse(text) : null };
-    }, { api: API, method, path, body });
+    }, { api: API, token: sentBearer(window), method, path, body });
 }
 type Api = ReturnType<typeof apiOf>;
 

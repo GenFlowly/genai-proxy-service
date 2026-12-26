@@ -43,10 +43,12 @@ jobs:
       FASTLANE_HIDE_CHANGELOG: 1
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Cache Swift packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: IOS App/SourcePackages
           key: spm-${{ hashFiles('IOS App/AI Wrapper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
@@ -59,11 +61,22 @@ jobs:
       - name: Unit tests
         run: fastlane ios unit_tests stage:production
 
+      # The release's universal binary, checked against its published sha256 (what the Homebrew cask
+      # installed until now: 3.8.4).
       - name: Sentry CLI
         env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: brew install sentry-cli
+          SENTRY_CLI_VERSION: 3.8.4
+          BINARY_SHA256: b13d1efc827ba06b202e539c44e3ba3633b9b3f028e415de3392f320225ed91b
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/sentry-cli"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/sentry-cli" \
+            "https://github.com/getsentry/sentry-cli/releases/download/${SENTRY_CLI_VERSION}/sentry-cli-Darwin-universal"
+          echo "$BINARY_SHA256  $dir/sentry-cli" | shasum -a 256 -c -
+          chmod +x "$dir/sentry-cli"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/sentry-cli" --version
 
       - name: TestFlight and App Store draft
         env:
@@ -82,7 +95,7 @@ jobs:
 
       - name: Keep logs and test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ios-app-store-logs
           path: |

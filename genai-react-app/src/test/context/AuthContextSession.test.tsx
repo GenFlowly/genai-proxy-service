@@ -67,6 +67,7 @@ describe('AuthContext session handling', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         localStorage.clear()
+        sessionStorage.clear()
         mockGetAccessTokenSilently.mockResolvedValue('token')
         ;mockOnboardCustomer.mockResolvedValue({ customerId: 'cust-1' })
     })
@@ -79,7 +80,7 @@ describe('AuthContext session handling', () => {
             'cust-1_vendor_api_key_statuses',
             JSON.stringify([{ aiVendor: 'OPENAI', isAPIKeyValid: true }])
         )
-        localStorage.setItem(
+        sessionStorage.setItem(
             'cust-1_instructions',
             JSON.stringify([{ id: 'i1', version: 1, name: 'cached' }, { id: 'i2', version: 1, name: 'cached2' }])
         )
@@ -107,7 +108,8 @@ describe('AuthContext session handling', () => {
         expect(screen.getByTestId('vendor-count')).toHaveTextContent('1')
         expect(screen.getByTestId('inst-count')).toHaveTextContent('1')
         expect(localStorage.getItem('cust-1_vendor_api_key_statuses')).toBeNull()
-        expect(JSON.parse(localStorage.getItem('cust-1_instructions')!)).toEqual({
+        expect(localStorage.getItem('cust-1_instructions')).toBeNull()
+        expect(JSON.parse(sessionStorage.getItem('cust-1_instructions')!)).toEqual({
             version: null,
             instructions: [{ id: 'i1', version: 2, name: 'fresh' }],
         })
@@ -124,7 +126,7 @@ describe('AuthContext session handling', () => {
         expect(localStorage.getItem('cust-1_vendor_api_key_statuses')).toBeNull()
 
         fireEvent.click(screen.getByTestId('upd-inst-new'))
-        expect(JSON.parse(localStorage.getItem('cust-1_instructions')!).instructions).toEqual([
+        expect(JSON.parse(sessionStorage.getItem('cust-1_instructions')!).instructions).toEqual([
             { id: 'i1', version: 1, name: 'v1' },
         ])
     })
@@ -201,16 +203,19 @@ describe('AuthContext session handling', () => {
 
         sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/c-1')
         sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/b-1')
+        sessionStorage.setItem('cust-1_system_prompt', 'the departing account\'s prompt')
 
         fireEvent.click(screen.getByTestId('logout-full'))
 
-        expect(mockAuth0Logout).toHaveBeenCalledWith({
+        await waitFor(() => expect(mockAuth0Logout).toHaveBeenCalledWith({
             logoutParams: { returnTo: 'http://localhost' },
-        })
+        }))
         expect(localStorage.getItem('customerId')).toBeNull()
         // The next account in this tab doesn't land on this one's conversations
         expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull()
         expect(sessionStorage.getItem('unbiase:lastConversationPath:build')).toBeNull()
+        // Nor on its content: the tab's caches go with the session
+        expect(sessionStorage.getItem('cust-1_system_prompt')).toBeNull()
     })
 
     test('local-only logout suppresses the redirect', async () => {

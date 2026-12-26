@@ -131,9 +131,10 @@ def resolve_profile(profiles: list | None, agent_type: str | None, implicit_gene
     return None
 
 
-def _profile_persona(profile: dict) -> str | None:
+def _profile_persona(profile: dict, customer_id: str | None) -> str | None:
     """The profile's persona text: inline `prompt` first, else its instruction
-    record (same precedence instructions have elsewhere)."""
+    record (same precedence instructions have elsewhere), if `customer_id` may
+    use it."""
     persona = profile.get("prompt")
     if persona:
         return persona
@@ -143,7 +144,7 @@ def _profile_persona(profile: dict) -> str | None:
 
         version = profile.get("instruction_version")
         return get_instruction_text(
-            instruction_id, int(version) if version is not None else None
+            instruction_id, int(version) if version is not None else None, customer_id
         )
     return None
 
@@ -241,7 +242,7 @@ async def run_subagent(
         "tool_sources": [],
         "response_schema": None,
         "node_configs": child_configs,
-        "request_system_prompt": _profile_persona(profile),
+        "request_system_prompt": _profile_persona(profile, parent_state.get("customer_id")),
         "retrieval_results": [],
         "ranked_results": [],
         "web_search_results": [],

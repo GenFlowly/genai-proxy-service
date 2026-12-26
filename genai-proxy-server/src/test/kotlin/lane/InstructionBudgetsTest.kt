@@ -102,6 +102,7 @@ class InstructionBudgetsTest {
     @Test
     fun `part search answers over own, shared and Library parts`() = runBlocking {
         val stack = InstructionsStack(calls.client)
+        stack.discoverable(owner)
         val own = (1..OWN_PARTS).map { n ->
             val text = if (n <= MATCHING_OWN) "Cite every source, citations $n." else "Plain part $n."
             stack.parts.createPart(owner, "Own $n", text).id.also { id ->
@@ -134,6 +135,7 @@ class InstructionBudgetsTest {
     @Test
     fun `the instructions list answers every instruction with its part boxes`() = runBlocking {
         val stack = InstructionsStack(calls.client)
+        stack.discoverable(owner)
         val ownParts = (1..OWN_LIST_PARTS).map { stack.parts.createPart(owner, "Part $it", "Part text $it.").id }
         val theirParts = (1..SHARED_LIST_PARTS).map { n ->
             stack.parts.createPart(other, "Theirs $n", "Their text $n.").id.also { stack.parts.sharePart(it, owner, other, ShareRole.VIEW) }

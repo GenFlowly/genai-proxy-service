@@ -15,4 +15,8 @@ enum class GeneralMessage(override val english: String) : ServerMessage {
     ADMIN_ACCESS_REQUIRED("Admin access required"),
     ADMIN_ACCOUNT_REQUIRED("Admin panel requires a @{domain} account"),
     AI_DATA_CONSENT_REQUIRED("Reload the app and agree to how your data is shared to continue."),
+    REQUEST_TOO_LARGE("The request is too large."),
+    RATE_LIMITED("Too many requests. Try again shortly."),
+    SERVER_BUSY("The server is busy. Try again shortly."),
+    REQUEST_TIMEOUT("The request arrived too slowly. Try again."),
 }

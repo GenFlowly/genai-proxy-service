@@ -1,0 +1,24 @@
+rules:
+  # F-35, F-40: a lock file pins versions, not content. Without
+  # --require-hashes pip installs whatever the index serves for that version
+  # (a compromised mirror, a re-uploaded wheel). Lock files are compiled with
+  # hashes (uv pip compile --generate-hashes / pip-compile --generate-hashes).
+  - id: pip-install-without-hashes
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      pip installs a lock file without --require-hashes, so the image takes
+      whatever bytes the index serves. Compile the lock with
+      --generate-hashes and install it with pip install --require-hashes
+      --no-deps -r <lock>.
+    metadata:
+      finding: F-35, F-40
+      category: security
+      cwe: "CWE-494: Download of Code Without Integrity Check"
+    paths:
+      include:
+        - "**/Dockerfile"
+        - "**/Dockerfile.*"
+        - "**/*.dockerfile"
+    patterns:
+      - pattern-regex: '(?m)^\s*RUN\b[^\n]*\bpip3?\s+install\b(?![^\n]*--require-hashes)[^\n]*\s-r\s+\S*lock\S*'

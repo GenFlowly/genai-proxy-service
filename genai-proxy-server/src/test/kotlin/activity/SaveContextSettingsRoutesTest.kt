@@ -39,8 +39,8 @@ class SaveContextSettingsRoutesTest {
     private fun ApplicationTestBuilder.app() {
         install(ContentNegotiation) { json() }
         install(Authentication) {
-            bearer("auth0") { authenticate { null } }
-            bearer("apiKey") { authenticate { ApiKeyPrincipal("CU-1") } }
+            bearer("auth0") { authenticate { ApiKeyPrincipal("CU-1") } }
+            bearer("apiKey") { authenticate { null } }
         }
         routing { registerSaveAIConfigPreferencesRoutes(profiles, credentials) }
     }

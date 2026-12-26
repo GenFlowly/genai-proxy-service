@@ -188,7 +188,8 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: d
     if snapshot:
         graph_record, nodes = snapshot["graph"], snapshot["nodes"]
         graph, max_iterations = build_durable_graph_for_customer(graph_record, nodes, checkpointer)
-        node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+        node_type_map, node_configs, streaming_nodes = _build_node_configs(
+            nodes, customer_id, graph_record.get("customerId"))
         attach_helpers(customer_id, node_type_map, node_configs)
         attach_routes(graph_record, node_configs)
         attach_step_order(graph_record, node_configs)
@@ -209,7 +210,7 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: d
     graph_record, nodes = graph_data
     cache_key = f"graph#{graph_id}" if graph_id else customer_id
     graph, max_iterations = get_or_build_durable_graph(cache_key, graph_record, nodes, checkpointer)
-    node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+    node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes, customer_id, graph_record.get("customerId"))
     attach_helpers(customer_id, node_type_map, node_configs)
     # Where each route by value or Route step can go, for the activity log's "Reviewer · approved".
     attach_routes(graph_record, node_configs)
@@ -483,7 +484,8 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
     graph, max_iterations = get_or_build_durable_graph(
         f"graph#{req.graph_id}", graph_record, nodes, checkpointer
     )
-    node_configs, response_prompt = _prepare_agent_node_configs(nodes, req.variables)
+    node_configs, response_prompt = _prepare_agent_node_configs(
+        nodes, req.variables, req.customer_id, graph_record.get("customerId"))
     state = _build_agent_graph_state(req, node_configs, response_prompt)
 
     logger.info(

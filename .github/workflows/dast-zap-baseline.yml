@@ -1,0 +1,48 @@
+name: DAST ZAP Baseline
+
+# OWASP ZAP's baseline scan of the development web app and API: it spiders
+# each target for a minute and reports what it sees passively (no attack
+# traffic). Weekly and by hand. The targets are the DAST_WEB_URL and
+# DAST_API_URL repository variables; a target whose variable is unset is
+# skipped. Report only: findings never fail the run, and ZAP's HTML, JSON and
+# Markdown reports are the run's artifacts. The job holds no secrets and its
+# token no permissions.
+on:
+  schedule:
+    - cron: '41 5 * * 1'   # Mondays 05:41 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dast-zap-baseline
+  cancel-in-progress: false
+
+jobs:
+  web:
+    name: Web app
+    if: vars.DAST_WEB_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: ${{ vars.DAST_WEB_URL }}
+          fail_action: false
+          allow_issue_writing: false
+          artifact_name: zap-baseline-web
+
+  api:
+    name: API
+    if: vars.DAST_API_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: ${{ vars.DAST_API_URL }}
+          fail_action: false
+          allow_issue_writing: false
+          artifact_name: zap-baseline-api

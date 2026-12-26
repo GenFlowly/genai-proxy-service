@@ -50,9 +50,20 @@ data class DesktopRelease(
     val minimumMacOS: String? = null,
     /** The engine package version it is paired with (I-9 rule 16); null for a release without the engine. */
     val engine: String? = null,
+    /**
+     * The SHA-256 of its zip, lowercase hex, as the release workflow computed it from the built zip;
+     * null for a release from before the key, or one whose value isn't 64 hex digits. The feed passes
+     * it on and the app refuses an update whose zip doesn't match, or that has none.
+     */
+    val sha256: String? = null,
 ) {
     companion object {
         const val ARCH_UNIVERSAL = "universal"
+
+        private val SHA256 = Regex("[0-9a-f]{64}")
+
+        /** [text] as a zip's SHA-256, or null when it isn't 64 lowercase hex digits. */
+        fun zipSha256(text: String?): String? = text?.trim()?.takeIf { SHA256.matches(it) }
     }
 }
 
@@ -156,6 +167,7 @@ data class DesktopReleaseManifest(
         val arch: String? = null,
         val minimumMacOS: String? = null,
         val engine: String? = null,
+        val sha256: String? = null,
     )
 
     companion object {
@@ -202,6 +214,7 @@ data class DesktopReleaseManifest(
                 version, entry.pubDate, entry.notes.orEmpty(), zip, dmg, arch,
                 minimumMacOS = entry.minimumMacOS?.trim()?.takeIf { it.isNotEmpty() },
                 engine = entry.engine?.trim()?.takeIf { it.isNotEmpty() },
+                sha256 = DesktopRelease.zipSha256(entry.sha256),
             )
         }
 

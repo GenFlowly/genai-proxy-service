@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # The larger macOS runner the iOS workflows run on.
+  labels:
+    - xcode-27

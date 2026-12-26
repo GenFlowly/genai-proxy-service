@@ -77,6 +77,7 @@ class PartService(
     private val entitlements: CustomerEntitlementService? = null,
     private val appScope: AppScope? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
+    private val purge: com.genflowly.repository.PurgeRepository? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -311,10 +312,13 @@ class PartService(
             if (scope == PartScope.LIBRARY || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, ID_PREFIX) else emptyList()
         }
         val direct = async {
-            if (scope == PartScope.SHARED || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX) else emptyList()
+            if ((scope == PartScope.SHARED || scope == PartScope.ALL) && customerId != PUBLIC_CUSTOMER_ID) {
+                shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX)
+            } else emptyList()
         }
         val roles = mutableMapOf<String, ShareRole>()
-        library.await().forEach { (id, role) -> roles[id] = role }
+        // A public share is read-only whatever an old row says (SharePolicy grants PUBLIC VIEW only).
+        library.await().forEach { (id, _) -> roles[id] = ShareRole.VIEW }
         direct.await().forEach { (id, role) -> if (role == ShareRole.EDIT || id !in roles) roles[id] = role }
         val mine = ownRows.await().groupBy { it.id }.values.map { rows -> rows.maxBy { it.version } to ShareRole.OWNER }
         val own = mine.map { it.first.id }.toSet()
@@ -373,6 +377,8 @@ class PartService(
             }
             placed.forEach { users?.freeze(customerId, it.instructionId, partId) }
         }
+        // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
+        purge?.scrubReportsOn(partId)
         changed(partId, latest.creator)
         parts.delete(partId)
         versions.deleteItem(VersionedType.PART, partId)
@@ -430,16 +436,30 @@ class PartService(
 
     /**
      * Shares [partId] with [targetCustomerId] as [role]; PUBLIC puts it in the
-     * Library. Its creator and people it's shared with to edit may; a block
-     * either way refuses it, and a first share (publishing included) must
-     * pass the content rules.
+     * Library. [SharePolicy] says who may: its creator, or a collaborator
+     * adding people as VIEW (only the creator publishes). A block either way
+     * refuses it, as does a person the sharer may not name
+     * ([SharedUsersResolver.mayShareWith]), and a first share (publishing
+     * included) must pass the content rules.
      */
     suspend fun sharePart(partId: String, targetCustomerId: String, sharedBy: String, role: ShareRole) {
+        SharePolicy.requireGrantable(role)
         val part = requireOwnerOrEdit(sharedBy, partId)
+        val shared = shares.getShareRowsForEntity(partId)
+        val isOwner = part.creator == sharedBy
+        if (!isOwner && !isCollaborator(shared, sharedBy)) forbidden(PartMessage.PART_SHARE_FORBIDDEN)
         blocks.ensureNotBlocked(sharedBy, targetCustomerId)
         blocks.ensureNotBlocked(part.creator, targetCustomerId)
-        val alreadyShared = shares.getSharesForEntity(partId).any { it.first == targetCustomerId }
-        if (!alreadyShared) ensureShareable(partId, part.name, part.text)
+        val existing = shared.find { it.sharedWith == targetCustomerId }
+        when (SharePolicy.grant(sharedBy, isOwner, targetCustomerId, role, existing)) {
+            SharePolicy.Grant.UNCHANGED -> return
+            SharePolicy.Grant.REFUSED -> forbidden(PartMessage.PART_SHARE_FORBIDDEN)
+            SharePolicy.Grant.WRITE -> Unit
+        }
+        if (existing == null) {
+            if (targetCustomerId != SharePolicy.PUBLIC && sharedUsers?.mayShareWith(sharedBy, targetCustomerId) != true) throw UserBlockedException()
+            ensureShareable(partId, part.name, part.text)
+        }
         shares.shareEntityWithCustomer(partId, targetCustomerId, sharedBy, role)
         logger.info { "Shared part $partId with $targetCustomerId (${role.name}) by $sharedBy" }
         changed(partId, part.creator)
@@ -447,23 +467,35 @@ class PartService(
     }
 
     /**
-     * Takes [targetCustomerId] off [partId]'s shares; anyone may take
-     * themselves off, others need its creator or EDIT. Their instructions
-     * that place it keep the text they rendered with. Either way the
-     * target's parts and their instructions' part boxes read again.
+     * Takes [targetCustomerId] off [partId]'s shares, as [SharePolicy.mayRevoke]
+     * allows [by]. Their instructions that place it keep the text they
+     * rendered with. Either way the target's parts and their instructions'
+     * part boxes read again.
      */
     suspend fun unsharePart(partId: String, targetCustomerId: String, by: String) {
-        if (targetCustomerId != by) requireOwnerOrEdit(by, partId)
+        if (targetCustomerId != by) {
+            val part = requireOwnerOrEdit(by, partId)
+            val shared = shares.getShareRowsForEntity(partId)
+            val isOwner = part.creator == by
+            val isCollaborator = !isOwner && isCollaborator(shared, by)
+            val existing = shared.find { it.sharedWith == targetCustomerId }
+            if (!SharePolicy.mayRevoke(by, isOwner, isCollaborator, targetCustomerId, existing)) forbidden(PartMessage.PART_SHARE_FORBIDDEN)
+        }
         shares.unshareEntityWithCustomer(partId, targetCustomerId)
         logger.info { "Unshared part $partId from $targetCustomerId by $by" }
         changed(partId, also = listOf(targetCustomerId))
         cacheVersions?.bumpFor(CacheVersionRepository.Resource.INSTRUCTIONS, null, listOf(targetCustomerId))
     }
 
-    /** Who [partId] is shared with, for its creator and people it's shared with to edit. */
+    /** Whether [shared] gives [customerId] EDIT directly: a public link makes no collaborator. */
+    private fun isCollaborator(shared: List<com.genflowly.repository.ShareRow>, customerId: String): Boolean =
+        shared.any { it.sharedWith == customerId && it.role == ShareRole.EDIT }
+
+    /** Who [partId] is shared with: everyone for its creator, for an editor the people [SharedUsersResolver] lets them see. */
     suspend fun getSharedUsers(customerId: String, partId: String): List<com.genflowly.models.CustomerProfile> {
-        requireOwnerOrEdit(customerId, partId)
-        return sharedUsers?.getUsersWithSharedEntity(partId).orEmpty()
+        val part = requireOwnerOrEdit(customerId, partId)
+        return if (part.creator == customerId) sharedUsers?.getUsersWithSharedEntity(partId).orEmpty()
+        else sharedUsers?.getUsersWithSharedEntityFor(customerId, partId).orEmpty()
     }
 
     /** [partId]'s latest version when [customerId] may share it; PART_NOT_FOUND when they can't see it. */
@@ -506,7 +538,8 @@ class PartService(
         val public = shared.find { it.first == PUBLIC_CUSTOMER_ID }
         if ((specific ?: public) == null) return null
         if (customerId != PUBLIC_CUSTOMER_ID && blockedEitherWay()) return null
-        val role = if (specific?.second == ShareRole.EDIT || public?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
+        // The Library (public) share is read-only whatever its row says (SharePolicy grants it VIEW only).
+        val role = if (specific?.second == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
         return Access(role, visibility)
     }
 
@@ -571,7 +604,7 @@ class PartService(
             name = part.name,
             text = part.text,
             role = access.role,
-            creatorId = part.creator,
+            creatorId = if (access.role == ShareRole.OWNER) part.creator else "",
             creatorName = usernameOf(part.creator, names),
             visibility = access.visibility,
             createdAt = part.createdAt,

@@ -6,24 +6,33 @@ import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.OnboardCustomerResponse
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.errorResponse
+import com.genflowly.providers.Auth0UserInfoClient
 import com.genflowly.utils.LogSanitize
 import com.genflowly.utils.authenticatedAzp
 import com.genflowly.utils.authenticatedSub
+import com.genflowly.utils.bearerToken
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
-import io.ktor.server.request.receive
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.http.HttpHeaders
 import com.genflowly.models.OnboardCustomerRequest
+import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("OnboardCustomerRoute")
 
+/** Clients send the Auth0 user and more; only the request's own fields are read. */
+private val onboardJson = Json { ignoreUnknownKeys = true }
+
 fun Route.registerOnboardCustomerRoutes(
     customerProfileService: CustomerProfileService,
-    appConfig: AppConfig
+    appConfig: AppConfig,
+    userInfo: Auth0UserInfoClient,
 ) {
     authenticate("auth0") {
         post(Routes.ONBOARD_CUSTOMER, {
@@ -33,10 +42,12 @@ fun Route.registerOnboardCustomerRoutes(
                     "identity. Must be called once before any other endpoint; other endpoints " +
                     "return 403 for identities without a profile. Returns the full bootstrap state: " +
                     "preferences, API-key statuses, instructions and configuration statuses. " +
+                    "The profile's email, name and picture are Auth0's (/userinfo for the token), its app " +
+                    "account the token's azp; the body's name is only a display fallback, anything else in it is ignored. " +
                     "Web-app only: requires an Auth0 JWT; not accessible with a developer API key."
             request {
                 body<OnboardCustomerRequest> {
-                    description = "Auth0 identity attributes (sub, client, email, name, picture)"
+                    description = "The token's sub and a display name fallback"
                     required = true
                 }
             }
@@ -47,7 +58,8 @@ fun Route.registerOnboardCustomerRoutes(
                 }
             }
         }) {
-            val request = call.receive<OnboardCustomerRequest>()
+            val request = runCatching { onboardJson.decodeFromString(OnboardCustomerRequest.serializer(), call.receiveText()) }
+                .getOrElse { return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT) }
 
             // The profile identity comes from the token, never the body — a
             // caller must not be able to onboard (or read) another sub's profile.
@@ -61,53 +73,30 @@ fun Route.registerOnboardCustomerRoutes(
                 return@post
             }
 
-            // When the token's azp maps to a known app, it decides which app's
-            // account this is — the body's client is only a legacy fallback.
-            val azpClient = appConfig.clientAppForAzp(call.authenticatedAzp())
-            if (azpClient != null && azpClient != request.client) {
-                logger.warn("Onboarding client mismatch: body client={} azp client={}", request.client, azpClient)
-            }
-            val client = azpClient ?: request.client
+            // The token's azp decides which app's account this is; an azp no list names
+            // (the iOS app's, today) is the web app's, as every other route resolves it.
+            val client = appConfig.clientAppForAzp(call.authenticatedAzp()) ?: AppConfig.CLIENT_REACT_APP
 
-            if (client == AppConfig.CLIENT_ADMIN_PANEL) {
-                val emailDomain = request.email?.substringAfterLast('@', "")?.lowercase()
-                if (emailDomain != appConfig.adminEmailDomain) {
-                    // Email is PII — production logs only the (failing) domain.
-                    val rejected = if (appConfig.isProduction) "domain=${emailDomain ?: "none"}"
-                                   else (request.email ?: "not provided")
-                    logger.warn("Rejected admin-panel onboarding for {}", rejected)
-                    call.respondMessage(
-                        HttpStatusCode.Forbidden,
-                        GeneralMessage.ADMIN_ACCOUNT_REQUIRED,
-                        "domain" to appConfig.adminEmailDomain
-                    )
-                    return@post
-                }
-            }
-
-            logger.info(
-                "Onboarding user: sub={}, client={}, email={}, name={}, picture={}",
-                request.sub,
-                client,
-                request.email ?: "not provided",
-                request.name ?: "not provided",
-                request.picture ?: "not provided",
-            )
+            logger.info("Onboarding user: sub={}, client={}", LogSanitize.sub(tokenSub), client)
 
             val authHeader = call.request.headers[HttpHeaders.Authorization]
+            val accessToken = call.bearerToken()
 
-            val response = customerProfileService.onboardAndBootstrap(
-                sub = request.sub,
-                client = client,
-                email = request.email,
-                name = request.name,
-                picture = request.picture,
-                authHeader = authHeader
-            )
+            val response = try {
+                customerProfileService.onboardAndBootstrap(
+                    sub = tokenSub,
+                    client = client,
+                    displayName = request.name,
+                    authHeader = authHeader,
+                    userInfo = { userInfo.userInfo(accessToken) },
+                )
+            } catch (e: ForbiddenException) {
+                logger.warn("Rejected {} onboarding for {}: {}", client, LogSanitize.sub(tokenSub), e.serverMessage.name)
+                call.respond(HttpStatusCode.Forbidden, errorResponse(e.serverMessage, e.params))
+                return@post
+            }
 
             call.respond(response)
         }
     }
 }
-
-

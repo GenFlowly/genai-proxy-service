@@ -41,7 +41,7 @@ class UsernameGenerationTest {
 
         val username = provider.onboardCustomer(
             sub = "auth0|abc", client = "REACT_APP", customerId = "cust-1",
-            email = "j@example.com", name = "John Doe!", picture = null
+            verifiedEmail = "j@example.com", name = "John Doe!", picture = null
         )
 
         assertTrue(usernamePattern.matches(username), "unexpected username: $username")
@@ -78,7 +78,7 @@ class UsernameGenerationTest {
 
         val username = provider.onboardCustomer(
             sub = "auth0|abc", client = "REACT_APP", customerId = "cust-1",
-            email = null, name = "John Doe", picture = null
+            verifiedEmail = null, name = "John Doe", picture = null
         )
 
         assertEquals(2, lookupCalls)

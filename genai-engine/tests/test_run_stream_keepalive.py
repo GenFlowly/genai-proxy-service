@@ -11,10 +11,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import routes.runs as runs_route
+import service_auth
 
 
 class _Request:
     headers: dict = {}
+    scope = {"state": {service_auth.STATE_KEY: service_auth.ServiceIdentity("CU1", signed=True)}}
 
     async def is_disconnected(self):
         return False
@@ -29,6 +31,7 @@ class RunStreamKeepAliveTest(unittest.IsolatedAsyncioTestCase):
         self.reads: list = []
         self.patches = [
             patch.object(runs_route, "_require_ready", lambda: None),
+            patch.object(runs_route, "_owner", AsyncMock(return_value="CU1")),
             patch.object(runs_route, "_POLL_INTERVAL_SEC", 1.0),
             patch.object(runs_route, "_KEEPALIVE_SEC", 3.0),
             patch.object(runs_route, "_status", AsyncMock(return_value=SimpleNamespace(status="PENDING"))),

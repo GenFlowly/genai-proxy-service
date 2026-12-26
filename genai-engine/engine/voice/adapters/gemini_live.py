@@ -11,6 +11,7 @@ import os
 from google import genai
 from google.genai import types
 
+from graph import messages
 from graph.token_usage import EXTRA, from_vendor_usage
 from voice.adapters.base import VoiceAdapter
 from voice.graph_tool import KNOWLEDGE_TOOL
@@ -112,7 +113,8 @@ class GeminiLiveAdapter(VoiceAdapter):
             raise
         except Exception as e:
             logger.info("Gemini Live reader ended: %s", e)
-            await self._emit({"type": "error", "message": str(e)})
+            await self._emit({"type": "error", "message": messages.text("VOICE_SESSION_FAILED"),
+                              "code": "VOICE_SESSION_FAILED"})
 
     async def close(self) -> None:
         if self._cm is not None:

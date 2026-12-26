@@ -21,6 +21,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+import service_auth
 from graph import device_keys
 from graph.tool_credentials import SealedCredentialError
 from ports.cloud.lazy import boto3
@@ -79,7 +80,8 @@ def _wrap_all(items: list[dict], customer_id: str, device_id: str, device_public
 
 @router.post("/rewrap")
 async def rewrap(request: Request):
-    customer_id = (request.headers.get("x-customer-id") or "").strip()
+    signed = service_auth.identity(request)
+    customer_id = signed.customer_id if signed else ""
     if not _CUSTOMER_ID.match(customer_id):
         return _refused(400, "INVALID_REQUEST")
     try:

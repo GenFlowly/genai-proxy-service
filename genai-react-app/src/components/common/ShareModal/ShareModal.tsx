@@ -30,7 +30,6 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
     const [initialUsers, setInitialUsers] = useState<SearchUserResponse[]>([]);
     const [isSaving, setIsSaving] = useState(false);
     const [isLoadingInitial, setIsLoadingInitial] = useState(false);
-    const [publicRole, setPublicRole] = useState<'VIEW' | 'EDIT'>('VIEW');
     const [menuUserId, setMenuUserId] = useState<string | null>(null);
     const [blockingUser, setBlockingUser] = useState<SearchUserResponse | null>(null);
     const [isBlocking, setIsBlocking] = useState(false);
@@ -61,7 +60,6 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
                     const publicUser = users.find(u => u.customerId === 'PUBLIC');
                     if (publicUser) {
                         setMode('PUBLIC');
-                        setPublicRole(publicUser.role as 'VIEW' | 'EDIT' || 'VIEW');
                         const specificUsers = users.filter(u => u.customerId !== 'PUBLIC');
                         setSelectedUsers(specificUsers);
                         setInitialUsers(users);
@@ -148,10 +146,11 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
             if (mode === 'SPECIFIC') {
                 finalUsers = selectedUsers;
             } else if (mode === 'PUBLIC') {
+                // The public link is view-only: the server refuses EDIT for it.
                 finalUsers = [{
                     customerId: 'PUBLIC',
                     username: 'Public',
-                    role: publicRole
+                    role: 'VIEW'
                 }];
             }
             
@@ -204,14 +203,7 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
                 {mode === 'PUBLIC' && (
                     <div className={styles.publicSection}>
                         <span>{t('common.shareModal.roleForEveryone')}</span>
-                        <select 
-                            value={publicRole} 
-                            onChange={(e) => setPublicRole(e.target.value as 'VIEW' | 'EDIT')}
-                            className={styles.roleSelect}
-                        >
-                            <option value="VIEW">{t('common.shareModal.view')}</option>
-                            <option value="EDIT">{t('common.shareModal.edit')}</option>
-                        </select>
+                        <span data-testid="share-public-role">{t('common.shareModal.view')}</span>
                     </div>
                 )}
 

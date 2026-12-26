@@ -2,6 +2,7 @@ package com.genflowly.messages
 
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.utils.redactedForLog
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.BadRequestException
@@ -15,6 +16,7 @@ import org.slf4j.LoggerFactory
 import org.slf4j.MDC
 
 private val internalErrorLogger = LoggerFactory.getLogger("com.genflowly.messages.InternalError")
+private val fallbackLogger = LoggerFactory.getLogger("com.genflowly.messages.ErrorFallback")
 
 /** The MDC key of the request id on every log line (CallLogging's `callIdMdc`). */
 private const val REQUEST_ID_MDC = "request_id"
@@ -40,9 +42,9 @@ interface ServerMessage {
         (literals + params).entries.fold(english) { text, (key, value) -> text.replace("{$key}", value) }
 }
 
-/** Builds the body of an error response. [detail] is text the server didn't write — an
- *  exception's or a vendor's — which the apps show after the message as it is. [requestId]
- *  goes on a 5xx only (see [respondInternalError]). */
+/** Builds the body of an error response. [detail] is a vendor's own words, already redacted,
+ *  which the apps show after the message as it is; never an exception's text ([errorResponseOf]).
+ *  [requestId] goes on a 5xx only (see [respondInternalError]). */
 fun errorResponse(
     message: ServerMessage,
     params: Map<String, String> = emptyMap(),
@@ -104,6 +106,35 @@ class MalformedRequestBodyException : SerializationException(), HasServerMessage
     override val params: Map<String, String> get() = emptyMap()
 }
 
+/**
+ * A request body refused while it was read (configureRequestBodyLimits): over its route's size
+ * limit (413 REQUEST_TOO_LARGE), arriving too slowly (408 REQUEST_TIMEOUT) or past the bodies'
+ * budget (503 SERVER_BUSY with Retry-After). Every route answers it with [status].
+ */
+class RequestBodyRefusedException private constructor(
+    val status: HttpStatusCode,
+    override val serverMessage: ServerMessage,
+    val retryAfterSeconds: Long? = null,
+) : RuntimeException("Request body refused: ${serverMessage.name}"), HasServerMessage {
+    override val params: Map<String, String> get() = emptyMap()
+
+    companion object {
+        fun tooLarge() = RequestBodyRefusedException(HttpStatusCode.PayloadTooLarge, GeneralMessage.REQUEST_TOO_LARGE)
+        fun tooSlow() = RequestBodyRefusedException(HttpStatusCode.RequestTimeout, GeneralMessage.REQUEST_TIMEOUT)
+        fun busy(retryAfterSeconds: Long) = RequestBodyRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds)
+    }
+}
+
+/** The body refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
+fun Throwable.bodyRefusal(): RequestBodyRefusedException? =
+    generateSequence(this) { it.cause }.take(8).filterIsInstance<RequestBodyRefusedException>().firstOrNull()
+
+/** Answers [refusal] with its status, its code and, for a full budget, Retry-After. */
+suspend fun ApplicationCall.respondBodyRefusal(refusal: RequestBodyRefusedException) {
+    refusal.retryAfterSeconds?.let { response.headers.append(HttpHeaders.RetryAfter, it.toString()) }
+    respond(refusal.status, errorResponse(refusal.serverMessage))
+}
+
 /** Whether this failure is the caller's unreadable request (body or parameters) rather than the server's. */
 fun Throwable.isMalformedRequest(): Boolean =
     this is MalformedRequestBodyException || this is BadRequestException || this is ContentTransformationException
@@ -128,11 +159,16 @@ fun conflict(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing
 fun forbidden(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing =
     throw ForbiddenException(message, params(*values))
 
-/** The response body for [e]: its own message when it carries one, else [fallback] (filled
- *  with [fallbackParams]) with e's text as the detail. */
-fun errorResponseOf(e: Throwable, fallback: ServerMessage, fallbackParams: Map<String, String> = emptyMap()): ErrorResponse =
-    if (e is HasServerMessage) errorResponse(e.serverMessage, e.params)
-    else errorResponse(fallback, fallbackParams, detail = e.message)
+/**
+ * The response body for [e]: its own message when it carries one, else [fallback] (filled with
+ * [fallbackParams]). Never e's text: an exception's message can name tables and classes, carry
+ * an SDK's or a vendor's words, or quote the request. Only its class is logged, at INFO.
+ */
+fun errorResponseOf(e: Throwable, fallback: ServerMessage, fallbackParams: Map<String, String> = emptyMap()): ErrorResponse {
+    if (e is HasServerMessage) return errorResponse(e.serverMessage, e.params)
+    fallbackLogger.info("Answered {} for an uncoded {}", fallback.name, e.javaClass.name)
+    return errorResponse(fallback, fallbackParams)
+}
 
 /** A 5xx is the server's own failure: see [respondInternalError]. */
 private fun HttpStatusCode.isServerError(): Boolean = value >= 500
@@ -174,7 +210,8 @@ suspend fun ApplicationCall.respondError(
  * 500 for an unexpected failure: INTERNAL_ERROR (or the failure's own code) and the request id,
  * which is also the X-Request-Id header. Never the failure's text: it can name tables and
  * classes, carry an SDK's or a vendor's words, or quote the request. That text goes to the log
- * instead, here, once ([logInternalError]); callers don't log it themselves. A request the
+ * instead, here, once ([logInternalError]); callers don't log it themselves. A body refused
+ * while it was read ([bodyRefusal]) is answered as that refusal. A request the
  * server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
  * without the parser's text, and not logged as a failure. A failure after the response went
  * out (`requireAuthenticatedCustomerId` answers 403 and then throws) answers nothing more and
@@ -183,6 +220,7 @@ suspend fun ApplicationCall.respondError(
 suspend fun ApplicationCall.respondInternalError(e: Throwable) {
     when {
         response.isCommitted -> logInternalError(e, answered = true)
+        e.bodyRefusal() != null -> respondBodyRefusal(e.bodyRefusal()!!)
         e.isMalformedRequest() -> respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
         else -> {
             logInternalError(e)

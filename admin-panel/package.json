@@ -12,8 +12,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@auth0/auth0-react": "^2.11.0",
-    "@genflowly/component-library": "^0.1.257",
+    "@auth0/auth0-react": "^2.24.0",
+    "@genflowly/component-library": "^0.1.258",
     "@tanstack/react-query": "^5.105.0",
     "i18next": "^26.4.0",
     "react": "^18.3.1",

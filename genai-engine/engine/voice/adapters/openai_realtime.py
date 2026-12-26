@@ -11,6 +11,7 @@ import os
 
 import websockets
 
+from graph import messages
 from graph.token_usage import EXTRA, from_vendor_usage
 from voice.adapters.base import VoiceAdapter
 from voice.graph_tool import KNOWLEDGE_TOOL
@@ -120,7 +121,8 @@ class OpenAIRealtimeAdapter(VoiceAdapter):
             raise
         except Exception as e:
             logger.error("OpenAI Realtime reader failed: %s", e, exc_info=True)
-            await self._emit({"type": "error", "message": str(e)})
+            await self._emit({"type": "error", "message": messages.text("VOICE_SESSION_FAILED"),
+                              "code": "VOICE_SESSION_FAILED"})
 
     async def close(self) -> None:
         if self._ws is not None:
@@ -145,7 +147,8 @@ class OpenAIRealtimeAdapter(VoiceAdapter):
         elif etype == "conversation.item.input_audio_transcription.failed":
             message = (event.get("error") or {}).get("message", "unknown error")
             logger.warning("User transcription failed (model=%s): %s", TRANSCRIBE_MODEL, message)
-            await self._emit({"type": "error", "message": f"User transcription failed: {message}"})
+            await self._emit({"type": "error",
+                              "message": f"User transcription failed: {messages.vendor_reason(message) or ''}"})
         elif etype == "input_audio_buffer.speech_started":
             # User started talking over the assistant — client should stop playback
             await self._emit({"type": "interrupted"})
@@ -190,7 +193,7 @@ class OpenAIRealtimeAdapter(VoiceAdapter):
         elif etype == "error":
             message = (event.get("error") or {}).get("message", "unknown error")
             logger.warning("OpenAI Realtime error event: %s", message)
-            await self._emit({"type": "error", "message": message})
+            await self._emit({"type": "error", "message": messages.vendor_reason(message) or "unknown error"})
 
     async def _handle_function_call(self, item: dict) -> None:
         name = item.get("name", "")

@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
@@ -20,13 +21,17 @@ class DeveloperApiKeyRepository(
     private val logger: KLogger
 ) {
 
+    /**
+     * Writes a new key's row: its SHA-256 [keyHash] (the table key) and what the list shows. The
+     * key itself is never stored, in any form.
+     */
     suspend fun saveDeveloperApiKey(
         keyHash: String,
         keyId: String,
         customerId: String,
         name: String,
         prefix: String,
-        encryptedKey: String
+        expiresAt: String
     ) = withContext(Dispatchers.IO) {
         try {
             val item = withTimestamps(mapOf(
@@ -35,7 +40,7 @@ class DeveloperApiKeyRepository(
                 CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
                 "name" to AttributeValue.builder().s(name).build(),
                 "prefix" to AttributeValue.builder().s(prefix).build(),
-                "encryptedKey" to AttributeValue.builder().s(encryptedKey).build(),
+                EXPIRES_AT to AttributeValue.builder().s(expiresAt).build(),
                 "revoked" to AttributeValue.builder().bool(false).build()
             ))
 
@@ -90,6 +95,30 @@ class DeveloperApiKeyRepository(
         )
     }
 
+    /**
+     * Gives a key from before expiry its [expiresAt], unless it has one. True when this call
+     * set it. Only an existing row is changed.
+     */
+    suspend fun setExpiryIfAbsent(keyHash: String, expiresAt: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_DEVELOPER_API_KEY_TABLE)
+                    .key(mapOf(
+                        DynamoDBConstants.DEVELOPER_API_KEY_HASH_KEY to AttributeValue.builder().s(keyHash).build()
+                    ))
+                    .updateExpression("SET #expiresAt = :expiresAt")
+                    .conditionExpression("attribute_exists(#hash) AND attribute_not_exists(#expiresAt)")
+                    .expressionAttributeNames(mapOf("#expiresAt" to EXPIRES_AT, "#hash" to DynamoDBConstants.DEVELOPER_API_KEY_HASH_KEY))
+                    .expressionAttributeValues(mapOf(":expiresAt" to AttributeValue.builder().s(expiresAt).build()))
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     suspend fun updateDeveloperApiKeyLastUsed(keyHash: String) = withContext(Dispatchers.IO) {
         try {
             dynamoDbClient.updateItem(
@@ -108,5 +137,10 @@ class DeveloperApiKeyRepository(
             // Best-effort only; never fail a request because the usage timestamp couldn't be written
             logger.warn("Failed to update lastUsedAt for developer API key", e)
         }
+    }
+
+    companion object {
+        /** When a key stops working, ISO-8601 UTC. */
+        const val EXPIRES_AT = "expiresAt"
     }
 }

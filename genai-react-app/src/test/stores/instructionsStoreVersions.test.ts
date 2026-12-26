@@ -16,6 +16,7 @@ const other = { id: 'I2', version: 1, name: 'Other', instruction: 'y' } as Instr
 describe('instructionsStore holds the latest version of each instruction', () => {
     beforeEach(() => {
         localStorage.clear();
+        sessionStorage.clear();
         setInstructionsCustomer(null);
         setInstructionsCustomer('C1');
     });
@@ -72,7 +73,7 @@ describe('instructionsStore holds the latest version of each instruction', () =>
     });
 
     test('a cache from before (every version, no stamp) loads as the latest of each', () => {
-        localStorage.setItem('C2_instructions', JSON.stringify([version(1), version(2), other]));
+        sessionStorage.setItem('C2_instructions', JSON.stringify([version(1), version(2), other]));
         setInstructionsCustomer('C2');
         expect(getInstructions().map(i => [i.id, i.version])).toEqual([['I1', 2], ['I2', 1]]);
         expect(getInstructionsStamp().version).toBeNull();

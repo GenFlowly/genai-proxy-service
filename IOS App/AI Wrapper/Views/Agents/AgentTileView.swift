@@ -581,7 +581,7 @@ struct AgentDetailsSheet: View {
                     label: L(copied ? "common.copyToClipboard.copied" : "common.copyToClipboard.copy"),
                     style: .secondary, size: .lg, fullWidth: true, minWidth: nil
                 ) {
-                    UIPasteboard.general.string = url
+                    UIPasteboard.general.string = url // nosemgrep: ios-pasteboard-general -- the agent's web address, to open on the person's computer through Universal Clipboard; it holds no content (UA-712)
                     copied = true
                 }
                 .accessibilityIdentifier("agent-details-copy")

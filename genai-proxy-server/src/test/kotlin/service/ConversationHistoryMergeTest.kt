@@ -163,14 +163,15 @@ class ConversationHistoryMergeTest {
     }
 
     @Test
-    fun `each pair carries its author's profile as sender`() = runTest {
+    fun `each pair carries its author's profile as sender, under an alias for anyone but the author`() = runTest {
         stubConversation(listOf(
             userMsg("u1", "hello", seq = 1),
             assistantMsg("a1", "hi", seq = 2, AIVendor.OPENAI, "m", prev = "u1")
         ))
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(owner) } returns mapOf(
             "name" to AttributeValue.builder().s("Owner Name").build(),
-            "picture" to AttributeValue.builder().s("https://pics/owner.png").build()
+            "picture" to AttributeValue.builder().s("https://pics/owner.png").build(),
+            com.genflowly.repository.CustomerProfileRepository.PICTURE_FROM_USERINFO to AttributeValue.builder().bool(true).build(),
         )
         // A share recipient must see the OWNER's identity on the messages,
         // not their own — the original bug.
@@ -179,7 +180,7 @@ class ConversationHistoryMergeTest {
         val result = service.getConversationHistory(conv, "cust-viewer")
 
         val sender = result.promptAndResponseList[0].sender
-        assertEquals(owner, sender?.customerId)
+        assertEquals("participant-1", sender?.customerId)
         assertEquals("Owner Name", sender?.name)
         assertEquals("https://pics/owner.png", sender?.picture)
     }

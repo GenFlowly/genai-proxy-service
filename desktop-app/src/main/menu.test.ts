@@ -13,7 +13,7 @@ function appSubmenu(state: UpdateState, act = jest.fn(), showRequired = jest.fn(
 describe('buildMenuTemplate', () => {
   it('has the standard Mac menus', () => {
     const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() });
-    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'viewMenu', 'windowMenu', 'help']);
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'View', 'windowMenu', 'help']);
     const app = (menu[0].submenu as { role?: string; type?: string }[]).map((i) => i.role ?? i.type);
     expect(app).toEqual(['about', 'separator', 'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']);
   });
@@ -31,7 +31,7 @@ describe('buildMenuTemplate', () => {
 
   it('puts a menu for each page between View and Window, with Settings… in the app submenu (UA-562)', () => {
     const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn());
-    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'viewMenu', 'Chat', 'Build', 'Memory', 'Agents', 'Instructions', 'windowMenu', 'help']);
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'View', 'Chat', 'Build', 'Memory', 'Agents', 'Instructions', 'windowMenu', 'help']);
     const app = (menu[0].submenu as { role?: string; type?: string }[]).map((i) => i.role ?? i.type);
     expect(app).toEqual(['about', 'separator', undefined, 'separator', 'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']);
   });
@@ -80,9 +80,9 @@ describe('buildMenuTemplate', () => {
   });
 
   it('offers Appearance first in View, the choice in effect ticked, and the standard View without it (UA-521)', () => {
-    expect(viewMenu()).toEqual({ role: 'viewMenu' });
+    expect(viewMenu(undefined, true)).toEqual({ role: 'viewMenu' });
     const set = jest.fn();
-    const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path: '/chat', appearance: { current: 'dark', set } });
+    const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path: '/chat', appearance: { current: 'dark', set } }, { devTools: true });
     expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'View', 'Chat', 'Build', 'Memory', 'Agents', 'Instructions', 'windowMenu', 'help']);
     const view = menu[2].submenu as Item[];
     expect(view.map((i) => i.role ?? i.label ?? i.type)).toEqual(['Appearance', 'separator', 'reload', 'forceReload', 'toggleDevTools', 'separator', 'resetZoom', 'zoomIn', 'zoomOut', 'separator', 'togglefullscreen']);
@@ -93,6 +93,12 @@ describe('buildMenuTemplate', () => {
     choices[0].click!();
     choices[2].click!();
     expect(set.mock.calls).toEqual([['light'], ['system']]);
+    // A packaged app's View has no Developer Tools, with Appearance or without it (UA-711).
+    const packaged = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), undefined, undefined, { path: '/chat', appearance: { current: 'dark', set } });
+    expect((packaged[2].submenu as Item[]).map((i) => i.role ?? i.label ?? i.type)).toEqual(['Appearance', 'separator', 'reload', 'forceReload', 'separator', 'resetZoom', 'zoomIn', 'zoomOut', 'separator', 'togglefullscreen']);
+    const plain = viewMenu();
+    expect(plain.label).toBe('View');
+    expect((plain.submenu as Item[]).map((i) => i.role ?? i.type)).toEqual(['reload', 'forceReload', 'separator', 'resetZoom', 'zoomIn', 'zoomOut', 'separator', 'togglefullscreen']);
     expect(appearanceMenuItems({ current: 'system', set }).map((i) => i.checked)).toEqual([false, false, true]);
   });
 

@@ -111,7 +111,7 @@ class AdminAuditRoutesTest {
             ),
             entry
         )
-        assertEquals(now.plusSeconds(400L * 24 * 3600).epochSecond, expiresAt)
+        assertEquals(now.plus(com.genflowly.service.AdminAuditService.RETENTION).epochSecond, expiresAt)
         assertFalse(secret in Json.encodeToString(entry), "the audit row holds the key")
     }
 
@@ -159,13 +159,14 @@ class AdminAuditRoutesTest {
     }
 
     @Test
-    fun `reads and refused callers leave no row`() = testApplication {
+    fun `the key list read is audited as a read, and a refused caller leaves no row`() = testApplication {
         setUp()
         client.get("/api/v1/admin/system-api-keys") { bearerAuth(ADMIN_TOKEN) }
         val refused = storeKey(token = USER_TOKEN)
 
         assertEquals(HttpStatusCode.Forbidden, refused.status)
-        assertTrue(written.isEmpty(), "rows: $written")
+        val read = written.single().first
+        assertEquals(listOf("GET", "/api/v1/admin/system-api-keys", "system API keys list", "ok"), listOf(read.method, read.route, read.detail, read.outcome))
     }
 
     @Test
@@ -198,6 +199,15 @@ class AdminAuditRoutesTest {
         }
         coVerify { auditRepo.queryByAdmin("CU-OTHER", null, null, 200, null) }
         coVerify { auditRepo.queryByAdmin(ADMIN_ID, null, null, 50, null) }
+        assertEquals(
+            listOf(
+                "audit log from=2026-12-01 to=2026-12-15" to "OPENAI",
+                "audit log admin=CU-OTHER" to "CU-OTHER",
+                "audit log" to null,
+            ),
+            written.map { it.first.detail to it.first.targetId },
+        )
+        assertTrue(written.all { it.first.route == "/api/v1/admin/audit" && it.first.adminCustomerId == ADMIN_ID })
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.config.PublicRoute
 import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetCustomerInstructionListResponse
@@ -21,6 +22,7 @@ private val logger = LoggerFactory.getLogger("GetRecentInstructionsRoute")
 private const val DEFAULT_LIMIT = 3
 private const val MAX_LIMIT = 20
 
+@PublicRoute("Signed out, the recent instructions are the public (PUBLIC-shared) ones only.")
 fun Route.registerGetRecentInstructionsRoutes(
     instructionService: InstructionService,
     customerProfileService: CustomerProfileService

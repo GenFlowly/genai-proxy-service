@@ -249,15 +249,18 @@ class CustomerUsageRoutesTest {
     }
 
     @Test
-    fun `a refused export is audited too, the JSON read is not`() = testApplication {
+    fun `a refused export is audited too, and so is the JSON read, with its window`() = testApplication {
         setUp()
         usage("customerId=$ADA&from=2026-02-02&to=2026-02-01", csv = true)
         usage("customerId=$ADA&from=2026-01-31&to=2026-02-01")
 
-        val entry = written.single()
-        assertEquals(400 to "USAGE_RANGE_INVALID", entry.status to entry.outcome)
-        assertEquals("usage.csv 2026-02-02..2026-02-01", entry.detail)
-        assertEquals(ADA, entry.targetId)
+        val (export, read) = written
+        assertEquals(400 to "USAGE_RANGE_INVALID", export.status to export.outcome)
+        assertEquals("usage.csv 2026-02-02..2026-02-01", export.detail)
+        assertEquals(ADA, export.targetId)
+        assertEquals(listOf("200", "ok", "usage 2026-01-31..2026-02-01", ADA, "GET", "/api/v1/admin/customers/usage"),
+            listOf(read.status.toString(), read.outcome, read.detail, read.targetId, read.method, read.route))
+        assertEquals(2, written.size)
     }
 
     @Test

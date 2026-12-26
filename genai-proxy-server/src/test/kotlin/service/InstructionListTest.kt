@@ -65,6 +65,7 @@ class InstructionListTest {
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
+        coEvery { it.mayShareWith(any(), any()) } returns true
     }
     private val blocks = mockk<BlockService>(relaxed = true).also {
         coEvery { it.isBlockedEitherWay(any(), any()) } returns false
@@ -115,6 +116,15 @@ class InstructionListTest {
 
         assertEquals(listOf("INS-public" to 2), listed.map { it.id to it.version })
         assertNull(listed.single().usageCount)
+    }
+
+    @Test
+    fun `a public instruction stored as EDIT lists as View, signed in or out (F-06 follow-up)`() = runTest {
+        seed("INS-public", owner, "2026-12-01T00:00:00Z")
+        parts.share("INS-public", "PUBLIC", ShareRole.EDIT)
+
+        assertEquals(ShareRole.VIEW, service.listInstructions("PUBLIC").instructions.single().role)
+        assertEquals(ShareRole.VIEW, service.listInstructions("CU-READER").instructions.single { it.id == "INS-public" }.role)
     }
 
     @Test

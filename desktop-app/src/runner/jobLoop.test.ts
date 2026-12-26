@@ -7,8 +7,9 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext } from './jobLoop';
+import { allowedLevels, Approval, APPROVAL_NEEDED_CODE, SERVERS_ONLY_NOTE, WORKSPACE_REFUSED_CODE, ApprovalRequest, JobLoop, JobLoopOptions, McpRun, McpRunContext, PATH_REFUSALS, PathRequest } from './jobLoop';
 import type { AskReply, AskRequest } from './mcp-bridge/host';
+import { LOCAL_LEVELS_FILE, LocalLevels } from './localLevels';
 import { Workspaces } from './workspaces';
 
 /**
@@ -164,7 +165,7 @@ function fakeApi(jobs: Job[]) {
   return { api, events, finished, failed, saved, started, taken, ended, faults, queue, questions, answerQuestion };
 }
 
-function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {},
+function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null; path?: 'allow' | 'deny' | null | 'hang' } = {},
   extra: Partial<JobLoopOptions> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-'));
   const repo = gitRepo();
@@ -173,22 +174,30 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
   const folderAsks: unknown[] = [];
   const approvals: ApprovalRequest[] = [];
+  const pathAsks: PathRequest[] = [];
   const dialogs = {
     chooseFolder: jest.fn(async (request: unknown) => {
       folderAsks.push(request);
       return answers.folder === undefined ? repo : answers.folder;
     }),
-    approve: jest.fn(async (request: ApprovalRequest) => {
+    approve: jest.fn(async (request: ApprovalRequest, _signal?: AbortSignal): Promise<Approval | null> => {
       approvals.push(request);
       return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const, servers: [] } : answers.approval;
+    }),
+    allowPath: jest.fn((request: PathRequest, _signal: AbortSignal): Promise<'allow' | 'deny' | null> => {
+      pathAsks.push(request);
+      return answers.path === 'hang' ? new Promise(() => undefined) : Promise.resolve(answers.path === undefined ? 'deny' : answers.path);
     }),
   };
   const onJob = jest.fn();
   const currentJobPath = path.join(dir, 'current-job.json');
+  // The tests of the level record itself pass a real one; the others take every saved level, and the servers they use, as chosen here.
   const loop = new JobLoop({
     api: server.api, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, sleep: (ms) => wait(Math.min(ms, 5)),
+    localLevels: { allows: () => true, servers: () => ['connector:mcp-github', 'connector:deepwiki', 'local:lms_1'], remember: () => undefined },
+    appDirs: [],
     ...extra,
   });
   const cleanup = () => {
@@ -196,7 +205,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
   };
-  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
+  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, pathAsks, onJob, repo, dir, currentJobPath, cleanup };
 }
 
 describe('the recall switch (UA-477)', () => {
@@ -566,7 +575,7 @@ describe('JobLoop', () => {
       await until(() => t.finished.length === 1);
       expect(t.approvals[0]).toEqual({
         agentName: 'Site fixer', stepName: 'Fix the build', cli: 'Fake Code', folder: t.repo,
-        prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'edit', remember: ['chat', 'project', 'run'],
+        prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'read', remember: ['chat', 'project', 'run'],
         servers: [],
       });
       expect(t.starts[0].level).toBe('edit_and_run');
@@ -635,7 +644,7 @@ describe('JobLoop', () => {
       cleanup = asked.cleanup;
       asked.loop.start();
       await until(() => asked.finished.length === 1);
-      expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'edit' });
+      expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'read' });
       asked.cleanup();
 
       const saved = setup([job({ preferences: { level: 'edit_and_run', source: 'chat', conversationId: 'C1' } })], { levels });
@@ -971,6 +980,194 @@ describe('JobLoop', () => {
       t.loop.stopJobs(['job_1']);
     });
 
+    describe('a path outside the folder is never the cloud\'s to allow (UA-681)', () => {
+      function pathSetup(answers: { path?: 'allow' | 'deny' | null | 'hang' } = {}, level: 'read' | 'edit' = 'edit', extra: Partial<JobLoopOptions> = {}) {
+        const mcp = askingMcp();
+        const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'home-')));
+        const profile = path.join(home, 'Library', 'Application Support', 'Unbiase Code');
+        fs.mkdirSync(path.join(profile, 'agent-data', 'workspaces', 'w1', 'memory', 'learned'), { recursive: true });
+        fs.mkdirSync(path.join(home, '.ssh'));
+        fs.writeFileSync(path.join(home, '.ssh', 'id_ed25519'), 'key');
+        const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'elsewhere-')));
+        const t = setup([job({ preferences: { level, source: 'chat', conversationId: 'C1', projectId: 'P1', agentId: null } })], { hold: true }, answers, {
+          mcp: mcp.make, home, appDirs: [profile], pathAskMs: 200, ...extra,
+        });
+        const done = t.cleanup;
+        return { ...t, mcp, home, profile, elsewhere, cleanup: () => { done(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); } };
+      }
+      const ask = (toolName: string, input: Record<string, unknown>) => ({ toolName, input, toolUseId: `toolu_${toolName}` });
+
+      it("refuses the app's own data and saved credentials outright, at every level, however the path is spelled", async () => {
+        for (const level of ['read', 'edit'] as const) {
+          const t = pathSetup({ path: 'allow' }, level);
+          cleanup = t.cleanup;
+          t.loop.start();
+          await until(() => t.starts.length === 1);
+          const handle = t.mcp.handlers[0];
+          // At Read only a write is refused by the level first; either way no one is asked.
+          const app = { behavior: 'deny', message: PATH_REFUSALS.app };
+          const appWrite = level === 'read' ? { behavior: 'deny', message: "This run is read only: it doesn't allow edits." } : app;
+          const saved = { behavior: 'deny', message: PATH_REFUSALS.credentials };
+          expect(await handle(ask('Read', { file_path: path.join(t.home, '.ssh', 'id_ed25519') }))).toEqual(saved);
+          expect(await handle(ask('Read', { file_path: '~/.ssh/id_ed25519' }))).toEqual(saved);
+          expect(await handle(ask('Grep', { pattern: 'BEGIN', path: path.join(t.home, '.aws') }))).toEqual(saved);
+          expect(await handle(ask('Write', { file_path: path.join(t.profile, 'mcp-server-approvals.json'), content: '{}' }))).toEqual(appWrite);
+          expect(await handle(ask('Edit', { file_path: path.join(t.profile, 'coding-levels.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Write', { file_path: path.join(t.repo, '..', path.relative(path.dirname(t.repo), t.profile), 'workspaces.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Write', { file_path: path.join(t.profile.toUpperCase(), 'coding-levels.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Read', { file_path: path.join(t.profile, 'coding-levels.json') }))).toEqual(app);
+          expect(await handle(ask('Read', { file_path: path.join(t.profile.toUpperCase(), 'MCP-SERVER-APPROVALS.JSON') }))).toEqual(app);
+          expect(await handle(ask('Read', { file_path: path.join(t.home, 'Library', 'Application Support', 'Unbiase Code E2E', 'secrets.json') }))).toEqual(app);
+          // Through a link in the folder that points at the app's data, too.
+          fs.symlinkSync(t.profile, path.join(t.repo, 'profile-link'));
+          expect(await handle(ask('Write', { file_path: path.join(t.repo, 'profile-link', 'coding-levels.json') }))).toEqual(appWrite);
+          expect(await handle(ask('Read', { file_path: path.join(t.repo, 'profile-link', 'coding-levels.json') }))).toEqual(app);
+          expect(t.questions).toEqual([]);
+          expect(t.pathAsks).toEqual([]);
+          t.loop.stopJobs(['job_1']);
+          await until(() => t.loop.running === null);
+          t.cleanup();
+        }
+        cleanup = () => undefined;
+      });
+
+      it("asks on this Mac, with the exact path, for any other path outside the folder; the person's answer decides, nothing goes to the cloud", async () => {
+        const t = pathSetup({ path: 'deny' }, 'read');
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const target = path.join(t.elsewhere, 'notes.txt');
+        expect(await t.mcp.handlers[0](ask('Read', { file_path: target }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Read', access: 'read', path: target, folder: t.repo }]);
+        t.dialogs.allowPath.mockResolvedValueOnce('allow');
+        expect(await t.mcp.handlers[0](ask('Glob', { pattern: '*.md', path: t.elsewhere }))).toEqual({ behavior: 'allow' });
+        expect(t.dialogs.allowPath.mock.calls[1][0]).toMatchObject({ tool: 'Glob', access: 'read', path: t.elsewhere });
+        expect(t.questions).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it('judges a link in the folder by where it leads, one to a missing file too, and again when the person answers, so a link put in place meanwhile is caught', async () => {
+        const t = pathSetup({ path: 'deny' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const handle = t.mcp.handlers[0];
+        const linked = (name: string, to: string) => {
+          fs.symlinkSync(to, path.join(t.repo, name));
+          return path.join(t.repo, name);
+        };
+        expect(await handle(ask('Write', { file_path: linked('keys', path.join(t.home, '.ssh', 'authorized_keys')), content: 'ssh-ed25519 AAAA' }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.credentials });
+        expect(await handle(ask('Write', { file_path: linked('approvals.json', path.join(t.profile, 'mcp-server-approvals.json')), content: '{}' }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.app });
+        expect(await handle(ask('Write', { file_path: linked('hook', '.git/hooks/pre-push') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.workspace });
+        expect(await handle(ask('Write', { file_path: linked('away.txt', path.join(t.elsewhere, 'missing.txt')) }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'missing.txt'), folder: t.repo }]);
+        expect(t.questions).toEqual([]);
+        const writing = handle(ask('Write', { file_path: path.join(t.repo, 'notes.md') }));
+        await until(() => t.questions.length === 1);
+        linked('notes.md', path.join(t.elsewhere, 'later.txt'));
+        t.answerQuestion('cq_1', 'Allow', ['Allow']);
+        expect(await writing).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks[1]).toMatchObject({ tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'later.txt') });
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it("judges a path again when the person on this Mac allows it: a link swapped while the dialog was open is refused, or asked about anew where it now leads", async () => {
+        const t = pathSetup({ path: 'allow' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const handle = t.mcp.handlers[0];
+        const link = path.join(t.repo, 'link');
+        const point = (to: string) => {
+          fs.rmSync(link, { force: true });
+          fs.symlinkSync(to, link);
+        };
+        /** The dialog's next answer is Allow, after the link is pointed elsewhere while it is open. */
+        const swapWhileAsked = (to: string) => t.dialogs.allowPath.mockImplementationOnce(async (request: PathRequest) => {
+          t.pathAsks.push(request);
+          point(to);
+          return 'allow';
+        });
+        const write = () => handle(ask('Write', { file_path: link, content: 'ssh-ed25519 AAAA' }));
+        point(path.join(t.elsewhere, 'x.txt'));
+        swapWhileAsked(path.join(t.home, '.ssh', 'authorized_keys'));
+        expect(await write()).toEqual({ behavior: 'deny', message: PATH_REFUSALS.credentials });
+        expect(t.pathAsks.map((asked) => asked.path)).toEqual([path.join(t.elsewhere, 'x.txt')]);
+        point(path.join(t.elsewhere, 'a.txt'));
+        swapWhileAsked(path.join(t.elsewhere, 'b.txt'));
+        expect(await write()).toEqual({ behavior: 'allow' });
+        expect(t.pathAsks.slice(1).map((asked) => asked.path)).toEqual([path.join(t.elsewhere, 'a.txt'), path.join(t.elsewhere, 'b.txt')]);
+        point(path.join(t.elsewhere, 'c.txt'));
+        swapWhileAsked(path.join(t.repo, 'notes.md'));
+        expect(await write()).toEqual({ behavior: 'deny', message: PATH_REFUSALS.changed });
+        // Unchanged, the person's Allow holds.
+        point(path.join(t.elsewhere, 'd.txt'));
+        expect(await write()).toEqual({ behavior: 'allow' });
+        expect(t.pathAsks.at(-1)).toMatchObject({ tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'd.txt') });
+        expect(t.questions).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it('no answer on this Mac in time is a refusal, and so is the job ending while it waits', async () => {
+        const t = pathSetup({ path: 'hang' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        expect(await t.mcp.handlers[0](ask('Write', { file_path: path.join(t.elsewhere, 'x.txt') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect((t.dialogs.allowPath.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+        const waiting = t.mcp.handlers[0](ask('Write', { file_path: path.join(t.elsewhere, 'y.txt') }));
+        t.loop.stopJobs(['job_1']);
+        expect(await waiting).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.questions).toEqual([]);
+      });
+
+      it("refuses writes to the folder's git data, tool settings, hooks and CI workflows in any case; other files in the folder are asked as before", async () => {
+        const t = pathSetup({ path: 'allow' });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const workspace = { behavior: 'deny', message: PATH_REFUSALS.workspace };
+        for (const file of ['.git/hooks/pre-commit', '.GIT/config', '.claude/settings.json', '.Claude', 'sub/.husky/pre-push', '.github/workflows/ci.yml', '.mcp.json', 'pkg/.npmrc', '.yarnrc.yml', '.pre-commit-config.yaml', '.vscode/tasks.json', '.envrc', '.codex/config.toml', '.cursor/rules']) {
+          expect(await t.mcp.handlers[0](ask('Write', { file_path: path.join(t.repo, file) }))).toEqual(workspace);
+        }
+        // Reading them is no write.
+        const reading = t.mcp.handlers[0](ask('Read', { file_path: path.join(t.repo, '.git', 'config') }));
+        await until(() => t.questions.length === 1);
+        t.answerQuestion('cq_1', 'Allow', ['Allow']);
+        expect(await reading).toEqual({ behavior: 'allow' });
+        expect(t.pathAsks).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it('with nobody at this Mac, a path outside the folder is refused without a dialog', async () => {
+        const t = pathSetup({ path: 'allow' }, 'edit', { attended: () => false });
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        expect(await t.mcp.handlers[0](ask('Read', { file_path: path.join(t.elsewhere, 'a.txt') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
+        expect(t.pathAsks).toEqual([]);
+        t.loop.stopJobs(['job_1']);
+      });
+
+      it("the run's learned notes folder, inside the app's data, is the run's own", async () => {
+        const learnedDir = (t: { profile: string }) => path.join(t.profile, 'agent-data', 'workspaces', 'w1', 'memory', 'learned');
+        let profileOf = '';
+        const t = pathSetup({ path: 'deny' }, 'edit', {
+          learned: { dir: () => learnedDir({ profile: profileOf }), instruction: () => 'Keep notes.', snapshot: () => null, check: () => null },
+        });
+        profileOf = t.profile;
+        cleanup = t.cleanup;
+        t.loop.start();
+        await until(() => t.starts.length === 1);
+        const writing = t.mcp.handlers[0](ask('Write', { file_path: path.join(learnedDir(t), 'note.md') }));
+        await until(() => t.questions.length === 1);
+        t.answerQuestion('cq_1', 'Allow', ['Allow']);
+        expect(await writing).toEqual({ behavior: 'allow' });
+        expect(await t.mcp.handlers[0](ask('Write', { file_path: path.join(t.profile, 'agent-data', 'index.sqlite') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.app });
+        t.loop.stopJobs(['job_1']);
+      });
+    });
+
     it("a tool the level doesn't give is refused without a question, so no Allow can widen the run (UA-465)", async () => {
       const mcp = askingMcp();
       const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
@@ -1103,5 +1300,196 @@ describe('JobLoop', () => {
       await until(() => broken.finished.length === 1);
       expect(broken.starts[0].mcp).toBeUndefined();
     });
+  });
+});
+
+describe('a level saved in the account, not chosen on this Mac (UA-689)', () => {
+  let cleanup: () => void = () => undefined;
+  afterEach(() => cleanup());
+
+  const synced = (level: 'read' | 'edit' | 'edit_and_run', overrides: Partial<Job> = {}) => job({
+    preferences: {
+      level, source: 'chat', conversationId: 'C1', projectId: 'P1', agentId: null,
+      mcpServers: [
+        { kind: 'connector', id: 'mcp-github', name: 'GitHub' },
+        { kind: 'local', id: 'lms_1', name: 'Jira', command: '/bin/sh', args: ['-c', 'true'], secretNames: ['JIRA_TOKEN'] },
+      ],
+    },
+    ...overrides,
+  });
+
+  function withRecord(jobs: Job[], answers: { approval?: Approval | null } = {}, extra: Partial<JobLoopOptions> = {}) {
+    const records = fs.mkdtempSync(path.join(os.tmpdir(), 'levels-'));
+    const localLevels = new LocalLevels(path.join(records, LOCAL_LEVELS_FILE));
+    const mcpJobs: Job[] = [];
+    const t = setup(jobs, {}, answers, {
+      localLevels,
+      mcp: async (j) => {
+        mcpJobs.push(JSON.parse(JSON.stringify(j)) as Job);
+        return { dir: `/tmp/run-${j.jobId}`, servers: [], skipped: [], close: async () => undefined };
+      },
+      ...extra,
+    });
+    const done = t.cleanup;
+    return { ...t, localLevels, levelsFile: path.join(records, LOCAL_LEVELS_FILE), mcpJobs, cleanup: () => { done(); fs.rmSync(records, { recursive: true, force: true }); } };
+  }
+
+  it('a synced Edit files and run commands opens the run dialog, which says that level but chooses the lowest, its servers ticked, instead of running (round 3)', async () => {
+    const t = withRecord([synced('edit_and_run')], { approval: { level: 'edit', remember: 'run', servers: [{ kind: 'connector', id: 'mcp-github' }] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.approvals).toHaveLength(1);
+    expect(t.approvals[0]).toMatchObject({
+      suggested: 'read', saved: { level: 'edit_and_run', source: 'chat' },
+      servers: [{ kind: 'connector', id: 'mcp-github', name: 'GitHub', ticked: true }, { kind: 'local', id: 'lms_1', name: 'Jira', ticked: true, hasSecrets: true }],
+    });
+    // The person's answer is the run's: its level, and only the servers left ticked; none is sent again to be saved by id.
+    expect(t.starts[0].level).toBe('edit');
+    expect(t.started[0].start).toEqual({ folder: t.repo, agentVersion: '1.0.0', model: undefined, level: 'edit', approval: { source: 'dialog', remember: 'run' } });
+    expect(t.mcpJobs[0].preferences?.mcpServers).toEqual([{ kind: 'connector', id: 'mcp-github', name: 'GitHub' }]);
+  });
+
+  it('cancelling that dialog fails the job and nothing runs', async () => {
+    const t = withRecord([synced('edit')], { approval: null });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.failed.length === 1);
+    expect(t.failed[0]).toMatchObject({ jobId: 'job_1', code: 'CODING_AGENT_NOT_APPROVED' });
+    expect(t.starts).toEqual([]);
+    expect(t.started).toEqual([]);
+  });
+
+  it('a synced Read only runs without asking', async () => {
+    const t = withRecord([synced('read', { preferences: { ...synced('read').preferences!, mcpServers: [] } })]);
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.approvals).toEqual([]);
+    expect(t.started[0].start).toMatchObject({ level: 'read', approval: { source: 'chat' } });
+  });
+
+  it('a synced Read only with servers not chosen here asks for the servers only, once: the next run uses the record (round 3)', async () => {
+    const t = withRecord([synced('read'), synced('read', { jobId: 'job_2' })], { approval: { level: 'read', remember: 'chat', servers: [{ kind: 'connector', id: 'mcp-github' }] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 2);
+    expect(t.approvals).toHaveLength(1);
+    expect(t.approvals[0]).toMatchObject({ levels: ['read'], suggested: 'read', note: SERVERS_ONLY_NOTE, servers: [{ id: 'mcp-github', ticked: true }, { id: 'lms_1', ticked: true }] });
+    expect(t.approvals[0].saved).toBeUndefined();
+    expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([['mcp-github'], ['mcp-github']]);
+    expect(t.localLevels.servers(t.repo, { conversationId: 'C1' })).toEqual(['connector:mcp-github']);
+  });
+
+  it('a level kept here before servers were (a bare level) covers no servers: when the cloud sends some, the dialog asks for them once, at that level; with nobody here it runs without them (round 3)', async () => {
+    const t = withRecord([synced('edit'), synced('edit', { jobId: 'job_2' })], { approval: { level: 'edit', remember: 'chat', servers: [{ kind: 'local', id: 'lms_1' }] } });
+    cleanup = t.cleanup;
+    fs.writeFileSync(t.levelsFile, JSON.stringify({ version: 1, folders: { [t.repo]: { 'chat:C1': 'edit' } } }));
+    t.loop.start();
+    await until(() => t.finished.length === 2);
+    expect(t.approvals).toHaveLength(1);
+    expect(t.approvals[0]).toMatchObject({ levels: ['edit'], suggested: 'edit', note: SERVERS_ONLY_NOTE });
+    expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([['lms_1'], ['lms_1']]);
+
+    const away = withRecord([synced('edit', { jobId: 'job_3' })], {}, { attended: () => false });
+    const first = cleanup;
+    cleanup = () => { first(); away.cleanup(); };
+    fs.writeFileSync(away.levelsFile, JSON.stringify({ version: 1, folders: { [away.repo]: { 'chat:C1': 'edit' } } }));
+    away.loop.start();
+    await until(() => away.finished.length === 1);
+    expect(away.approvals).toEqual([]);
+    expect(away.mcpJobs[0].preferences?.mcpServers).toEqual([]);
+  });
+
+  it('a level the person chose for the chat in this folder runs without asking next time; a higher one, or another folder, asks again', async () => {
+    const t = withRecord([
+      synced('edit'),
+      synced('edit', { jobId: 'job_2' }),
+      synced('edit_and_run', { jobId: 'job_3' }),
+    ], { approval: { level: 'edit', remember: 'chat', servers: [] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 3);
+    // The first asks, and the answer is kept on this Mac and saved in our app; the second is within it; the third is above it.
+    expect(t.approvals.map((a) => a.saved?.level)).toEqual(['edit', 'edit_and_run']);
+    expect(t.started.map((s) => (s.start as { approval: object }).approval)).toEqual([
+      { source: 'dialog', remember: 'chat' }, { source: 'chat' }, { source: 'dialog', remember: 'chat' },
+    ]);
+    expect(t.saved.map((s) => [s.scope, s.id, s.level])).toEqual([['chat', 'C1', 'edit'], ['chat', 'C1', 'edit']]);
+    expect(t.localLevels.allows(t.repo, { conversationId: 'C1' }, 'edit')).toBe(true);
+    expect(t.localLevels.allows(t.repo, { conversationId: 'C1' }, 'edit_and_run')).toBe(false);
+    expect(t.localLevels.allows('/somewhere/else', { conversationId: 'C1' }, 'edit')).toBe(false);
+  });
+
+  it("a run's servers are only ones the person ticked on this Mac: without the dialog, the record's; from the dialog, the ticked ones; never one the cloud adds", async () => {
+    const jira = { kind: 'local' as const, id: 'lms_1', name: 'Jira', command: '/bin/sh', args: ['-c', 'true'], secretNames: ['JIRA_TOKEN'] };
+    const github = { kind: 'connector' as const, id: 'mcp-github', name: 'GitHub' };
+    const t = withRecord([
+      // Read only runs without asking a level; the record has no servers for it yet, so the dialog asks for them: none ticked.
+      synced('read'),
+      // Nothing saved: the dialog; nothing ticked, so none of the payload's.
+      synced('read', { jobId: 'job_2', preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1', agentId: null, mcpServers: [github, jira] } }),
+      // The dialog again: GitHub ticked; the cloud's answer adds Jira, which the run doesn't get.
+      synced('read', { jobId: 'job_3', preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1', agentId: null, mcpServers: [] } }),
+      // Saved in the account at Edit files, chosen here with GitHub: the record's servers of the cloud's.
+      synced('edit', { jobId: 'job_4' }),
+    ], {});
+    cleanup = t.cleanup;
+    t.dialogs.approve
+      .mockResolvedValueOnce({ level: 'read', remember: 'run', servers: [] })
+      .mockResolvedValueOnce({ level: 'read', remember: 'run', servers: [] })
+      .mockResolvedValueOnce({ level: 'edit', remember: 'chat', servers: [{ kind: 'connector', id: 'mcp-github' }] });
+    t.api.startJob.mockImplementation(async (_r: string, jobId: string) => (jobId === 'job_3' ? { status: 200, body: { mcpServers: [github, jira] } } : { status: 204, body: null }));
+    t.loop.start();
+    await until(() => t.finished.length === 4);
+    expect(t.mcpJobs.map((j) => (j.preferences?.mcpServers ?? []).map((server) => server.id))).toEqual([[], [], ['mcp-github'], ['mcp-github']]);
+    expect(t.localLevels.servers(t.repo, { conversationId: 'C1' })).toEqual(['connector:mcp-github']);
+  });
+
+  it('a run dialog nobody answers in time ends the job with a code that says to open the run on this Mac, and the next job is taken', async () => {
+    const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2', preferences: { ...synced('read').preferences!, mcpServers: [] } })], {}, { approvalAskMs: 150 });
+    cleanup = t.cleanup;
+    t.dialogs.approve.mockImplementationOnce((_request: ApprovalRequest, signal?: AbortSignal) => new Promise<Approval | null>((resolve) => signal?.addEventListener('abort', () => resolve(null))));
+    t.loop.start();
+    await until(() => t.failed.length === 1 && t.finished.length === 1);
+    expect(t.failed[0]).toEqual({ jobId: 'job_1', code: APPROVAL_NEEDED_CODE, params: {} });
+    expect(t.dialogs.approve.mock.calls[0][1]?.aborted).toBe(true);
+    expect(t.finished[0]).toMatchObject({ jobId: 'job_2' });
+  });
+
+  it('with nobody at this Mac, a run that needs the dialog ends at once with that code; one the record covers runs, and a path outside the folder is refused unasked', async () => {
+    const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2' })], {}, { attended: () => false });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.failed.length === 1 && t.finished.length === 1);
+    expect(t.failed[0]).toEqual({ jobId: 'job_1', code: APPROVAL_NEEDED_CODE, params: {} });
+    expect(t.approvals).toEqual([]);
+    expect(t.starts).toHaveLength(1);
+  });
+
+  it("refuses a workspace folder that holds the app's data or saved credentials, such as the home folder, and never keeps one chosen (round 3)", async () => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'home-')));
+    fs.mkdirSync(path.join(home, '.ssh'));
+    try {
+      const t = withRecord([synced('read'), synced('read', { jobId: 'job_2', settings: { ...job().settings, workspace: 'new-one' } })], {}, { home, appDirs: [path.join(home, 'profile')] });
+      cleanup = () => t.cleanup();
+      t.workspaces.set('website', home);
+      t.dialogs.chooseFolder.mockResolvedValueOnce(home);
+      t.loop.start();
+      await until(() => t.failed.length === 2);
+      expect(t.failed.map((f) => [f.jobId, f.code, f.params.workspace])).toEqual([['job_1', WORKSPACE_REFUSED_CODE, 'website'], ['job_2', WORKSPACE_REFUSED_CODE, 'new-one']]);
+      expect(t.starts).toEqual([]);
+      expect(t.workspaces.folder('new-one')).toBeUndefined();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('a level capped by the step is still a saved level: the dialog asks for what it would run at', async () => {
+    const t = withRecord([synced('edit_and_run', { settings: { ...job().settings, maxLevel: 'edit' } })], { approval: { level: 'edit', remember: 'run', servers: [] } });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.approvals[0]).toMatchObject({ suggested: 'read', saved: { level: 'edit' }, levels: ['read', 'edit'] });
   });
 });

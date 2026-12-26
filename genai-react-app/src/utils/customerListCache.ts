@@ -1,21 +1,23 @@
+import { contentStorage } from './contentStorage'
 import { customerKey } from './storageKeys'
 
 /**
- * Stale-while-revalidate localStorage store, one instance per cached list
- * (conversation history, memories, recent instructions): keyed per
- * customer so the UI paints instantly on a fresh session, with the last
- * known value mirrored in memory to skip re-parsing on every mount. This is
- * a render seed only — callers always refetch and save() the fresh result.
+ * Stale-while-revalidate store, one instance per cached list (conversation
+ * history, memories, recent instructions, the profile): keyed per customer in
+ * the tab's content storage (utils/contentStorage.ts) so the UI paints at once
+ * on a reload, with the last known value mirrored in memory to skip re-parsing
+ * on every mount. This is a render seed only — callers always refetch and
+ * save() the fresh result.
  */
 export interface CustomerCache<T> {
     load(customerId: string | null): T | null
     save(customerId: string | null, value: T): void
     /**
      * Rewrite the value of the customer this session last loaded or saved,
-     * memory and localStorage; nothing happens when there is none.
+     * memory and storage; nothing happens when there is none.
      */
     patch(updater: (value: T) => T): void
-    /** Forget everything, for every customer — memory AND localStorage. */
+    /** Forget everything, for every customer — memory, the tab's storage and any copy an older version left in localStorage. */
     clear(): void
 }
 
@@ -32,7 +34,7 @@ export function createCustomerCache<T>(
             if (!customerId) return null
             if (cache !== null && cacheCustomerId === customerId) return cache
             try {
-                const raw = localStorage.getItem(customerKey(customerId, suffix))
+                const raw = contentStorage()?.getItem(customerKey(customerId, suffix))
                 if (raw) {
                     const validated = validate(JSON.parse(raw))
                     if (validated !== null) {
@@ -42,7 +44,7 @@ export function createCustomerCache<T>(
                     }
                 }
             } catch {
-                // localStorage unavailable or corrupted entry — treat as no cache
+                // Storage unavailable or corrupted entry — treat as no cache
             }
             return null
         },
@@ -52,7 +54,7 @@ export function createCustomerCache<T>(
             cache = value
             cacheCustomerId = customerId
             try {
-                localStorage.setItem(customerKey(customerId, suffix), JSON.stringify(value))
+                contentStorage()?.setItem(customerKey(customerId, suffix), JSON.stringify(value))
             } catch {
                 // Best-effort persistence only
             }
@@ -66,12 +68,16 @@ export function createCustomerCache<T>(
         clear(): void {
             cache = null
             cacheCustomerId = null
-            try {
-                Object.keys(localStorage).forEach(key => {
-                    if (key.endsWith(`_${suffix}`)) localStorage.removeItem(key)
-                })
-            } catch {
-                // ignore
+            for (const storageOf of [contentStorage, () => localStorage]) {
+                try {
+                    const storage = storageOf()
+                    if (!storage) continue
+                    Object.keys(storage).forEach(key => {
+                        if (key.endsWith(`_${suffix}`)) storage.removeItem(key)
+                    })
+                } catch {
+                    // ignore
+                }
             }
         },
     }

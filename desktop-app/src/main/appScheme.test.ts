@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { CONTENT_SECURITY_POLICY, contentTypeFor, createAppSchemeHandler, registerAppScheme, resolveWebFile } from './appScheme';
+import { CONTENT_SECURITY_POLICY, contentSecurityPolicy, contentTypeFor, createAppSchemeHandler, DEFAULT_ATTACHMENT_ORIGINS, parseAttachmentOrigins, registerAppScheme, resolveWebFile } from './appScheme';
 import { APP_SCHEME, APP_START_URL } from './config';
 
 const ORIGIN = APP_START_URL.replace(/\/$/, '');
@@ -112,14 +112,34 @@ describe('the app scheme', () => {
     expect(await response.text()).toMatch(/no web build/);
   });
 
-  it('lets scripts and API calls come only from the scheme, images also from data URLs and https', () => {
+  it('lets scripts and API calls come only from the scheme, attachment bytes also go to the attachments bucket, images also from data URLs and https', () => {
     const directives = Object.fromEntries(CONTENT_SECURITY_POLICY.split('; ').map((d) => [d.split(' ')[0], d.split(' ').slice(1)]));
     expect(directives['default-src']).toEqual(["'none'"]);
     expect(directives['script-src']).toEqual(["'self'"]);
-    expect(directives['connect-src']).toEqual(["'self'"]);
+    expect(directives['connect-src']).toEqual(["'self'", 'https://*.s3.amazonaws.com']);
     expect(directives['img-src']).toEqual(expect.arrayContaining(["'self'", 'data:']));
     expect(directives['font-src']).toEqual(["'self'", 'data:']);
     expect(directives['frame-ancestors']).toEqual(["'none'"]);
-    expect(CONTENT_SECURITY_POLICY).not.toMatch(/unsafe-eval|\*/);
+    expect(CONTENT_SECURITY_POLICY).not.toMatch(/unsafe-eval|[ :]\*(;|$| )/);
+  });
+
+  it("a deployment's attachments host takes the default's place in connect-src, and the HTML says it", async () => {
+    expect(contentSecurityPolicy(['https://prod-attachments.s3.us-west-2.amazonaws.com'])).toContain("connect-src 'self' https://prod-attachments.s3.us-west-2.amazonaws.com;");
+    expect(contentSecurityPolicy([])).toContain("connect-src 'self';");
+    expect(DEFAULT_ATTACHMENT_ORIGINS).toEqual(['https://*.s3.amazonaws.com']);
+    const handler = createAppSchemeHandler({ webBuildDir: dir, api, attachmentOrigins: ['https://bucket.s3.amazonaws.com'], readFile: async () => Buffer.from('<html></html>') });
+    const response = await handler(new Request(`${ORIGIN}/`));
+    expect(response.headers.get('content-security-policy')).toContain("connect-src 'self' https://bucket.s3.amazonaws.com;");
+  });
+
+  it('reads attachment origins as https hosts only, and refuses anything wider', () => {
+    expect(parseAttachmentOrigins('https://A.s3.amazonaws.com, https://*.s3.us-west-2.amazonaws.com')).toEqual(['https://a.s3.amazonaws.com', 'https://*.s3.us-west-2.amazonaws.com']);
+    expect(parseAttachmentOrigins(['https://b.s3.amazonaws.com'])).toEqual(['https://b.s3.amazonaws.com']);
+    expect(parseAttachmentOrigins('')).toEqual([]);
+    expect(parseAttachmentOrigins(undefined)).toBeNull();
+    for (const bad of ['*', 'https://*', 'https:', 'http://b.s3.amazonaws.com', 'https://b.s3.amazonaws.com/path', 'https://b.s3.amazonaws.com:443', 'b.s3.amazonaws.com', "https://x.com 'unsafe-inline'", 'https://x.com;script-src *', 'data:']) {
+      expect(parseAttachmentOrigins(bad)).toBeNull();
+    }
+    expect(parseAttachmentOrigins([1])).toBeNull();
   });
 });

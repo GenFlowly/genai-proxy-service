@@ -63,8 +63,8 @@ test.describe('Mac app shell, CI mode', () => {
       calls: [
         'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'attachLocalData', 'cancelImport', 'cancelModelDownload',
         'changeFolder', 'chooseFolder', 'codingModels', 'connectivity', 'continueInBuild', 'crashReports', 'deleteNote', 'device', 'dismissAttachOffer', 'downloadModel', 'engineState', 'exportDiagnostics', 'folderNotes', 'folders',
-        'forgetFolder', 'forgetLocalSecret', 'identity', 'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'indexNow',
-        'localSecrets', 'mcpProposals', 'models', 'onAttachOffer', 'onConnectivity', 'onEngine', 'onIdentityChange', 'onModelDownload', 'onNotice', 'onSearchStatus', 'onSyncStatus',
+        'forgetFolder', 'forgetLocalSecret', 'forgetLocalServerApproval', 'identity', 'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'indexNow',
+        'localSecrets', 'localServerApprovals', 'mcpProposals', 'models', 'onAttachOffer', 'onConnectivity', 'onEngine', 'onIdentityChange', 'onModelDownload', 'onNotice', 'onSearchStatus', 'onSyncStatus',
         'onUpdate', 'partitions', 'pauseIndexing', 'planRemoveOriginals', 'recallSetting', 'removeAccountData', 'removeImported', 'removeModel',
         'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'retryEngine', 'revealAgentData', 'reviewRuns', 'searchStatus', 'sendCrashReport', 'setActiveModel', 'setCrashReports', 'setLocalSecret',
         'setRecallSetting', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff',

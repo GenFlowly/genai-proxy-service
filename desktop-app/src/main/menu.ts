@@ -58,17 +58,19 @@ export function appearanceMenuItems(menu: AppearanceMenu): MenuItemConstructorOp
   return APPEARANCES.map(({ id, label, value }) => ({ id, label, type: 'radio' as const, checked: menu.current === value, click: () => menu.set(value) }));
 }
 
-/** The standard View menu, with Appearance first when the app offers it. */
-export function viewMenu(appearance?: AppearanceMenu): MenuItemConstructorOptions {
-  if (!appearance) return { role: 'viewMenu' };
+/**
+ * The standard View menu, with Appearance first when the app offers it. Developer Tools only with
+ * `devTools` (an unpackaged app): a packaged one has none (UA-711).
+ */
+export function viewMenu(appearance?: AppearanceMenu, devTools = false): MenuItemConstructorOptions {
+  if (!appearance && devTools) return { role: 'viewMenu' };
   return {
     label: 'View',
     submenu: [
-      { id: 'appearance', label: 'Appearance', submenu: appearanceMenuItems(appearance) },
-      { type: 'separator' },
+      ...(appearance ? [{ id: 'appearance', label: 'Appearance', submenu: appearanceMenuItems(appearance) }, { type: 'separator' as const }] : []),
       { role: 'reload' },
       { role: 'forceReload' },
-      { role: 'toggleDevTools' },
+      ...(devTools ? [{ role: 'toggleDevTools' as const }] : []),
       { type: 'separator' },
       { role: 'resetZoom' },
       { role: 'zoomIn' },
@@ -204,7 +206,9 @@ export function updateLine(state: UpdateState): string | null {
  * the Mac app (UA-521). A menu bar title can only open a menu, so each page is a menu of its own
  * rather than an item in one (UA-562).
  */
-export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: OpenPage, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu): MenuItemConstructorOptions[] {
+export function buildMenuTemplate(
+  appName: string, opener: ExternalOpener, openPage?: OpenPage, update?: UpdateMenu, identity?: IdentityMenu, page?: PageMenu, options: { devTools?: boolean } = {},
+): MenuItemConstructorOptions[] {
   const updateItem = update && updateMenuItem(update);
   return [
     {
@@ -226,7 +230,7 @@ export function buildMenuTemplate(appName: string, opener: ExternalOpener, openP
       ],
     },
     { role: 'editMenu' },
-    viewMenu(page?.appearance),
+    viewMenu(page?.appearance, options.devTools ?? false),
     ...(openPage ? PAGE_MENUS.map((spec) => menuForPage(spec, openPage, page)) : []),
     { role: 'windowMenu' },
     {

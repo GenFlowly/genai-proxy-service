@@ -33,7 +33,7 @@ private val JSON_FIELDS = setOf("usage", "git", "filesChanged", "approval", "err
  * viewers of a shared chat: the record is read under the caller's own account.
  */
 fun Route.registerCodingJobRecordRoutes(audit: CodingAuditRepository, customerProfileService: CustomerProfileService) {
-    authenticate("auth0", "apiKey") {
+    authenticate("auth0") {
         get(Routes.CODING_JOB_RECORD, {
             tags("Coding")
             summary = "A coding job's audit record"

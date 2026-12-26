@@ -6,6 +6,7 @@ import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.requireInput
 import com.genflowly.models.AIVendor
 import com.genflowly.providers.RetrievalServerClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -83,13 +84,15 @@ class VoiceSessionService(
     private val json: Json,
     private val graphRepository: com.genflowly.repository.GraphRepository,
     /** The agent's space: a voice turn follows the same space rules as a typed one. */
-    private val agentSpaces: AgentSpaces = AgentSpaces(graphRepository)
+    private val agentSpaces: AgentSpaces = AgentSpaces(graphRepository),
+    /** Whether, and to where, a call's tool calls may be POSTed (VOICE_WEBHOOKS_ENABLED, VOICE_WEBHOOK_PORTS). */
+    private val webhooks: VoiceWebhookPolicy = VoiceWebhookPolicy.fromEnv(),
 ) {
     private val logger = LoggerFactory.getLogger("VoiceSessionService")
 
-    /** Opens the upstream retrieval-server voice WebSocket and runs [handler] on it. */
-    suspend fun connectUpstream(handler: suspend DefaultClientWebSocketSession.() -> Unit) =
-        retrievalServerClient.voiceSession(handler)
+    /** Opens the upstream retrieval-server voice WebSocket for [customerId] and runs [handler] on it. */
+    suspend fun connectUpstream(customerId: String, handler: suspend DefaultClientWebSocketSession.() -> Unit) =
+        retrievalServerClient.voiceSession(customerId, handler)
 
     /**
      * Attaches genflowly's server-side control channel to a live WebRTC call
@@ -101,6 +104,7 @@ class VoiceSessionService(
         customerId: String,
         request: com.genflowly.models.api.AttachVoiceCallRequest
     ): kotlinx.serialization.json.JsonObject {
+        webhooks.requireAllowed(request.webhookUrl, request.webhookSecret)
         if (!customerCredentialsService.hasCustomerApiKey(AIVendor.OPENAI, customerId)) {
             return kotlinx.serialization.json.buildJsonObject {
                 put("attached", kotlinx.serialization.json.JsonPrimitive(false))
@@ -395,5 +399,40 @@ class VoiceSessionService(
                 logger.error("Failed to persist voice transcript in conversation $conversationId", e)
             }
         }
+    }
+}
+
+/**
+ * A voice call's webhook: the engine POSTs the model's tool calls to it from inside the platform's
+ * network, so a client may name one only when [enabled] (VOICE_WEBHOOKS_ENABLED, off unless
+ * "true"), and only an https URL on a public DNS name that resolves to public addresses only
+ * (PublicUrls), on port 443 or one of [extraPorts] (VOICE_WEBHOOK_PORTS). The secret is echoed as
+ * a header, so it is short and printable.
+ */
+class VoiceWebhookPolicy(
+    private val enabled: Boolean,
+    private val extraPorts: Set<Int> = emptySet(),
+    private val resolver: com.genflowly.utils.HostResolver = com.genflowly.utils.HostResolver.SYSTEM,
+) {
+    /** Throws InvalidInputException (VOICE_WEBHOOK_DISABLED, VOICE_WEBHOOK_URL_REFUSED, VOICE_WEBHOOK_SECRET_INVALID). */
+    fun requireAllowed(url: String?, secret: String?) {
+        if (url == null && secret == null) return
+        requireInput(enabled, VoiceMessage.VOICE_WEBHOOK_DISABLED)
+        requireInput(url != null, GeneralMessage.MISSING_PARAMETER, "name" to "webhookUrl")
+        val refusal = com.genflowly.utils.PublicUrls.check(checkNotNull(url), setOf(443) + extraPorts, resolver, requireResolvable = true)
+        requireInput(refusal == null, VoiceMessage.VOICE_WEBHOOK_URL_REFUSED, "reason" to refusal?.code)
+        requireInput(
+            secret == null || (secret.length in 1..MAX_SECRET_LENGTH && secret.all { it in '!'..'~' }),
+            VoiceMessage.VOICE_WEBHOOK_SECRET_INVALID, "max" to MAX_SECRET_LENGTH,
+        )
+    }
+
+    companion object {
+        const val MAX_SECRET_LENGTH = 256
+
+        fun fromEnv(env: (String) -> String? = System::getenv) = VoiceWebhookPolicy(
+            enabled = env("VOICE_WEBHOOKS_ENABLED")?.trim().equals("true", ignoreCase = true),
+            extraPorts = env("VOICE_WEBHOOK_PORTS")?.split(",")?.mapNotNull { it.trim().toIntOrNull()?.takeIf { port -> port in 1..65535 } }?.toSet().orEmpty(),
+        )
     }
 }

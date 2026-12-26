@@ -23,18 +23,22 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.Select
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import java.time.Instant
 
 data class ContentReportPage(val reports: List<ContentReportResponse>, val nextCursor: String?)
 
 class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
 
-    /** False when this reporter has already reported this item; the first report stands. */
-    suspend fun createIfAbsent(report: ContentReportResponse): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * False when this reporter has already reported this item; the first report stands. The row
+     * expires (DynamoDB TTL) at [expiresAt].
+     */
+    suspend fun createIfAbsent(report: ContentReportResponse, expiresAt: Instant): Boolean = withContext(Dispatchers.IO) {
         try {
             dynamoDbClient.putItem(
                 PutItemRequest.builder()
                     .tableName(CONTENT_REPORTS_TABLE)
-                    .item(toItem(report))
+                    .item(toItem(report) + (EXPIRES_AT to n(expiresAt.epochSecond)))
                     .conditionExpression("attribute_not_exists($ENTITY_ID_KEY)")
                     .build()
             )
@@ -103,14 +107,15 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
         ).items().mapNotNull { it[REPORTER_CUSTOMER_ID_KEY]?.s() }.toList()
     }
 
-    /** False when the report wasn't open any more. */
+    /** False when the report wasn't open any more. The resolved row expires at [expiresAt]. */
     suspend fun resolveIfOpen(
         entityId: String,
         reporterCustomerId: String,
         resolution: ReportResolution,
         note: String?,
         resolvedBy: String,
-        resolvedAt: String
+        resolvedAt: String,
+        expiresAt: Instant,
     ): Boolean = withContext(Dispatchers.IO) {
         val values = buildMap {
             put(":open", s(ReportStatus.OPEN.name))
@@ -118,6 +123,7 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
             put(":resolution", s(resolution.name))
             put(":by", s(resolvedBy))
             put(":at", s(resolvedAt))
+            put(":expires", n(expiresAt.epochSecond))
             if (note != null) put(":note", s(note))
         }
         try {
@@ -126,7 +132,7 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
                     .tableName(CONTENT_REPORTS_TABLE)
                     .key(key(entityId, reporterCustomerId))
                     .updateExpression(
-                        "SET #status = :resolved, $RESOLUTION = :resolution, $RESOLVED_BY = :by, $RESOLVED_AT = :at" +
+                        "SET #status = :resolved, $RESOLUTION = :resolution, $RESOLVED_BY = :by, $RESOLVED_AT = :at, $EXPIRES_AT = :expires" +
                             if (note != null) ", $RESOLUTION_NOTE = :note" else ""
                     )
                     .conditionExpression("#status = :open")
@@ -181,20 +187,36 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
         mapOf(ENTITY_ID_KEY to s(entityId), REPORTER_CUSTOMER_ID_KEY to s(reporterCustomerId))
 
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+    private fun n(value: Long): AttributeValue = AttributeValue.builder().n(value.toString()).build()
 
-    private companion object {
-        const val ENTITY_TYPE = "entityType"
-        const val MESSAGE_ID = "messageId"
-        const val TITLE = "title"
-        const val OWNER_ID = "ownerCustomerId"
-        const val OWNER_USERNAME = "ownerUsername"
-        const val REPORTER_USERNAME = "reporterUsername"
-        const val REASON = "reason"
-        const val DETAILS = "details"
-        const val CONTENT_SNAPSHOT = "contentSnapshot"
-        const val RESOLVED_AT = "resolvedAt"
-        const val RESOLVED_BY = "resolvedBy"
-        const val RESOLUTION = "resolution"
-        const val RESOLUTION_NOTE = "resolutionNote"
+    companion object {
+        /**
+         * The reported item's text and names, and the admin's note on it (which
+         * can quote it), removed when its owner deletes it; the report's ids,
+         * reason and outcome stay.
+         */
+        val CONTENT_ATTRIBUTES = listOf(CONTENT_SNAPSHOT, TITLE, DETAILS, RESOLUTION_NOTE)
+        /** All of the above and the owner's username, removed from the reports about an account being deleted. */
+        val OWNER_ATTRIBUTES = CONTENT_ATTRIBUTES + OWNER_USERNAME
+        /** The report's owner of the reported item. */
+        const val OWNER_ID_ATTRIBUTE = "ownerCustomerId"
+        /** What the reporter wrote and their username, removed when their account is deleted. */
+        val REPORTER_ATTRIBUTES = listOf(DETAILS, REPORTER_USERNAME)
+        /** TTL attribute (epoch seconds) of a report. */
+        const val EXPIRES_AT = "expiresAt"
+
+        private const val ENTITY_TYPE = "entityType"
+        private const val MESSAGE_ID = "messageId"
+        private const val TITLE = "title"
+        private const val OWNER_ID = OWNER_ID_ATTRIBUTE
+        private const val OWNER_USERNAME = "ownerUsername"
+        private const val REPORTER_USERNAME = "reporterUsername"
+        private const val REASON = "reason"
+        private const val DETAILS = "details"
+        private const val CONTENT_SNAPSHOT = "contentSnapshot"
+        private const val RESOLVED_AT = "resolvedAt"
+        private const val RESOLVED_BY = "resolvedBy"
+        private const val RESOLUTION = "resolution"
+        private const val RESOLUTION_NOTE = "resolutionNote"
     }
 }

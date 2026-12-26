@@ -1,5 +1,8 @@
 package com.genflowly.activity
 
+import io.ktor.server.auth.jwt.JWTPrincipal
+import com.auth0.jwt.algorithms.Algorithm
+import com.auth0.jwt.JWT
 import com.genflowly.Routes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerRunRoutes
@@ -93,27 +96,32 @@ class TestRunRoutesTest {
                 entitlements = any(), turnId = any(), testRun = any()
             )
         } answers { (arg<String?>(19) ?: "run_plain").also { startedRunId = it } }
-        every { runsClient.streamRun(any(), any()) } answers {
+        every { runsClient.streamRun(any(), any(), any()) } answers {
             flowOf(
-                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.RunStarted(secondArg(), 0, null),
                 StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
                 StreamChunk.Content("Paris."),
             )
         }
-        coEvery { runsClient.resumeRun(any(), any()) } returns true
+        coEvery { runsClient.resumeRun(any(), any(), any()) } returns true
     }
 
-    private fun Application.module() {
+    /** [session]: the caller is a signed-in session of [cust]'s, as the editor's Try it is; else a developer key of theirs. */
+    private val sessionProfiles = mockk<com.genflowly.service.CustomerProfileService>(relaxed = true).also {
+        coEvery { it.getCustomerIdForToken(any(), any()) } returns cust
+    }
+
+    private fun Application.module(session: Boolean = false) {
         install(ContentNegotiation) { json() }
         install(Authentication) {
-            bearer("auth0") { authenticate { null } }
-            bearer("apiKey") { authenticate { ApiKeyPrincipal(cust) } }
+            bearer("auth0") { authenticate { if (session) JWTPrincipal(JWT.decode(JWT.create().withClaim("sub", "u").sign(Algorithm.none()))) else null } }
+            bearer("apiKey") { authenticate { if (session) null else ApiKeyPrincipal(cust) } }
         }
         routing {
             registerGenerateTextStreamRoutes(
                 orchestrator, mockk(relaxed = true), ExchangeSideEffects(memoryExtraction, indexing, AppScope()),
             )
-            registerRunRoutes(runsClient, mockk(relaxed = true), conversationService)
+            registerRunRoutes(runsClient, sessionProfiles, conversationService)
         }
     }
 
@@ -209,7 +217,7 @@ class TestRunRoutesTest {
 
     @Test
     fun `the owner reattaches to and resumes a test run without a conversation`() = testApplication {
-        application { module() }
+        application { module(session = true) }
         val runId = "test_${cust}_abc123"
 
         val stream = client.get("/api/v1/runs/$runId/stream") { bearerAuth("gfy_test") }
@@ -221,13 +229,13 @@ class TestRunRoutesTest {
             setBody("""{"reply":"yes"}""")
         }
         assertEquals(HttpStatusCode.OK, resume.status)
-        coVerify(exactly = 1) { runsClient.resumeRun(runId, """{"reply":"yes"}""") }
+        coVerify(exactly = 1) { runsClient.resumeRun(cust, runId, """{"reply":"yes"}""") }
         coVerify(exactly = 0) { conversationService.pendingRunIdsIfAccessible(any(), any(), any()) }
     }
 
     @Test
     fun `another customer's test run is not found and a chat run still needs its conversation`() = testApplication {
-        application { module() }
+        application { module(session = true) }
         val foreign = "test_CU2_abc123"
 
         assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/runs/$foreign/stream") { bearerAuth("gfy_test") }.status)
@@ -236,8 +244,8 @@ class TestRunRoutesTest {
         assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/runs/test_CU12_abc/stream") { bearerAuth("gfy_test") }.status)
         assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/runs/run_plain/stream") { bearerAuth("gfy_test") }.status)
         assertEquals(HttpStatusCode.BadRequest, client.post("/api/v1/runs/run_plain/resume") { bearerAuth("gfy_test") }.status)
-        coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
-        verify(exactly = 0) { runsClient.streamRun(any(), any()) }
+        coVerify(exactly = 0) { runsClient.resumeRun(any(), any(), any()) }
+        verify(exactly = 0) { runsClient.streamRun(any(), any(), any()) }
     }
 
     @Test

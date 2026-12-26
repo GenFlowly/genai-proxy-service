@@ -89,7 +89,8 @@ class SharingResolutionTest {
         assertEquals("Public", public.name)
         assertEquals("Public", public.username)
         assertEquals(true, public.isDiscoverable)
-        assertEquals(ShareRole.EDIT, public.role)
+        // An old PUBLIC row stored as EDIT lists as VIEW: the public link is read-only (F-06 follow-up).
+        assertEquals(ShareRole.VIEW, public.role)
         assertEquals("", public.sub)
 
         val alice = users[1]
@@ -97,6 +98,27 @@ class SharingResolutionTest {
         assertEquals("alice", alice.name)
         assertEquals(ShareRole.VIEW, alice.role)
         assertEquals("cust-2@example.com", alice.email)
+    }
+
+    @Test
+    fun `a shared user's picture shows only when Auth0's userinfo gave it`() = runTest {
+        stubQueries(
+            shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,
+            shareRows = listOf(
+                shareRow("cust-2", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-1", role = "VIEW"),
+                shareRow("cust-3", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-1", role = "VIEW"),
+            ),
+            profiles = mapOf(
+                "cust-2" to profileRow("cust-2", "alice") + mapOf(
+                    "picture" to s("https://cdn.example.com/a.png"), CustomerProfileRepository.PICTURE_FROM_USERINFO to b(true),
+                ),
+                "cust-3" to profileRow("cust-3", "bob") + mapOf("picture" to s("https://tracker.example/b.gif")),
+            ),
+        )
+
+        val pictures = provider.getUsersWithSharedEntity("inst-1").associate { it.customerId to it.picture }
+
+        assertEquals(mapOf("cust-2" to "https://cdn.example.com/a.png", "cust-3" to null), pictures)
     }
 
     @Test

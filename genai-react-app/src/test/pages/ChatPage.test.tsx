@@ -79,6 +79,8 @@ describe('ChatPage Routing Logic', () => {
             </MemoryRouter>
         );
         expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+        // A conversation may be shared publicly: the page asks search engines to leave it out
+        expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');
 
         // Coming back from bfcache re-pins too
         scrollToSpy.mockClear();

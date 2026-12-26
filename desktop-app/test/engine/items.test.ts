@@ -1,6 +1,7 @@
 import { HeldConnectors } from '../../src/connectors/held';
 import { EngineItems, storeItems, SwitchedItems } from '../../src/engine/items';
-import { jobFrom, localMcpPort } from '../../src/engine/ports';
+import { jobFrom, localMcpPort, notAllowedResult } from '../../src/engine/ports';
+import { answeringGate } from '../helpers/localServerGate';
 import type { EngineReply, EngineRequest } from '../../src/engine/unixHttp';
 import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
 import { tempStore } from '../facade/handlers/fakeRequest';
@@ -78,10 +79,27 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
   it('the MCP port lists and calls the engine\'s Mac-run servers, loading them first', async () => {
     const engine = fakeEngine();
     const called: string[] = [];
-    const port = localMcpPort({ items: new EngineItems(engine.request), secrets: { get: async () => 'tok', has: async () => true, set: async () => undefined, delete: async () => undefined } as never, env: async () => ({}), call: async (server, env, tool) => { called.push(`${server.id}:${tool}:${env.TOKEN}`); return { content: [], isError: false }; } });
+    const port = localMcpPort({ items: new EngineItems(engine.request), secrets: { get: async () => 'tok', has: async () => true, set: async () => undefined, delete: async () => undefined } as never, env: async () => ({}), gate: answeringGate().gate, call: async (approved, env, tool) => { called.push(`${approved.server.id}:${tool}:${env.TOKEN}`); return { content: [], isError: false }; } });
     expect((await port.servers('local')).map((s) => [s.id, s.tools.map((tool) => tool.name), s.askBeforeAgentUse])).toEqual([['files', ['read_file'], true]]);
     await port.call('local', 'files', 'read_file', {});
     expect(called).toEqual(['files:read_file:tok']);
+  });
+
+  it("an agent's call to a Mac-run server whose command line isn't allowed on this Mac starts nothing and reads no secret (UA-681)", async () => {
+    const engine = fakeEngine();
+    const called: string[] = [];
+    const read: string[] = [];
+    const refusing = answeringGate('deny');
+    const port = localMcpPort({
+      items: new EngineItems(engine.request),
+      secrets: { get: async (id: string, name: string) => { read.push(`${id}/${name}`); return 'tok'; }, has: async () => true, set: async () => undefined, delete: async () => undefined } as never,
+      env: async () => ({}), gate: refusing.gate,
+      call: async (approved, _env, tool) => { called.push(`${approved.server.id}:${tool}`); return { content: [], isError: false }; },
+    });
+    expect(await port.call('local', 'files', 'read_file', {})).toEqual(notAllowedResult('files'));
+    expect(refusing.asked).toEqual([expect.objectContaining({ serverId: 'files', purpose: 'agent' })]);
+    expect(called).toEqual([]);
+    expect(read).toEqual([]);
   });
 
   it('reads the partition\'s learned memories as asked, as the Build store has none (UA-619)', async () => {

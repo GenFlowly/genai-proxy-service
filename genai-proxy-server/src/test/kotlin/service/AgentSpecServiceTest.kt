@@ -249,7 +249,7 @@ class AgentSpecServiceTest {
     fun `spec issues carry their code and params, in the spec's words`() = runTest {
         val syntax = specs.validate("A", "specVersion: 1\nname: x\nsteps:\n  - id: a\n    type: [GENERATION\n", null).issues.single()
         assertEquals("AGENT_SPEC_NOT_YAML" to 6, syntax.code to syntax.line)
-        assertTrue(syntax.message.startsWith("The spec isn't valid YAML: "), syntax.message)
+        assertEquals("The spec isn't valid YAML", syntax.message)
 
         val broken = """
             specVersion: 1
@@ -332,6 +332,23 @@ class AgentSpecServiceTest {
         assertTrue(f.helpers.keys.any { it.first == "B" } && f.instructions.any { it.creator == "B" })
         assertTrue(f.writes > writesBefore)
         assertEquals(exported, exportYaml("B", copy.agent.graphId))
+    }
+
+    @Test
+    fun `a legacy tool loop with no tools list exports the engine's default tools, which leave out generate_pdf`() = runTest {
+        val legacy = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+            name = "Legacy default",
+            maxIterations = 10,
+            entryPoint = "a",
+            edges = """{"edges":[{"from":"t","to":"a"}],"conditional_edges":[{"from":"a",""" +
+                """"routes":{"builtin":"t","caller":"__end__","none":"__end__"},"condition_type":"tool_route"}]}""",
+            nodes = listOf(
+                NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response","input_template":"{original_query}"}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"max_web_searches":3}"""),
+            ),
+        ))
+        val agentConfig = specs.export("A", legacy.graphId)["steps"]!!.jsonArray.single().jsonObject["config"]!!.jsonObject
+        assertEquals(JsonArray(listOf(JsonPrimitive("web_search"), JsonPrimitive("search_knowledge_base"))), agentConfig["tools"])
     }
 
     @Test
@@ -1009,5 +1026,31 @@ class AgentSpecServiceTest {
         assertEquals("3", root["d"]!!.jsonPrimitive.content)
         assertEquals("0.75", root["e"]!!.jsonPrimitive.content)
         assertEquals(kotlinx.serialization.json.JsonNull, root["f"])
+    }
+
+    @Test
+    fun `a spec's issues never carry the parser's words or server class names (UA-715)`() = runTest {
+        val generation = """
+            specVersion: 1
+            name: Odd
+            steps:
+              - id: gen
+                type: GENERATION
+                name: Gen
+                config: { instruction_id: careful, output_key: answer, max_tokens: "x" }
+            routes:
+              - { from: START, to: gen }
+              - { from: gen, to: END }
+        """.trimIndent()
+        val badJson = "{\"specVersion\": 1, \"name\": \"x\", \"steps\": [ secret-token-here"
+        val issues = specs.validate("A", generation, null).issues + specs.validate("A", badJson, "json").issues
+        val config = issues.first { it.code == "AGENT_SPEC_STEP_GENERATION_CONFIG_INVALID" }
+        assertEquals("Step 'gen' config isn't a valid GENERATION config", config.message)
+        assertEquals("The spec isn't valid JSON", issues.first { it.code == "AGENT_SPEC_NOT_JSON" }.message)
+        issues.forEach { issue ->
+            listOf("GenerationNodeConfig", "com.genflowly", "kotlinx", "Unexpected", "JSON input", "secret-token").forEach { leak ->
+                assertFalse(leak in issue.message, "${issue.code}: ${issue.message}")
+            }
+        }
     }
 }

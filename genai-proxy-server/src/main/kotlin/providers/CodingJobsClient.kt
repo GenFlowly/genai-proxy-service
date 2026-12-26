@@ -42,14 +42,16 @@ class CodingJobsClient(
     private val retrievalServerUrl: String,
 ) {
     suspend fun registerRunner(customerId: String, runnerId: String, body: JsonObject): CodingReply =
-        post("/coding/runners/register", runnerBody(customerId, runnerId, body))
+        post("/coding/runners/register", customerId, runnerId, runnerBody(customerId, runnerId, body))
 
     suspend fun heartbeat(customerId: String, runnerId: String, body: JsonObject): CodingReply =
-        post("/coding/runners/heartbeat", runnerBody(customerId, runnerId, body))
+        post("/coding/runners/heartbeat", customerId, runnerId, runnerBody(customerId, runnerId, body))
 
     /** Waits up to [waitSeconds] for the runner's next job: 200 with the job, or 204. */
     suspend fun nextJob(customerId: String, runnerId: String, waitSeconds: Int): CodingReply = call {
         val response = httpClient.get("$retrievalServerUrl/coding/runners/next-job") {
+            engineCustomer(customerId)
+            engineRunner(runnerId)
             parameter("customer_id", customerId)
             parameter("runner_id", runnerId)
             parameter("wait", waitSeconds)
@@ -60,6 +62,8 @@ class CodingJobsClient(
 
     suspend fun job(customerId: String, runnerId: String, jobId: String): CodingReply = call {
         val response = httpClient.get("$retrievalServerUrl/coding/jobs/$jobId") {
+            engineCustomer(customerId)
+            engineRunner(runnerId)
             parameter("customer_id", customerId)
             parameter("runner_id", runnerId)
         }
@@ -67,21 +71,21 @@ class CodingJobsClient(
     }
 
     suspend fun events(customerId: String, runnerId: String, jobId: String, events: JsonElement): CodingReply =
-        post("/coding/jobs/$jobId/events", buildJsonObject {
+        post("/coding/jobs/$jobId/events", customerId, runnerId, buildJsonObject {
             put("customer_id", customerId)
             put("runner_id", runnerId)
             put("events", events)
         })
 
     suspend fun finish(customerId: String, runnerId: String, jobId: String, result: JsonElement): CodingReply =
-        post("/coding/jobs/$jobId/finish", buildJsonObject {
+        post("/coding/jobs/$jobId/finish", customerId, runnerId, buildJsonObject {
             put("customer_id", customerId)
             put("runner_id", runnerId)
             put("result", result)
         })
 
     suspend fun fail(customerId: String, runnerId: String, jobId: String, code: String, params: JsonElement?): CodingReply =
-        post("/coding/jobs/$jobId/fail", buildJsonObject {
+        post("/coding/jobs/$jobId/fail", customerId, runnerId, buildJsonObject {
             put("customer_id", customerId)
             put("runner_id", runnerId)
             put("code", code)
@@ -90,14 +94,14 @@ class CodingJobsClient(
 
     /** The Mac approved the run and its CLI is starting: the job's step says so in the chat. */
     suspend fun start(customerId: String, runnerId: String, jobId: String): CodingReply =
-        post("/coding/jobs/$jobId/start", buildJsonObject {
+        post("/coding/jobs/$jobId/start", customerId, runnerId, buildJsonObject {
             put("customer_id", customerId)
             put("runner_id", runnerId)
         })
 
     /** A question the coding agent asks the person, put to them in the chat: 200 with its questionId. */
     suspend fun askQuestion(customerId: String, runnerId: String, jobId: String, request: JsonElement): CodingReply =
-        post("/coding/jobs/$jobId/questions", buildJsonObject {
+        post("/coding/jobs/$jobId/questions", customerId, runnerId, buildJsonObject {
             put("customer_id", customerId)
             put("runner_id", runnerId)
             put("request", request)
@@ -106,6 +110,8 @@ class CodingJobsClient(
     /** Waits up to [waitSeconds] for the person's answer: 200 with it, 204 while they haven't, 410 once the job no longer waits. */
     suspend fun questionAnswer(customerId: String, runnerId: String, jobId: String, questionId: String, waitSeconds: Int): CodingReply = call {
         val response = httpClient.get("$retrievalServerUrl/coding/jobs/$jobId/questions/$questionId") {
+            engineCustomer(customerId)
+            engineRunner(runnerId)
             parameter("customer_id", customerId)
             parameter("runner_id", runnerId)
             parameter("wait", waitSeconds)
@@ -116,7 +122,7 @@ class CodingJobsClient(
 
     /** The MCP servers the run dialog chose, kept on the running job for this run (the bridge allows them). */
     suspend fun allowServers(customerId: String, runnerId: String, jobId: String, servers: List<JsonObject>): CodingReply =
-        post("/coding/jobs/$jobId/servers", buildJsonObject {
+        post("/coding/jobs/$jobId/servers", customerId, runnerId, buildJsonObject {
             put("customer_id", customerId)
             put("runner_id", runnerId)
             put("mcp_servers", JsonArray(servers))
@@ -124,7 +130,7 @@ class CodingJobsClient(
 
     /** The tools of these connectors, from the manifests approved when they were connected. */
     suspend fun mcpTools(customerId: String, connectors: List<String>): CodingReply =
-        post("/coding/mcp/tools", buildJsonObject {
+        post("/coding/mcp/tools", customerId, null, buildJsonObject {
             put("customer_id", customerId)
             put("connectors", JsonArray(connectors.map { JsonPrimitive(it) }))
         })
@@ -135,6 +141,8 @@ class CodingJobsClient(
      */
     suspend fun mcpCall(customerId: String, runnerId: String, jobId: String, call: JsonObject): CodingReply = call {
         val response = httpClient.post("$retrievalServerUrl/coding/jobs/$jobId/mcp/call") {
+            engineCustomer(customerId)
+            engineRunner(runnerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(JsonObject.serializer(), JsonObject(call + mapOf(
                 "customer_id" to JsonPrimitive(customerId),
@@ -151,7 +159,7 @@ class CodingJobsClient(
      */
     suspend fun deleteConversationJobs(customerId: String, conversationIds: Collection<String>): Int =
         conversationIds.distinct().chunked(MAX_IDS_PER_DELETE).sumOf { ids ->
-            deletion("/coding/delete-conversation-jobs", buildJsonObject {
+            deletion("/coding/delete-conversation-jobs", customerId, buildJsonObject {
                 put("customer_id", customerId)
                 put("conversation_ids", JsonArray(ids.map { JsonPrimitive(it) }))
             }).int("deleted")
@@ -160,7 +168,7 @@ class CodingJobsClient(
     /** Deletes [customerId]'s coding jobs of these runs (test runs); how many. Throws when it could not. */
     suspend fun deleteRunJobs(customerId: String, runIds: Collection<String>): Int =
         runIds.distinct().chunked(MAX_IDS_PER_DELETE).sumOf { ids ->
-            deletion("/coding/delete-run-jobs", buildJsonObject {
+            deletion("/coding/delete-run-jobs", customerId, buildJsonObject {
                 put("customer_id", customerId)
                 put("run_ids", JsonArray(ids.map { JsonPrimitive(it) }))
             }).int("deleted")
@@ -171,12 +179,13 @@ class CodingJobsClient(
      * version and coding agents); how many of each. Throws when it could not.
      */
     suspend fun deleteCustomer(customerId: String): CodingDeletion {
-        val reply = deletion("/coding/delete-customer", buildJsonObject { put("customer_id", customerId) })
+        val reply = deletion("/coding/delete-customer", customerId, buildJsonObject { put("customer_id", customerId) })
         return CodingDeletion(reply.int("jobs"), reply.int("runners"))
     }
 
-    private suspend fun deletion(path: String, body: JsonObject): JsonObject {
+    private suspend fun deletion(path: String, customerId: String, body: JsonObject): JsonObject {
         val response = httpClient.post("$retrievalServerUrl$path") {
+            engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(JsonObject.serializer(), body))
         }
@@ -186,8 +195,10 @@ class CodingJobsClient(
 
     private fun JsonObject.int(key: String): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: 0
 
-    private suspend fun post(path: String, body: JsonObject): CodingReply = call {
+    private suspend fun post(path: String, customerId: String, runnerId: String?, body: JsonObject): CodingReply = call {
         val response = httpClient.post("$retrievalServerUrl$path") {
+            engineCustomer(customerId)
+            engineRunner(runnerId)
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(JsonObject.serializer(), body))
         }

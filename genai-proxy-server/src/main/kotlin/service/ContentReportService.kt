@@ -21,6 +21,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ShareRepository
+import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
@@ -53,6 +54,10 @@ class ContentReportService(
     private val cacheVersionService: CacheVersionService? = null,
     /** Parts, reported and moderated as instructions are. */
     private val parts: PartService? = null,
+    /** How long a report is kept after it was filed or last resolved (DynamoDB TTL). */
+    private val retention: Duration = DEFAULT_RETENTION,
+    /** The admin panel's Reports page, linked from the support email; null leaves the link out. */
+    private val reportsPageUrl: String? = null,
     private val clock: () -> Instant = Instant::now,
 ) {
     private val logger = LoggerFactory.getLogger(ContentReportService::class.java)
@@ -79,7 +84,7 @@ class ContentReportService(
             status = ReportStatus.OPEN,
             createdAt = clock().toString()
         )
-        val created = reportRepository.createIfAbsent(report)
+        val created = reportRepository.createIfAbsent(report, clock().plus(retention))
         if (created) {
             bumpReports()
             emailSupport(report)
@@ -87,22 +92,33 @@ class ContentReportService(
         return created
     }
 
+    /**
+     * The owner of an item [callerCustomerId] can see and doesn't own. Their id and
+     * username go only to someone the item is shared with directly; a public-link
+     * reader gets their display name and the item's stand-in for the id
+     * ([BlockedItem.standInId]), and blocks them by the item ([ownerToBlock]).
+     */
     suspend fun ownerOfSharedItem(callerCustomerId: String, entityType: ReportedEntityType, entityId: String): SharedItemOwnerResponse {
         val ownerId = ownerIfReportable(entityType, entityId, callerCustomerId)
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(ownerId)
+        val sharedDirectly = when (entityType) {
+            ReportedEntityType.CONVERSATION -> shareRepository.getConversationShare(entityId, callerCustomerId) != null
+            ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
+                shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
+        }
         return SharedItemOwnerResponse(
-            ownerCustomerId = ownerId,
-            ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s(),
+            ownerCustomerId = if (sharedDirectly) ownerId else BlockedItem(entityType, entityId).standInId,
+            ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s()?.takeIf { sharedDirectly },
             ownerName = profile?.get("name")?.s(),
             canBlock = profile != null,
-            canRemove = when (entityType) {
-                ReportedEntityType.CONVERSATION -> shareRepository.getConversationShare(entityId, callerCustomerId) != null
-                ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
-                    shareRepository.getSharesForEntity(entityId).any { it.first == callerCustomerId }
-            },
+            canRemove = sharedDirectly,
             alreadyReported = reportRepository.exists(entityId, callerCustomerId)
         )
     }
+
+    /** Whom blocking from an item blocks: its owner, when [callerCustomerId] can see it and doesn't own it (else ReportNotAllowedException). */
+    suspend fun ownerToBlock(callerCustomerId: String, entityType: ReportedEntityType, entityId: String): String =
+        ownerIfReportable(entityType, entityId, callerCustomerId)
 
     suspend fun listReports(status: ReportStatus, limit: Int, cursor: String?): ListContentReportsResponse {
         val page = reportRepository.list(status, limit.coerceIn(1, MAX_PAGE_SIZE), cursor)
@@ -153,14 +169,14 @@ class ContentReportService(
                     }
                 }
                 reportRepository.reporterIdsFor(entityId).forEach { reporter ->
-                    reportRepository.resolveIfOpen(entityId, reporter, ReportResolution.MADE_PRIVATE, note, adminCustomerId, now)
+                    reportRepository.resolveIfOpen(entityId, reporter, ReportResolution.MADE_PRIVATE, note, adminCustomerId, now, clock().plus(retention))
                 }
             }
         }
     }
 
     private suspend fun resolve(report: ContentReportResponse, resolution: ReportResolution, note: String?, admin: String, now: String) {
-        val updated = reportRepository.resolveIfOpen(report.entityId, report.reporterCustomerId, resolution, note, admin, now)
+        val updated = reportRepository.resolveIfOpen(report.entityId, report.reporterCustomerId, resolution, note, admin, now, clock().plus(retention))
         if (!updated) throw ReportAlreadyResolvedException()
     }
 
@@ -190,55 +206,58 @@ class ContentReportService(
 
     private data class Snapshot(val title: String?, val text: String)
 
+    /**
+     * What a report keeps of the item: its title and an excerpt of at most
+     * [MAX_EXCERPT_CHARS] (the reported message, or the latest one when the
+     * report names none; an instruction's or part's text). The admin opens
+     * the item itself for more while it is shared.
+     */
     private suspend fun snapshot(entityType: ReportedEntityType, entityId: String, ownerId: String, messageId: String?): Snapshot =
         when (entityType) {
             ReportedEntityType.CONVERSATION -> {
                 val messages = conversationRepository.getMessagesForConversation(entityId).sortedBy { it.sequence }
-                val reported = messageId?.let { id -> messages.firstOrNull { it.messageId == id } }
-                val recentFirst = buildList {
-                    reported?.let { add("Reported message: ${it.text}") }
-                    messages.asReversed().filter { it !== reported }.forEach { add("${it.role}: ${it.text}") }
-                }
-                var remaining = MAX_SNAPSHOT_CHARS
-                val kept = recentFirst.takeWhile { line ->
-                    val fits = remaining > 0
-                    remaining -= line.length
-                    fits
-                }
+                val reported = messageId?.let { id -> messages.firstOrNull { it.messageId == id } } ?: messages.lastOrNull()
                 Snapshot(
                     conversationRepository.getConversationTitle(entityId, ownerId),
-                    kept.joinToString("\n\n").take(MAX_SNAPSHOT_CHARS)
+                    reported?.let { excerpt("${it.role}: ${it.text}") }.orEmpty()
                 )
             }
             ReportedEntityType.INSTRUCTION -> {
                 val latest = instructionRepository.getLatestInstructionVersion(entityId)
                 val instruction = latest?.let { instructionRepository.getInstruction(entityId, it) }
-                Snapshot(instruction?.name, instruction?.instructions.orEmpty().take(MAX_SNAPSHOT_CHARS))
+                Snapshot(instruction?.name, excerpt(instruction?.instructions.orEmpty()))
             }
             ReportedEntityType.PART -> {
                 val part = parts?.latest(entityId)
-                Snapshot(part?.name, part?.text.orEmpty().take(MAX_SNAPSHOT_CHARS))
+                Snapshot(part?.name, excerpt(part?.text.orEmpty()))
             }
         }
+
+    private fun excerpt(text: String): String = if (text.length <= MAX_EXCERPT_CHARS) text else text.take(MAX_EXCERPT_CHARS - 1) + "…"
 
     private suspend fun usernameOf(customerId: String): String? =
         customerProfileRepository.getCustomerProfileByCustomerId(customerId)?.get(DynamoDBConstants.USERNAME_KEY)?.s()
 
-    // The report is already stored and shows in the admin panel, so a failed email must not fail the request.
+    /**
+     * Tells support a report came in: ids and the reason, and a link to the
+     * admin panel's Reports page. Never the item's title, text or the
+     * reporter's details: the email leaves the system. The report is already
+     * stored and shows in the admin panel, so a failed email must not fail
+     * the request.
+     */
     private suspend fun emailSupport(report: ContentReportResponse) {
         try {
             snsNotifier.notifySupport(
                 subject = "[Report] ${report.entityType.name.lowercase()} ${report.reason.name.lowercase()}",
                 message = buildString {
                     appendLine("A ${report.entityType.name.lowercase()} was reported. Open the admin panel's Reports page to act on it.")
+                    reportsPageUrl?.let { appendLine(it) }
                     appendLine()
                     appendLine("Reason: ${report.reason}")
-                    appendLine("Item: ${report.title ?: "(untitled)"} (${report.entityId})")
-                    appendLine("Owner: ${report.ownerUsername ?: "unknown"} (${report.ownerCustomerId})")
-                    appendLine("Reporter: ${report.reporterUsername ?: "unknown"} (${report.reporterCustomerId})")
-                    report.details?.let { appendLine("Details: $it") }
-                    appendLine()
-                    appendLine(report.contentSnapshot.take(MAX_EMAIL_SNAPSHOT_CHARS))
+                    appendLine("Item: ${report.entityId}")
+                    report.messageId?.let { appendLine("Message: $it") }
+                    appendLine("Owner: ${report.ownerCustomerId}")
+                    appendLine("Reporter: ${report.reporterCustomerId}")
                 }
             )
         } catch (e: CancellationException) {
@@ -251,7 +270,7 @@ class ContentReportService(
     companion object {
         const val MAX_DETAILS_CHARS = 1000
         const val MAX_PAGE_SIZE = com.genflowly.utils.PageCursor.MAX_LIMIT
-        private const val MAX_SNAPSHOT_CHARS = 8000
-        private const val MAX_EMAIL_SNAPSHOT_CHARS = 2000
+        const val MAX_EXCERPT_CHARS = 500
+        val DEFAULT_RETENTION: Duration = Duration.ofDays(90)
     }
 }

@@ -30,3 +30,9 @@ test('every table the stack defines is in the list the proxy is granted', () => 
   const names = tables.map((t) => t.Properties.TableName).sort();
   assert.deepEqual(names.filter((name) => !granted.has(name)), []);
 });
+
+test('content reports expire on their expiresAt, which the proxy sets from CONTENT_REPORT_RETENTION_DAYS (UA-703)', () => {
+  const reports = table('ContentReports');
+  assert.ok(reports, 'no ContentReports table');
+  assert.deepEqual(reports.Properties.TimeToLiveSpecification, { AttributeName: 'expiresAt', Enabled: true });
+});
