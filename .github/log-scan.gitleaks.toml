@@ -1,0 +1,61 @@
+# Gitleaks config for .github/workflows/actions-log-scan.yml, which scans this repo's own
+# Actions run logs, read by gitleaks 8.30.1 (the version that workflow installs).
+#
+# Every line of a downloaded log starts with an ISO timestamp (a file's first line after a
+# byte-order mark). An allowlist covers one known-harmless line shape for one rule and matches
+# the whole line, so a credential on the same line is still reported. The line gitleaks hands
+# an allowlist starts with the newline before it, hence the leading \n?. Key-shaped values are
+# written as regexes, never as literals, so the repo's own gitleaks has nothing to flag here.
+
+[extend]
+useDefault = true
+
+# A URL that carries a database, cache or broker password. GitHub's mask (***) and a shell
+# variable in an echoed run: script ($VAR, ${VAR}) are not passwords.
+[[rules]]
+id = "url-with-password"
+description = "Database, cache or broker URL with a password"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|clickhouse|cockroachdb)://[^\s:@/'"]*:([^\s:@/'"$*<{][^\s@/'"]*)@[^\s@/'"]+'''
+secretGroup = 1
+keywords = ["postgres", "mysql", "mariadb", "mongodb", "redis", "amqp", "mssql", "sqlserver", "clickhouse", "cockroachdb"]
+
+# The default private-key rule needs the END line; a log cut short, or a key printed through
+# head, shows the BEGIN line and the key data only.
+[[rules]]
+id = "private-key-header"
+description = "Private key BEGIN line followed by key data, with or without the END line"
+regex = '''-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])+(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s+)?[A-Za-z0-9+/=]{40,}'''
+keywords = ["-----begin"]
+
+# The deploy prints the FlyioIamStack outputs. An access key ID names a key and grants
+# nothing without its secret, which lives in Secrets Manager and is never an output. Only an
+# exact "<stack>.ProxyAwsAccessKeyId = <id>" or "<stack>.RetrievalAwsAccessKeyId = <id>" line.
+[[allowlists]]
+description = "FlyioIamStack access key ID outputs"
+targetRules = ["aws-access-token"]
+regexTarget = "line"
+regexes = [
+  '''^\n?\x{FEFF}?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z [A-Za-z][A-Za-z0-9-]*FlyioIamStack\.(?:Proxy|Retrieval)AwsAccessKeyId = AKIA[A-Z2-7]{16}$''',
+]
+
+# actions/cache and the setup-* actions print their cache key, "<name>-<hashFiles sha256>":
+# the "  key:" input line of the step header and the restored, saved and not-found messages.
+[[allowlists]]
+description = "Actions cache keys"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''^\n?\x{FEFF}?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (?:  key|Cache restored from key|Cache saved with (?:the )?key|Cache not found for input keys): [A-Za-z][\w.-]*-[0-9a-f]{64}(?:, [A-Za-z][\w.-]*-)*$''',
+]
+
+# The made-up OpenAI keys the engine tests build at run time and print while proving that
+# an error never reaches a response: genai-engine/tests/test_request_agents.py,
+# test_safe_detail.py and the KEY constants of the other engine tests. Exact values only.
+[[allowlists]]
+description = "Engine tests' fake OpenAI keys"
+targetRules = ["generic-api-key"]
+regexes = [
+  '''^sk-proj-(?:Z9y8X7w6V5u4T3s2R1q0){2}\.?$''',
+  '''^sk-proj-(?:a1B2c3D4e5F6g7H8i9J0){3}\.?$''',
+  '''^sk-proj-TEST(?:0123456789)(?:abcdefghijklm)(?:nopqrstuvwxyz)\.?$''',
+]
