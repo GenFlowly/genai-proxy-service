@@ -536,6 +536,18 @@ class GraphRepository(
     fun graphPages(customerId: String, vararg only: String): Flow<List<Map<String, AttributeValue>>> =
         livePages(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId, only.toList())
 
+    /** Every graph of the customer, deleted ones too, as the sync finds them: its id, its number, when it was deleted and the Mac's own id of it. */
+    fun syncedGraphPages(customerId: String): Flow<List<Map<String, AttributeValue>>> = livePages(
+        CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId,
+        listOf(GRAPH_ID_KEY, DynamoDBConstants.SYNC_SEQ_KEY, DELETED_AT_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY), deletedToo = true,
+    )
+
+    /** The rows of those of [graphIds] that are [customerId]'s, deleted ones too, without their edges and layout, read consistently. */
+    suspend fun graphHeads(customerId: String, graphIds: Collection<String>): List<Map<String, AttributeValue>> = liveRows(
+        CUSTOMER_GRAPHS_TABLE, GRAPH_ID_KEY, graphIds,
+        listOf(CUSTOMER_ID_KEY, GRAPH_CATEGORY_KEY, GRAPH_NODE_IDS_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "createdAt", "updatedAt"),
+    ).filter { it[CUSTOMER_ID_KEY]?.s() == customerId }
+
     private fun livePages(
         table: String, index: String, customerId: String, only: List<String>, deletedToo: Boolean = false,
     ): Flow<List<Map<String, AttributeValue>>> {
@@ -651,19 +663,6 @@ class GraphRepository(
                 .expressionAttributeValues(mapOf(":seq" to AttributeValue.builder().n(seq.toString()).build()))
                 .build()
         ).build()
-
-    /** The customer's live (v=0) graph rows, deleted ones included, as stored. */
-    suspend fun listCustomerGraphRows(customerId: String): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
-        dynamoDbClient.queryPaginator(
-            QueryRequest.builder()
-                .tableName(CUSTOMER_GRAPHS_TABLE)
-                .indexName(CUSTOMER_GRAPHS_GSI_KEY)
-                .keyConditionExpression("#cid = :cid")
-                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
-                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
-                .build()
-        ).items().toList()
-    }
 
     /** Marks a live (v=0) System graph as imported from the bundled template [file]. */
     suspend fun setGraphTemplate(graphId: String, file: String) = withContext(Dispatchers.IO) {

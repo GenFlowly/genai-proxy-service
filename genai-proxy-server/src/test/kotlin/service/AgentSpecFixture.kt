@@ -108,6 +108,7 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         repo.answersGraphs { owner -> graphs.values.filter { it["customerId"]?.s() == owner } }
         repo.answersNodes { owner -> nodes[owner].orEmpty().toList() }
         repo.answersNodesById { nodes }
+        repo.answersSync { graphs.values }
     }
 
     private fun graphItem(

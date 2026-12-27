@@ -589,18 +589,19 @@ class MemoryExtractionService(
         val sourceId = extractionSource.sourceId
         // Profile memories plus this project's: other projects' are siloed and
         // must neither be shown to the agent nor be editable from here.
-        val existing = memoryRepository.getMemories(customerId).mapNotNull { memory ->
+        val existing = MostRelated(content)
+        memoryRepository.memories(customerId).collect { memory ->
             val here = memory.placements.firstOrNull { it.projectId == null }
                 ?: projectId?.let { id -> memory.placements.firstOrNull { it.projectId == id } }
-                ?: return@mapNotNull null
-            memory to ExistingMemoryView(
+                ?: return@collect
+            existing.add(memory, ExistingMemoryView(
                 memory.memoryId, here.kind.name,
                 appliesIn = if (here.projectId == null) "profile" else "this project",
                 memory.category, memory.text
-            )
+            ))
         }
         val source = extractionSource.type.name.lowercase()
-        val shown = mostRelated(existing, content)
+        val shown = existing.shown()
         if (shown.size < existing.size) {
             Metrics.count("memory_extraction_existing_trimmed_total", 1.0, "source" to source)
             logger.info(
@@ -717,28 +718,38 @@ class MemoryExtractionService(
      * contradict), then the most recently changed or used. Every memory a
      * customer has can outgrow the model's context window (2,000 memories are
      * ~200k tokens), and a run only needs the ones related to what it reads.
+     * Given one at a time, it keeps no more than twice what it can show.
      */
-    private fun mostRelated(
-        existing: List<Pair<CustomerMemory, ExistingMemoryView>>,
-        content: String,
-    ): List<Pair<CustomerMemory, ExistingMemoryView>> {
-        val contentWords = significantWords(content)
-        val shared = existing.associate { (memory, _) ->
-            memory.memoryId to significantWords("${memory.text} ${memory.category.orEmpty()}").count { it in contentWords }
+    private inner class MostRelated(content: String) {
+        private inner class Entry(val memory: CustomerMemory, val view: ExistingMemoryView) {
+            val shared = significantWords("${memory.text} ${memory.category.orEmpty()}").count { it in contentWords }
+            val latest = maxOf(memory.updatedAt, memory.lastUsedAt.orEmpty())
         }
-        val ranked = existing.sortedWith(
-            compareByDescending<Pair<CustomerMemory, ExistingMemoryView>> { shared.getValue(it.first.memoryId) }
-                .thenByDescending { maxOf(it.first.updatedAt, it.first.lastUsedAt.orEmpty()) }
-        )
-        val shown = mutableListOf<Pair<CustomerMemory, ExistingMemoryView>>()
-        var chars = 2
-        for (entry in ranked) {
-            val entryChars = json.encodeToString(entry.second).length + 1
-            if (chars + entryChars > MAX_EXISTING_MEMORY_CHARS) break
-            shown += entry
-            chars += entryChars
+
+        private val contentWords = significantWords(content)
+        private var kept = mutableListOf<Entry>()
+        var size = 0
+            private set
+
+        fun add(memory: CustomerMemory, view: ExistingMemoryView) {
+            size++
+            kept += Entry(memory, view)
+            if (kept.size == 2 * MOST_EXISTING_MEMORIES) kept = ranked().take(MOST_EXISTING_MEMORIES).toMutableList()
         }
-        return shown
+
+        fun shown(): List<Pair<CustomerMemory, ExistingMemoryView>> {
+            val shown = mutableListOf<Pair<CustomerMemory, ExistingMemoryView>>()
+            var chars = 2
+            for (entry in ranked()) {
+                val entryChars = json.encodeToString(entry.view).length + 1
+                if (chars + entryChars > MAX_EXISTING_MEMORY_CHARS) break
+                shown += entry.memory to entry.view
+                chars += entryChars
+            }
+            return shown
+        }
+
+        private fun ranked() = kept.sortedWith(compareByDescending<Entry> { it.shared }.thenByDescending { it.latest })
     }
 
     private fun significantWords(text: String): Set<String> =
@@ -885,6 +896,8 @@ class MemoryExtractionService(
          * vendor's model.
          */
         internal const val MAX_EXISTING_MEMORY_CHARS = 60_000
+        /** More than ever fit: an entry's own keys and id take 60 characters. */
+        internal const val MOST_EXISTING_MEMORIES = MAX_EXISTING_MEMORY_CHARS / 60
         private val WORD = Regex("[\\p{L}\\p{N}]+")
         private val STOP_WORDS = setOf(
             "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "have", "has", "had",

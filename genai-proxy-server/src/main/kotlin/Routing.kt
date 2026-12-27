@@ -506,7 +506,7 @@ fun Application.configureRouting(
         registerGetProfileRoutes(customerProfileService)
         registerAttachmentRoutes(attachmentService, customerProfileService)
         registerNotesRoutes(notesService, customerProfileService)
-        registerMemoryRoutes(memoryService, customerProfileService, conversationService)
+        registerMemoryRoutes(memoryService, customerProfileService, conversationService, conversationReads)
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
         registerIndexingRoutes(conversationIndexingService, customerProfileService)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)

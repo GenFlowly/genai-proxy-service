@@ -64,6 +64,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
+import kotlinx.coroutines.flow.toList
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -120,7 +121,6 @@ class BuildSyncServiceTest {
         }
     }
     private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
         coEvery { f.graphRepo.setGraphSyncClientId(any(), any()) } answers {
             f.graphs.computeIfPresent(firstArg()) { _, g -> g + ("syncClientId" to AttributeValue.builder().s(secondArg<String>()).build()) }
             Unit
@@ -361,7 +361,7 @@ class BuildSyncServiceTest {
         assertTrue(memoryOps.applied(cid, opId(at(10))))
         purge.deleteCustomerPartition(cid, CUSTOMER_MEMORY_TABLE, MEMORY_ID_KEY)
         assertFalse(memoryOps.applied(cid, opId(at(10))))
-        assertEquals(emptyList(), memories.getMemories(cid))
+        assertEquals(emptyList(), memories.memories(cid).toList())
     }
 
     // ─── Usage: exactly once, additive ────────────────────────────────────────
@@ -1190,7 +1190,7 @@ class BuildSyncServiceTest {
         assertNull(row(c1))
         assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
         purge.deleteCustomerPartition(cid, CUSTOMER_PROJECTS_TABLE, PROJECT_ID_KEY)
-        assertEquals(emptyList(), projects.listProjectRows(cid))
+        assertEquals(emptyList(), projects.projectRows(cid, Space.BUILD).toList())
         assertEquals(1, audit.deleteAll(cid))
         assertNull(audit.getJob(cid, job))
         assertEquals(emptyList(), audit.events(job).events)

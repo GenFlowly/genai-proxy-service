@@ -86,7 +86,7 @@ class ConversationLimitsTest {
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
     private val shares = ShareRepository(ddb, logger)
     private val projects = ProjectRepository(ddb, logger, sequence)
-    private val fixture = AgentSpecFixture().also { f -> coEvery { f.graphRepo.listCustomerGraphRows(any()) } returns emptyList() }
+    private val fixture = AgentSpecFixture()
     private var now: Instant = Instant.now()
 
     /** The services over the same tables with [limits], as one instance wires them. */

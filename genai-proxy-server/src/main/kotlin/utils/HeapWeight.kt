@@ -5,6 +5,11 @@ import com.genflowly.models.Message
 import com.genflowly.models.Part
 import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
+import com.genflowly.models.api.CustomerMemory
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
@@ -18,6 +23,8 @@ object HeapWeight {
     /** The objects around a row's values: its map, the model object and the answer's own. */
     private const val ROW_BYTES = 2_000L
     private const val THREAD_MESSAGE_BYTES = 1_000L
+    /** A memory's ids and times, as objects and as JSON. */
+    private const val MEMORY_BYTES = 1_500L
     private const val VALUE_BYTES = 120L
     /** A block of an instruction; a part's box beside its text: ids, names, versions, who made it. */
     private const val BLOCK_BYTES = 200L
@@ -53,6 +60,17 @@ object HeapWeight {
 
     /** A part while a list or a Mac's page answers it. */
     fun ofPart(part: Part): Long = ROW_BYTES + ofText(part.name, parsed = false) + ofText(part.text, parsed = false)
+
+    /** A memory while the list answers it. */
+    fun ofMemory(memory: CustomerMemory): Long = MEMORY_BYTES + ofText(memory.text, parsed = false) +
+        ofText(memory.category.orEmpty(), parsed = false) + memory.placements.size * BLOCK_BYTES
+
+    /** JSON an answer carries as elements: its objects, and every text held and written. */
+    fun ofJson(element: JsonElement): Long = when (element) {
+        is JsonObject -> JSON_OBJECT_BYTES + element.entries.sumOf { (key, value) -> JSON_MEMBER_BYTES + key.length + ofJson(value) }
+        is JsonArray -> JSON_ARRAY_BYTES + element.sumOf { JSON_MEMBER_BYTES + ofJson(it) }
+        is JsonPrimitive -> ofText(element.content, parsed = false)
+    }
 
     /** An instruction kept in memory and nothing else. */
     fun held(row: Instruction): Long = ROW_BYTES + labels(row).sumOf(::held) + held(row.instructions) +

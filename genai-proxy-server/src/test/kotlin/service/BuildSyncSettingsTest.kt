@@ -82,7 +82,7 @@ class BuildSyncSettingsTest {
         coEvery { it.getConversationRole(chat, cid) } returns ShareRole.OWNER
     }
     private val graphRepo = mockk<com.genflowly.repository.GraphRepository>(relaxed = true).also {
-        coEvery { it.listCustomerGraphRows(any()) } returns emptyList()
+        it.answersSync { emptyList() }
     }
     private val preferences = CodingPreferenceService(
         preferenceRepo, conversationService, conversations, projects, graphRepo, connectors = connectors, localServers = serverRepo,

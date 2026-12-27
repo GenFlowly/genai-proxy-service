@@ -109,9 +109,7 @@ class BuildSyncItemsTest {
         store.repo, parts = partService, followers = followers.repo, healer = RenderHealer { cascade.heal(it) }, syncChanges = feed,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(partService, cascade = { cascade })))
-    private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-    }
+    private val f = AgentSpecFixture()
     private val sync = BuildSyncService(
         conversations, projects, mockk(relaxed = true), mockk(relaxed = true), f.graphRepo, f.graphService, f.specService, sequence, audit,
         parts = partService, instructions = instructions, versioning = versioning, syncChanges = feed,
@@ -342,8 +340,8 @@ class BuildSyncItemsTest {
         assertEquals(emptyList(), deleted.rejected)
         assertNull(parts.latestOf(partId))
         assertTrue(rows.isEmpty())
-        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isNotEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isNotEmpty())
         EntityVersionRepository(ddb, logger).deleteAllOf(cid)
-        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isEmpty())
     }
 }

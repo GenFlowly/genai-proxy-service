@@ -174,9 +174,10 @@ class MemoryOpLog(
         ).hasItem()
     }
 
-    /** The operations numbered in ([since], [upper]] for [customerId], in number order. */
-    suspend fun changes(customerId: String, since: Long, upper: Long): List<MemoryOp> = withContext(Dispatchers.IO) {
-        dynamoDbClient.queryPaginator(
+    /** The operations numbered in ([since], [upper]] for [customerId], the lowest first ([LowestNumbered]). */
+    suspend fun changes(customerId: String, since: Long, upper: Long): NumberedRows<MemoryOp> {
+        val lowest = LowestNumbered<MemoryOp>(since, upper)
+        dynamoDbClient.queryPages(
             QueryRequest.builder()
                 .tableName(CUSTOMER_MEMORY_TABLE)
                 .keyConditionExpression("$CUSTOMER_ID_KEY = :cid AND begins_with($MEMORY_ID_KEY, :prefix)")
@@ -187,12 +188,14 @@ class MemoryOpLog(
                 )
                 .consistentRead(true)
                 .build()
-        ).items().mapNotNull { item ->
-            val seq = item[SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: return@mapNotNull null
-            val op = item[OP_JSON]?.s()?.let { runCatching { MemoryOp.json.decodeFromString(MemoryOp.serializer(), it) }.getOrNull() }
-                ?: return@mapNotNull null
-            seq to op
-        }.sortedBy { it.first }.map { it.second }
+        ).collect { page ->
+            page.items().forEach { item ->
+                val seq = item[SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: return@forEach
+                val op = item[OP_JSON]?.s()?.let { runCatching { MemoryOp.json.decodeFromString(MemoryOp.serializer(), it) }.getOrNull() } ?: return@forEach
+                lowest.add(seq, op)
+            }
+        }
+        return lowest.rows()
     }
 
     private fun put(customerId: String, op: MemoryOp, seq: Long): TransactWriteItem = TransactWriteItem.builder().put(

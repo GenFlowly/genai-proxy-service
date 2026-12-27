@@ -21,6 +21,8 @@ import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
 import io.mockk.coEvery
+import io.mockk.every
+import kotlinx.coroutines.flow.asFlow
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
@@ -277,7 +279,7 @@ class MemoryServiceTest {
     fun `deleting a project removes its memories as decided`() = runTest {
         val shared = memory(inA, inB)
         val only = memory(inA).copy(memoryId = "MEM#2")
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(shared, only, memory(profileCore).copy(memoryId = "MEM#3"))
+        every { memoryRepo.memories("CU1") } answers { listOf(shared, only, memory(profileCore).copy(memoryId = "MEM#3")).asFlow() }
         coEvery { memoryRepo.getMemory("CU1", "MEM#1") } returns shared
         coEvery { memoryRepo.getMemory("CU1", "MEM#2") } returns only
         coEvery { memoryRepo.deleteMemory("CU1", "MEM#2") } returns true
@@ -432,7 +434,7 @@ class MemoryServiceTest {
         coEvery { conversations.getMessage("CONV1", "R-openai") } returns inferenceMessage("R-openai", "CU1", "assistant", "Sure.", "OPENAI")
         coEvery { conversations.getMessage("CONV1", "R-claude") } returns inferenceMessage("R-claude", "CU1", "assistant", "Got it.", "CLAUDE")
 
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
+        every { memoryRepo.memories("CU1") } answers { listOf(memory(profileCore)).asFlow() }
 
         val inference = service.getInference("CU1", "MEM#1", "RUN1")
 
@@ -452,7 +454,7 @@ class MemoryServiceTest {
         coEvery { memoryRepo.getRun("CU1", "RUN1") } returns inferenceRun()
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns emptyList()
         coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
+        every { memoryRepo.memories("CU1") } answers { listOf(memory(profileCore)).asFlow() }
 
         val inference = service.getInference("CU1", "MEM#1", "RUN1")
 
@@ -537,7 +539,7 @@ class MemoryServiceTest {
             )
         )
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns emptyList()
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
+        every { memoryRepo.memories("CU1") } answers { listOf(memory(profileCore)).asFlow() }
         coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         val ops = service.getInference("CU1", "MEM#1", "RUN1").run.operations
